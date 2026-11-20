@@ -17,7 +17,7 @@ func TestEconomicalMaintenanceHistoryKeepsOneIdentity(t *testing.T) {
 				}
 				entries = append(entries, map[string]any{"kind": "run_end", "run_id": "economic-run", "economical_compaction": true, "status": status, "compaction_run": true, "finish_reason": terminal})
 			}
-			turns, err := NewBuilder(BuilderOptions{}).FromHistory(entries)
+			turns, err := NewBuilder(BuilderOptions{}).ProjectHistory(HistoryInput{Entries: entries})
 			if err != nil || len(turns) != 1 {
 				t.Fatalf("turns=%+v err=%v", turns, err)
 			}

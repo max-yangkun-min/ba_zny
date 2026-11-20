@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from .local import DEFAULT_MAX_PIPE_CAPTURE_BYTES, LocalSandboxProvider
 from .protocol import (
+    DEFAULT_MAX_PIPE_CAPTURE_BYTES,
     BackgroundProvider,
     DepsInstallProvider,
     SandboxExecChunk,
@@ -26,7 +26,6 @@ __all__ = [
     "DEFAULT_MAX_PIPE_CAPTURE_BYTES",
     "BackgroundProvider",
     "DepsInstallProvider",
-    "LocalSandboxProvider",
     "Sandbox",
     "SandboxCommError",
     "SandboxCreateError",

@@ -9,8 +9,6 @@ import pytest
 
 from blade_agent.host.memory import MemoryStore
 from blade_agent.host.orchestrator import PromptBuilder, WorkspaceRuntimeContext
-from blade_agent.host.prompting.context_projector import ContextProjector
-from blade_agent.host.prompting.types import AssembledContext, ContextSource, ContextValue, Present
 from blade_agent.host.sessions import SessionManager
 from blade_agent.host.solutions import BizRole, BuiltinSolutionRef, SessionSolutionIdentity, Solution, SolutionRegistry, compile_template
 from tests._helpers.history import bind_offline_history
@@ -80,14 +78,12 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
         ("agent-identity", 150, identity, "identity", {}),
         ("topic-asset-references", 369, assets, "message-selection", {"refs": [{"topic_id": "topic", "path": "report.txt"}], "replace_contribution": True}),
     ):
-        projection = ContextProjector().project(
-            session_id="session-1", context_builder=manager.context_builder("session-1"), branch_tip=None,
-            expected=(AssembledContext(name=name, order=order, injection_policy="once", result=Present(ContextValue(
-                content=content, source=ContextSource(kind=name, form="snapshot", key=key, data=data), display={},
-            ))),),
-        )
-        for entry in projection.history_entries:
-            manager.history_store("session-1").append(entry)
+        manager.history_store("session-1").append({
+            "kind": "context", "loop_name": "root",
+            "source": {"kind": name, "form": "snapshot", "key": key, "data": data},
+            "data": {"contribution_name": name, "order": order, "action": "published", "full_content": content},
+            "message": {"role": "user", "content": content},
+        })
     builder = _RecordingPromptBuilder()
     engine = make_context_engine(tmp_path, manager, prompt_builder=builder)
     engine._config.max_turns = 7

@@ -9,6 +9,7 @@ export class LogCursor {
   private started = false
   private sequence = 0
   private epoch = 0
+  private contiguous = true
   private readonly deltas = new Map<number, number>()
 
   /** Seed only a fresh instance; reconnect/live delivery always owns its cursor. */
@@ -20,6 +21,8 @@ export class LogCursor {
     this.started = true
   }
 
+  get isContiguous(): boolean { return this.contiguous && this.sequence > 0 }
+
   subscription(): { after_log_seq?: number } {
     return this.sequence > 0 ? { after_log_seq: this.sequence } : {}
   }
@@ -30,6 +33,7 @@ export class LogCursor {
     let reload = false
     for (const event of events) {
       if (event.type === "log:retract") {
+        this.contiguous = false
         this.deltas.clear()
         reload = true
         continue
@@ -38,7 +42,9 @@ export class LogCursor {
         if (!positive(event.log_seq) || event.log_seq <= this.sequence) continue
         const nested = event.payload.events
         if (!Array.isArray(nested)) continue
+        if (event.log_seq !== this.sequence + 1) this.contiguous = false
         if (positive(event.payload.epoch) && event.payload.epoch !== this.epoch) {
+          this.contiguous = false
           this.epoch = event.payload.epoch
           this.deltas.clear()
           reload = true

@@ -22,94 +22,184 @@
         "session_id": "fx-tool-error",
         "events": [
           {
-            "type": "memory:inject:none",
+            "type": "log:record",
+            "log_seq": 1,
             "payload": {
-              "chat_run_id": "run-tool-error-1",
-              "turn_id": "00000000-0000-4000-8000-000000000001"
+              "events": [],
+              "kind": "session_header"
             }
           },
           {
-            "type": "user:message",
+            "type": "log:record",
+            "log_seq": 2,
             "payload": {
-              "entry_id": "e0000001",
-              "display_content": "读取三月报表并派一个助手去汇总",
-              "start_reason": null,
-              "client_request_id": null,
-              "chat_run_id": "run-tool-error-1"
-            }
-          },
-          {
-            "type": "loop:turn",
-            "payload": {
-              "loop_name": "root",
-              "turn": 1,
-              "turn_id": "00000000-0000-4000-8000-000000000001",
-              "model": "qwen3.5-122b",
-              "context_window": 131072
-            }
-          },
-          {
-            "type": "llm:tool_call:created",
-            "payload": {
-              "loop_name": "root",
-              "id": "call_read_1",
-              "function": {
-                "name": "Read"
-              },
-              "display_name": "读取文件"
-            }
-          },
-          {
-            "type": "llm:tool_call:arguments:delta",
-            "payload": {
-              "loop_name": "root",
-              "id": "call_read_1",
-              "arguments_delta": "{\"file_path\": \"报表/三月.xlsx\"}",
-              "display_name": "读取文件"
-            }
-          },
-          {
-            "type": "llm:response:done",
-            "payload": {
-              "loop_name": "root",
-              "role": "assistant",
-              "content": "",
-              "tool_calls": [
+              "events": [
                 {
-                  "id": "call_read_1",
-                  "type": "function",
-                  "function": {
-                    "name": "Read",
-                    "arguments": "{\"file_path\": \"报表/三月.xlsx\"}"
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "读取三月报表并派一个助手去汇总",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "e0000001",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "user",
+                      "saved_ratio": null,
+                      "sequence": 1,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:02.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "e0000001",
+                      "usage": null
+                    }
                   },
-                  "display_name": "读取文件"
+                  "type": "turn:snapshot"
                 }
               ],
-              "response_blocks": [
-                {
-                  "type": "tool_call",
-                  "id": "call_read_1",
-                  "name": "Read",
-                  "arguments": "{\"file_path\": \"报表/三月.xlsx\"}"
-                }
-              ],
-              "model": "qwen3.5-122b"
+              "kind": "message"
             }
           },
           {
-            "type": "tool:result:done",
+            "type": "log:record",
+            "log_seq": 3,
             "payload": {
-              "loop_name": "root",
-              "tool_call_id": "call_read_1",
-              "function": {
-                "name": "file_ops:Read"
-              },
-              "content": "{\"error\": \"文件不存在: 报表/三月.xlsx\"}",
-              "is_error": true,
-              "duration_ms": 120,
-              "started_at": null,
-              "skill_origin": null,
-              "ran_in_parallel": null
+              "events": [
+                {
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "{\"file_path\": \"报表/三月.xlsx\"}",
+                          "delivery_id": null,
+                          "display_name": "读取文件",
+                          "tool_call_id": "call_read_1",
+                          "tool_name": "Read",
+                          "type": "tool_use"
+                        },
+                        {
+                          "content": "{\"error\": \"文件不存在: 报表/三月.xlsx\"}",
+                          "delivery_id": null,
+                          "display_name": "读取文件",
+                          "tool_call_id": "call_read_1",
+                          "tool_name": "Read",
+                          "type": "tool_result"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "00000000-0000-4000-8000-000000000001",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 2,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:03.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [
+                        {
+                          "arguments": "{\"file_path\": \"报表/三月.xlsx\"}",
+                          "display_name": "读取文件",
+                          "duration_ms": 120,
+                          "id": "call_read_1",
+                          "pending_question_ref": null,
+                          "ran_in_parallel": false,
+                          "result": "{\"error\": \"文件不存在: 报表/三月.xlsx\"}",
+                          "started_at": null,
+                          "status": "error",
+                          "subagent_runs": [],
+                          "tool_name": "Read",
+                          "workflow_steps": null
+                        }
+                      ],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "00000000-0000-4000-8000-000000000001",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
+                }
+              ],
+              "kind": "message"
+            }
+          },
+          {
+            "type": "log:record",
+            "log_seq": 4,
+            "payload": {
+              "events": [],
+              "kind": "message"
             }
           }
         ]
@@ -121,102 +211,113 @@
         "session_id": "fx-tool-error",
         "events": [
           {
-            "type": "loop:turn",
+            "type": "log:record",
+            "log_seq": 5,
             "payload": {
-              "loop_name": "root",
-              "turn": 2,
-              "turn_id": "turn:root:2:00000000000000000000000000000002",
-              "model": "qwen3.5-122b",
-              "context_window": 131072
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "三月报表不存在"
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "，我让助手换个"
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "方式处理。"
-            }
-          },
-          {
-            "type": "llm:tool_call:created",
-            "payload": {
-              "loop_name": "root",
-              "id": "call_agent_bad",
-              "function": {
-                "name": "Agent"
-              },
-              "display_name": "派生子智能体"
-            }
-          },
-          {
-            "type": "llm:tool_call:arguments:delta",
-            "payload": {
-              "loop_name": "root",
-              "id": "call_agent_bad",
-              "arguments_delta": "{\"prompt\": \"汇总一月和二月\"}",
-              "display_name": "派生子智能体"
-            }
-          },
-          {
-            "type": "llm:response:done",
-            "payload": {
-              "loop_name": "root",
-              "role": "assistant",
-              "content": "三月报表不存在，我让助手换个方式处理。",
-              "tool_calls": [
+              "events": [
                 {
-                  "id": "call_agent_bad",
-                  "type": "function",
-                  "function": {
-                    "name": "Agent",
-                    "arguments": "{\"prompt\": \"汇总一月和二月\"}"
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "三月报表不存在，我让助手换个方式处理。",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        },
+                        {
+                          "content": "{\"prompt\": \"汇总一月和二月\"}",
+                          "delivery_id": null,
+                          "display_name": "派生子智能体",
+                          "tool_call_id": "call_agent_bad",
+                          "tool_name": "Agent",
+                          "type": "tool_use"
+                        },
+                        {
+                          "content": "description 参数必填",
+                          "delivery_id": null,
+                          "display_name": "派生子智能体",
+                          "tool_call_id": "call_agent_bad",
+                          "tool_name": "Agent",
+                          "type": "tool_result"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "turn:root:2:00000000000000000000000000000002",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 3,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:05.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [
+                        {
+                          "arguments": "{\"prompt\": \"汇总一月和二月\"}",
+                          "display_name": "派生子智能体",
+                          "duration_ms": 120,
+                          "id": "call_agent_bad",
+                          "pending_question_ref": null,
+                          "ran_in_parallel": false,
+                          "result": "description 参数必填",
+                          "started_at": null,
+                          "status": "error",
+                          "subagent_runs": [],
+                          "tool_name": "Agent",
+                          "workflow_steps": null
+                        }
+                      ],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "turn:root:2:00000000000000000000000000000002",
+                      "usage": null
+                    }
                   },
-                  "display_name": "派生子智能体"
+                  "type": "turn:snapshot"
                 }
               ],
-              "response_blocks": [
-                {
-                  "type": "text",
-                  "text": "三月报表不存在，我让助手换个方式处理。"
-                },
-                {
-                  "type": "tool_call",
-                  "id": "call_agent_bad",
-                  "name": "Agent",
-                  "arguments": "{\"prompt\": \"汇总一月和二月\"}"
-                }
-              ],
-              "model": "qwen3.5-122b"
+              "kind": "message"
             }
           },
           {
-            "type": "tool:result:done",
+            "type": "log:record",
+            "log_seq": 6,
             "payload": {
-              "loop_name": "root",
-              "tool_call_id": "call_agent_bad",
-              "function": {
-                "name": "fork:Agent"
-              },
-              "content": "description 参数必填",
-              "is_error": true,
-              "duration_ms": 120,
-              "started_at": null,
-              "skill_origin": null,
-              "ran_in_parallel": null
+              "events": [],
+              "kind": "message"
             }
           }
         ]
@@ -228,49 +329,74 @@
         "session_id": "fx-tool-error",
         "events": [
           {
-            "type": "loop:turn",
+            "type": "log:record",
+            "log_seq": 7,
             "payload": {
-              "loop_name": "root",
-              "turn": 3,
-              "turn_id": "turn:root:3:00000000000000000000000000000003",
-              "model": "qwen3.5-122b",
-              "context_window": 131072
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "派发助手失败了，"
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "请确认是否只汇总"
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "一月和二月。"
-            }
-          },
-          {
-            "type": "llm:response:done",
-            "payload": {
-              "loop_name": "root",
-              "role": "assistant",
-              "content": "派发助手失败了，请确认是否只汇总一月和二月。",
-              "response_blocks": [
+              "events": [
                 {
-                  "type": "text",
-                  "text": "派发助手失败了，请确认是否只汇总一月和二月。"
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "派发助手失败了，请确认是否只汇总一月和二月。",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "turn:root:3:00000000000000000000000000000003",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 4,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:07.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "turn:root:3:00000000000000000000000000000003",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
                 }
               ],
-              "model": "qwen3.5-122b"
+              "kind": "message"
             }
           }
         ]
@@ -503,6 +629,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -569,6 +696,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -644,9 +772,11 @@
                   "started_at": null,
                   "status": "error",
                   "subagent_runs": [],
-                  "tool_name": "Read"
+                  "tool_name": "Read",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null
@@ -713,6 +843,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -788,9 +919,11 @@
                   "started_at": null,
                   "status": "error",
                   "subagent_runs": [],
-                  "tool_name": "Read"
+                  "tool_name": "Read",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null
@@ -874,9 +1007,11 @@
                   "started_at": null,
                   "status": "error",
                   "subagent_runs": [],
-                  "tool_name": "Agent"
+                  "tool_name": "Agent",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "turn:root:2:00000000000000000000000000000002",
               "usage": null
@@ -943,6 +1078,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -1018,9 +1154,11 @@
                   "started_at": null,
                   "status": "error",
                   "subagent_runs": [],
-                  "tool_name": "Read"
+                  "tool_name": "Read",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null
@@ -1104,9 +1242,11 @@
                   "started_at": null,
                   "status": "error",
                   "subagent_runs": [],
-                  "tool_name": "Agent"
+                  "tool_name": "Agent",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "turn:root:2:00000000000000000000000000000002",
               "usage": null
@@ -1163,6 +1303,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "turn:root:3:00000000000000000000000000000003",
               "usage": null

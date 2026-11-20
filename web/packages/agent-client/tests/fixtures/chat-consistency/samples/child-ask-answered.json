@@ -23,253 +23,176 @@
         "session_id": "fx-child-ask-answered",
         "events": [
           {
-            "type": "memory:inject:none",
+            "type": "log:record",
+            "log_seq": 1,
             "payload": {
-              "chat_run_id": "run-child-ask-answered-1",
-              "turn_id": "00000000-0000-4000-8000-000000000001"
+              "events": [],
+              "kind": "session_header"
             }
           },
           {
-            "type": "user:message",
+            "type": "log:record",
+            "log_seq": 2,
             "payload": {
-              "entry_id": "e0000001",
-              "display_content": "派一个助手核对订单",
-              "start_reason": null,
-              "client_request_id": null,
-              "chat_run_id": "run-child-ask-answered-1"
-            }
-          },
-          {
-            "type": "loop:turn",
-            "payload": {
-              "loop_name": "root",
-              "turn": 1,
-              "turn_id": "00000000-0000-4000-8000-000000000001",
-              "model": "qwen3.5-122b",
-              "context_window": 131072
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "我请助手"
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "核对订单"
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "信息。"
-            }
-          },
-          {
-            "type": "llm:tool_call:created",
-            "payload": {
-              "loop_name": "root",
-              "id": "call_agent_ask",
-              "function": {
-                "name": "Agent"
-              },
-              "display_name": "派生子智能体"
-            }
-          },
-          {
-            "type": "llm:tool_call:arguments:delta",
-            "payload": {
-              "loop_name": "root",
-              "id": "call_agent_ask",
-              "arguments_delta": "{\"description\":\"核对订单\",\"prompt\":\"确认订单编号\"}",
-              "display_name": "派生子智能体"
-            }
-          },
-          {
-            "type": "llm:response:done",
-            "payload": {
-              "loop_name": "root",
-              "role": "assistant",
-              "content": "我请助手核对订单信息。",
-              "tool_calls": [
+              "events": [
                 {
-                  "id": "call_agent_ask",
-                  "type": "function",
-                  "function": {
-                    "name": "Agent",
-                    "arguments": "{\"description\":\"核对订单\",\"prompt\":\"确认订单编号\"}"
-                  },
-                  "display_name": "派生子智能体"
-                }
-              ],
-              "response_blocks": [
-                {
-                  "type": "text",
-                  "text": "我请助手核对订单信息。"
-                },
-                {
-                  "type": "tool_call",
-                  "id": "call_agent_ask",
-                  "name": "Agent",
-                  "arguments": "{\"description\":\"核对订单\",\"prompt\":\"确认订单编号\"}"
-                }
-              ],
-              "model": "qwen3.5-122b"
-            }
-          }
-        ]
-      }
-    },
-    {
-      "event": "turn:events",
-      "data": {
-        "session_id": "fx-child-ask-answered",
-        "events": [
-          {
-            "type": "agent:start",
-            "payload": {
-              "loop_name": "agent:child-ask",
-              "skill_id": null,
-              "description": "核对订单",
-              "prompt": "确认订单编号",
-              "parent_fork_tool_call_id": "call_agent_ask",
-              "started_at": "2026-09-24T02:00:20+00:00",
-              "run_id": "subrun-child-ask"
-            }
-          },
-          {
-            "type": "loop:turn",
-            "payload": {
-              "loop_name": "agent:child-ask",
-              "turn": 1,
-              "turn_id": "00000000-0000-4000-8000-000000000002",
-              "model": "qwen3.5-122b",
-              "context_window": 131072
-            }
-          },
-          {
-            "type": "llm:tool_call:created",
-            "payload": {
-              "loop_name": "agent:child-ask",
-              "id": "call_child_ask",
-              "function": {
-                "name": "AskUserQuestion"
-              },
-              "display_name": "向用户提问"
-            }
-          },
-          {
-            "type": "llm:tool_call:arguments:delta",
-            "payload": {
-              "loop_name": "agent:child-ask",
-              "id": "call_child_ask",
-              "arguments_delta": "{\"questions\":[{\"question\":\"订单编号是什么？\",\"options\":[{\"label\":\"A-001\",\"description\":\"使用测试订单\"}],\"multiSelect\":false}]}",
-              "display_name": "向用户提问"
-            }
-          },
-          {
-            "type": "llm:response:done",
-            "payload": {
-              "loop_name": "agent:child-ask",
-              "role": "assistant",
-              "content": "",
-              "tool_calls": [
-                {
-                  "id": "call_child_ask",
-                  "type": "function",
-                  "function": {
-                    "name": "AskUserQuestion",
-                    "arguments": "{\"questions\":[{\"question\":\"订单编号是什么？\",\"options\":[{\"label\":\"A-001\",\"description\":\"使用测试订单\"}],\"multiSelect\":false}]}"
-                  },
-                  "display_name": "向用户提问"
-                }
-              ],
-              "response_blocks": [
-                {
-                  "type": "tool_call",
-                  "id": "call_child_ask",
-                  "name": "AskUserQuestion",
-                  "arguments": "{\"questions\":[{\"question\":\"订单编号是什么？\",\"options\":[{\"label\":\"A-001\",\"description\":\"使用测试订单\"}],\"multiSelect\":false}]}"
-                }
-              ],
-              "model": "qwen3.5-122b"
-            }
-          }
-        ]
-      }
-    },
-    {
-      "event": "turn:events",
-      "data": {
-        "session_id": "fx-child-ask-answered",
-        "events": [
-          {
-            "type": "tool:result:done",
-            "payload": {
-              "loop_name": "agent:child-ask",
-              "tool_call_id": "call_child_ask",
-              "function": {
-                "name": "builtin:AskUserQuestion"
-              },
-              "content": "{\"questions\":[{\"question\":\"订单编号是什么？\",\"options\":[{\"label\":\"A-001\",\"description\":\"使用测试订单\"}],\"multiSelect\":false}]}",
-              "is_error": false,
-              "duration_ms": 0,
-              "started_at": null,
-              "skill_origin": null,
-              "ran_in_parallel": null
-            }
-          },
-          {
-            "type": "loop:child_pause",
-            "payload": {
-              "loop_name": "agent:child-ask",
-              "child_loop_name": "agent:child-ask",
-              "child_pause_tool_call_id": "call_child_ask",
-              "parent_loop_name": "root",
-              "parent_fork_tool_call_id": "call_agent_ask",
-              "description": "核对订单",
-              "pause_tool_data": {
-                "name": "builtin:AskUserQuestion",
-                "arguments": {
-                  "questions": [
-                    {
-                      "question": "订单编号是什么？",
-                      "options": [
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
                         {
-                          "label": "A-001",
-                          "description": "使用测试订单"
+                          "content": "派一个助手核对订单",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
                         }
                       ],
-                      "multiSelect": false
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "e0000001",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "user",
+                      "saved_ratio": null,
+                      "sequence": 1,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:02.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "e0000001",
+                      "usage": null
                     }
-                  ]
-                },
-                "tool_call_id": "call_child_ask",
-                "parent_fork_tool_call_id": "call_agent_ask",
-                "source_loop": {
-                  "name": "agent:child-ask",
-                  "description": "核对订单"
+                  },
+                  "type": "turn:snapshot"
                 }
-              }
+              ],
+              "kind": "message"
             }
           },
           {
-            "type": "agent:end",
+            "type": "log:record",
+            "log_seq": 3,
             "payload": {
-              "loop_name": "agent:child-ask",
-              "skill_id": null,
-              "description": "核对订单",
-              "parent_fork_tool_call_id": "call_agent_ask",
-              "ok": true,
-              "error": null,
-              "run_status": "paused",
-              "run_started_at": "2026-09-24T02:00:20+00:00",
-              "run_duration_ms": 1200
+              "events": [
+                {
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "我请助手核对订单信息。",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        },
+                        {
+                          "content": "{\"description\":\"核对订单\",\"prompt\":\"确认订单编号\"}",
+                          "delivery_id": null,
+                          "display_name": "派生子智能体",
+                          "tool_call_id": "call_agent_ask",
+                          "tool_name": "Agent",
+                          "type": "tool_use"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "00000000-0000-4000-8000-000000000001",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 2,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:03.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [
+                        {
+                          "arguments": "{\"description\":\"核对订单\",\"prompt\":\"确认订单编号\"}",
+                          "display_name": "派生子智能体",
+                          "duration_ms": null,
+                          "id": "call_agent_ask",
+                          "pending_question_ref": null,
+                          "ran_in_parallel": false,
+                          "result": null,
+                          "started_at": null,
+                          "status": "pending",
+                          "subagent_runs": [],
+                          "tool_name": "Agent",
+                          "workflow_steps": null
+                        }
+                      ],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "00000000-0000-4000-8000-000000000001",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
+                }
+              ],
+              "kind": "message"
             }
           }
         ]
@@ -281,19 +204,402 @@
         "session_id": "fx-child-ask-answered",
         "events": [
           {
-            "type": "tool:result:done",
+            "type": "log:record",
+            "log_seq": 4,
             "payload": {
-              "loop_name": "root",
-              "tool_call_id": "call_agent_ask",
-              "function": {
-                "name": "fork:Agent"
-              },
-              "content": "",
-              "is_error": false,
-              "duration_ms": 120,
-              "started_at": null,
-              "skill_origin": null,
-              "ran_in_parallel": null
+              "events": [
+                {
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "{\"questions\":[{\"question\":\"订单编号是什么？\",\"options\":[{\"label\":\"A-001\",\"description\":\"使用测试订单\"}],\"multiSelect\":false}]}",
+                          "delivery_id": null,
+                          "display_name": "向用户提问",
+                          "tool_call_id": "call_child_ask",
+                          "tool_name": "AskUserQuestion",
+                          "type": "tool_use"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "00000000-0000-4000-8000-000000000002",
+                      "kind": "message",
+                      "loop_id": "agent:child-ask",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": "call_agent_ask",
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 3,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:04.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [
+                        {
+                          "arguments": "{\"questions\":[{\"question\":\"订单编号是什么？\",\"options\":[{\"label\":\"A-001\",\"description\":\"使用测试订单\"}],\"multiSelect\":false}]}",
+                          "display_name": "向用户提问",
+                          "duration_ms": null,
+                          "id": "call_child_ask",
+                          "pending_question_ref": null,
+                          "ran_in_parallel": false,
+                          "result": null,
+                          "started_at": null,
+                          "status": "pending",
+                          "subagent_runs": [],
+                          "tool_name": "AskUserQuestion",
+                          "workflow_steps": null
+                        }
+                      ],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "00000000-0000-4000-8000-000000000002",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
+                }
+              ],
+              "kind": "message"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "event": "turn:events",
+      "data": {
+        "session_id": "fx-child-ask-answered",
+        "events": [
+          {
+            "type": "log:record",
+            "log_seq": 5,
+            "payload": {
+              "events": [
+                {
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "我请助手核对订单信息。",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        },
+                        {
+                          "content": "{\"description\":\"核对订单\",\"prompt\":\"确认订单编号\"}",
+                          "delivery_id": null,
+                          "display_name": "派生子智能体",
+                          "tool_call_id": "call_agent_ask",
+                          "tool_name": "Agent",
+                          "type": "tool_use"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "00000000-0000-4000-8000-000000000001",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 2,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:03.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [
+                        {
+                          "arguments": "{\"description\":\"核对订单\",\"prompt\":\"确认订单编号\"}",
+                          "display_name": "派生子智能体",
+                          "duration_ms": null,
+                          "id": "call_agent_ask",
+                          "pending_question_ref": {
+                            "child_loop_name": "agent:child-ask",
+                            "child_tool_call_id": "call_child_ask",
+                            "description": "核对订单"
+                          },
+                          "ran_in_parallel": false,
+                          "result": null,
+                          "started_at": null,
+                          "status": "awaiting_answer",
+                          "subagent_runs": [],
+                          "tool_name": "Agent",
+                          "workflow_steps": null
+                        }
+                      ],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "00000000-0000-4000-8000-000000000001",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
+                },
+                {
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "{\"questions\": [{\"question\": \"订单编号是什么？\", \"options\": [{\"label\": \"A-001\", \"description\": \"使用测试订单\"}], \"multiSelect\": false}]}",
+                          "delivery_id": null,
+                          "display_name": "向用户提问",
+                          "tool_call_id": "call_child_ask",
+                          "tool_name": "AskUserQuestion",
+                          "type": "tool_use"
+                        },
+                        {
+                          "content": "{\"questions\": [{\"question\": \"订单编号是什么？\", \"options\": [{\"label\": \"A-001\", \"description\": \"使用测试订单\"}], \"multiSelect\": false}], \"source_loop\": {\"loop_name\": \"agent:child-ask\", \"description\": \"核对订单\"}}",
+                          "delivery_id": null,
+                          "display_name": "向用户提问",
+                          "tool_call_id": "call_child_ask",
+                          "tool_name": "AskUserQuestion",
+                          "type": "tool_result"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "00000000-0000-4000-8000-000000000002",
+                      "kind": "message",
+                      "loop_id": "agent:child-ask",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": "call_agent_ask",
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 3,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:04.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [
+                        {
+                          "arguments": "{\"questions\": [{\"question\": \"订单编号是什么？\", \"options\": [{\"label\": \"A-001\", \"description\": \"使用测试订单\"}], \"multiSelect\": false}]}",
+                          "display_name": "向用户提问",
+                          "duration_ms": 0,
+                          "id": "call_child_ask",
+                          "pending_question_ref": null,
+                          "ran_in_parallel": false,
+                          "result": "{\"questions\": [{\"question\": \"订单编号是什么？\", \"options\": [{\"label\": \"A-001\", \"description\": \"使用测试订单\"}], \"multiSelect\": false}], \"source_loop\": {\"loop_name\": \"agent:child-ask\", \"description\": \"核对订单\"}}",
+                          "started_at": null,
+                          "status": "awaiting_answer",
+                          "subagent_runs": [],
+                          "tool_name": "AskUserQuestion",
+                          "workflow_steps": null
+                        }
+                      ],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "00000000-0000-4000-8000-000000000002",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
+                }
+              ],
+              "kind": "message"
+            }
+          },
+          {
+            "type": "log:record",
+            "log_seq": 6,
+            "payload": {
+              "events": [],
+              "kind": "child_pause"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "event": "turn:events",
+      "data": {
+        "session_id": "fx-child-ask-answered",
+        "events": [
+          {
+            "type": "log:record",
+            "log_seq": 7,
+            "payload": {
+              "events": [
+                {
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "我请助手核对订单信息。",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        },
+                        {
+                          "content": "{\"description\":\"核对订单\",\"prompt\":\"确认订单编号\"}",
+                          "delivery_id": null,
+                          "display_name": "派生子智能体",
+                          "tool_call_id": "call_agent_ask",
+                          "tool_name": "Agent",
+                          "type": "tool_use"
+                        },
+                        {
+                          "content": "",
+                          "delivery_id": null,
+                          "display_name": "派生子智能体",
+                          "tool_call_id": "call_agent_ask",
+                          "tool_name": "Agent",
+                          "type": "tool_result"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "00000000-0000-4000-8000-000000000001",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 2,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:03.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [
+                        {
+                          "arguments": "{\"description\":\"核对订单\",\"prompt\":\"确认订单编号\"}",
+                          "display_name": "派生子智能体",
+                          "duration_ms": 120,
+                          "id": "call_agent_ask",
+                          "pending_question_ref": {
+                            "child_loop_name": "agent:child-ask",
+                            "child_tool_call_id": "call_child_ask",
+                            "description": "核对订单"
+                          },
+                          "ran_in_parallel": false,
+                          "result": null,
+                          "started_at": null,
+                          "status": "awaiting_answer",
+                          "subagent_runs": [],
+                          "tool_name": "Agent",
+                          "workflow_steps": null
+                        }
+                      ],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "00000000-0000-4000-8000-000000000001",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
+                }
+              ],
+              "kind": "message"
             }
           },
           {
@@ -372,21 +678,261 @@
         "session_id": "fx-child-ask-answered",
         "events": [
           {
-            "type": "loop:ask_user_answer",
+            "type": "log:record",
+            "log_seq": 8,
             "payload": {
-              "loop_name": "agent:child-ask",
-              "tool_call_id": "call_child_ask",
-              "entry_id": "e0000005",
-              "answer_data": {
-                "tool_call_id": "call_child_ask",
-                "selections": {
-                  "0": [
-                    0
-                  ]
+              "events": [
+                {
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "我请助手核对订单信息。",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        },
+                        {
+                          "content": "{\"description\":\"核对订单\",\"prompt\":\"确认订单编号\"}",
+                          "delivery_id": null,
+                          "display_name": "派生子智能体",
+                          "tool_call_id": "call_agent_ask",
+                          "tool_name": "Agent",
+                          "type": "tool_use"
+                        },
+                        {
+                          "content": "",
+                          "delivery_id": null,
+                          "display_name": "派生子智能体",
+                          "tool_call_id": "call_agent_ask",
+                          "tool_name": "Agent",
+                          "type": "tool_result"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "00000000-0000-4000-8000-000000000001",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 2,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:03.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [
+                        {
+                          "arguments": "{\"description\":\"核对订单\",\"prompt\":\"确认订单编号\"}",
+                          "display_name": "派生子智能体",
+                          "duration_ms": 120,
+                          "id": "call_agent_ask",
+                          "pending_question_ref": null,
+                          "ran_in_parallel": false,
+                          "result": null,
+                          "started_at": null,
+                          "status": "done",
+                          "subagent_runs": [],
+                          "tool_name": "Agent",
+                          "workflow_steps": null
+                        }
+                      ],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "00000000-0000-4000-8000-000000000001",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
                 },
-                "custom": {},
-                "answer": "订单编号为 A-001"
-              }
+                {
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "{\"questions\":[{\"question\":\"订单编号是什么？\",\"options\":[{\"label\":\"A-001\",\"description\":\"使用测试订单\"}],\"multiSelect\":false}]}",
+                          "delivery_id": null,
+                          "display_name": "向用户提问",
+                          "tool_call_id": "call_child_ask",
+                          "tool_name": "AskUserQuestion",
+                          "type": "tool_use"
+                        },
+                        {
+                          "content": "{\"questions\":[{\"question\":\"订单编号是什么？\",\"options\":[{\"label\":\"A-001\",\"description\":\"使用测试订单\"}],\"multiSelect\":false}],\"source_loop\":{\"loop_name\":\"agent:child-ask\",\"description\":\"核对订单\"}}",
+                          "delivery_id": null,
+                          "display_name": "向用户提问",
+                          "tool_call_id": "call_child_ask",
+                          "tool_name": "AskUserQuestion",
+                          "type": "tool_result"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "00000000-0000-4000-8000-000000000002",
+                      "kind": "message",
+                      "loop_id": "agent:child-ask",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": "call_agent_ask",
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 3,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:04.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [
+                        {
+                          "arguments": "{\"questions\":[{\"question\":\"订单编号是什么？\",\"options\":[{\"label\":\"A-001\",\"description\":\"使用测试订单\"}],\"multiSelect\":false}]}",
+                          "display_name": "向用户提问",
+                          "duration_ms": 0,
+                          "id": "call_child_ask",
+                          "pending_question_ref": null,
+                          "ran_in_parallel": false,
+                          "result": null,
+                          "started_at": null,
+                          "status": "done",
+                          "subagent_runs": [],
+                          "tool_name": "AskUserQuestion",
+                          "workflow_steps": null
+                        }
+                      ],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "00000000-0000-4000-8000-000000000002",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
+                },
+                {
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": {
+                            "answer": "订单编号为 A-001",
+                            "custom": {},
+                            "selections": {
+                              "0": [
+                                0
+                              ]
+                            },
+                            "tool_call_id": "call_child_ask"
+                          },
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": "call_child_ask",
+                          "tool_name": null,
+                          "type": "ask_user_answer"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "e0000005",
+                      "kind": "message",
+                      "loop_id": "agent:child-ask",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 4,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:08.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "e0000005",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
+                }
+              ],
+              "kind": "ask_user_answer"
             }
           }
         ]
@@ -398,63 +944,175 @@
         "session_id": "fx-child-ask-answered",
         "events": [
           {
-            "type": "loop:turn",
+            "type": "log:record",
+            "log_seq": 9,
             "payload": {
-              "loop_name": "agent:child-ask",
-              "turn": 2,
-              "turn_id": "turn:agent:child-ask:2:00000000000000000000000000000003",
-              "model": "qwen3.5-122b",
-              "context_window": 131072
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "agent:child-ask",
-              "content": "订单编号已"
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "agent:child-ask",
-              "content": "确认：A-"
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "agent:child-ask",
-              "content": "001。"
-            }
-          },
-          {
-            "type": "llm:response:done",
-            "payload": {
-              "loop_name": "agent:child-ask",
-              "role": "assistant",
-              "content": "订单编号已确认：A-001。",
-              "response_blocks": [
+              "events": [
                 {
-                  "type": "text",
-                  "text": "订单编号已确认：A-001。"
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "我请助手核对订单信息。",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        },
+                        {
+                          "content": "{\"description\":\"核对订单\",\"prompt\":\"确认订单编号\"}",
+                          "delivery_id": null,
+                          "display_name": "派生子智能体",
+                          "tool_call_id": "call_agent_ask",
+                          "tool_name": "Agent",
+                          "type": "tool_use"
+                        },
+                        {
+                          "content": "订单编号已确认：A-001。",
+                          "delivery_id": null,
+                          "display_name": "派生子智能体",
+                          "tool_call_id": "call_agent_ask",
+                          "tool_name": "Agent",
+                          "type": "tool_result"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "00000000-0000-4000-8000-000000000001",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 2,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:03.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [
+                        {
+                          "arguments": "{\"description\":\"核对订单\",\"prompt\":\"确认订单编号\"}",
+                          "display_name": "派生子智能体",
+                          "duration_ms": 120,
+                          "id": "call_agent_ask",
+                          "pending_question_ref": null,
+                          "ran_in_parallel": false,
+                          "result": "订单编号已确认：A-001。",
+                          "started_at": null,
+                          "status": "done",
+                          "subagent_runs": [],
+                          "tool_name": "Agent",
+                          "workflow_steps": null
+                        }
+                      ],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "00000000-0000-4000-8000-000000000001",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
+                },
+                {
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "订单编号已确认：A-001。",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "turn:agent:child-ask:2:00000000000000000000000000000003",
+                      "kind": "message",
+                      "loop_id": "agent:child-ask",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": "call_agent_ask",
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 5,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:09.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "turn:agent:child-ask:2:00000000000000000000000000000003",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
                 }
               ],
-              "model": "qwen3.5-122b"
+              "kind": "message"
             }
           },
           {
-            "type": "agent:end",
+            "type": "log:record",
+            "log_seq": 10,
             "payload": {
-              "loop_name": "agent:child-ask",
-              "skill_id": null,
-              "description": "核对订单",
-              "parent_fork_tool_call_id": "call_agent_ask",
-              "ok": true,
-              "error": null,
-              "run_status": "completed",
-              "run_started_at": "2026-09-24T02:00:20+00:00",
-              "run_duration_ms": 2100
+              "events": [],
+              "kind": "tool_result"
             }
           }
         ]
@@ -472,15 +1130,7 @@
       "event": "turn:events",
       "data": {
         "session_id": "fx-child-ask-answered",
-        "events": [
-          {
-            "type": "memory:inject:none",
-            "payload": {
-              "chat_run_id": "run-child-ask-answered-2",
-              "turn_id": "00000000-0000-4000-8000-000000000004"
-            }
-          }
-        ]
+        "events": []
       }
     },
     {
@@ -489,49 +1139,74 @@
         "session_id": "fx-child-ask-answered",
         "events": [
           {
-            "type": "loop:turn",
+            "type": "log:record",
+            "log_seq": 11,
             "payload": {
-              "loop_name": "root",
-              "turn": 1,
-              "turn_id": "00000000-0000-4000-8000-000000000004",
-              "model": "qwen3.5-122b",
-              "context_window": 131072
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "助手已核对，"
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "订单编号为 "
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "A-001。"
-            }
-          },
-          {
-            "type": "llm:response:done",
-            "payload": {
-              "loop_name": "root",
-              "role": "assistant",
-              "content": "助手已核对，订单编号为 A-001。",
-              "response_blocks": [
+              "events": [
                 {
-                  "type": "text",
-                  "text": "助手已核对，订单编号为 A-001。"
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "助手已核对，订单编号为 A-001。",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "00000000-0000-4000-8000-000000000004",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 6,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:11.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "00000000-0000-4000-8000-000000000004",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
                 }
               ],
-              "model": "qwen3.5-122b"
+              "kind": "message"
             }
           }
         ]
@@ -852,6 +1527,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -918,6 +1594,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -993,9 +1670,11 @@
                   "started_at": null,
                   "status": "pending",
                   "subagent_runs": [],
-                  "tool_name": "Agent"
+                  "tool_name": "Agent",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null
@@ -1062,6 +1741,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -1137,9 +1817,11 @@
                   "started_at": null,
                   "status": "pending",
                   "subagent_runs": [],
-                  "tool_name": "Agent"
+                  "tool_name": "Agent",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null
@@ -1207,9 +1889,11 @@
                   "started_at": null,
                   "status": "pending",
                   "subagent_runs": [],
-                  "tool_name": "AskUserQuestion"
+                  "tool_name": "AskUserQuestion",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000002",
               "usage": null
@@ -1276,6 +1960,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -1355,9 +2040,11 @@
                   "started_at": null,
                   "status": "awaiting_answer",
                   "subagent_runs": [],
-                  "tool_name": "Agent"
+                  "tool_name": "Agent",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null
@@ -1433,9 +2120,11 @@
                   "started_at": null,
                   "status": "awaiting_answer",
                   "subagent_runs": [],
-                  "tool_name": "AskUserQuestion"
+                  "tool_name": "AskUserQuestion",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000002",
               "usage": null
@@ -1502,6 +2191,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -1589,9 +2279,11 @@
                   "started_at": null,
                   "status": "awaiting_answer",
                   "subagent_runs": [],
-                  "tool_name": "Agent"
+                  "tool_name": "Agent",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null
@@ -1667,9 +2359,11 @@
                   "started_at": null,
                   "status": "awaiting_answer",
                   "subagent_runs": [],
-                  "tool_name": "AskUserQuestion"
+                  "tool_name": "AskUserQuestion",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000002",
               "usage": null
@@ -1736,6 +2430,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -1819,9 +2514,11 @@
                   "started_at": null,
                   "status": "done",
                   "subagent_runs": [],
-                  "tool_name": "Agent"
+                  "tool_name": "Agent",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null
@@ -1897,9 +2594,11 @@
                   "started_at": null,
                   "status": "done",
                   "subagent_runs": [],
-                  "tool_name": "AskUserQuestion"
+                  "tool_name": "AskUserQuestion",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000002",
               "usage": null
@@ -1965,6 +2664,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000005",
               "usage": null
@@ -2031,6 +2731,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -2114,9 +2815,11 @@
                   "started_at": null,
                   "status": "done",
                   "subagent_runs": [],
-                  "tool_name": "Agent"
+                  "tool_name": "Agent",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null
@@ -2192,9 +2895,11 @@
                   "started_at": null,
                   "status": "done",
                   "subagent_runs": [],
-                  "tool_name": "AskUserQuestion"
+                  "tool_name": "AskUserQuestion",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000002",
               "usage": null
@@ -2260,6 +2965,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000005",
               "usage": null
@@ -2316,6 +3022,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "turn:agent:child-ask:2:00000000000000000000000000000003",
               "usage": null
@@ -2382,6 +3089,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -2465,9 +3173,11 @@
                   "started_at": null,
                   "status": "done",
                   "subagent_runs": [],
-                  "tool_name": "Agent"
+                  "tool_name": "Agent",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null
@@ -2543,9 +3253,11 @@
                   "started_at": null,
                   "status": "done",
                   "subagent_runs": [],
-                  "tool_name": "AskUserQuestion"
+                  "tool_name": "AskUserQuestion",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000002",
               "usage": null
@@ -2611,6 +3323,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000005",
               "usage": null
@@ -2667,6 +3380,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "turn:agent:child-ask:2:00000000000000000000000000000003",
               "usage": null
@@ -2723,6 +3437,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000004",
               "usage": null

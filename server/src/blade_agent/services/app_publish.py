@@ -10,9 +10,6 @@ import io
 import logging
 import os
 import re
-import shutil
-import time
-import uuid
 import zipfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -35,7 +32,6 @@ from .blade_os_client import BladeOsClient, BladeOsResult
 
 logger = logging.getLogger(__name__)
 
-MANIFEST_FILE = "blade-app.yaml"
 DEFAULT_ICON = "🧩"
 FORCED_EXCLUDE_PATTERNS = (
     ".git",
@@ -65,27 +61,9 @@ BLADE_OS_ARCHIVE_EXTRA_EXCLUDE_PATTERNS = (
     "*/.pb",
     "*/.pb/**",
 )
-MANIFEST_DISCOVERY_PRUNE_DIRS = frozenset({
-    ".git",
-    "__pycache__",
-    "node_modules",
-    ".venv",
-    "venv",
-    ".code_templates",
-    ".home",
-    "dist",
-    "build",
-    ".next",
-    ".nuxt",
-})
 _OS_APP_ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,63}$")
 _OS_APP_SAFE_RE = re.compile(r"[^a-z0-9-]+")
 _PUBLIC_URL_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,23}$")
-
-
-def _normalize_volume_path(raw: str) -> str:
-    path = raw.removeprefix("./")
-    return path
 
 
 class PublishError(ValueError):
@@ -109,22 +87,6 @@ class PublishProjectRequiredError(PublishError):
     """当前会话没有关联任何软件工厂项目，上线/查询判定所需的身份(project_id)
     没有依据——需要先建好项目再重试，这是可以由 agent 自行修复的前置条件，
     不是"部署失败"也不是"blade-os 出问题"。"""
-
-
-SUPPORTED_MANIFEST_VERSIONS = {1}
-
-
-@dataclass(frozen=True, slots=True)
-class AppManifest:
-    name: str
-    start: str
-    port: int
-    icon: str = DEFAULT_ICON
-    open_in: str = "newTab"
-    include: tuple[str, ...] = ()
-    exclude: tuple[str, ...] = ()
-    version: int = 1
-    volumes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -332,137 +294,6 @@ def generate_os_app_id(session_id: str, app_name: str = "") -> str:
     return os_app_id[:64]
 
 
-def _as_non_empty_str(data: dict[str, Any], key: str, label: str) -> str:
-    value = data.get(key)
-    if not isinstance(value, str) or not value.strip():
-        raise PublishError(f"清单缺少必填字段：{label}")
-    return value.strip()
-
-
-def _as_str_tuple(data: dict[str, Any], key: str) -> tuple[str, ...]:
-    value = data.get(key)
-    if value is None:
-        return ()
-    if not isinstance(value, list) or any(not isinstance(item, str) or not item.strip() for item in value):
-        raise PublishError(f"清单字段 {key} 必须是字符串列表")
-    return tuple(item.strip() for item in value)
-
-
-def _manifest_candidates(workspace: Path) -> list[Path]:
-    root_manifest = workspace / MANIFEST_FILE
-    if root_manifest.is_file():
-        return [root_manifest]
-    candidates: list[Path] = []
-    try:
-        for root, dirs, files in workspace.walk():
-            dirs[:] = [
-                dirname
-                for dirname in dirs
-                if not dirname.startswith(".") and dirname not in MANIFEST_DISCOVERY_PRUNE_DIRS
-            ]
-            if MANIFEST_FILE not in files:
-                continue
-            path = root / MANIFEST_FILE
-            relative = path.relative_to(workspace).as_posix()
-            if _matches_any(relative, FORCED_EXCLUDE_PATTERNS):
-                continue
-            if path.is_file():
-                candidates.append(path)
-    except (OSError, PermissionError):
-        return []
-    return sorted(candidates)
-
-
-def _scoped_manifest_candidates(workspace: Path, working_dir: str | None) -> list[Path]:
-    if not working_dir:
-        return []
-    raw = Path(working_dir)
-    if raw.is_absolute():
-        raise PublishError("工作目录必须是 workspace 内的相对路径")
-    scope = (workspace / raw).resolve()
-    workspace_resolved = workspace.resolve()
-    try:
-        scope.relative_to(workspace_resolved)
-    except ValueError as exc:
-        raise PublishError("工作目录必须位于 workspace 内") from exc
-    if not scope.exists():
-        return []
-
-    candidates: list[Path] = []
-    current = scope if scope.is_dir() else scope.parent
-    while True:
-        manifest_path = current / MANIFEST_FILE
-        if manifest_path.is_file():
-            candidates.append(manifest_path)
-            break
-        if current == workspace_resolved:
-            break
-        current = current.parent
-    return candidates
-
-
-def load_manifest_with_source(
-    workspace: Path,
-    working_dir: str | None = None,
-) -> tuple[AppManifest, Path]:
-    candidates = _scoped_manifest_candidates(workspace, working_dir) or _manifest_candidates(workspace)
-    if not candidates:
-        raise PublishError(f"未找到发布清单：{MANIFEST_FILE}")
-    if len(candidates) > 1:
-        relative_paths = ", ".join(path.relative_to(workspace).as_posix() for path in candidates[:5])
-        raise PublishError(f"找到多个发布清单，请只保留一个：{relative_paths}")
-
-    path = candidates[0]
-    if not path.is_file():
-        raise PublishError(f"未找到发布清单：{MANIFEST_FILE}")
-    try:
-        loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError as exc:
-        raise PublishError(f"发布清单格式错误：{exc}") from exc
-    if not isinstance(loaded, dict):
-        raise PublishError("发布清单必须是 YAML 对象")
-
-    name = _as_non_empty_str(loaded, "name", "name")
-    start = _as_non_empty_str(loaded, "start", "start")
-    port_value = loaded.get("port")
-    if not isinstance(port_value, int) or isinstance(port_value, bool) or port_value <= 0:
-        raise PublishError("清单缺少必填字段：port")
-    icon = loaded.get("icon", DEFAULT_ICON)
-    if not isinstance(icon, str) or not icon.strip():
-        icon = DEFAULT_ICON
-    open_in = loaded.get("open_in", "newTab")
-    if open_in not in {"newTab", "sameTab", "window"}:
-        raise PublishError("清单字段 open_in 必须是 newTab、sameTab 或 window")
-    version_value = loaded.get("version", 1)
-    if not isinstance(version_value, int) or isinstance(version_value, bool):
-        raise PublishError("清单字段 version 必须是整数")
-    if version_value not in SUPPORTED_MANIFEST_VERSIONS:
-        raise PublishError(f"不支持的清单版本：{version_value}（支持：{sorted(SUPPORTED_MANIFEST_VERSIONS)}）")
-    volumes = _as_str_tuple(loaded, "volumes")
-    for vol in volumes:
-        if vol.startswith("/"):
-            raise PublishError(f"volumes 必须是相对路径：{vol}")
-        normalized = _normalize_volume_path(vol)
-        if not normalized or normalized == "." or ".." in normalized.split("/"):
-            raise PublishError(f"volumes 路径无效：{vol}")
-    return AppManifest(
-        name=name,
-        start=start,
-        port=port_value,
-        icon=icon.strip(),
-        open_in=open_in,
-        include=_as_str_tuple(loaded, "include"),
-        exclude=_as_str_tuple(loaded, "exclude"),
-        version=version_value,
-        volumes=volumes,
-    ), path.parent
-
-
-def load_manifest(workspace: Path) -> AppManifest:
-    manifest, _source = load_manifest_with_source(workspace)
-    return manifest
-
-
 def _matches_any(relative: str, patterns: tuple[str, ...]) -> bool:
     return any(fnmatch.fnmatch(relative, pattern) for pattern in patterns)
 
@@ -537,23 +368,6 @@ def _path_reachable_in_archive(root: Path, base: Path, relative: str) -> bool:
     return True
 
 
-def _should_copy(relative: str, manifest: AppManifest) -> bool:
-    if _matches_any(relative, FORCED_EXCLUDE_PATTERNS):
-        return False
-    if manifest.exclude and _matches_any(relative, manifest.exclude):
-        return False
-    return not manifest.include or _matches_any(relative, manifest.include)
-
-
-def _could_contain_included_file(relative: str, manifest: AppManifest) -> bool:
-    prefix = f"{relative.rstrip('/')}/"
-    return any(pattern.startswith(prefix) for pattern in manifest.include)
-
-
-def _new_release_version() -> str:
-    return f"{time.time_ns()}-{uuid.uuid4().hex[:8]}"
-
-
 def _safe_app_key(app_name: str) -> str:
     safe = _OS_APP_SAFE_RE.sub("-", app_name.lower()).strip("-") or "app"
     suffix = hashlib.sha1(app_name.encode("utf-8")).hexdigest()[:6]
@@ -590,44 +404,6 @@ def _write_under_dir_no_symlink_race(root: Path, relative: str, data: bytes) -> 
             f.write(data)
     finally:
         os.close(dir_fd)
-
-
-def snapshot_workspace(source: Path, release_root: Path, session_id: str, manifest: AppManifest) -> Path:
-    if not source.is_dir():
-        raise PublishError("会话工作区不存在，无法发布")
-    session_release_root = release_root / session_id / _safe_app_key(manifest.name)
-    version = _new_release_version()
-    target = session_release_root / version
-    tmp_target = session_release_root / f".{version}.tmp"
-    if tmp_target.exists():
-        shutil.rmtree(tmp_target)
-    tmp_target.mkdir(parents=True, exist_ok=True)
-
-    def ignore(directory: str, names: list[str]) -> set[str]:
-        base = Path(directory).relative_to(source)
-        ignored: set[str] = set()
-        for name in names:
-            relative = (base / name).as_posix() if base.as_posix() != "." else name
-            path = source / relative
-            if _matches_any(relative, FORCED_EXCLUDE_PATTERNS):
-                ignored.add(name)
-                continue
-            if path.is_dir() and manifest.include and _could_contain_included_file(relative, manifest):
-                continue
-            if not _should_copy(relative, manifest):
-                ignored.add(name)
-        return ignored
-
-    try:
-        shutil.copytree(source, tmp_target, dirs_exist_ok=True, ignore=ignore, symlinks=True)
-    except Exception:
-        shutil.rmtree(tmp_target, ignore_errors=True)
-        raise
-
-    if target.exists():
-        shutil.rmtree(target)
-    tmp_target.replace(target)
-    return target
 
 
 def _port_from_service_url(service_url: str) -> int | None:
@@ -1471,21 +1247,11 @@ class PublishService:
         blade_os_client: BladeOsClient | None = None,
         agent_board_store: AgentBoardStore | None = None,
         public_host: str = "{HOST}",
-        reconcile_grace_seconds: float = 300.0,
     ) -> None:
         self._engine = engine
         self._blade_os_client = blade_os_client or BladeOsClient()
         self._agent_board_store = agent_board_store
         self._public_host = public_host
-        self._sync_lock = asyncio.Lock()
-        self._reconcile_grace_seconds = reconcile_grace_seconds
-        self._orphan_first_seen: dict[str, float] = {}
-        self._reconcile_task: asyncio.Task[None] | None = None
-        self._last_reconcile_at: float = 0.0
-        self._reconcile_interval: float = 60.0
-        self._deploy_cache: tuple[list[DeployRecord], float] = ([], 0.0)
-        self._deploy_cache_ttl: float = 5.0
-        self._deploy_cache_lock = asyncio.Lock()
         self._background_tasks: set[asyncio.Task[None]] = set()
 
     async def publish(
@@ -2320,13 +2086,8 @@ class PublishService:
         user_id: str,
         session_ids: set[str] | None = None,
     ) -> list[dict[str, Any]]:
-        self.trigger_reconcile()
-        records = await self._list_deploys_cached()
-        records = [r for r in records if r.user_id == user_id]
-        if session_ids is not None:
-            records = [r for r in records if r.session_id in session_ids]
-        items = [self._record_to_dict(record) for record in records]
-        by_identity = {(item["session_id"], item["name"]): item for item in items}
+        items: list[dict[str, Any]] = []
+        by_identity: dict[tuple[str, str], dict[str, Any]] = {}
         try:
             from blade_agent.server.deps import get_analytics_store
 
@@ -2432,23 +2193,6 @@ class PublishService:
             logger.debug("failed to merge analytics apps into published app list", exc_info=True)
         return items
 
-    async def _list_deploys_cached(self) -> list[DeployRecord]:
-        cached, expires = self._deploy_cache
-        now = time.monotonic()
-        if now < expires:
-            return list(cached)
-        async with self._deploy_cache_lock:
-            cached, expires = self._deploy_cache
-            now = time.monotonic()
-            if now < expires:
-                return list(cached)
-            records: list[DeployRecord] = []
-            self._deploy_cache = (records, now + self._deploy_cache_ttl)
-            return list(records)
-
-    def _invalidate_deploy_cache(self) -> None:
-        self._deploy_cache = ([], 0.0)
-
     async def get_app(self, *, session_id: str, user_id: str, app_name: str | None = None) -> dict[str, Any]:
         record = await self._require_owned_deploy(session_id, user_id, app_name=app_name)
         return self._record_to_dict(record)
@@ -2457,32 +2201,6 @@ class PublishService:
         self, *, session_id: str, user_id: str, app_name: str | None = None, tail: int = 100,
     ) -> dict[str, Any]:
         raise PublishError("应用日志由 Blade OS 管理，请在 Blade OS 的应用管理中查看")
-
-    async def reconcile(self) -> None:
-        return
-
-    def trigger_reconcile(self) -> None:
-        if not self._blade_os_client.is_configured():
-            return
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        if self._reconcile_task is not None and not self._reconcile_task.done():
-            return
-        now = loop.time()
-        if now - self._last_reconcile_at < self._reconcile_interval:
-            return
-        if self._sync_lock.locked():
-            return
-        self._last_reconcile_at = now
-        self._reconcile_task = loop.create_task(self._reconcile_background())
-
-    async def _reconcile_background(self) -> None:
-        try:
-            await self.reconcile()
-        except Exception:
-            logger.warning("background reconcile failed", exc_info=True)
 
     def _resolve_root_dir(self, session_id: str, user_id: str, app_dir: str) -> Path:
         """将容器绝对路径解析为宿主目录，不要求 ``blade-app.yaml`` 存在——

@@ -22,20 +22,110 @@
         "session_id": "fx-text-reply",
         "events": [
           {
-            "type": "memory:inject:none",
+            "type": "log:record",
+            "log_seq": 1,
             "payload": {
-              "chat_run_id": "run-text-reply-1",
-              "turn_id": "00000000-0000-4000-8000-000000000001"
+              "events": [],
+              "kind": "session_header"
             }
           },
           {
-            "type": "user:message",
+            "type": "log:record",
+            "log_seq": 2,
             "payload": {
-              "entry_id": "e0000001",
-              "display_content": "帮我写一句本周例会的开场白",
-              "start_reason": null,
-              "client_request_id": null,
-              "chat_run_id": "run-text-reply-1"
+              "events": [
+                {
+                  "payload": {
+                    "preparation_error": null,
+                    "run_id": "run-text-reply-1"
+                  },
+                  "type": "chat:preparation"
+                },
+                {
+                  "payload": {
+                    "chat_run_id": "run-text-reply-1",
+                    "duration_ms": null,
+                    "finish_reason": null,
+                    "output": null,
+                    "pause_tool_data": null,
+                    "result": null,
+                    "status": "running"
+                  },
+                  "type": "chat:start"
+                }
+              ],
+              "kind": "run_start"
+            }
+          },
+          {
+            "type": "log:record",
+            "log_seq": 3,
+            "payload": {
+              "events": [
+                {
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "帮我写一句本周例会的开场白",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "e0000001",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "user",
+                      "saved_ratio": null,
+                      "sequence": 1,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:03.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "e0000001",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
+                }
+              ],
+              "kind": "message"
             }
           }
         ]
@@ -99,6 +189,77 @@
               ],
               "model": "qwen3.5-122b"
             }
+          },
+          {
+            "type": "log:record",
+            "log_seq": 4,
+            "payload": {
+              "events": [
+                {
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "各位同事早上好，本周例会我们先回顾上周的三项重点，再对齐接下来的安排。",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "00000000-0000-4000-8000-000000000001",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 2,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:04.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "00000000-0000-4000-8000-000000000001",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
+                }
+              ],
+              "kind": "message"
+            }
           }
         ]
       }
@@ -108,6 +269,34 @@
       "data": {
         "session_id": "fx-text-reply",
         "events": [
+          {
+            "type": "log:record",
+            "log_seq": 5,
+            "payload": {
+              "events": [
+                {
+                  "payload": {
+                    "preparation_error": null,
+                    "run_id": "run-text-reply-1"
+                  },
+                  "type": "chat:preparation"
+                },
+                {
+                  "payload": {
+                    "chat_run_id": "run-text-reply-1",
+                    "duration_ms": null,
+                    "finish_reason": null,
+                    "output": null,
+                    "pause_tool_data": null,
+                    "result": null,
+                    "status": "completed"
+                  },
+                  "type": "chat:end"
+                }
+              ],
+              "kind": "run_end"
+            }
+          },
           {
             "type": "chat:end",
             "payload": {
@@ -141,6 +330,12 @@
         "timestamp": "2026-09-24T02:00:01.000000+00:00"
       },
       {
+        "kind": "run_start",
+        "run_id": "run-text-reply-1",
+        "run_spec": {},
+        "timestamp": "2026-09-24T02:00:02.000000+00:00"
+      },
+      {
         "kind": "message",
         "loop_name": "root",
         "message": {
@@ -149,7 +344,7 @@
           "_display_content": "帮我写一句本周例会的开场白"
         },
         "id": "e0000001",
-        "timestamp": "2026-09-24T02:00:02.000000+00:00"
+        "timestamp": "2026-09-24T02:00:03.000000+00:00"
       },
       {
         "id": "00000000-0000-4000-8000-000000000001",
@@ -165,8 +360,14 @@
             }
           ]
         },
-        "timestamp": "2026-09-24T02:00:03.000000+00:00",
+        "timestamp": "2026-09-24T02:00:04.000000+00:00",
         "parent_id": "e0000001"
+      },
+      {
+        "kind": "run_end",
+        "run_id": "run-text-reply-1",
+        "status": "completed",
+        "timestamp": "2026-09-24T02:00:05.000000+00:00"
       }
     ],
     "snapshots": [
@@ -181,72 +382,6 @@
       },
       {
         "from_frames": 1,
-        "entry_count": 2,
-        "response": {
-          "turns": [
-            {
-              "archived_count": null,
-              "archived_files": null,
-              "archived_tool_calls": null,
-              "blocks": [
-                {
-                  "content": "帮我写一句本周例会的开场白",
-                  "delivery_id": null,
-                  "display_name": null,
-                  "tool_call_id": null,
-                  "tool_name": null,
-                  "type": "text"
-                }
-              ],
-              "client_request_id": null,
-              "compaction_id": null,
-              "context_action": null,
-              "context_content": null,
-              "context_key": null,
-              "context_kind": null,
-              "context_name": null,
-              "context_order": null,
-              "context_revision": null,
-              "context_window": 0,
-              "display_summary": null,
-              "display_title": null,
-              "duration_ms": null,
-              "error_message": null,
-              "failure_reason": null,
-              "fallback_applied": null,
-              "first_token_delivery_ms": null,
-              "first_token_ms": null,
-              "has_reported_timing": false,
-              "id": "e0000001",
-              "kind": "message",
-              "loop_id": "root",
-              "memory_refs": null,
-              "model": null,
-              "parent_fork_tool_call_id": null,
-              "post_chat_followup": null,
-              "role": "user",
-              "saved_ratio": null,
-              "sequence": 1,
-              "sources": null,
-              "started_at": "2026-09-24T02:00:02.000000+00:00",
-              "status": "completed",
-              "stream_duration_ms": null,
-              "summary_full": null,
-              "summary_preview": null,
-              "tokens_after": null,
-              "tokens_before": null,
-              "tool_calls": [],
-              "trigger": null,
-              "turn_id": "e0000001",
-              "usage": null
-            }
-          ],
-          "next_before": null,
-          "current_mode": "executing"
-        }
-      },
-      {
-        "from_frames": 4,
         "entry_count": 3,
         "response": {
           "turns": [
@@ -294,7 +429,7 @@
               "saved_ratio": null,
               "sequence": 1,
               "sources": null,
-              "started_at": "2026-09-24T02:00:02.000000+00:00",
+              "started_at": "2026-09-24T02:00:03.000000+00:00",
               "status": "completed",
               "stream_duration_ms": null,
               "summary_full": null,
@@ -302,6 +437,74 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
+              "trigger": null,
+              "turn_id": "e0000001",
+              "usage": null
+            }
+          ],
+          "next_before": null,
+          "current_mode": "executing"
+        }
+      },
+      {
+        "from_frames": 4,
+        "entry_count": 4,
+        "response": {
+          "turns": [
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "帮我写一句本周例会的开场白",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 1,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:03.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -350,6 +553,77 @@
               "saved_ratio": null,
               "sequence": 2,
               "sources": null,
+              "started_at": "2026-09-24T02:00:04.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "topic_asset_refs": null,
+              "trigger": null,
+              "turn_id": "00000000-0000-4000-8000-000000000001",
+              "usage": null
+            }
+          ],
+          "next_before": null,
+          "current_mode": "executing"
+        }
+      },
+      {
+        "from_frames": 5,
+        "entry_count": 5,
+        "response": {
+          "log_cursor": {
+            "after_log_seq": 4,
+            "epoch": 0
+          },
+          "turns": [
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "帮我写一句本周例会的开场白",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 1,
+              "sources": null,
               "started_at": "2026-09-24T02:00:03.000000+00:00",
               "status": "completed",
               "stream_duration_ms": null,
@@ -358,6 +632,64 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
+              "trigger": null,
+              "turn_id": "e0000001",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "各位同事早上好，本周例会我们先回顾上周的三项重点，再对齐接下来的安排。",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "00000000-0000-4000-8000-000000000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 2,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:04.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null

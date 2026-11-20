@@ -514,14 +514,19 @@ it("disposing stops local waiting without rejecting or changing the persisted re
 })
 
 it("historical and streaming messages preserve the same structured request ID", async () => {
-  const { projectHistory, ClientProjectionBuilder } = await import("../src/shared/projection")
-  const { withTurns, createInitialSessionState } = await import("../src/session/state")
   const attachments = [{ id: "receipt", label: "报告", content: "原始摘要", data: { taskId: "internal" } }]
-  const history = projectHistory([{ id: "user-1", kind: "message", loop_name: "root", client_request_id: "request-1", message: { role: "user", content: "hello", context_attachments: attachments } }])
-  const updates = new ClientProjectionBuilder().processBatch([{ type: "user:message", payload: { entry_id: "user-1", content: "hello", context_attachments: attachments, client_request_id: "request-1", loop_name: "root" } }])
-  const live = updates.filter(u => u.kind === "upsert").map(u => u.turn)
-  for (const turns of [history, live]) {
-    expect(withTurns(createInitialSessionState("s1"), turns).messages[0]).toMatchObject({ content: "hello", client_request_id: "request-1", context_attachments: attachments })
+  const turn: TurnProjection = {
+    id: "user-1", turn_id: "user-1", sequence: 1, loop_id: "root", role: "user",
+    status: "completed", blocks: [{ type: "text", content: "hello" }], tool_calls: [],
+    model: null, usage: null, duration_ms: null,
+    client_request_id: "request-1", context_attachments: attachments,
+  }
+  const historical = AgentSession.fromTurns("s1", [turn])
+  const live = AgentSession.fromTurns("s1", [])
+  live._handleTurnEvents([{ type: "turn:snapshot", payload: { turn } }])
+  for (const session of [historical, live]) {
+    expect(session.getState().messages[0]).toMatchObject({ content: "hello", client_request_id: "request-1", context_attachments: attachments })
+    session.dispose()
   }
 })
 
@@ -546,19 +551,14 @@ it("keeps the BA submitted result independently of the message window for live a
   live.dispose(); restored.dispose()
 })
 
-it("freezes explicit Context revocations and preserves them in stream and history", async () => {
+it("freezes explicit Context revocations on the submitted request", async () => {
   const { snapshotContextAttachments } = await import("../src/schemas/context-attachments")
-  const { projectHistory, ClientProjectionBuilder } = await import("../src/shared/projection")
   const revoked = { id: "board", label: "Board", content: "", action: "remove" as "remove" | "restore" }
   const request = savedInput("continue", { contextAttachments: [revoked] })
   revoked.action = "restore"
   expect(request.options.contextAttachments).toEqual([{ ...revoked, action: "remove" as "remove" | "restore" }])
   expect(() => snapshotContextAttachments([{ ...revoked, action: "remove" as "remove" | "restore", content: "stale value" }])).toThrow()
-  const attachments = request.options.contextAttachments
-  const historical = projectHistory([{ id: "input", kind: "message", message: { role: "user", content: "continue", context_attachments: attachments } }])
-  const live = new ClientProjectionBuilder().processBatch([{ type: "user:message", payload: { entry_id: "input", content: "continue", context_attachments: attachments } }])
-  expect(historical[0].context_attachments).toEqual(attachments)
-  expect(live.filter(update => update.kind === "upsert")[0].turn.context_attachments).toEqual(attachments)
+
 })
 
 it("preserves next-turn-only input capability and blocks immediate delivery", () => {

@@ -33,7 +33,6 @@ export type {
   McpAppData,
 } from "./schemas/mcp-app"
 export {
-  applyTurnPatch,
   createInitialSessionState,
   parentForkToolCallIdFromTurn,
   messageContentFromTurn,
@@ -202,7 +201,6 @@ export type { BackgroundTask, BackgroundTaskStopResult } from "./schemas/backgro
 export type * from "./types/sdk-profile"
 
 export {
-  acceptedPostChatFollowupCompletesLatestRun,
   acknowledgeTurnEvents,
   ClientProjectionBuilder,
   hasChatRunEvent,

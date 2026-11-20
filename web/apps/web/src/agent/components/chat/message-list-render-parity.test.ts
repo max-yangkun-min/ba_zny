@@ -1,5 +1,4 @@
 import {
-  applyTurnPatch,
   createInitialSessionState,
   type TurnProjection,
   upsertTurn,
@@ -9,7 +8,7 @@ import { describe, expect, it } from "vitest"
 import { buildMessageListBlocks, snapshotMessageListRenderPlan } from "@blade-hq/agent-react/internal"
 
 describe("流式与历史加载渲染等价", () => {
-  it("setTurns 与 upsertTurn/applyTurnPatch 生成相同消息和 render plan", () => {
+  it("setTurns 与 upsertTurn 生成相同消息和 render plan", () => {
     const userTurn: TurnProjection = {
       id: "user-1",
       sequence: 1,
@@ -65,13 +64,7 @@ describe("流式与历史加载渲染等价", () => {
       blocks: [{ type: "text", content: "这是" }],
       tool_calls: [],
     })
-    streaming = applyTurnPatch(streaming, {
-      sequence: completedAssistant.sequence,
-      turn_id: completedAssistant.turn_id,
-      loop_id: completedAssistant.loop_id,
-      patch_type: "sync",
-      data: { turn: completedAssistant },
-    })
+    streaming = upsertTurn(streaming, completedAssistant)
     streaming = upsertTurn(streaming, planningExit)
 
     expect(streaming.messages).toEqual(history.messages)

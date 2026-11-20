@@ -271,7 +271,7 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 		}
 		snapshot := snapshotFromEntries(entries)
 		snapshot.Subagents = full.Subagents
-		store, err := newSnapshotProjectionStore(snapshot, r.IncludeContext)
+		store, err := snapshotHistoryInput(snapshot, r.IncludeContext)
 		if err != nil {
 			return err
 		}
@@ -279,11 +279,7 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 		if err != nil {
 			return err
 		}
-		visible, err := projections.VisibleHistoryEntries(store.allEntries, nil)
-		if err != nil {
-			return err
-		}
-		for _, record := range visible {
+		for _, record := range projections.MergeHistoryEntries(store.AllEntries) {
 			id, _ := record["id"].(string)
 			visibleIDs[id] = true
 		}

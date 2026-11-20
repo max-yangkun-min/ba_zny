@@ -4,7 +4,7 @@
  *
  * 每个场景用下面的小 DSL 按服务端真实顺序写出两样东西：
  *   1. socket 帧序列（turn:events 原始事件批次 + chat:start / chat:end 等控制事件），
- *      事件字段对照 core/runtime/loop.py、host/orchestrator/chat.py、server/bridge.py 的实际 emit；
+ *      落盘记录由 Go RunnerLogReader 转为 log:record，临时增量由场景提供；
  *   2. 同一时刻已经落盘的 session.jsonl 条目（和 Python HistoryStore 写入的形态一致，parent_id 线性相连）。
  *
  * REST 历史（GET /api/sessions/:id/turns）不是手写的：脚本把每个时刻的 session.jsonl 写进临时
@@ -132,6 +132,7 @@ class Scenario {
 
 function startRun(s, userText) {
   const chatRunId = s.chatRunId()
+  if (s.name === "text-reply") s.steps.push({ persist: { kind: "run_start", run_id: chatRunId, run_spec: {}, timestamp: s.now() } })
   const userEntryId = s.persist({
     kind: "message",
     loop_name: "root",
@@ -308,6 +309,7 @@ function endRun(s, status, extra = {}) {
     ...(status === "completed" ? { finish_reason: "stop" } : {}),
     ...extra,
   }
+  if (s.name === "text-reply") s.steps.push({ persist: { kind: "run_end", run_id: s.run.chatRunId, status, timestamp: s.now() } })
   s.emit("chat:end", payload)
   s.control("chat:end", payload)
   s.run = null
@@ -910,26 +912,14 @@ define(
     s.mark("disconnect")
     const loop = "agent:9b7d33e1"
     const child = { turnNumber: 0, firstTurnId: null }
-    s.emit("agent:start", {
-      loop_name: loop,
-      skill_id: null,
-      description: "撰写摘要",
-      prompt: "根据销售表写三句话摘要",
-      parent_fork_tool_call_id: "call_wf_1",
-      started_at: "2026-09-24T02:00:30+00:00",
-      run_id: "subrun-wf-1",
-    })
+    s.persistAnnotation({ kind: "loop_started", loop_name: loop, loop_spec: {
+      child_run_id: "subrun-wf-1", description: "撰写摘要", prompt: "根据销售表写三句话摘要",
+      parent_tool_call_id: "call_wf_1", started_at: "2026-09-24T02:00:30+00:00",
+    } })
     modelTurn(s, { loop, loopState: child, parentFork: "call_wf_1", text: "本月销售额 420 万，环比增长 6%，华东贡献最大。" })
-    s.emit("agent:end", {
-      loop_name: loop,
-      skill_id: null,
-      description: "撰写摘要",
-      parent_fork_tool_call_id: "call_wf_1",
-      ok: true,
-      error: null,
-      run_started_at: "2026-09-24T02:00:30+00:00",
-      run_duration_ms: 2100,
-      run_status: "completed",
+    s.persistAnnotation({ kind: "loop_ended", loop_name: loop,
+      child_run_id: "subrun-wf-1", description: "撰写摘要", parent_fork_tool_call_id: "call_wf_1",
+      run_started_at: "2026-09-24T02:00:30+00:00", run_duration_ms: 2100, run_status: "completed",
     })
     s.emit("workflow:run:end", { workflow_run_id: "wfr-1", status: "done" })
     toolResult(s, {
@@ -1066,7 +1056,7 @@ function ensureGoBinary(workDir) {
   return output
 }
 
-function projectWithGo(workDir, sessionId, entries) {
+function projectWithGo(workDir, sessionId, entries, after) {
   const binary = ensureGoBinary(workDir)
   const workspace = mkdtempSync(join(workDir, "ws-"))
   const historyDir = join(workspace, sessionId, ".blade", "history")
@@ -1076,22 +1066,31 @@ function projectWithGo(workDir, sessionId, entries) {
     join(historyDir, "session.jsonl"),
     entries.map((entry) => JSON.stringify(entry)).join("\n") + (entries.length ? "\n" : ""),
   )
-  const output = join(workspace, "turns.json")
-  execFileSync(binary, ["-test.run", "^TestHistoryTurnsFixtureEndpoint$", "-test.count=1"], {
-    cwd: join(BA_DIR, "internal", "server"),
-    env: {
-      ...process.env,
-      BLADE_HISTORY_PARITY_WORKSPACE: workspace,
-      BLADE_HISTORY_PARITY_SESSION: sessionId,
-      BLADE_HISTORY_PARITY_USER: FIXTURE_USER,
-      BLADE_HISTORY_PARITY_OUTPUT: output,
-      BLADE_HISTORY_PARITY_QUERY: "",
-    },
-    stdio: ["ignore", "ignore", "inherit"],
-  })
-  const response = JSON.parse(readFileSync(output, "utf8"))
+  const output = join(workspace, "response.json")
+  const run = (test, env = {}) => {
+    execFileSync(binary, ["-test.run", `^${test}$`, "-test.count=1"], {
+      cwd: join(BA_DIR, "internal", "server"),
+      env: {
+        ...process.env,
+        BLADE_HISTORY_PARITY_WORKSPACE: workspace,
+        BLADE_HISTORY_PARITY_SESSION: sessionId,
+        BLADE_HISTORY_PARITY_USER: FIXTURE_USER,
+        BLADE_HISTORY_PARITY_OUTPUT: output,
+        BLADE_HISTORY_PARITY_QUERY: "",
+        ...env,
+      },
+      stdio: ["ignore", "inherit", "inherit"],
+    })
+    return JSON.parse(readFileSync(output, "utf8"))
+  }
+  const response = run("TestHistoryTurnsFixtureEndpoint")
+  const records = after < entries.length ? run("TestRunnerLogFixtureEndpoint", {
+    BLADE_HISTORY_PARITY_LOG_REQUEST: JSON.stringify({
+      session_id: sessionId, include_context: true, after_log_seq: after,
+    }),
+  }).records : []
   rmSync(workspace, { recursive: true, force: true })
-  return response
+  return { response, records }
 }
 
 
@@ -1116,16 +1115,34 @@ function buildSample(definition, workDir) {
   const countAt = (k) =>
     k >= frames.length ? entries.length : framesBeforeEntry.filter((before) => before < k).length
   const snapshots = []
-  let previousCount = -1
+  let previousCount = 0
+  let pendingRecords = []
+  const duplicatedTypes = /^(memory:inject:|context:entry$|user:message$|mode:change$|plan:status:update$|agent:(start|end)$|loop:(ask_user_answer|child_pause|tool_ui|tool_bridge)$|tool:approval:required$|bg:tasks_completed$|session:post_chat_followup$)/
   for (let k = 0; k <= frames.length; k += 1) {
     const count = countAt(k)
-    if (count === previousCount) continue
-    previousCount = count
-    snapshots.push({
-      from_frames: k,
-      entry_count: count,
-      response: projectWithGo(workDir, s.sessionId, entries.slice(0, count)),
-    })
+    if (k === 0 || count !== previousCount) {
+      const { response, records } = projectWithGo(workDir, s.sessionId, entries.slice(0, count), previousCount)
+      snapshots.push({ from_frames: k, entry_count: count, response })
+      pendingRecords.push(...records)
+      previousCount = count
+    }
+    const frame = frames[k - 1]
+    if (frame?.event !== "turn:events") continue
+    const includedTurns = pendingRecords.flatMap(({ events }) =>
+      events.filter(({ type }) => type === "turn:snapshot").map(({ payload }) => payload.turn.turn_id))
+    const supersededLoops = new Set(frame.data.events.filter(({ type, payload }) =>
+      type === "loop:turn" && includedTurns.includes(payload.turn_id)).map(({ payload }) => payload.loop_name ?? "root"))
+    const durable = pendingRecords.map(({ log_seq, ...payload }) => ({ type: "log:record", log_seq, payload }))
+    const old = frame.data.events
+    frame.data.events = [
+      ...old.filter(({ type, payload }) => type !== "chat:end" &&
+        !(type.startsWith("compaction:") && includedTurns.includes(`compaction:${payload.compaction_id}`)) &&
+        !duplicatedTypes.test(type) && type !== "tool:result:done" &&
+        (!(type === "loop:turn" || type.startsWith("llm:")) || !supersededLoops.has(payload.loop_name ?? "root"))),
+      ...durable,
+      ...old.filter(({ type }) => type === "chat:end"),
+    ]
+    pendingRecords = []
   }
   const paths = {}
   if (marks.replay_join !== undefined) paths.replay_join_at = marks.replay_join

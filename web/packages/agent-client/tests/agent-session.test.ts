@@ -7,7 +7,7 @@ import { AgentSession } from "../src/session/agent-session"
 import type { AgentSessionEvents } from "../src/session/events"
 import { SessionHub } from "../src/session/hub"
 import { ClientProjectionBuilder, type RawEvent } from "../src/shared/projection"
-import { makePatch, makeTurn, textBlock } from "./factories"
+import { makeTurn, textBlock } from "./factories"
 import runnerStream from "../../../../ba/internal/runner/testdata/stream_presentation.json"
 
 type AnyHandler = (...args: unknown[]) => void
@@ -165,6 +165,13 @@ function makeClient(
   } as unknown as BladeClient
 }
 
+function fireTurnSnapshot(socket: FakeSocket, { session_id, ...turn }: ReturnType<typeof makeTurn> & { session_id?: string }) {
+  socket.fire("turn:events", { session_id, events: [
+    ...(turn.status === "streaming" ? [{ type: "chat:start", payload: {} }] : []),
+    { type: "turn:snapshot", payload: { turn } },
+  ] })
+}
+
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
@@ -248,22 +255,17 @@ describe("AgentSession + SessionHub", () => {
       }),
     ).toBe(true)
 
-    socket.fire("turn:start", {
+    fireTurnSnapshot(socket, {
       ...makeTurn({ turn_id: "a1", sequence: 2, status: "streaming", blocks: [textBlock("你")] }),
       session_id: "s1",
     })
     expect(session.getState().isStreaming).toBe(true)
     expect(session.getState().messages.at(-1)?.content).toBe("你")
 
-    socket.fire("turn:patch", {
-      ...makePatch(
-        makeTurn({ turn_id: "a1", status: "streaming", blocks: [textBlock("你好，世")] }),
-        3,
-      ),
+    fireTurnSnapshot(socket, {
+      ...makeTurn({ turn_id: "a1", sequence: 3, status: "streaming", blocks: [textBlock("你好，世")] }),
       session_id: "s1",
     })
-    expect(session.getState().messages.at(-1)?.content).toBe("你")
-    await sleep(60)
     expect(session.getState().messages.at(-1)?.content).toBe("你好，世")
 
     socket.fire("turn:end", {
@@ -958,29 +960,6 @@ describe("AgentSession + SessionHub", () => {
     expect(session.getState().turns).toHaveLength(0)
   })
 
-  it("turn:end 先冲刷 pending patch 再落地（不丢中间态派生事件）", async () => {
-    const socket = new FakeSocket()
-    const client = makeClient(socket)
-    const hub = new SessionHub(client)
-    const session = await hub.connect("s1")
-
-    socket.fire("turn:start", {
-      ...makeTurn({ turn_id: "a1", sequence: 1, status: "streaming", blocks: [] }),
-      session_id: "s1",
-    })
-    socket.fire("turn:patch", {
-      ...makePatch(makeTurn({ turn_id: "a1", status: "streaming", blocks: [textBlock("部分")] }), 2),
-      session_id: "s1",
-    })
-    socket.fire("turn:end", {
-      ...makeTurn({ turn_id: "a1", sequence: 3, status: "completed", blocks: [textBlock("最终")] }),
-      session_id: "s1",
-    })
-    expect(session.getState().messages.at(-1)?.content).toBe("最终")
-    await sleep(60)
-    expect(session.getState().messages.at(-1)?.content).toBe("最终")
-  })
-
   it("多实例隔离：两个 sessionId 各自收各自的事件", async () => {
     const socket = new FakeSocket()
     const client = makeClient(socket)
@@ -988,11 +967,11 @@ describe("AgentSession + SessionHub", () => {
     const s1 = await hub.connect("s1")
     const s2 = await hub.connect("s2")
 
-    socket.fire("turn:start", {
+    fireTurnSnapshot(socket, {
       ...makeTurn({ turn_id: "t1", sequence: 1, blocks: [textBlock("给一号")] }),
       session_id: "s1",
     })
-    socket.fire("turn:start", {
+    fireTurnSnapshot(socket, {
       ...makeTurn({ turn_id: "t2", sequence: 1, blocks: [textBlock("给二号")] }),
       session_id: "s2",
     })
@@ -1000,7 +979,7 @@ describe("AgentSession + SessionHub", () => {
     expect(s1.getState().messages.map((m) => m.content)).toEqual(["给一号"])
     expect(s2.getState().messages.map((m) => m.content)).toEqual(["给二号"])
 
-    socket.fire("turn:start", {
+    fireTurnSnapshot(socket, {
       ...makeTurn({ turn_id: "t3", sequence: 9, blocks: [textBlock("无主")] }),
     })
     expect(s1.getState().messages).toHaveLength(1)
@@ -1044,18 +1023,11 @@ describe("AgentSession + SessionHub", () => {
     })
     expect(session.getState().isStreaming).toBe(false)
 
-    socket.fire("turn:events", {
+    fireTurnSnapshot(socket, {
+      ...makeTurn({ turn_id: "a1", blocks: [textBlock("完整回答")], post_chat_followup: {
+        feedback_eligible: false, feedback_scope: "latest_result", assistant_entry_id: "a1", recaption: "工作已经完成并验证", suggestions: ["查看结果", "继续优化", "准备发布"],
+      } }),
       session_id: "s1",
-      events: [
-        {
-          type: "session:post_chat_followup",
-          payload: {
-            assistant_entry_id: "a1",
-            recaption: "工作已经完成并验证",
-            suggestions: ["查看结果", "继续优化", "准备发布"],
-          },
-        },
-      ],
     })
 
     expect(session.getState().isStreaming).toBe(false)
@@ -1103,6 +1075,7 @@ describe("AgentSession + SessionHub", () => {
         blocks: [textBlock("已完成")],
       })
       const followup = {
+        feedback_eligible: false, feedback_scope: "latest_result" as const,
         assistant_entry_id: "answer-123",
         recaption: "工作已经完成并验证",
         suggestions: ["继续"],
@@ -1118,9 +1091,8 @@ describe("AgentSession + SessionHub", () => {
       })
       await vi.waitFor(() => expect(getSessionTurns).toHaveBeenCalledTimes(2))
 
-      const emitFollowup = () => socket.fire("turn:events", {
-        session_id: "s1",
-        events: [{ type: "session:post_chat_followup", payload: followup }],
+      const emitFollowup = () => fireTurnSnapshot(socket, {
+        ...terminalTurn, post_chat_followup: followup, session_id: "s1",
       })
       if (order === "followup-before-repair") emitFollowup()
       repairResolvers.shift()?.({
@@ -1133,17 +1105,8 @@ describe("AgentSession + SessionHub", () => {
         )
         emitFollowup()
       }
-      await vi.waitFor(() => expect(getSessionTurns).toHaveBeenCalledTimes(3))
-      const authoritativeTurn = session.getState().turns[0]
-      expect(authoritativeTurn?.post_chat_followup).toMatchObject(followup)
-      repairResolvers.shift()?.({
-        ...projectedPage(authoritativeTurn ? [authoritativeTurn] : []),
-        nextBefore: "final-repair-committed",
-      })
-      await vi.waitFor(() =>
-        expect(session.getState().nextBefore).toBe("final-repair-committed"),
-      )
-
+      await vi.waitFor(() => expect(session.getState().nextBefore).toBe("first-repair-committed"))
+      expect(getSessionTurns).toHaveBeenCalledTimes(2)
       await vi.waitFor(() =>
         expect(session.getState().turns[0]?.post_chat_followup).toMatchObject(followup),
       )
@@ -1178,43 +1141,6 @@ describe("AgentSession + SessionHub", () => {
       isStreaming: false,
     })
     expect(session.getState().turns.at(-1)?.first_token_delivery_ms).toBe(18.5)
-  })
-
-  it("缺失 chat:end 时由当前轮会话小结结束流式状态", async () => {
-    const socket = new FakeSocket()
-    const session = await new SessionHub(makeClient(socket)).connect("s1")
-    const chatEnd = vi.fn()
-    session.on("chatEnd", chatEnd)
-
-    socket.fire("turn:events", {
-      session_id: "s1",
-      events: [
-        { type: "loop:turn", payload: { loop_name: "root", turn_id: "a1" } },
-        {
-          type: "llm:content:delta",
-          payload: { loop_name: "root", content: "完整回答" },
-        },
-      ],
-    })
-    expect(session.getState().isStreaming).toBe(true)
-
-    socket.fire("turn:events", {
-      session_id: "s1",
-      events: [
-        {
-          type: "session:post_chat_followup",
-          payload: {
-            assistant_entry_id: "a1",
-            recaption: "工作已经完成并验证",
-            suggestions: [],
-          },
-        },
-      ],
-    })
-
-    expect(session.getState().isStreaming).toBe(false)
-    expect(session.getState().status).toBe("completed")
-    expect(chatEnd).toHaveBeenCalledWith({ status: "completed" })
   })
 
   it("新轮已启动时忽略单独到达的旧轮会话小结", async () => {
@@ -1912,7 +1838,7 @@ describe("AgentSession + SessionHub", () => {
     const hub = new SessionHub(client)
     const session = await hub.connect("s1")
 
-    socket.fire("turn:start", {
+    fireTurnSnapshot(socket, {
       ...makeTurn({
         turn_id: "a1",
         sequence: 1,
@@ -1959,7 +1885,7 @@ describe("AgentSession + SessionHub", () => {
         },
       ],
     })
-    socket.fire("turn:start", { ...bridgeTurn, session_id: "s1" })
+    fireTurnSnapshot(socket, { ...bridgeTurn, session_id: "s1" })
 
     expect(handler).toHaveBeenCalledTimes(1)
     expect(handler).toHaveBeenCalledWith({ poi: 7 }, { toolCallId: "tc-bridge" })
@@ -1985,7 +1911,7 @@ describe("AgentSession + SessionHub", () => {
     const live = await new SessionHub(makeClient(liveSocket)).connect("s1")
     const onPreview = vi.fn()
     live.on("toolPreview", onPreview)
-    liveSocket.fire("turn:start", { ...turn, session_id: "s1" })
+    fireTurnSnapshot(liveSocket, { ...turn, session_id: "s1" })
     liveSocket.fire("turn:end", { ...turn, session_id: "s1" })
     expect(onPreview).toHaveBeenCalledTimes(1)
     expect(onPreview.mock.calls[0][0].mcpApp).toEqual(app)
@@ -2008,7 +1934,7 @@ describe("AgentSession + SessionHub", () => {
       blocks: [{ type: "tool_ui", tool_call_id: `call-${id}`, content }],
     }))
     for (const turn of turns) {
-      socket.fire("turn:start", { ...turn, session_id: "s1" })
+      fireTurnSnapshot(socket, { ...turn, session_id: "s1" })
       socket.fire("turn:end", { ...turn, session_id: "s1" })
     }
     expect(onPreview).toHaveBeenCalledTimes(2)
@@ -2032,14 +1958,14 @@ describe("AgentSession + SessionHub", () => {
         { type: "tool_ui", tool_call_id: "c3", content: { target: "preview", height: 240, resourceHTML: "<p>x</p>", mcpApp: { sourceId: "x" } } },
       ],
     })
-    socket.fire("turn:start", { ...malformed, session_id: "s1" })
+    fireTurnSnapshot(socket, { ...malformed, session_id: "s1" })
     expect(onPreview).not.toHaveBeenCalled()
 
     const valid = makeTurn({
       turn_id: "good-ui", sequence: 2,
       blocks: [{ type: "tool_ui", tool_call_id: "c4", content: { target: "preview", height: 240, resourceHTML: "<p>ok</p>" } }],
     })
-    socket.fire("turn:start", { ...valid, session_id: "s1" })
+    fireTurnSnapshot(socket, { ...valid, session_id: "s1" })
     expect(onPreview).toHaveBeenCalledTimes(1)
     expect(onPreview.mock.calls[0][0]).toMatchObject({
       toolCallId: "c4", type: "resource-html", content: "<p>ok</p>",
@@ -2052,7 +1978,7 @@ describe("AgentSession + SessionHub", () => {
     const hub = new SessionHub(client)
     const session = await hub.connect("s1")
 
-    socket.fire("turn:start", {
+    fireTurnSnapshot(socket, {
       ...makeTurn({
         turn_id: "a1",
         sequence: 1,
@@ -2082,7 +2008,7 @@ describe("AgentSession + SessionHub", () => {
     expect(await sending).toMatchObject({ requestId: "user-one", status: "accepted", queueStatus: "pending" })
     expect(socket.emittedEvents("chat:append")[0].data).toMatchObject({ session_id: "s1", message: "你好", client_request_id: "user-one", options: { mode: "executing" } })
     expect(session.getState().messages).toHaveLength(0)
-    socket.fire("turn:events", { session_id: "s1", events: [{ type: "user:message", payload: { entry_id: "durable-one", content: "你好", client_request_id: "user-one" } }] })
+    fireTurnSnapshot(socket, { ...makeTurn({ turn_id: "durable-one", role: "user", blocks: [textBlock("你好")], client_request_id: "user-one" }), session_id: "s1" })
     expect(session.getState().messages.at(-1)).toMatchObject({ entry_id: "durable-one", client_request_id: "user-one" })
   })
 
@@ -2209,7 +2135,7 @@ describe("AgentSession + SessionHub", () => {
 
     const listener = vi.fn()
     session.subscribe(listener)
-    socket.fire("turn:start", {
+    fireTurnSnapshot(socket, {
       ...makeTurn({ turn_id: "a1", sequence: 1, blocks: [textBlock("hi")] }),
       session_id: "s1",
     })
@@ -2218,7 +2144,7 @@ describe("AgentSession + SessionHub", () => {
     session.dispose()
     expect(hub.peek("s1")).toBeUndefined()
     const countAfterDispose = session.getState().messages.length
-    socket.fire("turn:start", {
+    fireTurnSnapshot(socket, {
       ...makeTurn({ turn_id: "a2", sequence: 2, blocks: [textBlock("迟到")] }),
       session_id: "s1",
     })
@@ -2312,7 +2238,7 @@ describe("socket 实例被替换（setBaseUrl）", () => {
     hub._handleSocketReplaced()
     newSocket.fire("connect")
 
-    newSocket.fire("turn:start", {
+    fireTurnSnapshot(newSocket, {
       ...makeTurn({
         turn_id: "t1",
         sequence: 1,
@@ -2391,7 +2317,7 @@ describe("topic asset message scope", () => {
     const session = await new SessionHub(client).connect("s-topic")
     await session.send("@reports/a.md summarize", { topicAssetRefs: refs })
     expect(socket.emittedEvents("chat:append").at(-1)?.data).toMatchObject({ options: { topic_asset_refs: refs } })
-    socket.fire("turn:events", { session_id: "s-topic", events: [{ type: "user:message", payload: { entry_id: "u-topic", content: "@reports/a.md summarize", topic_asset_refs: refs } }] })
+    fireTurnSnapshot(socket, { ...makeTurn({ turn_id: "u-topic", role: "user", blocks: [textBlock("@reports/a.md summarize")], topic_asset_refs: refs }), session_id: "s-topic" })
     expect(session.getState().messages.at(-1)?.topic_asset_refs).toEqual(refs)
     socket.fire("chat:end", { session_id: "s-topic", status: "completed" })
     await session.send("next message")

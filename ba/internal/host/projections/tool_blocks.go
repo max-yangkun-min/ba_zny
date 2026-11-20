@@ -1,6 +1,5 @@
 package projections
 
-
 import (
 	"crypto/rand"
 	"encoding/hex"
@@ -21,26 +20,6 @@ func extractBridgeEntry(entry map[string]any) (toolCallID, deliveryID string, br
 }
 
 // AttachToolBridgeBlock appends one bridge block to a live turn.
-func AttachToolBridgeBlock(state *TurnState, entry map[string]any) {
-	if state == nil {
-		return
-	}
-	toolCallID, deliveryID, bridge := extractBridgeEntry(entry)
-	if bridge == nil {
-		return
-	}
-	var toolID, delivery *string
-	if toolCallID != "" {
-		toolID = &toolCallID
-	}
-	if deliveryID != "" {
-		delivery = &deliveryID
-	}
-	state.Blocks = append(state.Blocks, ContentBlock{Type: ContentToolBridge, Content: bridge, ToolCallID: toolID, DeliveryID: delivery})
-}
-
-// AttachToolBridgeToProjection appends one bridge block to a historical or
-// detached projection.
 func AttachToolBridgeToProjection(projection *TurnProjection, entry map[string]any) {
 	if projection == nil {
 		return
@@ -62,24 +41,6 @@ func AttachToolBridgeToProjection(projection *TurnProjection, entry map[string]a
 // HandleToolBridgeEvent ignores events that cannot be associated with an
 // existing tool call. This prevents a stray tool output from appearing in a
 // different turn after a reconnect.
-func HandleToolBridgeEvent(state *TurnState, payload map[string]any) {
-	if state == nil {
-		return
-	}
-	toolCallID, _, bridge := extractBridgeEntry(payload)
-	if toolCallID == "" || bridge == nil {
-		return
-	}
-	for _, call := range state.ToolCalls {
-		if call.ID == toolCallID {
-			AttachToolBridgeBlock(state, payload)
-			return
-		}
-	}
-}
-
-// FindHistoryProjectionForToolCall searches newest-first, as Python does, and
-// returns a pointer into the supplied slice.
 func FindHistoryProjectionForToolCall(projections []TurnProjection, loopID, toolCallID string) *TurnProjection {
 	if toolCallID == "" {
 		return nil
@@ -142,18 +103,6 @@ func extractUIEntry(entry map[string]any) (toolCallID string, ui map[string]any,
 }
 
 // AttachToolUIBlock appends a tool_ui block to a live state.
-func AttachToolUIBlock(state *TurnState, toolCallID string, ui map[string]any) {
-	if state == nil || ui == nil {
-		return
-	}
-	var id *string
-	if toolCallID != "" {
-		id = &toolCallID
-	}
-	state.Blocks = append(state.Blocks, ContentBlock{Type: ContentToolUI, Content: cloneMetaObject(ui), ToolCallID: id})
-}
-
-// AttachToolUIToProjection appends a tool_ui block to a projection.
 func AttachToolUIToProjection(projection *TurnProjection, toolCallID string, ui map[string]any) {
 	if projection == nil || ui == nil {
 		return

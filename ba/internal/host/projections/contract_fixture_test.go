@@ -59,41 +59,7 @@ func sameContractJSON(a, b any) bool {
 }
 
 func checkEventContract(fixture eventContractFixture) error {
-	interval := time.Duration(0)
-	builder := NewBuilder(BuilderOptions{DeltaFlushInterval: &interval})
-	latest := map[string]map[string]any{}
-	order := []string{}
-	accept := func(turn TurnProjection) {
-		if _, exists := latest[turn.TurnID]; !exists {
-			order = append(order, turn.TurnID)
-		}
-		latest[turn.TurnID] = contractUIView(turn)
-	}
-	for _, event := range fixture.Events {
-		result, err := builder.OnEventWithError(Event{Type: event.Type, Payload: event.Payload, Timestamp: event.Timestamp})
-		if err != nil {
-			return err
-		}
-		switch value := result.(type) {
-		case TurnProjection:
-			accept(value)
-		case PatchEnvelope:
-			raw, _ := json.Marshal(value.Data["turn"])
-			var turn TurnProjection
-			if err := json.Unmarshal(raw, &turn); err != nil {
-				return err
-			}
-			accept(turn)
-		}
-	}
-	live := []map[string]any{}
-	for _, id := range order {
-		live = append(live, latest[id])
-	}
-	if !sameContractJSON(live, fixture.Expected) {
-		return fmt.Errorf("live=%v want=%v", live, fixture.Expected)
-	}
-	history, err := BuildTurnsFromHistory(nil, contractStore(fixture.Records))
+	history, err := NewBuilder(BuilderOptions{}).ProjectHistory(HistoryInput{Entries: fixture.Records})
 	if err != nil {
 		return err
 	}
@@ -114,25 +80,9 @@ func TestSharedEventTerminalChildFixture(t *testing.T) {
 }
 
 func TestSharedEventMutationsDetected(t *testing.T) {
-	for _, mutation := range []string{"missing-loop", "delta-order", "terminal-reopen"} {
-		t.Run(mutation, func(t *testing.T) {
-			fixture := loadEventContract(t)
-			if mutation == "missing-loop" {
-				delete(fixture.Records[2], "loop_name")
-			} else if mutation == "terminal-reopen" {
-				fixture.Events[len(fixture.Events)-1].Type = "loop:turn"
-				fixture.Events[len(fixture.Events)-1].Payload["turn_id"] = "phantom-turn"
-			} else {
-				fixture.Events[2], fixture.Events[3] = fixture.Events[3], fixture.Events[2]
-				for _, event := range fixture.Events {
-					if event.Type == "llm:response:done" && event.Payload["loop_name"] == "root" {
-						delete(event.Payload, "content")
-					}
-				}
-			}
-			if err := checkEventContract(fixture); err == nil {
-				t.Fatalf("%s escaped assertions", mutation)
-			}
-		})
+	fixture := loadEventContract(t)
+	delete(fixture.Records[2], "loop_name")
+	if err := checkEventContract(fixture); err == nil {
+		t.Fatal("lost child loop escaped assertions")
 	}
 }

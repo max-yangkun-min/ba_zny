@@ -10,6 +10,9 @@ from typing import Any, Literal, Protocol, runtime_checkable
 from blade_agent.core.protocols.execution import ExecuteResult, LsEntry
 
 
+DEFAULT_MAX_PIPE_CAPTURE_BYTES = 10 * 1024 * 1024
+
+
 @runtime_checkable
 class SandboxProvider(Protocol):
     @property

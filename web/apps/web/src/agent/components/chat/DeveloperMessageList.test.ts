@@ -1365,17 +1365,9 @@ describe("开发者视图插件引用", () => {
     expect(renderDeveloperTurns(turns)).not.toContain("数组后台提示")
   })
 
-  it.each(["stream", "history"])("%s 纯图片用户消息可见并开启新的引用回合", async (channel) => {
-    const { ClientProjectionBuilder } = await import("@blade-hq/agent-client/internal")
+  it("纯图片用户消息可见并开启新的引用回合", () => {
     const image = { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } }
-    let imageTurn: TurnProjection
-    if (channel === "stream") {
-      const update = new ClientProjectionBuilder().processEvent({ type: "user:message", payload: { entry_id: "image-user", content: [image] } })!.find(item => item.kind === "upsert")!
-      if (update.kind !== "upsert") throw new Error("missing user turn")
-      imageTurn = update.turn
-    } else {
-      imageTurn = turn({ role: "user", turn_id: "image-user", blocks: [{ type: "text", content: [image] }] })
-    }
+    const imageTurn = turn({ role: "user", turn_id: "image-user", blocks: [{ type: "text", content: [image] }] })
     const turns = [turn({ role: "user", turn_id: "first", blocks: [{ type: "text", content: "问题一" }] }), evidenceTurn("search"), imageTurn, turn({ turn_id: "after-image" })]
     const sources = developerCitationsByTurn(turns, new Map())
     expect(sources.get("search")?.[1]).toMatchObject({ text: "每晚600元" })

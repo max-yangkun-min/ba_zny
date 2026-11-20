@@ -155,9 +155,24 @@ func TestBackgroundCompletionEventCarriesPublicSnapshotFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, historical, err := projections.NewBuilder(projections.BuilderOptions{}).FromHistoryWithEvents(history)
-	if err != nil || len(historical) != 1 {
-		t.Fatalf("historical notification=%+v err=%v", historical, err)
+	var historical []projections.Event
+	for _, written := range history.ActiveBranchEntries() {
+		raw, err := json.Marshal(written)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record map[string]any
+		if err := json.Unmarshal(raw, &record); err != nil {
+			t.Fatal(err)
+		}
+		for _, event := range projections.EventsFromRecord(record) {
+			if event.Type == "bg:tasks_completed" {
+				historical = append(historical, event)
+			}
+		}
+	}
+	if len(historical) != 1 {
+		t.Fatalf("historical notifications=%+v", historical)
 	}
 	liveWire, _ := json.Marshal(events[0])
 	historyWire, _ := json.Marshal(historical[0])

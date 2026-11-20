@@ -417,10 +417,10 @@ describe("chrome shutdown 不该把右侧面板拽回浏览器标签", () => {
       session_id: sessionId,
     })
 
-    socket.fire("turn:start", streamingTurn("chrome shutdown"))
+    socket.fire("turn:events", { session_id: sessionId, events: [{ type: "turn:snapshot", payload: { turn: streamingTurn("chrome shutdown") } }] })
     expect(useUiStore.getState().rightPanelUnreadTabs).not.toContain("browser")
 
-    socket.fire("turn:start", streamingTurn("chrome shutdown && chrome new http://localhost:3000"))
+    socket.fire("turn:events", { session_id: sessionId, events: [{ type: "turn:snapshot", payload: { turn: streamingTurn("chrome shutdown && chrome new http://localhost:3000") } }] })
     expect(useUiStore.getState().activeRightTab).toBe("situation")
     expect(useUiStore.getState().rightPanelUnreadTabs).toContain("browser")
   })

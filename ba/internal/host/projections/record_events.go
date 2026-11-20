@@ -9,49 +9,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// RecordUpdate contains turn changes and socket notifications derived from a
-// single persisted fact. A transport can publish UIEvents without inventing
-// another durable record name.
-type RecordUpdate struct {
-	Projections []ProjectionEventResult
-	UIEvents    []Event
-}
-
-func (b *ProjectionBuilder) OnRecordWithError(entry map[string]any, sessionID ...string) (RecordUpdate, error) {
-	var update RecordUpdate
-	for _, event := range EventsFromRecord(entry) {
-		if isRecordUIEvent(event.Type) {
-			if len(sessionID) > 0 && sessionID[0] != "" {
-				event.SessionID = sessionID[0]
-				event.Payload["session_id"] = sessionID[0]
-			}
-			update.UIEvents = append(update.UIEvents, event)
-			continue
-		}
-		result, err := b.OnEventWithError(event)
-		if err != nil {
-			return RecordUpdate{}, err
-		}
-		if list, ok := result.([]ProjectionEventResult); ok {
-			update.Projections = append(update.Projections, list...)
-		} else if result != nil {
-			update.Projections = append(update.Projections, result)
-		}
-	}
-	return update, nil
-}
-
-func isRecordUIEvent(name string) bool {
-	switch name {
-	case "task:updated", "workflow:run:start", "workflow:run:end", "bg:tasks_completed", "artifact:created":
-		return true
-	}
-	return false
-}
-
 // EventsFromRecord maps durable control records to the same events on live
 // delivery and history replay. Ordinary message records are built by the
-// history message reducer; transient LLM deltas enter the builder directly.
+// history message reducer.
 func EventsFromRecord(entry map[string]any) []Event {
 	kind := asString(entry["kind"])
 	loop := stringOrDefault(entry["loop_name"], "root")

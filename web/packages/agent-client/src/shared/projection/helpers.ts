@@ -281,30 +281,6 @@ export function buildSystemNotificationBlock(
 }
 
 
-export function buildMarkerTurn(
-  sequence: number,
-  turnId: string,
-  loopId: string,
-  blockType: ContentBlock["type"],
-  content: unknown,
-): TurnProjection {
-  return {
-    id: turnId,
-    sequence,
-    turn_id: turnId,
-    loop_id: loopId,
-    kind: "message",
-    role: "assistant",
-    status: "completed",
-    blocks: [{ type: blockType, content }],
-    tool_calls: [],
-    model: null,
-    usage: null,
-    duration_ms: 0,
-  }
-}
-
-
 export function buildCompactionTurn(
   sequence: number,
   compactionId: string,
@@ -405,14 +381,6 @@ function asTrigger(value: unknown): "auto" | "manual" | "forced_retry" | null {
 }
 
 // --- Child pause helpers ---
-
-export interface ChildPauseInfo {
-  parentLoopName: string
-  parentToolCallId: string
-  childLoopName: string
-  childToolCallId: string
-  description: string
-}
 
 export function setToolCallStatus(
   turn: TurnState | TurnProjection | null | undefined,
@@ -535,26 +503,6 @@ function spacedJson(value: string): string {
 }
 
 /** Answered questions use the model's compact JSON again in persisted history. */
-export function restoreAnsweredAskUserJson(
-  turn: TurnState | TurnProjection | null | undefined,
-  toolCallId: string,
-): void {
-  if (!turn || !toolCallId) return
-  const compact = (value: unknown): unknown => {
-    if (typeof value !== "string") return value
-    try { return JSON.stringify(JSON.parse(value)) } catch { return value }
-  }
-  const calls = "toolCalls" in turn ? turn.toolCalls : turn.tool_calls
-  for (const call of calls) {
-    if (call.id === toolCallId) call.arguments = compact(call.arguments) as string
-  }
-  for (const block of turn.blocks) {
-    if (block.tool_call_id === toolCallId && (block.type === "tool_use" || block.type === "tool_result")) {
-      block.content = compact(block.content)
-    }
-  }
-}
-
 export function applyChildPauseToParent(
   parentTurn: TurnState | TurnProjection | null | undefined,
   parentToolCallId: string,
@@ -615,32 +563,6 @@ export function applyChildPauseToParent(
   })
 }
 
-export function applyChildResultToParent(
-  parentTurn: TurnState | TurnProjection | null | undefined,
-  parentToolCallId: string,
-  result: string,
-): void {
-  if (!parentTurn || !parentToolCallId) return
-  const toolCalls = "toolCalls" in parentTurn ? parentTurn.toolCalls : parentTurn.tool_calls
-  const call = toolCalls.find((item) => item.id === parentToolCallId)
-  if (!call) return
-  setToolCallStatus(parentTurn, parentToolCallId, "done", result, null)
-  const block = parentTurn.blocks.find(
-    (item) => item.type === "tool_result" && item.tool_call_id === parentToolCallId,
-  )
-  if (block) {
-    block.content = result
-  } else {
-    parentTurn.blocks.push({
-      type: "tool_result",
-      content: result,
-      tool_call_id: parentToolCallId,
-      tool_name: call.tool_name,
-      display_name: call.display_name,
-    })
-  }
-}
-
 function askUserResultFromPausePayload(
   pauseToolData: Record<string, unknown>,
   sourceLoop: { loop_name: string; description: string } | null,
@@ -665,115 +587,6 @@ export function sourceLoopFor(
 }
 
 /** 本轮交付给用户的成果：工作区里的文件，或可以打开的网址。 */
-export interface FinalArtifact {
-  kind: "file" | "link"
-  /** file 是文件路径（相对工作目录或容器内绝对路径）；link 是 http/https 网址。 */
-  target: string
-  label: string
-}
-
-const MAX_FINAL_ARTIFACTS = 20
-
-function normalizeFinalArtifacts(raw: unknown): FinalArtifact[] {
-  if (!Array.isArray(raw)) return []
-  const artifacts: FinalArtifact[] = []
-  const seen = new Set<string>()
-  for (const item of raw) {
-    if (typeof item !== "object" || item === null) continue
-    const record = item as Record<string, unknown>
-    const target = String(record.target ?? "").trim()
-    if (!target || seen.has(target)) continue
-    const isLink = /^https?:\/\//i.test(target)
-    if (!isLink && target.split("/").includes("..")) continue
-    seen.add(target)
-    artifacts.push({
-      kind: isLink ? "link" : "file",
-      target,
-      label: String(record.label ?? "").trim(),
-    })
-    if (artifacts.length === MAX_FINAL_ARTIFACTS) break
-  }
-  return artifacts
-}
-
-/**
- * Shared by the streaming and history channels — both must decide "is this
- * follow-up showable" identically. Returns null when there is nothing to show.
- */
-export function normalizePostChatFollowup(
-  data: Record<string, unknown>,
-  assistantEntryId: string,
-): {
-  assistant_entry_id: string
-  recaption: string
-  suggestions: string[]
-  final_artifacts: FinalArtifact[]
-  feedback_eligible: boolean
-  feedback_scope: "latest_result"
-} | null {
-  const raw = data.suggestions
-  const suggestions: string[] = []
-  if (Array.isArray(raw)) {
-    for (const value of raw) {
-      if (typeof value !== "string") continue
-      const text = value.trim()
-      if (text && !suggestions.includes(text)) suggestions.push(text)
-    }
-  }
-  const recaption = String(data.recaption ?? "")
-  const finalArtifacts = normalizeFinalArtifacts(data.final_artifacts)
-  const feedbackEligible = data.feedback_eligible === true
-  if (suggestions.length === 0 && !recaption && finalArtifacts.length === 0 && !feedbackEligible)
-    return null
-  return {
-    assistant_entry_id: assistantEntryId,
-    recaption,
-    suggestions: suggestions.slice(0, 3),
-    final_artifacts: finalArtifacts,
-    feedback_eligible: feedbackEligible,
-    feedback_scope: "latest_result",
-  }
-}
-
-export function normalizeChildPause(
-  pausePayload: Record<string, unknown>,
-): {
-  pauseToolData: Record<string, unknown>
-  childLoopName: string
-  childToolCallId: string
-  description: string
-} {
-  const rawPtd = pausePayload.pause_tool_data
-  const pauseToolData: Record<string, unknown> =
-    typeof rawPtd === "object" && rawPtd !== null
-      ? { ...(rawPtd as Record<string, unknown>) }
-      : { ...pausePayload }
-
-  let sourceLoop = pauseToolData.source_loop as Record<string, unknown> | undefined
-  if (typeof sourceLoop !== "object" || sourceLoop === null) {
-    sourceLoop = pausePayload.source_loop as Record<string, unknown> | undefined
-  }
-
-  const childLoopName =
-    String(pausePayload.child_loop_name ?? "") ||
-    (typeof sourceLoop === "object" && sourceLoop ? String(sourceLoop.name ?? "") : "")
-
-  const childToolCallId =
-    String(
-      pausePayload.child_pause_tool_call_id ?? pauseToolData.tool_call_id ?? "",
-    )
-
-  const description =
-    typeof sourceLoop === "object" && sourceLoop ? String(sourceLoop.description ?? "") : ""
-
-  if (childLoopName && description) {
-    pauseToolData.source_loop = { name: childLoopName, description }
-  }
-
-  return { pauseToolData, childLoopName, childToolCallId, description }
-}
-
-/** Copy only the trusted protocol field, never evidence embedded in output. */
 export function attachToolEvidence(call: ToolCallProjection | undefined, evidence: unknown): void {
   if (!call) return
   call.evidence = (call.status === "done" || call.status === "error") && Array.isArray(evidence) ? evidence as ToolEvidence[] : undefined

@@ -22,181 +22,176 @@
         "session_id": "fx-subagent",
         "events": [
           {
-            "type": "memory:inject:none",
+            "type": "log:record",
+            "log_seq": 1,
             "payload": {
-              "chat_run_id": "run-subagent-1",
-              "turn_id": "00000000-0000-4000-8000-000000000001"
+              "events": [],
+              "kind": "session_header"
             }
           },
           {
-            "type": "user:message",
+            "type": "log:record",
+            "log_seq": 2,
             "payload": {
-              "entry_id": "e0000001",
-              "display_content": "派一个助手核对两份合同的差异",
-              "start_reason": null,
-              "client_request_id": null,
-              "chat_run_id": "run-subagent-1"
-            }
-          },
-          {
-            "type": "loop:turn",
-            "payload": {
-              "loop_name": "root",
-              "turn": 1,
-              "turn_id": "00000000-0000-4000-8000-000000000001",
-              "model": "qwen3.5-122b",
-              "context_window": 131072
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "我派一个"
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "助手去逐"
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "条核对。"
-            }
-          },
-          {
-            "type": "llm:tool_call:created",
-            "payload": {
-              "loop_name": "root",
-              "id": "call_agent_1",
-              "function": {
-                "name": "Agent"
-              },
-              "display_name": "派生子智能体"
-            }
-          },
-          {
-            "type": "llm:tool_call:arguments:delta",
-            "payload": {
-              "loop_name": "root",
-              "id": "call_agent_1",
-              "arguments_delta": "{\"description\":\"核对合同差异\",\"prompt\":\"逐条比较 A、B 两份合同\"}",
-              "display_name": "派生子智能体"
-            }
-          },
-          {
-            "type": "llm:response:done",
-            "payload": {
-              "loop_name": "root",
-              "role": "assistant",
-              "content": "我派一个助手去逐条核对。",
-              "tool_calls": [
+              "events": [
                 {
-                  "id": "call_agent_1",
-                  "type": "function",
-                  "function": {
-                    "name": "Agent",
-                    "arguments": "{\"description\":\"核对合同差异\",\"prompt\":\"逐条比较 A、B 两份合同\"}"
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "派一个助手核对两份合同的差异",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "e0000001",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "user",
+                      "saved_ratio": null,
+                      "sequence": 1,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:02.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "e0000001",
+                      "usage": null
+                    }
                   },
-                  "display_name": "派生子智能体"
+                  "type": "turn:snapshot"
                 }
               ],
-              "response_blocks": [
+              "kind": "message"
+            }
+          },
+          {
+            "type": "log:record",
+            "log_seq": 3,
+            "payload": {
+              "events": [
                 {
-                  "type": "text",
-                  "text": "我派一个助手去逐条核对。"
-                },
-                {
-                  "type": "tool_call",
-                  "id": "call_agent_1",
-                  "name": "Agent",
-                  "arguments": "{\"description\":\"核对合同差异\",\"prompt\":\"逐条比较 A、B 两份合同\"}"
-                }
-              ],
-              "model": "qwen3.5-122b"
-            }
-          }
-        ]
-      }
-    },
-    {
-      "event": "turn:events",
-      "data": {
-        "session_id": "fx-subagent",
-        "events": [
-          {
-            "type": "agent:start",
-            "payload": {
-              "loop_name": "agent:5e1f0c2a",
-              "skill_id": null,
-              "description": "核对合同差异",
-              "prompt": "逐条比较 A、B 两份合同",
-              "parent_fork_tool_call_id": "call_agent_1",
-              "started_at": "2026-09-24T02:00:20+00:00",
-              "run_id": "subrun-1"
-            }
-          },
-          {
-            "type": "loop:turn",
-            "payload": {
-              "loop_name": "agent:5e1f0c2a",
-              "turn": 1,
-              "turn_id": "00000000-0000-4000-8000-000000000002",
-              "model": "qwen3.5-122b",
-              "context_window": 131072
-            }
-          },
-          {
-            "type": "llm:tool_call:created",
-            "payload": {
-              "loop_name": "agent:5e1f0c2a",
-              "id": "call_diff_1",
-              "function": {
-                "name": "Bash"
-              },
-              "display_name": "执行命令"
-            }
-          },
-          {
-            "type": "llm:tool_call:arguments:delta",
-            "payload": {
-              "loop_name": "agent:5e1f0c2a",
-              "id": "call_diff_1",
-              "arguments_delta": "{\"command\": \"diff A.txt B.txt\", \"description\": \"比较合同\"}",
-              "display_name": "执行命令"
-            }
-          },
-          {
-            "type": "llm:response:done",
-            "payload": {
-              "loop_name": "agent:5e1f0c2a",
-              "role": "assistant",
-              "content": "",
-              "tool_calls": [
-                {
-                  "id": "call_diff_1",
-                  "type": "function",
-                  "function": {
-                    "name": "Bash",
-                    "arguments": "{\"command\": \"diff A.txt B.txt\", \"description\": \"比较合同\"}"
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "我派一个助手去逐条核对。",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        },
+                        {
+                          "content": "{\"description\":\"核对合同差异\",\"prompt\":\"逐条比较 A、B 两份合同\"}",
+                          "delivery_id": null,
+                          "display_name": "派生子智能体",
+                          "tool_call_id": "call_agent_1",
+                          "tool_name": "Agent",
+                          "type": "tool_use"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "00000000-0000-4000-8000-000000000001",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 2,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:03.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [
+                        {
+                          "arguments": "{\"description\":\"核对合同差异\",\"prompt\":\"逐条比较 A、B 两份合同\"}",
+                          "display_name": "派生子智能体",
+                          "duration_ms": null,
+                          "id": "call_agent_1",
+                          "pending_question_ref": null,
+                          "ran_in_parallel": false,
+                          "result": null,
+                          "started_at": null,
+                          "status": "pending",
+                          "subagent_runs": [],
+                          "tool_name": "Agent",
+                          "workflow_steps": null
+                        }
+                      ],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "00000000-0000-4000-8000-000000000001",
+                      "usage": null
+                    }
                   },
-                  "display_name": "执行命令"
+                  "type": "turn:snapshot"
                 }
               ],
-              "response_blocks": [
-                {
-                  "type": "tool_call",
-                  "id": "call_diff_1",
-                  "name": "Bash",
-                  "arguments": "{\"command\": \"diff A.txt B.txt\", \"description\": \"比较合同\"}"
-                }
-              ],
-              "model": "qwen3.5-122b"
+              "kind": "message"
             }
           }
         ]
@@ -208,79 +203,89 @@
         "session_id": "fx-subagent",
         "events": [
           {
-            "type": "tool:result:done",
+            "type": "log:record",
+            "log_seq": 4,
             "payload": {
-              "loop_name": "agent:5e1f0c2a",
-              "tool_call_id": "call_diff_1",
-              "function": {
-                "name": "bash:Bash"
-              },
-              "content": "{\"command\": \"diff A.txt B.txt\", \"exit_code\": 1, \"output\": \"< 付款期限 30 天\\n> 付款期限 45 天\\n\", \"truncated\": false, \"timed_out\": false}",
-              "is_error": false,
-              "duration_ms": 120,
-              "started_at": null,
-              "skill_origin": null,
-              "ran_in_parallel": null
-            }
-          },
-          {
-            "type": "loop:turn",
-            "payload": {
-              "loop_name": "agent:5e1f0c2a",
-              "turn": 2,
-              "turn_id": "turn:agent:5e1f0c2a:2:00000000000000000000000000000003",
-              "model": "qwen3.5-122b",
-              "context_window": 131072
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "agent:5e1f0c2a",
-              "content": "两份合同只有付款期"
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "agent:5e1f0c2a",
-              "content": "限不同：30 天 "
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "agent:5e1f0c2a",
-              "content": "vs 45 天。"
-            }
-          },
-          {
-            "type": "llm:response:done",
-            "payload": {
-              "loop_name": "agent:5e1f0c2a",
-              "role": "assistant",
-              "content": "两份合同只有付款期限不同：30 天 vs 45 天。",
-              "response_blocks": [
+              "events": [
                 {
-                  "type": "text",
-                  "text": "两份合同只有付款期限不同：30 天 vs 45 天。"
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "{\"command\": \"diff A.txt B.txt\", \"description\": \"比较合同\"}",
+                          "delivery_id": null,
+                          "display_name": "执行命令",
+                          "tool_call_id": "call_diff_1",
+                          "tool_name": "Bash",
+                          "type": "tool_use"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "00000000-0000-4000-8000-000000000002",
+                      "kind": "message",
+                      "loop_id": "agent:5e1f0c2a",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": "call_agent_1",
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 3,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:04.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [
+                        {
+                          "arguments": "{\"command\": \"diff A.txt B.txt\", \"description\": \"比较合同\"}",
+                          "display_name": "执行命令",
+                          "duration_ms": null,
+                          "id": "call_diff_1",
+                          "pending_question_ref": null,
+                          "ran_in_parallel": false,
+                          "result": null,
+                          "started_at": null,
+                          "status": "pending",
+                          "subagent_runs": [],
+                          "tool_name": "Bash",
+                          "workflow_steps": null
+                        }
+                      ],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "00000000-0000-4000-8000-000000000002",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
                 }
               ],
-              "model": "qwen3.5-122b"
-            }
-          },
-          {
-            "type": "agent:end",
-            "payload": {
-              "loop_name": "agent:5e1f0c2a",
-              "skill_id": null,
-              "description": "核对合同差异",
-              "parent_fork_tool_call_id": "call_agent_1",
-              "ok": true,
-              "error": null,
-              "run_started_at": "2026-09-24T02:00:20+00:00",
-              "run_duration_ms": 3200,
-              "run_status": "completed"
+              "kind": "message"
             }
           }
         ]
@@ -292,65 +297,349 @@
         "session_id": "fx-subagent",
         "events": [
           {
-            "type": "tool:result:done",
+            "type": "log:record",
+            "log_seq": 5,
             "payload": {
-              "loop_name": "root",
-              "tool_call_id": "call_agent_1",
-              "function": {
-                "name": "fork:Agent"
-              },
-              "content": "两份合同只有付款期限不同：30 天 vs 45 天。",
-              "is_error": false,
-              "duration_ms": 120,
-              "started_at": null,
-              "skill_origin": null,
-              "ran_in_parallel": null
-            }
-          },
-          {
-            "type": "loop:turn",
-            "payload": {
-              "loop_name": "root",
-              "turn": 2,
-              "turn_id": "turn:root:2:00000000000000000000000000000004",
-              "model": "qwen3.5-122b",
-              "context_window": 131072
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "核对完成：唯一差异是付款"
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "期限（A 为 30 天，"
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "B 为 45 天）。"
-            }
-          },
-          {
-            "type": "llm:response:done",
-            "payload": {
-              "loop_name": "root",
-              "role": "assistant",
-              "content": "核对完成：唯一差异是付款期限（A 为 30 天，B 为 45 天）。",
-              "response_blocks": [
+              "events": [
                 {
-                  "type": "text",
-                  "text": "核对完成：唯一差异是付款期限（A 为 30 天，B 为 45 天）。"
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "{\"command\": \"diff A.txt B.txt\", \"description\": \"比较合同\"}",
+                          "delivery_id": null,
+                          "display_name": "执行命令",
+                          "tool_call_id": "call_diff_1",
+                          "tool_name": "Bash",
+                          "type": "tool_use"
+                        },
+                        {
+                          "content": "{\"command\": \"diff A.txt B.txt\", \"exit_code\": 1, \"output\": \"< 付款期限 30 天\\n> 付款期限 45 天\\n\", \"truncated\": false, \"timed_out\": false}",
+                          "delivery_id": null,
+                          "display_name": "执行命令",
+                          "tool_call_id": "call_diff_1",
+                          "tool_name": "Bash",
+                          "type": "tool_result"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "00000000-0000-4000-8000-000000000002",
+                      "kind": "message",
+                      "loop_id": "agent:5e1f0c2a",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": "call_agent_1",
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 3,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:04.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [
+                        {
+                          "arguments": "{\"command\": \"diff A.txt B.txt\", \"description\": \"比较合同\"}",
+                          "display_name": "执行命令",
+                          "duration_ms": 120,
+                          "id": "call_diff_1",
+                          "pending_question_ref": null,
+                          "ran_in_parallel": false,
+                          "result": "{\"command\": \"diff A.txt B.txt\", \"exit_code\": 1, \"output\": \"< 付款期限 30 天\\n> 付款期限 45 天\\n\", \"truncated\": false, \"timed_out\": false}",
+                          "started_at": null,
+                          "status": "done",
+                          "subagent_runs": [],
+                          "tool_name": "Bash",
+                          "workflow_steps": null
+                        }
+                      ],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "00000000-0000-4000-8000-000000000002",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
                 }
               ],
-              "model": "qwen3.5-122b"
+              "kind": "message"
+            }
+          },
+          {
+            "type": "log:record",
+            "log_seq": 6,
+            "payload": {
+              "events": [
+                {
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "两份合同只有付款期限不同：30 天 vs 45 天。",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "turn:agent:5e1f0c2a:2:00000000000000000000000000000003",
+                      "kind": "message",
+                      "loop_id": "agent:5e1f0c2a",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": "call_agent_1",
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 4,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:06.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "turn:agent:5e1f0c2a:2:00000000000000000000000000000003",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
+                }
+              ],
+              "kind": "message"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "event": "turn:events",
+      "data": {
+        "session_id": "fx-subagent",
+        "events": [
+          {
+            "type": "log:record",
+            "log_seq": 7,
+            "payload": {
+              "events": [
+                {
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "我派一个助手去逐条核对。",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        },
+                        {
+                          "content": "{\"description\":\"核对合同差异\",\"prompt\":\"逐条比较 A、B 两份合同\"}",
+                          "delivery_id": null,
+                          "display_name": "派生子智能体",
+                          "tool_call_id": "call_agent_1",
+                          "tool_name": "Agent",
+                          "type": "tool_use"
+                        },
+                        {
+                          "content": "两份合同只有付款期限不同：30 天 vs 45 天。",
+                          "delivery_id": null,
+                          "display_name": "派生子智能体",
+                          "tool_call_id": "call_agent_1",
+                          "tool_name": "Agent",
+                          "type": "tool_result"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "00000000-0000-4000-8000-000000000001",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 2,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:03.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [
+                        {
+                          "arguments": "{\"description\":\"核对合同差异\",\"prompt\":\"逐条比较 A、B 两份合同\"}",
+                          "display_name": "派生子智能体",
+                          "duration_ms": 120,
+                          "id": "call_agent_1",
+                          "pending_question_ref": null,
+                          "ran_in_parallel": false,
+                          "result": "两份合同只有付款期限不同：30 天 vs 45 天。",
+                          "started_at": null,
+                          "status": "done",
+                          "subagent_runs": [],
+                          "tool_name": "Agent",
+                          "workflow_steps": null
+                        }
+                      ],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "00000000-0000-4000-8000-000000000001",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
+                }
+              ],
+              "kind": "message"
+            }
+          },
+          {
+            "type": "log:record",
+            "log_seq": 8,
+            "payload": {
+              "events": [
+                {
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "核对完成：唯一差异是付款期限（A 为 30 天，B 为 45 天）。",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "turn:root:2:00000000000000000000000000000004",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 5,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:08.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "turn:root:2:00000000000000000000000000000004",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
+                }
+              ],
+              "kind": "message"
             }
           }
         ]
@@ -601,6 +890,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -667,6 +957,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -742,9 +1033,11 @@
                   "started_at": null,
                   "status": "pending",
                   "subagent_runs": [],
-                  "tool_name": "Agent"
+                  "tool_name": "Agent",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null
@@ -811,6 +1104,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -886,9 +1180,11 @@
                   "started_at": null,
                   "status": "pending",
                   "subagent_runs": [],
-                  "tool_name": "Agent"
+                  "tool_name": "Agent",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null
@@ -956,9 +1252,11 @@
                   "started_at": null,
                   "status": "pending",
                   "subagent_runs": [],
-                  "tool_name": "Bash"
+                  "tool_name": "Bash",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000002",
               "usage": null
@@ -1025,6 +1323,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -1100,9 +1399,11 @@
                   "started_at": null,
                   "status": "pending",
                   "subagent_runs": [],
-                  "tool_name": "Agent"
+                  "tool_name": "Agent",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null
@@ -1178,9 +1479,11 @@
                   "started_at": null,
                   "status": "done",
                   "subagent_runs": [],
-                  "tool_name": "Bash"
+                  "tool_name": "Bash",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000002",
               "usage": null
@@ -1237,6 +1540,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "turn:agent:5e1f0c2a:2:00000000000000000000000000000003",
               "usage": null
@@ -1303,6 +1607,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -1386,9 +1691,11 @@
                   "started_at": null,
                   "status": "done",
                   "subagent_runs": [],
-                  "tool_name": "Agent"
+                  "tool_name": "Agent",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null
@@ -1464,9 +1771,11 @@
                   "started_at": null,
                   "status": "done",
                   "subagent_runs": [],
-                  "tool_name": "Bash"
+                  "tool_name": "Bash",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000002",
               "usage": null
@@ -1523,6 +1832,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "turn:agent:5e1f0c2a:2:00000000000000000000000000000003",
               "usage": null
@@ -1579,6 +1889,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "turn:root:2:00000000000000000000000000000004",
               "usage": null

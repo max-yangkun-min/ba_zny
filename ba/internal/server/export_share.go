@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 )
@@ -28,9 +29,7 @@ const (
 	PublicSharePath = "/api/share/{token}"
 )
 
-// SharedTurns loads the same projected turns returned by the history route.
-// Keeping it as a callback avoids a second, subtly different projection
-// implementation; #2226 wires it to HistoryHandler.
+// SharedTurns loads the redacted raw records for the public share.
 type SharedTurns func(context.Context, string) (any, error)
 
 // WorkspaceVersionChecker rejects history written by a newer server before a
@@ -53,6 +52,7 @@ type ExportShareOptions struct {
 	Reader                *sessions.Reader
 	ResolveSource         ExportSourceResolver
 	LoadSharedTurns       SharedTurns
+	ProjectSharedTurns    func(context.Context, []map[string]any) ([]projections.TurnProjection, error)
 	CheckWorkspaceVersion WorkspaceVersionChecker
 }
 
@@ -171,6 +171,26 @@ func (h *ExportShareHandler) publicShare(w http.ResponseWriter, r *http.Request)
 		historyError(w, err)
 		return
 	}
+	if r.URL.Query().Get("format") == "turns" {
+		records, err := sharedProjectionEntries(value)
+		if err != nil || h.options.ProjectSharedTurns == nil {
+			writeExportError(w, 500, "share projection is not configured")
+			return
+		}
+		turns, err := h.options.ProjectSharedTurns(r.Context(), records)
+		if err != nil {
+			historyError(w, err)
+			return
+		}
+		if turns == nil {
+			turns = []projections.TurnProjection{}
+		}
+		value, err = exportJSONValue(map[string]any{"turns": turns})
+		if err != nil {
+			historyError(w, err)
+			return
+		}
+	}
 	shareImageReferences(value, sessionID, r.PathValue("token"))
 	writeExportJSON(w, 200, value)
 }
@@ -207,14 +227,8 @@ func (h *ExportShareHandler) sharedSession(w http.ResponseWriter, r *http.Reques
 }
 
 func redactSharedContext(value any) (any, error) {
-	b, err := json.Marshal(value)
+	cloned, err := exportJSONValue(value)
 	if err != nil {
-		return nil, err
-	}
-	dec := json.NewDecoder(strings.NewReader(string(b)))
-	dec.UseNumber()
-	var cloned any
-	if err := dec.Decode(&cloned); err != nil {
 		return nil, err
 	}
 	if items, ok := cloned.([]any); ok {
@@ -226,6 +240,39 @@ func redactSharedContext(value any) (any, error) {
 		}
 	}
 	return cloned, nil
+}
+
+func exportJSONValue(value any) (any, error) {
+	b, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(strings.NewReader(string(b)))
+	dec.UseNumber()
+	var cloned any
+	if err := dec.Decode(&cloned); err != nil {
+		return nil, err
+	}
+	return cloned, nil
+}
+
+func sharedProjectionEntries(value any) ([]map[string]any, error) {
+	if value == nil {
+		return nil, nil
+	}
+	items, ok := value.([]any)
+	if !ok {
+		return nil, errors.New("invalid shared history")
+	}
+	entries := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			return nil, errors.New("invalid shared history entry")
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
 }
 
 func (h *ExportShareHandler) export(w http.ResponseWriter, r *http.Request) {

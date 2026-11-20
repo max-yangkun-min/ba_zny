@@ -1,16 +1,13 @@
 import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 import { ClientProjectionBuilder, type RawEvent } from "../src/shared/projection"
-import { projectHistory, type RawHistoryEntry } from "../src/shared/projection/history"
+import { AgentSession } from "../src/session/agent-session"
+import { makeTurn } from "./factories"
 import type { TurnProjection } from "../src/schemas/projection"
 
 type Fixture = {
   events: RawEvent[]
-  records: RawHistoryEntry[]
-  expected_ui: Array<{
-    turn_id: string; loop_id: string; status: string; role: string
-    blocks: Array<{ type: string; content: unknown }>
-  }>
+  expected_ui: TurnProjection[]
 }
 
 function loadFixture(): Fixture {
@@ -40,8 +37,17 @@ function checkFixture(fixture: Fixture) {
       if (update.kind === "upsert") latest.set(update.turn.turn_id, uiView(update.turn))
     }
   }
-  expect([...latest.values()]).toEqual(fixture.expected_ui)
-  expect(projectHistory(fixture.records).map(uiView)).toEqual(fixture.expected_ui)
+  const expected = fixture.expected_ui
+  const messages = expected.filter((turn) => turn.kind !== "context")
+  expect([...latest.values()]).toEqual(messages)
+  const durable = expected.map((turn, index) => makeTurn({ ...turn, sequence: index + 1 }))
+  const session = AgentSession.fromTurns("s1", [])
+  try {
+    session._handleTurnEvents(durable.map((turn) => ({ type: "turn:snapshot", payload: { turn } })))
+    expect(session.getState().turns.map(uiView)).toEqual(expected)
+  } finally {
+    session.dispose()
+  }
 }
 
 describe("shared event terminal and child-loop fixture", () => {
@@ -49,12 +55,9 @@ describe("shared event terminal and child-loop fixture", () => {
     checkFixture(loadFixture())
   })
 
-  it.each(["missing-loop", "delta-order", "terminal-reopen"])("detects %s mutation", (mutation) => {
+  it.each(["delta-order", "terminal-reopen"])("detects %s mutation", (mutation) => {
     const fixture = loadFixture()
-    if (mutation === "missing-loop") {
-      // biome-ignore lint/performance/noDelete: mutation must remove the wire field
-      delete fixture.records[2]!.loop_name
-    } else if (mutation === "terminal-reopen") {
+    if (mutation === "terminal-reopen") {
       const terminal = fixture.events.at(-1)
       if (!terminal) throw new Error("fixture terminal is missing")
       terminal.type = "loop:turn"

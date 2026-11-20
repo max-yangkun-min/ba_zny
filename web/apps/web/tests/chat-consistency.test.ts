@@ -150,7 +150,7 @@ describe("夹具能抓住差异 · 内置 Web 渲染计划", () => {
     const toolError = samples.find((sample) => sample.name === "tool-error")
     if (!toolError) throw new Error("缺少 tool-error 样本")
     expectConsistent([await streamOnlyPair(toolError)])
-    const broken = dropRawEvent(toolError, (event) => event.type === "user:message")
+    const broken = dropRawEvent(toolError, (event) => event.type === "turn:snapshot" && (event.payload.turn as { role?: string }).role === "user")
     const pair = await streamOnlyPair(broken)
     expect(() => expectConsistent([pair])).toThrow(/stream-only vs history/)
   })

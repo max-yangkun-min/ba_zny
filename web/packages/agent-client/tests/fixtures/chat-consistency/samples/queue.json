@@ -22,96 +22,176 @@
         "session_id": "fx-queue",
         "events": [
           {
-            "type": "memory:inject:none",
+            "type": "log:record",
+            "log_seq": 1,
             "payload": {
-              "chat_run_id": "run-queue-1",
-              "turn_id": "00000000-0000-4000-8000-000000000001"
+              "events": [],
+              "kind": "session_header"
             }
           },
           {
-            "type": "user:message",
+            "type": "log:record",
+            "log_seq": 2,
             "payload": {
-              "entry_id": "e0000001",
-              "display_content": "统计上周工单数量",
-              "start_reason": null,
-              "client_request_id": null,
-              "chat_run_id": "run-queue-1"
-            }
-          },
-          {
-            "type": "loop:turn",
-            "payload": {
-              "loop_name": "root",
-              "turn": 1,
-              "turn_id": "00000000-0000-4000-8000-000000000001",
-              "model": "qwen3.5-122b",
-              "context_window": 131072
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "正在统计"
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "。"
-            }
-          },
-          {
-            "type": "llm:tool_call:created",
-            "payload": {
-              "loop_name": "root",
-              "id": "call_q_1",
-              "function": {
-                "name": "Bash"
-              },
-              "display_name": "执行命令"
-            }
-          },
-          {
-            "type": "llm:tool_call:arguments:delta",
-            "payload": {
-              "loop_name": "root",
-              "id": "call_q_1",
-              "arguments_delta": "{\"command\": \"python count.py\", \"description\": \"统计工单\"}",
-              "display_name": "执行命令"
-            }
-          },
-          {
-            "type": "llm:response:done",
-            "payload": {
-              "loop_name": "root",
-              "role": "assistant",
-              "content": "正在统计。",
-              "tool_calls": [
+              "events": [
                 {
-                  "id": "call_q_1",
-                  "type": "function",
-                  "function": {
-                    "name": "Bash",
-                    "arguments": "{\"command\": \"python count.py\", \"description\": \"统计工单\"}"
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "统计上周工单数量",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "e0000001",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "user",
+                      "saved_ratio": null,
+                      "sequence": 1,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:02.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "e0000001",
+                      "usage": null
+                    }
                   },
-                  "display_name": "执行命令"
+                  "type": "turn:snapshot"
                 }
               ],
-              "response_blocks": [
+              "kind": "message"
+            }
+          },
+          {
+            "type": "log:record",
+            "log_seq": 3,
+            "payload": {
+              "events": [
                 {
-                  "type": "text",
-                  "text": "正在统计。"
-                },
-                {
-                  "type": "tool_call",
-                  "id": "call_q_1",
-                  "name": "Bash",
-                  "arguments": "{\"command\": \"python count.py\", \"description\": \"统计工单\"}"
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "正在统计。",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        },
+                        {
+                          "content": "{\"command\": \"python count.py\", \"description\": \"统计工单\"}",
+                          "delivery_id": null,
+                          "display_name": "执行命令",
+                          "tool_call_id": "call_q_1",
+                          "tool_name": "Bash",
+                          "type": "tool_use"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "00000000-0000-4000-8000-000000000001",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 2,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:03.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [
+                        {
+                          "arguments": "{\"command\": \"python count.py\", \"description\": \"统计工单\"}",
+                          "display_name": "执行命令",
+                          "duration_ms": null,
+                          "id": "call_q_1",
+                          "pending_question_ref": null,
+                          "ran_in_parallel": false,
+                          "result": null,
+                          "started_at": null,
+                          "status": "pending",
+                          "subagent_runs": [],
+                          "tool_name": "Bash",
+                          "workflow_steps": null
+                        }
+                      ],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "00000000-0000-4000-8000-000000000001",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
                 }
               ],
-              "model": "qwen3.5-122b"
+              "kind": "message"
             }
           }
         ]
@@ -212,65 +292,176 @@
         "session_id": "fx-queue",
         "events": [
           {
-            "type": "tool:result:done",
+            "type": "log:record",
+            "log_seq": 4,
             "payload": {
-              "loop_name": "root",
-              "tool_call_id": "call_q_1",
-              "function": {
-                "name": "bash:Bash"
-              },
-              "content": "{\"command\": \"python count.py\", \"exit_code\": 0, \"output\": \"312\\n\", \"truncated\": false, \"timed_out\": false}",
-              "is_error": false,
-              "duration_ms": 120,
-              "started_at": null,
-              "skill_origin": null,
-              "ran_in_parallel": null
-            }
-          },
-          {
-            "type": "loop:turn",
-            "payload": {
-              "loop_name": "root",
-              "turn": 2,
-              "turn_id": "turn:root:2:00000000000000000000000000000002",
-              "model": "qwen3.5-122b",
-              "context_window": 131072
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "上周共 "
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "312 "
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "张工单。"
-            }
-          },
-          {
-            "type": "llm:response:done",
-            "payload": {
-              "loop_name": "root",
-              "role": "assistant",
-              "content": "上周共 312 张工单。",
-              "response_blocks": [
+              "events": [
                 {
-                  "type": "text",
-                  "text": "上周共 312 张工单。"
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "正在统计。",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        },
+                        {
+                          "content": "{\"command\": \"python count.py\", \"description\": \"统计工单\"}",
+                          "delivery_id": null,
+                          "display_name": "执行命令",
+                          "tool_call_id": "call_q_1",
+                          "tool_name": "Bash",
+                          "type": "tool_use"
+                        },
+                        {
+                          "content": "{\"command\": \"python count.py\", \"exit_code\": 0, \"output\": \"312\\n\", \"truncated\": false, \"timed_out\": false}",
+                          "delivery_id": null,
+                          "display_name": "执行命令",
+                          "tool_call_id": "call_q_1",
+                          "tool_name": "Bash",
+                          "type": "tool_result"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "00000000-0000-4000-8000-000000000001",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 2,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:03.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [
+                        {
+                          "arguments": "{\"command\": \"python count.py\", \"description\": \"统计工单\"}",
+                          "display_name": "执行命令",
+                          "duration_ms": 120,
+                          "id": "call_q_1",
+                          "pending_question_ref": null,
+                          "ran_in_parallel": false,
+                          "result": "{\"command\": \"python count.py\", \"exit_code\": 0, \"output\": \"312\\n\", \"truncated\": false, \"timed_out\": false}",
+                          "started_at": null,
+                          "status": "done",
+                          "subagent_runs": [],
+                          "tool_name": "Bash",
+                          "workflow_steps": null
+                        }
+                      ],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "00000000-0000-4000-8000-000000000001",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
                 }
               ],
-              "model": "qwen3.5-122b"
+              "kind": "message"
+            }
+          },
+          {
+            "type": "log:record",
+            "log_seq": 5,
+            "payload": {
+              "events": [
+                {
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "上周共 312 张工单。",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "turn:root:2:00000000000000000000000000000002",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 3,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:05.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "turn:root:2:00000000000000000000000000000002",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
+                }
+              ],
+              "kind": "message"
             }
           },
           {
@@ -319,20 +510,74 @@
         "session_id": "fx-queue",
         "events": [
           {
-            "type": "memory:inject:none",
+            "type": "log:record",
+            "log_seq": 6,
             "payload": {
-              "chat_run_id": "run-queue-2",
-              "turn_id": "00000000-0000-4000-8000-000000000003"
-            }
-          },
-          {
-            "type": "user:message",
-            "payload": {
-              "entry_id": "e0000003",
-              "display_content": "顺便按渠道和优先级拆一下",
-              "start_reason": null,
-              "client_request_id": null,
-              "chat_run_id": "run-queue-2"
+              "events": [
+                {
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "顺便按渠道和优先级拆一下",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "e0000003",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "user",
+                      "saved_ratio": null,
+                      "sequence": 4,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:06.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "e0000003",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
+                }
+              ],
+              "kind": "message"
             }
           }
         ]
@@ -344,49 +589,74 @@
         "session_id": "fx-queue",
         "events": [
           {
-            "type": "loop:turn",
+            "type": "log:record",
+            "log_seq": 7,
             "payload": {
-              "loop_name": "root",
-              "turn": 1,
-              "turn_id": "00000000-0000-4000-8000-000000000003",
-              "model": "qwen3.5-122b",
-              "context_window": 131072
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "按渠道：电话 120、在"
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "线 150、邮件 42；"
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "高优先级 37 张。"
-            }
-          },
-          {
-            "type": "llm:response:done",
-            "payload": {
-              "loop_name": "root",
-              "role": "assistant",
-              "content": "按渠道：电话 120、在线 150、邮件 42；高优先级 37 张。",
-              "response_blocks": [
+              "events": [
                 {
-                  "type": "text",
-                  "text": "按渠道：电话 120、在线 150、邮件 42；高优先级 37 张。"
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "按渠道：电话 120、在线 150、邮件 42；高优先级 37 张。",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "00000000-0000-4000-8000-000000000003",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 5,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:07.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "00000000-0000-4000-8000-000000000003",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
                 }
               ],
-              "model": "qwen3.5-122b"
+              "kind": "message"
             }
           },
           {
@@ -594,6 +864,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -660,6 +931,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -735,9 +1007,11 @@
                   "started_at": null,
                   "status": "pending",
                   "subagent_runs": [],
-                  "tool_name": "Bash"
+                  "tool_name": "Bash",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null
@@ -804,6 +1078,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -887,9 +1162,11 @@
                   "started_at": null,
                   "status": "done",
                   "subagent_runs": [],
-                  "tool_name": "Bash"
+                  "tool_name": "Bash",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null
@@ -946,6 +1223,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "turn:root:2:00000000000000000000000000000002",
               "usage": null
@@ -1012,6 +1290,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -1095,9 +1374,11 @@
                   "started_at": null,
                   "status": "done",
                   "subagent_runs": [],
-                  "tool_name": "Bash"
+                  "tool_name": "Bash",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null
@@ -1154,6 +1435,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "turn:root:2:00000000000000000000000000000002",
               "usage": null
@@ -1210,6 +1492,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000003",
               "usage": null
@@ -1276,6 +1559,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -1359,9 +1643,11 @@
                   "started_at": null,
                   "status": "done",
                   "subagent_runs": [],
-                  "tool_name": "Bash"
+                  "tool_name": "Bash",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null
@@ -1418,6 +1704,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "turn:root:2:00000000000000000000000000000002",
               "usage": null
@@ -1474,6 +1761,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000003",
               "usage": null
@@ -1530,6 +1818,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000003",
               "usage": null

@@ -64,14 +64,7 @@ describe("useReplay", () => {
     const client = makeClient(getReplayPreview as unknown as () => Promise<unknown>)
 
     act(() => {
-      session._handleTurnStart({
-        turn_id: "t1",
-        sequence: 1,
-        status: "streaming",
-        blocks: [],
-        tool_calls: [],
-        // biome-ignore lint/suspicious/noExplicitAny: 测试只需要驱动流式状态
-      } as any)
+      session._handleTurnEvents([{ type: "loop:turn", payload: { turn_id: "t1" } }])
     })
 
     const { result } = renderHook(() => useReplay(session), { wrapper: wrapper(client) })

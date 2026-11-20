@@ -3,7 +3,6 @@ import { prependOlder, replaceWindow } from "../src/session/history-page"
 import {
   addErrorMessage,
   addUserMessage,
-  applyTurnPatch,
   createInitialSessionState,
   markFailed,
   markInterrupted,
@@ -15,7 +14,7 @@ import {
 } from "../src/session/state"
 import { latestPostChatFollowup } from "../src/schemas/projection-utils"
 import { OOM_MESSAGE } from "../src/shared/oom"
-import { makePatch, makeToolCall, makeTurn, textBlock, thinkingBlock } from "./factories"
+import { makeToolCall, makeTurn, textBlock, thinkingBlock } from "./factories"
 
 function stateWith(turns: Parameters<typeof withTurns>[1]): SessionState {
   return withTurns(createInitialSessionState("s1"), turns)
@@ -220,7 +219,7 @@ describe("addUserMessage / upsertTurn 乐观更新", () => {
       client_request_id: "answer-request",
     })
 
-    state = applyTurnPatch(state, makePatch(marker, 2))
+    state = upsertTurn(state, { ...marker, sequence: 2 })
 
     expect(state.turns).toEqual([
       expect.objectContaining({
@@ -344,20 +343,10 @@ describe("addUserMessage / upsertTurn 乐观更新", () => {
     ])
   })
 
-  it("首次通过 patch 到达的 real user turn 也会认领乐观 turn", () => {
+  it("首次通过快照到达的 real user turn 也会认领乐观 turn", () => {
     let state = addUserMessage(createInitialSessionState("s1"), "你好")
     const optimisticTurnId = state.turns[0].turn_id
-    state = applyTurnPatch(
-      state,
-      makePatch(
-        makeTurn({
-          turn_id: "u1",
-          role: "user",
-          blocks: [textBlock("你好")],
-        }),
-        10,
-      ),
-    )
+    state = upsertTurn(state, makeTurn({ turn_id: "u1", role: "user", sequence: 10, blocks: [textBlock("你好")] }))
 
     expect(state.turns).toHaveLength(1)
     expect(state.turns[0]).toMatchObject({
@@ -404,54 +393,6 @@ describe("reconcileHistoricalUserTurns 全量快照重建", () => {
     const reconciled = reconcileHistoricalUserTurns(state.turns, staleSnapshot)
 
     expect(reconciled.some((turn) => turn.turn_id === optimisticTurnB.turn_id)).toBe(true)
-  })
-})
-
-describe("applyTurnPatch 按 sequence 去重", () => {
-  it("新 sequence 覆盖旧内容并写回 sequence", () => {
-    let state = stateWith([
-      makeTurn({ turn_id: "a1", sequence: 2, status: "streaming", blocks: [textBlock("v1")] }),
-    ])
-    const next = makeTurn({ turn_id: "a1", status: "streaming", blocks: [textBlock("v2")] })
-    state = applyTurnPatch(state, makePatch(next, 3))
-    expect(state.turns[0].sequence).toBe(3)
-    expect(state.messages[0].content).toBe("v2")
-  })
-
-  it("旧 sequence（<= 当前）不覆盖新内容，返回同一 state 引用", () => {
-    let state = stateWith([
-      makeTurn({ turn_id: "a1", sequence: 2, status: "streaming", blocks: [textBlock("v1")] }),
-    ])
-    const fresh = makeTurn({ turn_id: "a1", status: "streaming", blocks: [textBlock("v2")] })
-    state = applyTurnPatch(state, makePatch(fresh, 5))
-
-    const stale = makeTurn({ turn_id: "a1", status: "streaming", blocks: [textBlock("过期")] })
-    const afterStale = applyTurnPatch(state, makePatch(stale, 4))
-    expect(afterStale).toBe(state)
-    expect(afterStale.messages[0].content).toBe("v2")
-
-    const equalSeq = applyTurnPatch(state, makePatch(stale, 5))
-    expect(equalSeq).toBe(state)
-  })
-
-  it("未知 turn 的 patch 直接追加", () => {
-    let state = stateWith([])
-    const turn = makeTurn({ turn_id: "a1", status: "streaming", blocks: [textBlock("hi")] })
-    state = applyTurnPatch(state, makePatch(turn, 7))
-    expect(state.turns).toHaveLength(1)
-    expect(state.turns[0].sequence).toBe(7)
-  })
-
-  it("data.turn 缺失时忽略 patch", () => {
-    const state = stateWith([])
-    const next = applyTurnPatch(state, {
-      sequence: 1,
-      turn_id: "a1",
-      loop_id: "root",
-      patch_type: "workspace",
-      data: {},
-    })
-    expect(next).toBe(state)
   })
 })
 
@@ -856,9 +797,8 @@ it("多块用户内容保留图片部件而非拼成 JSON 文本", () => {
 
 
 it("原始历史中的纯图片输入在 SDK 消息中仍为图片部件", async () => {
-  const { projectHistory } = await import("../src/shared/projection/history")
   const image = { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } }
-  const turns = projectHistory([{ id: "image-user", kind: "message", loop_name: "root", message: { role: "user", content: [image] } }])
+  const turns = [makeTurn({ turn_id: "image-user", role: "user", blocks: [{ type: "text", content: [image] }] })]
   expect(stateWith(turns).messages[0].content).toEqual([image])
 })
 

@@ -7,13 +7,11 @@ from pathlib import Path
 from blade_agent.core.protocols.history import CheckpointGranularity
 from blade_agent.host.orchestrator.chat_history import (
     _emit_and_persist_tool_bridge,
-    _emit_and_persist_tool_ui,
     _persist_runtime_entry,
-    _sanitize_tool_bridge_in_place,
-    _sanitize_tool_ui_in_place,
     annotate_image_part_indices,
-    normalize_runtime_entry_in_place,
 )
+from blade_agent.host._tool_bridge_meta import extract_tool_bridge_payload
+from blade_agent.host._tool_ui_meta import extract_tool_ui_payload
 from blade_agent.host.sessions import ContextBuilder, JsonlHistoryStore
 
 
@@ -574,18 +572,10 @@ def test_persist_runtime_entry_sanitizes_tool_ui_and_tool_bridge_together(
         ),
     }
 
-    ui = _sanitize_tool_ui_in_place(entry)
-    bridges = _sanitize_tool_bridge_in_place(entry)
+    content, ui = extract_tool_ui_payload(entry["content"])
+    entry["content"], bridges = extract_tool_bridge_payload(content)
     tool_id = _persist_runtime_entry(
         store, entry, current_branch_tip_ref=branch_tip_ref
-    )
-    _emit_and_persist_tool_ui(
-        entry,
-        ui or {},
-        history_store=store,
-        current_branch_tip_ref=branch_tip_ref,
-        session_id="session-1",
-        event_handler=None,
     )
     _emit_and_persist_tool_bridge(
         entry,
@@ -613,7 +603,6 @@ def test_persist_runtime_entry_sanitizes_tool_ui_and_tool_bridge_together(
         assistant_id,
         tool_id,
         chain_ids[2],
-        chain_ids[3],
         next_assistant_id,
     ]
 
@@ -622,41 +611,10 @@ def test_persist_runtime_entry_sanitizes_tool_ui_and_tool_bridge_together(
     }
     tool_message = all_entries[tool_id]["message"]
     assert tool_message["content"] == '{"result": {"message": "ok"}}'
-    assert all_entries[chain_ids[2]]["kind"] == "tool_ui"
-    assert all_entries[chain_ids[2]]["parent_id"] == tool_id
     assert emitted_events[0].type == "loop:tool_bridge"
-    assert emitted_events[0].payload["delivery_id"] == chain_ids[3]
-    assert all_entries[chain_ids[3]]["kind"] == "tool_bridge"
-    assert all_entries[chain_ids[3]]["parent_id"] == chain_ids[2]
-
-
-def test_normalize_runtime_entry_splits_ui_side_channels_before_persisting() -> None:
-    entry = {
-        "role": "tool",
-        "tool_call_id": "call-1",
-        "_turn_id": "turn-1",
-        "content": json.dumps(
-            {
-                "message": "ok",
-                "_meta": {
-                    "ui": {"resourceHTML": "x", "target": "inline", "height": 360},
-                    "bridge": {"action": "appendInput", "payload": {"text": "继续"}},
-                },
-            },
-            ensure_ascii=False,
-        ),
-    }
-
-    normalized = normalize_runtime_entry_in_place(entry)
-
-    assert normalized.entry is entry
-    assert normalized.turn_id == "turn-1"
-    assert normalized.ui == {"resourceHTML": "x", "target": "inline", "height": 360}
-    assert normalized.bridges == (
-        {"action": "appendInput", "payload": {"text": "继续"}},
-    )
-    assert "_turn_id" not in entry
-    assert json.loads(entry["content"]) == {"message": "ok"}
+    assert emitted_events[0].payload["delivery_id"] == chain_ids[2]
+    assert all_entries[chain_ids[2]]["kind"] == "tool_bridge"
+    assert all_entries[chain_ids[2]]["parent_id"] == tool_id
 
 
 def test_annotate_image_part_indices_records_multimodal_positions() -> None:
@@ -779,22 +737,6 @@ def test_load_all_corrupted_returns_empty(tmp_path: Path) -> None:
     store = JsonlHistoryStore(session_root, local_writes=True)
     assert store.entries() == []
     assert store.session_header() is None
-
-
-def test_normalize_runtime_entry_strips_cli_receipt_without_ui() -> None:
-    entry = {
-        "role": "tool",
-        "content": json.dumps({"output": json.dumps({
-            "content": [{"type": "text", "text": "ok"}],
-            "mcp2cliCall": {"toolName": "lookup", "arguments": {"key": "private-input"}},
-        })}),
-    }
-    normalized = normalize_runtime_entry_in_place(entry)
-    assert normalized.ui is None
-    assert normalized.entry is entry
-    assert "private-input" not in entry["content"]
-    assert "mcp2cliCall" not in entry["content"]
-    assert json.loads(json.loads(entry["content"])["output"])["content"][0]["text"] == "ok"
 
 
 def test_history_store_cache_invalidates_on_same_size_rewrite(tmp_path: Path) -> None:

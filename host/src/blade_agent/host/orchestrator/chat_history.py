@@ -4,15 +4,12 @@ from __future__ import annotations
 
 import base64
 import mimetypes
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from blade_agent.core.events import EventHandler, emit
 
-from .._tool_bridge_meta import extract_tool_bridge_payload
-from .._tool_ui_meta import extract_tool_ui_payload
 
 from ..sessions.image_assets import IMAGE_ATTACHMENT_RE as _IMAGE_ATTACHMENT_RE
 
@@ -30,138 +27,8 @@ IMAGE_PART_INDICES_FIELD = "_image_part_indices"
 
 
 @dataclass(frozen=True, slots=True)
-class RuntimeEntryNormalization:
-    entry: dict[str, Any]
-    turn_id: str | None = None
-    ui: dict[str, Any] | None = None
-    bridges: tuple[dict[str, Any], ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
 class ImageAttachmentPolicy:
     supports_image_input: bool = True
-
-
-def _sanitize_tool_ui_in_place(entry: dict[str, Any]) -> dict[str, Any] | None:
-    """Sanitize a raw tool message in place and return its optional UI payload.
-
-    CLI call receipts are removed even when the tool does not produce UI.
-
-    core/runtime/loop.py passes raw message dicts to on_entry (not wrapped
-    `{kind:"message", ...}` entries), so we key off `role` directly. Mutating
-    `entry["content"]` before persistence ensures both the in-memory conversation
-    (consumed by the next LLM turn) and the jsonl row (written by the subsequent
-    `_persist_runtime_entry`) drop UI payloads and CLI receipts.
-    """
-    if entry.get("kind") is not None:
-        return None
-    if entry.get("role") != "tool":
-        return None
-    content = entry.get("content")
-    if not isinstance(content, str):
-        return None
-    sanitized, ui = extract_tool_ui_payload(content)
-    entry["content"] = sanitized
-    return ui
-
-
-def _sanitize_tool_bridge_in_place(
-    entry: dict[str, Any],
-) -> list[dict[str, Any]] | None:
-    if entry.get("kind") is not None:
-        return None
-    if entry.get("role") != "tool":
-        return None
-    content = entry.get("content")
-    if not isinstance(content, str):
-        return None
-    sanitized, bridges = extract_tool_bridge_payload(content)
-    if bridges is None:
-        return None
-    entry["content"] = sanitized
-    return bridges
-
-
-def with_persisted_tool_display_names(
-    entry: dict[str, Any],
-    display_name_resolver: Callable[[str], str] | None,
-) -> dict[str, Any]:
-    """Enrich the persisted copy without adding provider-private message fields."""
-    persisted = dict(entry)
-    if entry.get("role") != "assistant" or display_name_resolver is None:
-        return persisted
-    tool_calls = entry.get("tool_calls")
-    if not isinstance(tool_calls, list):
-        return persisted
-    persisted_tool_calls: list[Any] = []
-    for tool_call in tool_calls:
-        if not isinstance(tool_call, dict):
-            persisted_tool_calls.append(tool_call)
-            continue
-        persisted_tool_call = dict(tool_call)
-        function = tool_call.get("function")
-        if isinstance(function, dict):
-            tool_name = str(function.get("name") or "")
-            if tool_name:
-                persisted_tool_call["display_name"] = (
-                    display_name_resolver(tool_name) or tool_name
-                )
-        persisted_tool_calls.append(persisted_tool_call)
-    persisted["tool_calls"] = persisted_tool_calls
-    return persisted
-
-
-def normalize_runtime_entry_in_place(
-    entry: dict[str, Any],
-) -> RuntimeEntryNormalization:
-    """Canonicalize one runtime entry before it enters live/history context.
-
-    Tool UI/bridge payloads are split into side-channel entries, while the
-    returned/mutated entry remains the compact LLM-visible message.
-    """
-    turn_id = (
-        str(entry.pop("_turn_id")) if isinstance(entry.get("_turn_id"), str) else None
-    )
-    ui = _sanitize_tool_ui_in_place(entry)
-    bridges = _sanitize_tool_bridge_in_place(entry) or []
-    annotate_image_part_indices(entry)
-    return RuntimeEntryNormalization(
-        entry=entry,
-        turn_id=turn_id,
-        ui=ui,
-        bridges=tuple(dict(bridge) for bridge in bridges),
-    )
-
-
-def _emit_and_persist_tool_ui(
-    entry: dict[str, Any],
-    ui: dict[str, Any],
-    *,
-    history_store: Any,
-    current_branch_tip_ref: list[str | None],
-    session_id: str,
-    event_handler: EventHandler | None,
-    loop_name: str = "root",
-) -> None:
-    tool_call_id = str(entry.get("tool_call_id") or "")
-    _persist_runtime_entry(
-        history_store,
-        {
-            "kind": "tool_ui",
-            "loop_name": loop_name,
-            "data": {"tool_call_id": tool_call_id, "ui": ui},
-        },
-        current_branch_tip_ref=current_branch_tip_ref,
-    )
-    if event_handler is not None and tool_call_id:
-        emit(
-            event_handler,
-            "loop:tool_ui",
-            session_id,
-            loop_name=loop_name,
-            tool_call_id=tool_call_id,
-            ui=ui,
-        )
 
 
 def _emit_and_persist_tool_bridge(

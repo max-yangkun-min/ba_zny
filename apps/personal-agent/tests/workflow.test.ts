@@ -403,7 +403,7 @@ test('重置事务失败保留记录和旧能力，不发布重置事件并解�
     await assert.rejects(s.client.reset.mutate({ conversationId: old.id }), /模拟重置失败/);
     assert.equal(s.engine.isResetting('alice'), false);
     assert.equal(s.store.main('alice').id, old.id);
-    assert.equal(s.store.capability(s.store.decrypt(old.capability))!.id, old.id);
+    assert.equal(s.store.get<{id:string}>('SELECT id FROM conversations WHERE capability_hash=?', old.capability_hash)!.id, old.id);
     assert.equal(s.store.messages('alice')[0].content, '保留消息');
     assert.deepEqual(s.store.all<{ kind: string }>('SELECT kind FROM events WHERE owner=? AND sequence>?', 'alice', cursor).map(e => e.kind), ['state']);
   } finally { await s.close(); }
@@ -442,7 +442,7 @@ test('重置仅清空当前用户、撤销旧能力并用当前方案立即创�
     assert.equal(created.biz_role_id, 'main'); assert.deepEqual(created.mcp_sources[0].include_tools, [...MAIN_TOOLS]);
     assert.ok(created.session_solution_files.some((f: any) => f.path === 'roles/main/AGENTS.md.j2' && f.content.includes('个人管家')));
     for (const oldId of ['old-main', 'old-worker']) { assert.ok(calls.includes(`cancel ${oldId}`)); assert.ok(calls.includes(`POST /api/sessions/${oldId}/stop`)); }
-    assert.equal(s.store.capability(s.store.decrypt(old.capability)), undefined);
+    assert.equal(s.store.get<{id:string}>('SELECT id FROM conversations WHERE capability_hash=?', old.capability_hash), undefined);
     assert.deepEqual(s.store.messages('alice'), []); assert.deepEqual(s.store.tasks('alice'), []);
     assert.equal(s.store.file('alice', file.id), undefined); await assert.rejects(s.store.fileBytes(file.id));
     assert.deepEqual(s.store.debugEntries('alice', old.id), []);

@@ -6,37 +6,14 @@ import pytest
 
 from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host.execution import LocalExecutionRuntime
-from blade_agent.host.sandbox import LocalSandboxProvider
+from tests._helpers.fake_sandbox import fake_runtime_provider
 from blade_agent.host.tool_host import FileToolProvider
 
 
-class _SandboxRuntimeProvider(LocalSandboxProvider):
-    async def install_requirements(self, **kwargs: object) -> None:
-        del kwargs
-
-    async def start_background(
-        self,
-        bg_id: str,
-        command: str,
-        *,
-        cwd: str,
-        env: dict[str, str] | None = None,
-        sandbox_type: str = "default",
-    ) -> None:
-        await super().start_background(bg_id, command, cwd=cwd, env=env, sandbox_type=sandbox_type)
-
-    async def stop_background(self, bg_id: str, *, sandbox_type: str = "default") -> None:
-        await super().stop_background(bg_id, sandbox_type=sandbox_type)
-
-    async def read_background_status(self, bg_id: str) -> dict[str, object] | None:
-        return await super().read_background_status(bg_id)
-
-    async def read_background_log(self, bg_id: str, *, tail: int | None = None) -> str:
-        return await super().read_background_log(bg_id, tail=tail)
-
-
 def _runtime(workspace: Path) -> LocalExecutionRuntime:
-    return LocalExecutionRuntime(workspace, provider=_SandboxRuntimeProvider(workspace))
+    provider = fake_runtime_provider(workspace)
+    del provider.CONTAINER_SESSION_DIR
+    return LocalExecutionRuntime(workspace, provider=provider)
 
 
 def _make_session(tmp_path: Path, session_id: str) -> tuple[Path, Path]:

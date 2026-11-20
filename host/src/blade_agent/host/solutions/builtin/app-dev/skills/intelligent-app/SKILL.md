@@ -91,7 +91,7 @@ chat.sessionId   // 交给 ChatView 的 sessionId
   别把业务逻辑写进 Skill 正文。
 - 用户上传的普通业务文件（Markdown、CSV、PDF）不要走这条路，那是文件上传。
 
-`examples/components/AssistantPane.tsx` 已经把这条打通了，传 `session={{ skills: [...] }}` 即可；
+`examples/agent-frontend/src/components/AssistantPane.tsx` 已经把这条打通了，传 `session={{ skills: [...] }}` 即可；
 后端那份用 `createAgentBridge({ skills: [...] })`。更细的参数以 `connect-blade-agent-frontend` 为准。
 
 **智能体在自己的沙盒里，所以 Skill 里写的接口地址必须是它访问得到的**——写 `localhost` 它会去连
@@ -99,16 +99,16 @@ chat.sessionId   // 交给 ChatView 的 sessionId
 
 ## 别从零写，copy 组件
 
-本技能目录的 `examples/components/` 下是四个**单文件组件**，每个都自带样式、copy 一个文件就能用。
+下表直接引用各可运行示例的源文件。按所选模式复制对应文件，组件自带样式。
 按接法挑，不要照着示例重新手写一遍：
 
 | 要什么 | copy 这个文件 | 依赖 |
 |---|---|---|
-| 浏览器直连 Blade 的助手面板（ChatView + 建会话带 Skill + 页面双向联动） | `components/AssistantPane.tsx` | `@blade-hq/agent-client` + `@blade-hq/agent-react` |
-| 把 Blade 智能体接到自己后端（会话复用、连接等待、并发闸、超时、过程转发） | `components/agent-bridge.tsx` | `@blade-hq/agent-client` |
-| 直接调模型的后端（配置存服务端、把模型请求原样转发只补密钥） | `components/llm-chat.tsx` | 无 |
-| 模型助手面板（登录 / 密钥 / 选模型 + 官方聊天组件的纯 LLM 模式） | `components/LlmAssistantPane.tsx` | `@blade-hq/agent-react` |
-| 助手对话面板（状态灯 / 设置 / 消息 / 干活过程 / 输入框），模式2 用 | `components/AgentChatPanel.tsx` | 只要 react |
+| 浏览器直连 Blade 的助手面板（ChatView + 建会话带 Skill + 页面双向联动） | `examples/agent-frontend/src/components/AssistantPane.tsx` | `@blade-hq/agent-client` + `@blade-hq/agent-react` |
+| 把 Blade 智能体接到自己后端（会话复用、连接等待、并发闸、超时、过程转发） | `examples/agent-backend/src/components/agent-bridge.tsx` | `@blade-hq/agent-client` |
+| 直接调模型的后端（配置存服务端、把模型请求原样转发只补密钥） | `examples/direct-llm/src/components/llm-chat.tsx` | 无 |
+| 模型助手面板（登录 / 密钥 / 选模型 + 官方聊天组件的纯 LLM 模式） | `examples/direct-llm/src/components/LlmAssistantPane.tsx` | `@blade-hq/agent-react` |
+| 助手对话面板（状态灯 / 设置 / 消息 / 干活过程 / 输入框），模式2 用 | `examples/agent-backend/src/components/AgentChatPanel.tsx` | 只要 react |
 
 配法就三种：
 
@@ -159,7 +159,7 @@ OpenAI，所以前端直接用官方 SDK 的 `<ChatView mode="llm">`。工具调
    `defaultServiceModel`——那就是 Blade 自己在用的网关。**别猜端口**，不同部署不一样
    （实测 30000、31000）。
 
-`examples/components/llm-chat.tsx` 传 `blade: { baseUrl }` 就启用这个入口；面板会自动多出
+`examples/direct-llm/src/components/llm-chat.tsx` 传 `blade: { baseUrl }` 就启用这个入口；面板会自动多出
 登录按钮，下面仍保留手工填写，用来对接别家模型服务。
 
 三个坑都踩过了，照着抄别再踩：

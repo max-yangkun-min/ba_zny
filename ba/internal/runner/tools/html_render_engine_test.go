@@ -216,7 +216,13 @@ func TestRenderHtmlEngineSurvivesPlatformOutage(t *testing.T) {
 					}
 				}
 			}
-			rest, err := projections.NewBuilder(projections.BuilderOptions{}).FromHistory(history)
+			projector, err := server.NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {
+				return projections.NewBuilder(projections.BuilderOptions{})
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rest, err := projector.ProjectHistorySnapshot(context.Background(), server.HistorySnapshot{Entries: history.Entries, ActiveBranch: history.ActiveBranch, Subagents: history.Subagents}, true)
 			if err != nil {
 				t.Fatal(err)
 			}

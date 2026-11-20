@@ -3,13 +3,12 @@ import { completedBackgroundTask, type BackgroundTaskEvent } from "./background"
 import { LogCursor } from "./log-cursor"
 import type { TopicAssetRef } from "../schemas/topic-assets"
 import {
-  acceptedPostChatFollowupCompletesLatestRun,
   ClientProjectionBuilder,
   hasChatRunEvent,
   type RawEvent,
 } from "../shared/projection"
 import type { MessageContent, ToolBridgeContent, ToolCallInfo } from "../schemas/message"
-import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
+import type { ContentBlock, TurnProjection } from "../schemas/projection"
 import type { ReplaySpeed, ReplayState, SessionStatus } from "../schemas/session"
 import { CommandRegistry, type CommandHandler } from "../commands/registry"
 import { Emitter, type AgentSessionEvents } from "./events"
@@ -43,7 +42,6 @@ import {
   addErrorMessage,
   addUserMessage,
   withoutOptimisticUserTurns,
-  applyTurnPatch,
   createInitialSessionState,
   withWorkflowEvent,
   extractModeFromBlocks,
@@ -349,9 +347,6 @@ export class AgentSession {
   private activeReplayPlaybackId: string | null = null
   private readonly projectionBuilder = new ClientProjectionBuilder()
 
-  private readonly pendingTurnPatches = new Map<string, PatchEnvelope>()
-  private patchFlushHandle: number | ReturnType<typeof globalThis.setTimeout> | null = null
-  private patchFlushCancel: (() => void) | null = null
 
   private joined = false
   private joinPending: Promise<void> | null = null
@@ -1045,7 +1040,6 @@ export class AgentSession {
     this.invalidateTimeline()
     this.invalidateOlderPaging()
     this.state = { ...this.state, nextBefore: null, loadingOlder: false }
-    this.cancelPatchFlush()
     this.listeners.clear()
     this.emitter.clear()
     this.commands.clear()
@@ -1197,27 +1191,6 @@ export class AgentSession {
     return run
   }
 
-  _handleTurnStart(turn: TurnProjection): void {
-    this.markRunningIfIdle()
-    this.applyTurn(turn)
-  }
-
-  _handleTurnPatch(patch: PatchEnvelope): void {
-    this.markRunningIfIdle()
-    if (patch.data.workspace_changed) {
-      const { paths, workspace_path: workspacePath } = patch.data.workspace_changed
-      this.emitter.emit("workspaceChanged", {
-        ...(paths?.length ? { paths } : {}),
-        ...(workspacePath ? { workspacePath } : {}),
-      })
-    }
-    const current = this.pendingTurnPatches.get(patch.turn_id)
-    if (!current || patch.sequence >= current.sequence) {
-      this.pendingTurnPatches.set(patch.turn_id, patch)
-    }
-    this.schedulePatchFlush()
-  }
-
   _handleTurnEnd(turn: TurnProjection): void {
     this.applyTurn(turn)
   }
@@ -1242,9 +1215,15 @@ export class AgentSession {
       this.activeReplayPlaybackId = null
       this.projectionBuilder.reset()
       this.update((state) => ({ ...state, lastRun: null, preparationError: null }))
-      this.pendingTurnPatches.clear()
       this.epochReloadRequested += 1
     }
+    const canSkipRefresh = !replayed && !delivery.reload && this.logCursor.isContiguous &&
+      this.epochReloadRequested === 0 && this.replaceInFlight === 0 &&
+      this.state.activeCompaction === null && this.activeReplayPlaybackId === null &&
+      !this.state.replay?.isReplay && !this.subscriptionReplaySource && !events.some(({ type, payload }) =>
+        type.startsWith("replay:") || type.startsWith("compaction:") ||
+        (type === "turn:snapshot" && (payload.turn as TurnProjection).kind === "compaction") ||
+        (type === "log:notification" && (payload.event as RawEvent).type.startsWith("compaction:")))
     const activeCompactionIds = new Set(this.state.turns
       .filter(turn => turn.kind === "compaction" && turn.status === "streaming")
       .map(turn => turn.compaction_id))
@@ -1306,7 +1285,6 @@ export class AgentSession {
       if (event.type === "turn:snapshot") {
         const turn = event.payload.turn as unknown as TurnProjection
         this.projectionBuilder.acceptDurableTurn(turn)
-        this.pendingTurnPatches.delete(turn.turn_id)
         this.applyTurn(turn,
           replayed ? (this.subscriptionReplaySource ?? "bootstrap_replay") : "live")
       }
@@ -1331,7 +1309,11 @@ export class AgentSession {
     let start = 0
     for (let index = 0; index < events.length; index += 1) {
       if (events[index]?.type !== "chat:end") continue
-      this.processRawEventSlice(events.slice(start, index + 1), replayed)
+      const terminal = events[index]
+      const skipRefresh = canSkipRefresh && terminal.payload.status === "completed" &&
+        incoming.some(({ type, payload }) => type === "log:record" &&
+          payload.kind === "run_end" && Array.isArray(payload.events) && payload.events.includes(terminal))
+      this.processRawEventSlice(events.slice(start, index + 1), replayed, skipRefresh)
       start = index + 1
     }
     this.processRawEventSlice(events.slice(start), replayed)
@@ -1347,7 +1329,7 @@ export class AgentSession {
     }
   }
 
-  private processRawEventSlice(events: RawEvent[], replayed: boolean): void {
+  private processRawEventSlice(events: RawEvent[], replayed: boolean, skipRefresh = false): void {
     if (!events.length) return
     this.dispatchRawCommands(events)
     const terminalChatEndStatus = extractTerminalChatEndStatus(events)
@@ -1367,11 +1349,8 @@ export class AgentSession {
       }
     }
     this.applyWorkflowEvents(events)
-    if (
-      terminalChatEndStatus ||
-      acceptedPostChatFollowupCompletesLatestRun(events, updates)
-    ) {
-      this.completeChat(terminalChatEndStatus ?? "completed", replayed)
+    if (terminalChatEndStatus) {
+      this.completeChat(terminalChatEndStatus, replayed, skipRefresh)
       return
     }
 
@@ -1421,14 +1400,12 @@ export class AgentSession {
     if (payload.queued === true) return false
     this.recordRunResult(payload)
     this.noteLiveStatus()
-    this.flushPatches()
     this.completeChat(status)
     return true
   }
 
   _handleSystemError(message: string, code?: string): void {
     this.noteLiveStatus()
-    this.flushPatches()
     const finalMessage = userFacingErrorText(message)
     this.update((s) =>
       addErrorMessage(
@@ -1629,9 +1606,10 @@ export class AgentSession {
     }).catch(() => undefined)
   }
 
-  private completeChat(status: string, replayed = false): void {
+  private completeChat(status: string, replayed = false, skipRefresh = false): void {
+    const needsRefresh = !skipRefresh || this.pendingOptimisticTurnIds.size > 0
     this.finishStreaming(status)
-    void this.refreshAuthoritativeHistory({}, replayed)
+    if (needsRefresh) void this.refreshAuthoritativeHistory({}, replayed)
     this.emitter.emit("chatEnd", { status })
   }
 
@@ -1663,63 +1641,12 @@ export class AgentSession {
     turn: TurnProjection,
     source: AgentSessionEvents["toolResult"]["source"] = "live",
   ): void {
-    this.flushPatches()
     this.markTurnFresh(turn.turn_id)
     if (extractModeFromBlocks(turn.blocks)) this.modeRevision += 1
     const previous = this.state
     this.update((s) => upsertTurn(s, turn))
     this.pruneOptimisticLiveRevisions()
     this.emitTurnDerivedEvents(previous, turn, source)
-  }
-
-  private schedulePatchFlush(): void {
-    if (this.patchFlushHandle != null) return
-    const flush = () => {
-      this.patchFlushHandle = null
-      this.patchFlushCancel = null
-      this.flushPatches()
-    }
-    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
-      const handle = window.requestAnimationFrame(flush)
-      this.patchFlushHandle = handle
-      this.patchFlushCancel = () => window.cancelAnimationFrame(handle)
-      return
-    }
-    const handle = globalThis.setTimeout(flush, 33)
-    this.patchFlushHandle = handle
-    this.patchFlushCancel = () => globalThis.clearTimeout(handle)
-  }
-
-  private cancelPatchFlush(): void {
-    this.patchFlushCancel?.()
-    this.patchFlushHandle = null
-    this.patchFlushCancel = null
-    this.pendingTurnPatches.clear()
-  }
-
-  private flushPatches(): void {
-    if (this.pendingTurnPatches.size === 0) return
-    const patches = [...this.pendingTurnPatches.values()].sort(
-      (left, right) => left.sequence - right.sequence,
-    )
-    this.pendingTurnPatches.clear()
-    for (const patch of patches) {
-      const previous = this.state
-      const next = applyTurnPatch(previous, patch)
-      if (next === previous) continue
-      this.liveRevision += 1
-      this.liveRevisions.set(patch.turn_id, this.liveRevision)
-      const turn = patch.data.turn
-      if (turn && extractModeFromBlocks(turn.blocks)) this.modeRevision += 1
-      this.setState(next)
-      this.pruneOptimisticLiveRevisions()
-      if (turn) this.emitTurnDerivedEvents(previous, turn)
-    }
-    if (this.patchFlushCancel) {
-      this.patchFlushCancel()
-      this.patchFlushHandle = null
-      this.patchFlushCancel = null
-    }
   }
 
   private emitTurnDerivedEvents(

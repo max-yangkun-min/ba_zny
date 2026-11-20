@@ -198,42 +198,42 @@ export class FakeServer {
   }
 
   isRunning(): boolean {
-    let running = false
-    for (const frame of this.sample.frames.slice(0, this.cursor)) {
-      if (frame.event === "chat:start") running = true
-      if (frame.event === "chat:end") running = false
-    }
-    return running
+    return this.sessionStatus() === "running"
   }
 
   sessionStatus(): string {
     let status = "created"
     for (const frame of this.sample.frames.slice(0, this.cursor)) {
-      if (frame.event === "chat:start") status = "running"
-      if (frame.event === "chat:end") {
-        const end = String(frame.data.status ?? "completed")
-        status =
-          end === "paused"
-            ? "waiting_for_input"
-            : end === "interrupted" || end === "failed"
-              ? end
-              : "completed"
+      const events = frame.event === "turn:events"
+        ? rawFrameEvents(frame).flatMap((event) => event.type === "log:record" ? event.payload.events as FrameEvent[] : [event])
+        : [{ type: frame.event, payload: frame.data }]
+      for (const { type, payload } of events) {
+        if (type === "chat:start") status = "running"
+        if (type === "chat:end") status = payload.status === "paused" ? "waiting_for_input" : String(payload.status ?? "completed")
       }
     }
     return status
   }
 
-  replayBuffer(): Array<Record<string, unknown>> {
-    let buffer: Array<Record<string, unknown>> = []
+  replayBuffer(): FrameEvent[] {
+    let buffer: FrameEvent[] = []
     for (const frame of this.sample.frames.slice(0, this.cursor)) {
-      if (frame.event !== "turn:events") continue
-      const events = (frame.data.events as Array<Record<string, unknown>> | undefined) ?? []
-      for (const event of events) {
-        buffer.push(event)
+      for (const event of rawFrameEvents(frame)) {
         if (event.type === "chat:end") buffer = []
+        else buffer.push(event)
       }
     }
-    return structuredClone(buffer)
+    const durableTurnIds = new Set(buffer.flatMap((event) => event.type === "log:record"
+      ? (event.payload.events as FrameEvent[]).flatMap((child) => child.type === "turn:snapshot"
+        ? [(child.payload.turn as TurnProjection).turn_id] : [])
+      : []))
+    const active = new Map<string, unknown>()
+    return structuredClone(buffer.filter(({ type, payload }) => {
+      const loop = String(payload.loop_name ?? "root")
+      if (type === "loop:turn") active.set(loop, payload.turn_id)
+      return !(type === "loop:turn" || type.startsWith("llm:") || type.startsWith("tool:result:")) ||
+        !durableTurnIds.has(String(active.get(loop)))
+    }))
   }
 
   queueSnapshot(): Record<string, unknown> {
@@ -589,15 +589,24 @@ export function normalizeQueue(queue: QueueSource | undefined): QueueView | null
 }
 
 
-export function dropRawEvent(sample: ConsistencySample, predicate: (event: { type: string; payload: Record<string, unknown> }) => boolean): ConsistencySample {
+type FrameEvent = { type: string; payload: Record<string, unknown>; log_seq?: number }
+
+function rawFrameEvents(frame: SocketFrame): FrameEvent[] {
+  return frame.event === "turn:events" ? (frame.data.events as FrameEvent[] ?? []) : []
+}
+
+export function dropRawEvent(sample: ConsistencySample, predicate: (event: FrameEvent) => boolean): ConsistencySample {
   const copy = cloneSample(sample)
   for (const frame of copy.frames) {
-    if (frame.event !== "turn:events") continue
-    const events = frame.data.events as Array<{ type: string; payload: Record<string, unknown> }>
-    const index = events.findIndex(predicate)
-    if (index >= 0) {
-      events.splice(index, 1)
-      return copy
+    const events = rawFrameEvents(frame)
+    for (const candidates of [events, ...events
+      .filter(({ type }) => type === "log:record")
+      .map(({ payload }) => payload.events as FrameEvent[])]) {
+      const index = candidates.findIndex(predicate)
+      if (index >= 0) {
+        candidates.splice(index, 1)
+        return copy
+      }
     }
   }
   throw new Error(`${sample.name}: 没有匹配的原始事件可以丢`)

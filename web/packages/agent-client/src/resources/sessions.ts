@@ -25,7 +25,6 @@ import {
   type SolutionDefinition,
 } from "../session/definition"
 import type { SessionProfile } from "../types/sdk-profile"
-import { projectHistory, type RawHistoryEntry } from "../shared/projection"
 
 export type CompactionPreference = "default" | "economical"
 
@@ -904,11 +903,11 @@ export class SessionsResource {
   }
 
   async getSharedSession(token: string): Promise<TurnProjection[]> {
-    const entries = await this.client.jsonFromInit<RawHistoryEntry[]>(`/api/share/${encodeURIComponent(token)}`, {
-      credentials: "omit",
-      headers: { Accept: "application/json" },
-    })
-    return projectHistory(entries)
+    const { turns } = await this.client.jsonFromInit<{ turns: TurnProjection[] }>(
+      `/api/share/${encodeURIComponent(token)}?format=turns`,
+      { credentials: "omit", headers: { Accept: "application/json" } },
+    )
+    return turns
   }
 
   getSessionTasks(sessionId: string): Promise<Task[]> {
@@ -921,11 +920,25 @@ export class SessionsResource {
   }
 
   async getSessionTurns(sessionId: string): Promise<TurnProjection[]> {
-    const entries = await this.client.json<RawHistoryEntry[]>(
-      "GET",
-      `/api/sessions/${sessionId}/messages`,
-    )
-    return projectHistory(entries)
+    const pages: TurnProjection[][] = []
+    const turnIds = new Set<string>()
+    const cursors = new Set<string>()
+    let before: string | undefined
+    do {
+      const { turns, nextBefore } = await this.getSessionTurnsPage(sessionId, { limit: 100, before })
+      pages.push(turns.filter((turn) => {
+        if (turnIds.has(turn.turn_id)) return false
+        turnIds.add(turn.turn_id)
+        return true
+      }))
+      if (nextBefore === null) break
+      if (turns.length === 0 || turns[0]?.turn_id !== nextBefore || cursors.has(nextBefore)) {
+        throw new Error("Session turns cursor did not advance")
+      }
+      cursors.add(nextBefore)
+      before = nextBefore
+    } while (before)
+    return pages.reverse().flat()
   }
 
   async getSessionTurnsPage(

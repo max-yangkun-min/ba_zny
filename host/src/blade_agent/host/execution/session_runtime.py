@@ -22,7 +22,7 @@ from blade_agent.core.protocols.execution import (
     WriteResult,
 )
 from blade_agent.core.runtime.types import ToolResult
-from blade_agent.host.sandbox.local import DEFAULT_MAX_PIPE_CAPTURE_BYTES
+from blade_agent.host.sandbox.protocol import DEFAULT_MAX_PIPE_CAPTURE_BYTES
 from blade_agent.host.sandbox.protocol import SandboxProvider
 
 from .bg_state import WAKE_STATUSES, Probe

@@ -102,7 +102,6 @@ jobs:
       cli: 'true'
       browserd: 'true'
       ba: 'true'
-      history_windows: 'true'
       sdk_embed: 'true'
       python_shards: '[1,2,3,4,5,6]'
       native: ${{ github.event_name == 'schedule' || inputs.native }}
@@ -227,48 +226,6 @@ jobs:
             CGO_ENABLED=0 GOOS=linux GOARCH="${goarch}" \
               go build -trimpath -o "/tmp/ba-${goarch}" ./cmd/ba
           done
-
-  test-windows-history-guard:
-    needs: changes
-    if: needs.changes.outputs.history_windows == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    defaults:
-      run:
-        # Match private-go's Git for Windows SSH agent and shell semantics.
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Configure private Go dependencies
-        uses: ./.github/actions/private-go
-        with:
-          ssh-private-key: ${{ secrets.BLADE_OAUTH_READ_SSH_KEY }}
-
-      - name: Install Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: ba/go.mod
-          cache-dependency-path: ba/go.sum
-
-      - name: Install Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-
-      - name: Install Windows locking dependency
-        run: python -m pip install --disable-pip-version-check "pywin32>=308"
-
-      - name: Build production history guard probe
-        working-directory: ba
-        env:
-          GOWORK: "off"
-        run: go build -buildvcs=false -o "$RUNNER_TEMP/history-guard.exe" ./internal/host/sessions/testdata/history_guard
-
-      - name: Test Windows history guard interoperability
-        run: python scripts/check_windows_history_guard.py --probe "$RUNNER_TEMP/history-guard.exe" -v
 
   validate-python:
     needs: changes
@@ -684,7 +641,6 @@ jobs:
       - changes
       - validate-cli
       - validate-ba
-      - test-windows-history-guard
       - validate-browserd
       - validate-python
       - test-python
@@ -703,7 +659,6 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           CLI_SELECTED: ${{ needs.changes.outputs.cli }}
           BA_SELECTED: ${{ needs.changes.outputs.ba }}
-          WINDOWS_HISTORY_SELECTED: ${{ needs.changes.outputs.history_windows }}
           BROWSERD_SELECTED: ${{ needs.changes.outputs.browserd }}
           PYTHON_SELECTED: ${{ needs.changes.outputs.python == 'true' || needs.changes.outputs.native == 'true' }}
           PYTHON_TEST_SELECTED: ${{ needs.changes.outputs.python }}
@@ -712,7 +667,6 @@ jobs:
           SDK_SELECTED: ${{ needs.changes.outputs.sdk_embed }}
           CLI_RESULT: ${{ needs.validate-cli.result }}
           BA_RESULT: ${{ needs.validate-ba.result }}
-          WINDOWS_HISTORY_RESULT: ${{ needs.test-windows-history-guard.result }}
           BROWSERD_RESULT: ${{ needs.validate-browserd.result }}
           PYTHON_RESULT: ${{ needs.validate-python.result }}
           PYTHON_TEST_RESULT: ${{ needs.test-python.result }}
@@ -743,7 +697,6 @@ jobs:
           }
           require_gate CLI "$CLI_RESULT" "$CLI_SELECTED"
           require_gate BA "$BA_RESULT" "$BA_SELECTED"
-          require_gate windows-history "$WINDOWS_HISTORY_RESULT" "$WINDOWS_HISTORY_SELECTED"
           require_gate browserd "$BROWSERD_RESULT" "$BROWSERD_SELECTED"
           require_gate python "$PYTHON_RESULT" "$PYTHON_SELECTED"
           require_gate python-tests "$PYTHON_TEST_RESULT" "$PYTHON_TEST_SELECTED"

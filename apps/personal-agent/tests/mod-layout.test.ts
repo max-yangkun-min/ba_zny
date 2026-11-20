@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   checkLayout,
-  moveLayout,
   visibleLayoutInstances,
   walkLayout,
   type LayoutNode,
@@ -78,16 +77,6 @@ test("nested layouts validate references and project each stack, hidden pane and
       ),
     /重复/,
   );
-  const moved = moveLayout(tree, "B", "chat", "left");
-  checkLayout(moved, [a, b, c]);
-  const found: string[] = [];
-  walkLayout(moved, (n) => found.push(n.id));
-  assert.equal(new Set(found).size, found.length);
-  assert.ok(found.includes("B"));
-  assert.ok(found.includes("chat"));
-  const swapped = moveLayout(tree, "A", "C", "center");
-  checkLayout(swapped, [a, b, c]);
-  assert.deepEqual(moveLayout(tree, "right", "B", "left"), tree);
   assert.equal(
     modConfig.safeParse({
       name: "bad",
@@ -120,7 +109,7 @@ test("layout preferences and cloning keep source identity and restore definition
         { id, component: "notes", version: 1, title: "Notes", config: {} },
       ],
     });
-    const changed = moveLayout(layout, "input", "notes", "left");
+    const changed = { ...layout, type: "row" as const, children: [...layout.children!].reverse() };
     store.mods.savePreferences("u", mod.id, 0, {
       ...mod.preferences.view,
       layout: changed,
@@ -214,7 +203,7 @@ test("definition look edits preserve personal splits, edited sizes override only
       },
     ],
   };
-  const personal = moveLayout(root, "a", "b", "top");
+  const personal = { ...root, children: [{ id: "split-1", type: "column" as const, children: root.children }] };
   const styled = { ...root, look: { background: "#eee" } };
   const result = reconcileLayout(root, styled, personal);
   assert.equal(result.look?.background, "#eee");
@@ -237,9 +226,9 @@ test("definition look edits preserve personal splits, edited sizes override only
   assert.deepEqual(size, { px: 300 });
 });
 
-test('tree preferences replace legacy tab projection and swapping active tabs remains valid',async()=>{
- const {projectModView}=await import('../shared/mod.js');const a=randomUUID(),b=randomUUID(),c=randomUUID();const block=(id:string):LayoutNode=>({id,type:'block',content:{instance:id}});const config={name:'Tabs',theme:'light' as const,layout:'tabs' as const,instances:[a,b].map(id=>({id,component:'notes',version:1,title:id,config:{}}))};const layout:LayoutNode={id:'root',type:'row',children:[block(a),block(b)]};assert.deepEqual(projectModView(config,{layout,hidden:[],order:[]}).panels.map(i=>i.id),[a,b]);
- const tree:LayoutNode={id:'root',type:'row',children:[{id:'stack',type:'stack',active:a,children:[block(a),block(b)]},block(c)]};const swapped=moveLayout(tree,a,c,'center');checkLayout(swapped,[a,b,c]);assert.equal(swapped.children![0].active,c);assert.deepEqual(visibleLayoutInstances(swapped),[c,a]);
+test('tree preferences replace legacy tab projection',async()=>{
+ const {projectModView}=await import('../shared/mod.js');const a=randomUUID(),b=randomUUID();const block=(id:string):LayoutNode=>({id,type:'block',content:{instance:id}});const config={name:'Tabs',theme:'light' as const,layout:'tabs' as const,instances:[a,b].map(id=>({id,component:'notes',version:1,title:id,config:{}}))};const layout:LayoutNode={id:'root',type:'row',children:[block(a),block(b)]};assert.deepEqual(projectModView(config,{layout,hidden:[],order:[]}).panels.map(i=>i.id),[a,b]);
+
 });
 test('removing definition fields resets them without discarding unrelated personal sizes',async()=>{
  const {reconcileLayout}=await import('../shared/mod-layout.js');const before:LayoutNode={id:'root',type:'row',title:'Old',chrome:false,resizable:false,look:{background:'#123'},header:{visible:false},children:[{id:'messages',type:'block',content:{host:'messages'},size:{weight:1}},{id:'input',type:'block',content:{host:'input'},size:{weight:2}}]};const after:LayoutNode={id:'root',type:'row',children:before.children};const current={...before,children:before.children!.map(n=>({...n,size:{weight:3}}))};const result=reconcileLayout(before,after,current);for(const key of ['title','chrome','resizable','look','header'])assert.equal(Reflect.get(result,key),undefined);assert.deepEqual(result.children![0].size,{weight:3});checkLayout(result,[]);
@@ -250,7 +239,7 @@ test('upgrading a definition preserves panels moved out of windows and drawers',
  try{store.saveUser({id:'u',name:'User',avatar:null},'token');for(const kind of ['window','floating'] as const){
   const input:LayoutNode={id:'input',type:'block',content:{host:'input'}};
   const layout:LayoutNode={id:'root',type:'row',children:[{id:'messages',type:'block',content:{host:'messages'}}],...(kind==='window'?{windows:[{id:'container',kind:'window' as const,node:input}]}:{floating:[{id:'container',edge:'right' as const,align:'center' as const,node:input}]})};
-  const mod=store.mods.create('u',{name:kind,layout,theme:'light',instances:[]});const moved=moveLayout(layout,'input','messages','left');
+  const mod=store.mods.create('u',{name:kind,layout,theme:'light',instances:[]});const moved={id:'root',type:'row' as const,children:[{id:'split-1',type:'row' as const,children:[input,...layout.children!]}]};
   store.mods.savePreferences('u',mod.id,0,{expanded:false,hidden:[],order:[],sizes:{},layout:moved});
   const renamed=store.mods.update('u',mod.id,1,{...mod.config,name:kind+' renamed'});assert.equal(renamed.revision,2);
   const styled=store.mods.update('u',mod.id,2,{...renamed.config,layout:{...layout,look:{background:'#abc'}}});

@@ -3,7 +3,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from blade_agent.host.prompting.context_projector import ContextProjector
 from blade_agent.host.prompting.types import (
     Absent, AssembledContext, ContextSource, ContextValue, Present, Unavailable,
 )
@@ -31,9 +30,6 @@ async def test_child_spec_returns_frozen_three_state_atoms(monkeypatch, tmp_path
     registry = SimpleNamespace(to_llm_schema=lambda: [], list_tools=lambda: [])
     monkeypatch.setattr(internal_runner, "_owned_session", lambda *_: SimpleNamespace(disable_tools=()))
     monkeypatch.setattr(internal_runner, "build_mode_tool_registry", lambda *_args, **_kwargs: registry)
-    def forbidden_project(*_args, **_kwargs):
-        raise AssertionError("Python must not decide child Context records")
-    monkeypatch.setattr(ContextProjector, "project", forbidden_project)
     async def assemble(*_args, **_kwargs):
         return SimpleNamespace(system_prompt="child system", contexts=atoms), None
     monkeypatch.setattr(internal_runner, "_assemble_context", assemble)

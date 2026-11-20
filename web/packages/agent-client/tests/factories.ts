@@ -1,6 +1,5 @@
 import type {
   ContentBlock,
-  PatchEnvelope,
   ToolCallProjection,
   TurnProjection,
 } from "../src/schemas/projection"
@@ -43,15 +42,5 @@ export function makeToolCall(overrides: Partial<ToolCallProjection> = {}): ToolC
     arguments: "{}",
     status: "done",
     ...overrides,
-  }
-}
-
-export function makePatch(turn: TurnProjection, sequence: number): PatchEnvelope {
-  return {
-    sequence,
-    turn_id: turn.turn_id,
-    loop_id: turn.loop_id,
-    patch_type: "turn",
-    data: { turn },
   }
 }

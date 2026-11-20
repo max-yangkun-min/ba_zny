@@ -55,8 +55,11 @@ it.each([
   const sample = structuredClone(samples.find((item) => item.name === "thinking")!)
   for (const frame of sample.frames) {
     if (frame.event !== "turn:events") continue
-    for (const event of frame.data.events as Array<{ type: string; payload: Record<string, unknown> }>) {
-      if (event.type === "user:message") event.payload.refs = refs
+    for (const event of frame.data.events as Array<{ type: string; payload: { events?: Array<{ type: string; payload: { turn?: TurnProjection } }> } }>) {
+      if (event.type !== "log:record") continue
+      for (const child of event.payload.events ?? []) {
+        if (child.type === "turn:snapshot" && child.payload.turn?.role === "user") child.payload.turn.refs = refs
+      }
     }
   }
   for (const snapshot of sample.history.snapshots) {
@@ -202,8 +205,8 @@ describe("夹具能抓住差异（对样本做破坏）", () => {
   const toolSuccess = samples.find((sample) => sample.name === "tool-success")
   if (!toolSuccess) throw new Error("缺少 tool-success 样本")
 
-  it("丢掉一次投影更新（tool:result:done）：纯流式结果与历史不一致", async () => {
-    const broken = dropRawEvent(toolSuccess, (event) => event.type === "tool:result:done")
+  it("丢掉工具结果的权威快照：纯流式结果与历史不一致", async () => {
+    const broken = dropRawEvent(toolSuccess, (event) => event.type === "turn:snapshot" && (event.payload.turn as TurnProjection).tool_calls.some((call) => call.id === "call_ls_1" && call.status === "done"))
     const history = await runPath(broken, "history", createAgentSessionAdapter)
     const streamOnly = await runPath(broken, "stream-only", createAgentSessionAdapter)
     expect(streamOnly.messages).not.toEqual(history.messages)
@@ -235,7 +238,7 @@ describe("夹具能抓住差异（对样本做破坏）", () => {
     if (!toolError) throw new Error("缺少 tool-error 样本")
     const defects = defectsFor("tool-error", "stream-only")
     expectConsistent([await streamOnlyPair(toolError)], defects)
-    const broken = dropRawEvent(toolError, (event) => event.type === "user:message")
+    const broken = dropRawEvent(toolError, (event) => event.type === "turn:snapshot" && (event.payload.turn as { role?: string }).role === "user")
     const pair = await streamOnlyPair(broken)
     expect(() => expectConsistent([pair], defects)).toThrow(/stream-only vs history/)
   })

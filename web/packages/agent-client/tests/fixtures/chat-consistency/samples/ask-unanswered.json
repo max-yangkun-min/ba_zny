@@ -22,103 +22,184 @@
         "session_id": "fx-ask-unanswered",
         "events": [
           {
-            "type": "memory:inject:none",
+            "type": "log:record",
+            "log_seq": 1,
             "payload": {
-              "chat_run_id": "run-ask-unanswered-1",
-              "turn_id": "00000000-0000-4000-8000-000000000001"
+              "events": [],
+              "kind": "session_header"
             }
           },
           {
-            "type": "user:message",
+            "type": "log:record",
+            "log_seq": 2,
             "payload": {
-              "entry_id": "e0000001",
-              "display_content": "帮我汇总本季度销售额",
-              "start_reason": null,
-              "client_request_id": null,
-              "chat_run_id": "run-ask-unanswered-1"
-            }
-          },
-          {
-            "type": "loop:turn",
-            "payload": {
-              "loop_name": "root",
-              "turn": 1,
-              "turn_id": "00000000-0000-4000-8000-000000000001",
-              "model": "qwen3.5-122b",
-              "context_window": 131072
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "开始之前"
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "先确认一"
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "下口径。"
-            }
-          },
-          {
-            "type": "llm:tool_call:created",
-            "payload": {
-              "loop_name": "root",
-              "id": "call_ask_1",
-              "function": {
-                "name": "AskUserQuestion"
-              },
-              "display_name": "向用户提问"
-            }
-          },
-          {
-            "type": "llm:tool_call:arguments:delta",
-            "payload": {
-              "loop_name": "root",
-              "id": "call_ask_1",
-              "arguments_delta": "{\"questions\":[{\"question\":\"汇总口径用哪一种？\",\"options\":[{\"label\":\"按自然月\",\"description\":\"每月 1 日到月末\"},{\"label\":\"按财务月\",\"description\":\"上月 26 日到本月 25 日\"}]}]}",
-              "display_name": "向用户提问"
-            }
-          },
-          {
-            "type": "llm:response:done",
-            "payload": {
-              "loop_name": "root",
-              "role": "assistant",
-              "content": "开始之前先确认一下口径。",
-              "tool_calls": [
+              "events": [
                 {
-                  "id": "call_ask_1",
-                  "type": "function",
-                  "function": {
-                    "name": "AskUserQuestion",
-                    "arguments": "{\"questions\":[{\"question\":\"汇总口径用哪一种？\",\"options\":[{\"label\":\"按自然月\",\"description\":\"每月 1 日到月末\"},{\"label\":\"按财务月\",\"description\":\"上月 26 日到本月 25 日\"}]}]}"
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "帮我汇总本季度销售额",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "e0000001",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "user",
+                      "saved_ratio": null,
+                      "sequence": 1,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:02.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "e0000001",
+                      "usage": null
+                    }
                   },
-                  "display_name": "向用户提问"
+                  "type": "turn:snapshot"
                 }
               ],
-              "response_blocks": [
+              "kind": "message"
+            }
+          },
+          {
+            "type": "log:record",
+            "log_seq": 3,
+            "payload": {
+              "events": [
                 {
-                  "type": "text",
-                  "text": "开始之前先确认一下口径。"
-                },
-                {
-                  "type": "tool_call",
-                  "id": "call_ask_1",
-                  "name": "AskUserQuestion",
-                  "arguments": "{\"questions\":[{\"question\":\"汇总口径用哪一种？\",\"options\":[{\"label\":\"按自然月\",\"description\":\"每月 1 日到月末\"},{\"label\":\"按财务月\",\"description\":\"上月 26 日到本月 25 日\"}]}]}"
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "开始之前先确认一下口径。",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        },
+                        {
+                          "content": "{\"questions\": [{\"question\": \"汇总口径用哪一种？\", \"options\": [{\"label\": \"按自然月\", \"description\": \"每月 1 日到月末\"}, {\"label\": \"按财务月\", \"description\": \"上月 26 日到本月 25 日\"}]}]}",
+                          "delivery_id": null,
+                          "display_name": "向用户提问",
+                          "tool_call_id": "call_ask_1",
+                          "tool_name": "AskUserQuestion",
+                          "type": "tool_use"
+                        },
+                        {
+                          "content": "{\"questions\": [{\"question\": \"汇总口径用哪一种？\", \"options\": [{\"label\": \"按自然月\", \"description\": \"每月 1 日到月末\"}, {\"label\": \"按财务月\", \"description\": \"上月 26 日到本月 25 日\"}]}]}",
+                          "delivery_id": null,
+                          "display_name": "向用户提问",
+                          "tool_call_id": "call_ask_1",
+                          "tool_name": "AskUserQuestion",
+                          "type": "tool_result"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "00000000-0000-4000-8000-000000000001",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 2,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:03.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [
+                        {
+                          "arguments": "{\"questions\": [{\"question\": \"汇总口径用哪一种？\", \"options\": [{\"label\": \"按自然月\", \"description\": \"每月 1 日到月末\"}, {\"label\": \"按财务月\", \"description\": \"上月 26 日到本月 25 日\"}]}]}",
+                          "display_name": "向用户提问",
+                          "duration_ms": null,
+                          "id": "call_ask_1",
+                          "pending_question_ref": null,
+                          "ran_in_parallel": false,
+                          "result": "{\"questions\": [{\"question\": \"汇总口径用哪一种？\", \"options\": [{\"label\": \"按自然月\", \"description\": \"每月 1 日到月末\"}, {\"label\": \"按财务月\", \"description\": \"上月 26 日到本月 25 日\"}]}]}",
+                          "started_at": null,
+                          "status": "awaiting_answer",
+                          "subagent_runs": [],
+                          "tool_name": "AskUserQuestion",
+                          "workflow_steps": null
+                        }
+                      ],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "00000000-0000-4000-8000-000000000001",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
                 }
               ],
-              "model": "qwen3.5-122b"
+              "kind": "message"
             }
           }
         ]
@@ -130,19 +211,105 @@
         "session_id": "fx-ask-unanswered",
         "events": [
           {
-            "type": "tool:result:done",
+            "type": "log:record",
+            "log_seq": 4,
             "payload": {
-              "loop_name": "root",
-              "tool_call_id": "call_ask_1",
-              "function": {
-                "name": "builtin:AskUserQuestion"
-              },
-              "content": "{\"questions\":[{\"question\":\"汇总口径用哪一种？\",\"options\":[{\"label\":\"按自然月\",\"description\":\"每月 1 日到月末\"},{\"label\":\"按财务月\",\"description\":\"上月 26 日到本月 25 日\"}]}]}",
-              "is_error": false,
-              "duration_ms": 0,
-              "started_at": null,
-              "skill_origin": null,
-              "ran_in_parallel": null
+              "events": [
+                {
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "开始之前先确认一下口径。",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        },
+                        {
+                          "content": "{\"questions\": [{\"question\": \"汇总口径用哪一种？\", \"options\": [{\"label\": \"按自然月\", \"description\": \"每月 1 日到月末\"}, {\"label\": \"按财务月\", \"description\": \"上月 26 日到本月 25 日\"}]}]}",
+                          "delivery_id": null,
+                          "display_name": "向用户提问",
+                          "tool_call_id": "call_ask_1",
+                          "tool_name": "AskUserQuestion",
+                          "type": "tool_use"
+                        },
+                        {
+                          "content": "{\"questions\": [{\"question\": \"汇总口径用哪一种？\", \"options\": [{\"label\": \"按自然月\", \"description\": \"每月 1 日到月末\"}, {\"label\": \"按财务月\", \"description\": \"上月 26 日到本月 25 日\"}]}]}",
+                          "delivery_id": null,
+                          "display_name": "向用户提问",
+                          "tool_call_id": "call_ask_1",
+                          "tool_name": "AskUserQuestion",
+                          "type": "tool_result"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "00000000-0000-4000-8000-000000000001",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 2,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:03.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [
+                        {
+                          "arguments": "{\"questions\": [{\"question\": \"汇总口径用哪一种？\", \"options\": [{\"label\": \"按自然月\", \"description\": \"每月 1 日到月末\"}, {\"label\": \"按财务月\", \"description\": \"上月 26 日到本月 25 日\"}]}]}",
+                          "display_name": "向用户提问",
+                          "duration_ms": 0,
+                          "id": "call_ask_1",
+                          "pending_question_ref": null,
+                          "ran_in_parallel": false,
+                          "result": "{\"questions\": [{\"question\": \"汇总口径用哪一种？\", \"options\": [{\"label\": \"按自然月\", \"description\": \"每月 1 日到月末\"}, {\"label\": \"按财务月\", \"description\": \"上月 26 日到本月 25 日\"}]}]}",
+                          "started_at": null,
+                          "status": "awaiting_answer",
+                          "subagent_runs": [],
+                          "tool_name": "AskUserQuestion",
+                          "workflow_steps": null
+                        }
+                      ],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "00000000-0000-4000-8000-000000000001",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
+                }
+              ],
+              "kind": "message"
             }
           },
           {
@@ -348,6 +515,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -414,6 +582,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -497,9 +666,11 @@
                   "started_at": null,
                   "status": "awaiting_answer",
                   "subagent_runs": [],
-                  "tool_name": "AskUserQuestion"
+                  "tool_name": "AskUserQuestion",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null
@@ -566,6 +737,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -649,9 +821,11 @@
                   "started_at": null,
                   "status": "awaiting_answer",
                   "subagent_runs": [],
-                  "tool_name": "AskUserQuestion"
+                  "tool_name": "AskUserQuestion",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null

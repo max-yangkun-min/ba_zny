@@ -99,49 +99,26 @@ def test_references_cannot_enter_text_only_queue():
 
 
 @pytest.mark.asyncio
-async def test_go_child_inherits_root_selection(
-    tmp_path, monkeypatch
-):
-    from blade_agent.host.prompting.context_projector import ContextProjector
+async def test_go_child_inherits_root_selection(tmp_path):
     from blade_agent.host.prompting.types import (
-        AssembledContext,
         ContextServices,
-        ContextSource,
-        ContextValue,
-        Present,
     )
     from blade_agent.host.sessions import SessionManager
     from blade_agent.server.routes import internal_runner
-    from blade_agent.server import deps
 
     manager = SessionManager(tmp_path / "workspace", default_model="test")
     from tests._helpers.history import bind_offline_history
     bind_offline_history(manager)
     manager.create_session("s1", "intent", user_id="alice")
-    atom = AssembledContext(
-        name="topic-asset-references",
-        order=369,
-        result=Present(
-            ContextValue(
-                content=NOTE["content"],
-                source=ContextSource(
-                    kind="topic-asset-references",
-                    form="snapshot",
-                    key="message-selection",
-                    data={"refs": REFS, "replace_contribution": True},
-                ),
-                display={},
-            )
-        ),
-    )
-    projection = ContextProjector().project(
-        session_id="s1",
-        context_builder=manager.context_builder("s1"),
-        expected=(atom,),
-        branch_tip=None,
-    )
-    for entry in projection.history_entries:
-        manager.history_store("s1").append(entry)
+    manager.history_store("s1").append({
+        "kind": "context",
+        "loop_name": "root",
+        "source": {"kind": "topic-asset-references", "form": "snapshot", "key": "message-selection",
+                   "data": {"refs": REFS, "replace_contribution": True}},
+        "data": {"contribution_name": "topic-asset-references", "order": 369,
+                 "action": "published", "full_content": NOTE["content"]},
+        "message": {"role": "user", "content": NOTE["content"]},
+    })
     captured = {}
 
     def services(**kwargs):
@@ -151,10 +128,6 @@ async def test_go_child_inherits_root_selection(
     async def assemble(_prompt, _load):
         return SimpleNamespace(contexts=())
 
-    async def registry_pat(_user):
-        return None
-
-    monkeypatch.setattr(deps, "get_registry_pat_for_user_async", registry_pat)
     engine = SimpleNamespace(
         session_manager=manager,
         get_session=manager.index.get,
@@ -176,7 +149,7 @@ async def test_go_child_inherits_root_selection(
         input=ChatInput(),
     )
     await internal_runner._assemble_context(
-        engine, lookup, prompt, "child task", "agent:child", None, "child-start"
+        engine, lookup, prompt, "child task", "agent:child", None, "child-start", registry_token=None
     )
     assert captured["topic_asset_note"].to_dict() == NOTE
 

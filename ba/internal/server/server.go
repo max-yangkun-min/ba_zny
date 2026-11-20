@@ -1204,6 +1204,18 @@ func Run(args []string) error {
 			}
 			return ExportSource{Workspace: workspaceRoot, Metadata: metadataRoot, SkillSnapshot: skillSnapshot, RequireSkillSnapshot: requireSnapshot}, nil
 		},
+		ProjectSharedTurns: func(ctx context.Context, records []map[string]any) ([]projections.TurnProjection, error) {
+			var entries, annotations []map[string]any
+			for _, record := range records {
+				kind, _ := record["kind"].(string)
+				if sessions.IsDetachedAnnotation(kind) {
+					annotations = append(annotations, record)
+				} else {
+					entries = append(entries, record)
+				}
+			}
+			return projector.ProjectHistory(ctx, entries, annotations, "", false)
+		},
 		LoadSharedTurns: func(ctx context.Context, id string) (any, error) {
 			snapshot, err := fileHistoryLoader.LoadRoot(ctx, id)
 			if err != nil {

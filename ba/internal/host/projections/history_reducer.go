@@ -89,30 +89,28 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 		kind := stringOrDefault(entry["kind"], "message")
 		if kind == "loop_started" || kind == "loop_ended" {
 			for _, event := range EventsFromRecord(entry) {
-				result, err := b.OnEventWithError(event)
-				if err != nil {
-					return err
-				}
-				if turn, ok := result.(TurnProjection); ok {
-					r.projections = append(r.projections, turn)
+				loop := stringOrDefault(event.Payload["loop_name"], "root")
+				if turn := b.specialNotification(event.Type, loop, event.Payload); turn != nil {
+					r.projections = append(r.projections, *turn)
 				}
 			}
 			continue
 		}
 		if kind == "compaction" || kind == "tool_result_archive" || IsCompactionRunControl(entry) {
 			for _, event := range EventsFromRecord(entry) {
-				result, err := b.OnEventWithError(event)
+				turn, err := b.projectCompaction(event)
 				if err != nil {
 					return err
 				}
-				if turn, ok := result.(TurnProjection); ok {
-					if index, exists := r.compactionTurns[turn.TurnID]; exists {
-						turn.Sequence = r.projections[index].Sequence
-						*r.touch(index) = turn
-					} else {
-						r.compactionTurns[turn.TurnID] = len(r.projections)
-						r.projections = append(r.projections, turn)
-					}
+				if turn == nil {
+					continue
+				}
+				if index, exists := r.compactionTurns[turn.TurnID]; exists {
+					turn.Sequence = r.projections[index].Sequence
+					*r.touch(index) = *turn
+				} else {
+					r.compactionTurns[turn.TurnID] = len(r.projections)
+					r.projections = append(r.projections, *turn)
 				}
 			}
 			continue
@@ -237,7 +235,7 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 			if childLoop != "" && description != "" {
 				b.LoopDescriptions[childLoop] = description
 			}
-			var parentTurn, childTurn any
+			var parentTurn, childTurn *TurnProjection
 			if index, exists := r.lastAssistant[parentLoop]; exists && index >= 0 && index < len(r.projections) {
 				parentTurn = r.touch(index)
 			}
@@ -256,13 +254,13 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 				r.answeredChild[toolID] = true
 			}
 			ClearChildPause(toolID, r.pendingChild,
-				func(loop string) any {
+				func(loop string) *TurnProjection {
 					if index, ok := r.lastAssistant[loop]; ok && index >= 0 && index < len(r.projections) {
 						return r.touch(index)
 					}
 					return nil
 				},
-				func(loop string) any {
+				func(loop string) *TurnProjection {
 					if index, ok := r.lastAssistant[loop]; ok && index >= 0 && index < len(r.projections) {
 						return r.touch(index)
 					}
@@ -475,7 +473,7 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 			if _, stillPending := r.pendingChild[childTool]; !stillPending {
 				continue
 			}
-			var parentTurn, childTurn any
+			var parentTurn, childTurn *TurnProjection
 			if index, exists := r.lastAssistant[deferred.parentLoop]; exists && index >= 0 && index < len(r.projections) {
 				parentTurn = r.touch(index)
 			}

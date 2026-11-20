@@ -1088,7 +1088,7 @@ func TestChildPauseRestoresFromHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pausedTurns, err := projections.NewBuilder(projections.BuilderOptions{}).FromHistory(pausedHistory)
+	pausedTurns, err := projectRunnerHistory(t, pausedHistory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1119,7 +1119,7 @@ func TestChildPauseRestoresFromHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resumedTurns, err := projections.NewBuilder(projections.BuilderOptions{}).FromHistory(resumedHistory)
+	resumedTurns, err := projectRunnerHistory(t, resumedHistory)
 	if err != nil {
 		t.Fatal(err)
 	}

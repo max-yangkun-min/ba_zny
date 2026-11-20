@@ -1,5 +1,5 @@
 import { interfaceContext } from '../server/interface-context.js';
-import {inputTimeContext, INPUT_TIME_CONTEXT_ID} from '../server/input-time.js';
+import {freezeInputTime, INPUT_TIME_CONTEXT_ID} from '../server/input-time.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
@@ -16,7 +16,7 @@ for(const role of ['main'] as const)test(`${role} 委派保留实际用户原话
  try{
   store.saveUser({id:'alice',name:'Alice',avatar:null},'token');const main=store.main('alice');
   const content='给我一个开支小本，关掉再打开也别丢。';const messageId=store.insertMessage('alice','user',content,[]);
-  const time=inputTimeContext('Asia/Shanghai','2026-11-02T16:05:00.000Z');
+  const time={id:INPUT_TIME_CONTEXT_ID,label:'旧版时间输入',content:'保存的输入日期',data:{...freezeInputTime('Asia/Shanghai','2026-11-02T16:05:00.000Z')}};
   const instance=crypto.randomUUID();
   const map=store.mods.create('alice',{name:'原地图',layout:'columns',theme:'light',instances:[{id:instance,component:'map',version:1,title:'地图',config:{}}]});
   const mod=store.mods.context('alice',{id:map.id,revision:1,states:{[instance]:{selected:['a','b']}}});

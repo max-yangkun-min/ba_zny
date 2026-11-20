@@ -406,16 +406,12 @@ func TestRunnerStreamPresentationMatchesFixtureAndREST(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wire []map[string]any
-	live := projections.NewBuilderWithDeltaFlushInterval(0, projections.BuilderOptions{DisplayNameResolver: projections.DefaultToolDisplayName})
 	for index, delta := range fixture.Deltas {
 		events, err := reader.ProjectTemporary(map[string]any{"session_id": "s1", "kind": "llm_delta", "step_log_seq": float64(1), "delta_seq": float64(index + 1), "start_step": index == 0, "payload": delta})
 		if err != nil {
 			t.Fatal(err)
 		}
 		wire = append(wire, events...)
-		for _, event := range events {
-			live.OnEvent(projections.Event{Type: event["type"].(string), Payload: event["payload"].(map[string]any)})
-		}
 	}
 	if !reflect.DeepEqual(wire, fixture.Wire) {
 		t.Fatalf("temporary R5 wire=%v expected=%v", wire, fixture.Wire)
@@ -441,15 +437,10 @@ func TestRunnerStreamPresentationMatchesFixtureAndREST(t *testing.T) {
 		t.Fatalf("durable turns=%v", turns)
 	}
 	turn := turns[0]
-	live.FlushPendingDeltas()
-	provisional := live.LatestTurns["root"]
 	sameWire := func(left, right any) bool {
 		leftJSON, _ := json.Marshal(left)
 		rightJSON, _ := json.Marshal(right)
 		return string(leftJSON) == string(rightJSON)
-	}
-	if provisional == nil || !sameWire(provisional.Blocks, turn.Blocks) || !reflect.DeepEqual(provisional.FirstTokenMS, turn.FirstTokenMS) || !reflect.DeepEqual(provisional.Model, turn.Model) {
-		t.Fatalf("live block order/model/first token differs: live=%+v durable=%+v", provisional, turn)
 	}
 	history, err := sessions.ReadRootHistoryAt(root, "s1")
 	if err != nil {

@@ -2,23 +2,17 @@
 
 from __future__ import annotations
 
-import difflib
 import hashlib
 import json
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Mapping
 
 from blade_agent.host.prompting.types import (
-    Absent,
     AssembledContext,
     ContextSource,
-    ContextUpdateReason,
     ContextValue,
-    MessageContent,
     Present,
     PriorContext,
-    ProjectedContext,
-    Unavailable,
 )
 
 MAX_CONSECUTIVE_CHANGES = 8
@@ -26,67 +20,6 @@ MAX_CONSECUTIVE_CHANGES = 8
 FULL_CONTENT_FIELD = "full_content"
 UPDATE_FORMAT_FIELD = "update_format"
 BASELINE_REVISION_FIELD = "baseline_revision"
-
-
-def _escape_xml_attr(value: str) -> str:
-    return (
-        value.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace('"', "&quot;")
-        .replace("'", "&#x27;")
-    )
-
-
-def _display_title_attr(display: Mapping[str, Any] | None) -> str:
-    if not isinstance(display, Mapping):
-        return ""
-    title = display.get("title")
-    if not isinstance(title, str) or not title:
-        return ""
-    return f' title="{_escape_xml_attr(title)}"'
-
-
-def _format_snapshot_content(
-    content: Any,
-    *,
-    source: ContextSource | Mapping[str, Any],
-    display: Mapping[str, Any] | None = None,
-) -> Any:
-    kind, key = _source_identity(source)
-    open_tag = f'<context_snapshot key="{_escape_xml_attr(f"{kind}/{key}")}"{_display_title_attr(display)}>'
-    close_tag = "</context_snapshot>"
-    if isinstance(content, list):
-        return [
-            {"type": "text", "text": open_tag},
-            *content,
-            {"type": "text", "text": close_tag},
-        ]
-    return f"{open_tag}\n{content}\n{close_tag}"
-
-
-def _format_change_content(
-    patch: str,
-    *,
-    source: ContextSource | Mapping[str, Any],
-    display: Mapping[str, Any] | None = None,
-) -> str:
-    kind, key = _source_identity(source)
-    open_tag = f'<context_change key="{_escape_xml_attr(f"{kind}/{key}")}"{_display_title_attr(display)}>'
-    return f"{open_tag}\n{patch}\n</context_change>"
-
-
-@dataclass(frozen=True, slots=True)
-class ContextProjectionError:
-    name: str
-    error_code: str
-
-
-@dataclass(frozen=True, slots=True)
-class ContextProjection:
-    projected: tuple[ProjectedContext, ...]
-    history_entries: tuple[dict[str, Any], ...]
-    errors: tuple[ContextProjectionError, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,14 +81,6 @@ def _source_identity(
     if isinstance(source, ContextSource):
         return source.kind, source.key
     return str(source.get("kind") or ""), str(source.get("key") or "")
-
-
-def _removed_context_content(
-    source: Mapping[str, Any],
-    display: Mapping[str, Any] | None = None,
-) -> str:
-    kind, key = _source_identity(source)
-    return f'<context_removed key="{_escape_xml_attr(f"{kind}/{key}")}"{_display_title_attr(display)} />'
 
 
 def latest_visible_context_entries(
@@ -395,46 +320,8 @@ def frozen_contexts_from_values(
     return tuple(sorted(items, key=lambda item: (item.order, item.name)))
 
 
-def _compact_diff(
-    previous: str,
-    current: str,
-) -> str | None:
-    if previous == current:
-        return None
-    norm_prev = previous.replace("\r\n", "\n")
-    norm_curr = current.replace("\r\n", "\n")
-    if "\n" not in norm_prev and "\n" not in norm_curr:
-        return None
-    prev_trimmed = norm_prev.removesuffix("\n")
-    curr_trimmed = norm_curr.removesuffix("\n")
-    prev_lines = prev_trimmed.split("\n") if prev_trimmed else []
-    curr_lines = curr_trimmed.split("\n") if curr_trimmed else []
-    lines = list(
-        difflib.unified_diff(
-            prev_lines,
-            curr_lines,
-            fromfile="a",
-            tofile="b",
-            lineterm="",
-            n=1,
-        )
-    )
-    if len(lines) > 2 and lines[0].startswith("--- ") and lines[1].startswith("+++ "):
-        lines = lines[2:]
-    if not lines:
-        return None
-    return "\n".join(lines)
-
-
 class ContextProjector:
-    """Three-action Context state machine backed only by branch history.
-
-    The projector holds no per-session state: every published/retained/removed
-    decision comes from the history it is handed, so a restarted process, a
-    sibling worker or a concurrent loop reaches the same verdict for the same
-    branch tip. ``session_id`` stays in the call contract for callers, not as a
-    memory key.
-    """
+    """Read prior Context state for the runner from the selected branch."""
 
     def prior_state(
         self,
@@ -451,309 +338,6 @@ class ContextProjector:
             raw_entries=raw_entries,
         )
 
-    def project(
-        self,
-        *,
-        session_id: str,
-        context_builder: Any | None = None,
-        expected: tuple[AssembledContext, ...],
-        branch_tip: str | None,
-        loop_name: str = "root",
-        prior: PriorContextState | None = None,
-        raw_entries: list[dict[str, Any]] | None = None,
-    ) -> ContextProjection:
-        if not expected:
-            return ContextProjection(projected=(), history_entries=(), errors=())
-
-        if prior is None:
-            prior = self.prior_state(
-                context_builder=context_builder,
-                branch_tip=branch_tip,
-                loop_name=loop_name,
-                raw_entries=raw_entries,
-            )
-
-        projected: list[ProjectedContext] = []
-        history_entries: list[dict[str, Any]] = []
-        errors: list[ContextProjectionError] = []
-        published_identities: dict[tuple[str, str], str] = {}
-        for assembled in sorted(expected, key=lambda item: (item.order, item.name)):
-            result = assembled.result
-            load_failed = isinstance(result, Unavailable)
-            if load_failed:
-                errors.append(
-                    ContextProjectionError(
-                        name=assembled.name,
-                        error_code=result.error_code,
-                    )
-                )
-                if (
-                    assembled.retained_value is not None
-                    and assembled.name not in prior.raw_removed_contributions
-                    and _source_identity(assembled.retained_value.source)
-                    not in prior.raw_removed_identities
-                ):
-                    assembled = replace(assembled, result=Present(assembled.retained_value))
-            item, history_entry = self._project_one(
-                assembled=assembled,
-                prior_state=prior,
-                loop_name=loop_name,
-                load_failed=load_failed,
-                published_identities=published_identities,
-            )
-            if item is not None:
-                projected.append(item)
-            if history_entry is not None:
-                history_entries.append(history_entry)
-                if item is not None and item.action == "published":
-                    published_identities[_source_identity(history_entry["source"])] = (
-                        item.revision
-                    )
-
-        return ContextProjection(
-            projected=tuple(projected),
-            history_entries=tuple(history_entries),
-            errors=tuple(errors),
-        )
-
-    @staticmethod
-    def _visible_for_result(
-        assembled: AssembledContext,
-        *,
-        prior: PriorContextState,
-    ) -> dict[str, Any] | None:
-        if isinstance(assembled.result, Present):
-            source = assembled.result.value.source
-            if source.data.get("replace_contribution") is True:
-                return prior.by_contribution.get(assembled.name)
-            return prior.by_identity.get(_source_identity(source))
-        return prior.by_contribution.get(assembled.name)
-
-    def _project_one(
-        self,
-        *,
-        assembled: AssembledContext,
-        prior_state: PriorContextState,
-        loop_name: str,
-        load_failed: bool,
-        published_identities: Mapping[tuple[str, str], str],
-    ) -> tuple[ProjectedContext | None, dict[str, Any] | None]:
-        result = assembled.result
-        visible = self._visible_for_result(assembled, prior=prior_state)
-        prior = prior_state.for_contribution(assembled.name)
-        visible_id = _entry_id(visible)
-        visible_data = _entry_data(visible)
-        visible_revision = str(visible_data.get("revision") or "")
-        visible_removed = visible_data.get("action") == "removed"
-        visible_source = visible.get("source") if isinstance(visible, dict) else None
-        baseline_visible = (
-            isinstance(visible_source, dict)
-            and prior_state.usable_revisions.get(_source_identity(visible_source))
-            == visible_data.get("revision")
-        )
-
-        if isinstance(result, Unavailable):
-            return (
-                _retained_projection(
-                    assembled,
-                    reason="unavailable",
-                    revision=visible_revision,
-                    visible_entry_id=visible_id,
-                ),
-                None,
-            )
-
-        if isinstance(result, Absent):
-            if visible is None:
-                return None, None
-            if visible_removed:
-                return (
-                    _retained_projection(
-                        assembled,
-                        reason="already-removed",
-                        revision=visible_revision,
-                        visible_entry_id=visible_id,
-                    ),
-                    None,
-                )
-            if not isinstance(visible_source, dict):
-                return None, None
-            visible_display = _visible_display(visible_data)
-            removed_content = _removed_context_content(visible_source, visible_display)
-            message = {"role": "user", "content": removed_content}
-            projected = ProjectedContext(
-                name=assembled.name,
-                order=assembled.order,
-                action="removed",
-                reason="removed",
-                revision=context_revision(visible_source, removed_content),
-                message=message,
-                visible_entry_id=visible_id,
-                supersedes_entry_id=visible_id,
-            )
-            return projected, _history_entry(
-                assembled=assembled,
-                source=visible_source,
-                display=visible_display,
-                projected=projected,
-                loop_name=loop_name,
-            )
-
-        value = result.value
-        full_content = value.content
-        revision = context_revision(value.source, full_content)
-        identity = _source_identity(value.source)
-        if visible is not None and load_failed:
-            return (
-                _retained_projection(
-                    assembled,
-                    reason="unavailable",
-                    revision=visible_revision,
-                    visible_entry_id=visible_id,
-                ),
-                None,
-            )
-        if visible is not None and not visible_removed:
-            if baseline_visible and visible_revision == revision:
-                return (
-                    _retained_projection(
-                        assembled,
-                        reason="unchanged",
-                        revision=visible_revision,
-                        visible_entry_id=visible_id,
-                    ),
-                    None,
-                )
-            visible_identity = (
-                _source_identity(visible_source)
-                if isinstance(visible_source, dict)
-                else None
-            )
-            if assembled.injection_policy == "once" and visible_identity == identity:
-                return (
-                    _retained_projection(
-                        assembled,
-                        reason="once-consumed",
-                        revision=visible_revision,
-                        visible_entry_id=visible_id,
-                    ),
-                    None,
-                )
-        elif (
-            assembled.injection_policy == "once"
-            and identity in published_identities
-        ):
-            return (
-                _retained_projection(
-                    assembled,
-                    reason="once-consumed",
-                    revision=published_identities[identity],
-                    visible_entry_id=visible_id,
-                ),
-                None,
-            )
-
-        reason = _publish_reason(
-            visible=visible,
-            visible_removed=visible_removed,
-            identity=identity,
-            history_identities=prior_state.history_identities,
-        )
-        published_format = "snapshot"
-        published_content = _format_snapshot_content(
-            full_content,
-            source=value.source,
-            display=value.display,
-        )
-        baseline_revision: str | None = None
-        if (
-            assembled.update_format == "diff"
-            and baseline_visible
-            and visible is not None
-            and not visible_removed
-            and prior_state.consecutive_changes.get(identity, 0) < MAX_CONSECUTIVE_CHANGES
-            and prior.baseline_available
-            and prior.value is not None
-            and context_revision(prior.value.source, prior.content) == visible_revision
-            and isinstance(prior.content, str)
-            and isinstance(full_content, str)
-        ):
-            patch = _compact_diff(
-                prior.content,
-                full_content,
-            )
-            if patch is not None and isinstance(published_content, str):
-                change_content = _format_change_content(
-                    patch,
-                    source=value.source,
-                    display=value.display,
-                )
-                if (
-                    len(change_content.encode("utf-8")) * 4
-                    < len(published_content.encode("utf-8")) * 3
-                ):
-                    baseline_revision = str(visible_data.get("revision") or "") or None
-                    published_format = "diff"
-                    published_content = change_content
-
-        message = {"role": "user", "content": published_content}
-        projected = ProjectedContext(
-            name=assembled.name,
-            order=assembled.order,
-            action="published",
-            reason=reason,
-            revision=revision,
-            message=message,
-            visible_entry_id=visible_id,
-            supersedes_entry_id=visible_id,
-        )
-        return projected, _history_entry(
-            assembled=assembled,
-            source=asdict(value.source),
-            display=value.display,
-            projected=projected,
-            loop_name=loop_name,
-            full_content=full_content,
-            published_format=published_format,
-            baseline_revision=baseline_revision,
-        )
-
-
-def _retained_projection(
-    assembled: AssembledContext,
-    *,
-    reason: ContextUpdateReason,
-    revision: str,
-    visible_entry_id: str | None,
-) -> ProjectedContext:
-    """Keep the entry the model already sees, only naming why nothing changed."""
-    return ProjectedContext(
-        name=assembled.name,
-        order=assembled.order,
-        action="retained",
-        reason=reason,
-        revision=revision,
-        message=None,
-        visible_entry_id=visible_entry_id,
-        supersedes_entry_id=None,
-    )
-
-
-def _publish_reason(
-    *,
-    visible: dict[str, Any] | None,
-    visible_removed: bool,
-    identity: tuple[str, str],
-    history_identities: frozenset[tuple[str, str]],
-) -> ContextUpdateReason:
-    """Name why this source is being handed to the model again."""
-    if visible is not None:
-        return "restored" if visible_removed else "changed"
-    if identity in history_identities:
-        return "rehydrated"
-    return "initial"
-
-
 def _entry_id(entry: dict[str, Any] | None) -> str | None:
     if entry is None:
         return None
@@ -764,37 +348,3 @@ def _entry_id(entry: dict[str, Any] | None) -> str | None:
 def _visible_display(data: dict[str, Any]) -> dict[str, Any]:
     display = data.get("display")
     return dict(display) if isinstance(display, dict) else {}
-
-
-def _history_entry(
-    *,
-    assembled: AssembledContext,
-    source: dict[str, Any],
-    display: dict[str, Any],
-    projected: ProjectedContext,
-    loop_name: str,
-    full_content: MessageContent | None = None,
-    published_format: str | None = None,
-    baseline_revision: str | None = None,
-) -> dict[str, Any]:
-    data: dict[str, Any] = {
-        "contribution_name": assembled.name,
-        "order": assembled.order,
-        "revision": projected.revision,
-        "action": projected.action,
-        "reason": projected.reason,
-        "supersedes_entry_id": projected.supersedes_entry_id,
-        "display": dict(display),
-    }
-    if full_content is not None:
-        data[FULL_CONTENT_FIELD] = full_content
-        data[UPDATE_FORMAT_FIELD] = published_format or "snapshot"
-        if baseline_revision is not None:
-            data[BASELINE_REVISION_FIELD] = baseline_revision
-    return {
-        "kind": "context",
-        "loop_name": loop_name,
-        "source": dict(source),
-        "message": dict(projected.message or {}),
-        "data": data,
-    }

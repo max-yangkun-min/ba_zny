@@ -1067,10 +1067,8 @@ async def test_followup_records_final_workspace_path(monkeypatch, tmp_path, reco
 
 @pytest.mark.asyncio
 async def test_engine_capability_binding_survives_query_services_and_reprojects_skills(tmp_path):
-    from blade_agent.host.prompting.context_projector import ContextProjector
     from blade_agent.host.prompting.types import Present
     from blade_agent.host.skills import SkillMeta
-    from blade_agent.host.sessions.context import ContextBuilder
 
     engine = _new_engine(tmp_path, runtime=_FileOnlyRuntime())
     sid = engine.create_session("browser capability changes", user_id="owner", memory_enabled=False)
@@ -1090,8 +1088,6 @@ async def test_engine_capability_binding_survives_query_services_and_reprojects_
     # The property deliberately builds a new query service each time.
     assert engine.runtime_services is not engine.runtime_services
     engine.set_platform_capabilities_resolver(resolve)
-    history = engine.session_manager.history_store(sid)
-    projector = ContextProjector()
 
     async def project():
         service = engine.runtime_services
@@ -1105,38 +1101,24 @@ async def test_engine_capability_binding_survives_query_services_and_reprojects_
         catalog = next(item for item in assembly.contexts if item.name == "skill-catalog")
         assert isinstance(catalog.result, Present)
         assert 'id="ordinary-files"' in catalog.result.value.content
-        projection = projector.project(
-            session_id=sid, context_builder=ContextBuilder(history), branch_tip=None,
-            expected=(catalog,),
-        )
-        for entry in projection.history_entries:
-            entry["id"] = history.append(entry)
-        return catalog.result.value.content, projection.history_entries
+        return catalog.result.value.content
 
-    allowed, initial = await project()
+    allowed = await project()
     assert 'id="sandbox-browser"' in allowed
-    assert len(initial) == 1
-    assert (await project())[1] == ()
     state["capabilities"] = []
-    denied, changed = await project()
+    denied = await project()
     assert 'id="sandbox-browser"' not in denied
-    assert len(changed) == 1
-    assert changed[0]["data"]["reason"] == "changed"
-    assert changed[0]["data"]["supersedes_entry_id"] == initial[0]["id"]
     state["status"] = "unknown"
-    assert (await project())[1] == ()
     state["fail"] = True
-    assert 'id="sandbox-browser"' not in (await project())[0]
+    assert 'id="sandbox-browser"' not in (await project())
     state.update(status="known", capabilities=["browser.use"], fail=False)
-    restored, changed_back = await project()
+    restored = await project()
     assert 'id="sandbox-browser"' in restored
-    assert len(changed_back) == 1
-    assert changed_back[0]["data"]["supersedes_entry_id"] == changed[0]["id"]
     assert seen and set(seen) == {"owner"}
     # Host callers without a configured authority keep their existing skill semantics.
     state["capabilities"] = []
     engine.set_platform_capabilities_resolver(None)
-    assert 'id="sandbox-browser"' in (await project())[0]
+    assert 'id="sandbox-browser"' in (await project())
 
 
 @pytest.mark.asyncio

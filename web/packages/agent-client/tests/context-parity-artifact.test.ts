@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 import type { RawEvent } from "../src/shared/projection"
-import { projectHistory, type RawHistoryEntry } from "../src/shared/projection/history"
+import type { TurnProjection } from "../src/schemas/projection"
 import { AgentSession } from "../src/session/agent-session"
 
 type ContextParityArtifact = {
-  rest_history: RawHistoryEntry[]
+  rest_turns: TurnProjection[]
   live_batches: Array<{ session_id: string; events: RawEvent[] }>
 }
 
@@ -18,13 +18,13 @@ if (!artifactPath) {
 }
 
 describe("真实 TestClient artifact 跨语言 parity", () => {
-  it("projectHistory 与 local/routed AgentSession 保持完整 Context 序列", () => {
+  it("Go /turns 与 local/routed AgentSession 保持完整 Context 序列", () => {
     const artifact = JSON.parse(
       readFileSync(artifactPath, "utf8"),
     ) as ContextParityArtifact
     const historySession = AgentSession.fromTurns(
       "history",
-      projectHistory(structuredClone(artifact.rest_history)),
+      structuredClone(artifact.rest_turns),
     )
     const localSession = AgentSession.fromTurns("local", [])
     const routedSession = AgentSession.fromTurns("routed", [])

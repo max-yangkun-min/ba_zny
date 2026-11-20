@@ -1,40 +1,19 @@
-import { normalizeContextAttachments } from "../../schemas/context-attachments"
-import { packEventNotification } from "../pack-events"
-import { normalizeMessageRefs } from "../../schemas/plugin-refs"
-import { normalizeTopicAssetRefs } from "../../schemas/topic-assets"
-import type { MemoryRef, RunTiming, TurnProjection } from "../../schemas/projection"
+import type { TurnProjection } from "../../schemas/projection"
 import {
   attachToolEvidence,
   applyAskUserPauseToTurn,
   applyChildPauseToParent,
-  applyChildResultToParent,
   appendTextBlock,
   appendToolCallArguments,
   appendToolResultDelta,
   applyToolResult,
   buildCompactionTurn,
-  buildMarkerTurn,
-  buildSystemNotificationBlock,
   buildSystemNotificationTurn,
-  type ChildPauseInfo,
-  normalizeChildPause,
-  normalizePostChatFollowup,
-  restoreAnsweredAskUserJson,
-  setToolCallStatus,
   sourceLoopFor,
   upsertToolCall,
 } from "./helpers"
 import { isRecord } from "../type-guards"
 import { createTurnState, PAUSE_TOOL_NAMES, snapshot, toolStatusFromResult, type TurnState } from "./state"
-import { buildContextTurn } from "./context"
-
-function backgroundTaskStatus(payload: Record<string, unknown>): "done" | "error" {
-  const tasks = Array.isArray(payload.tasks) ? payload.tasks : []
-  return tasks.some((task) => isRecord(task) && (
-    ["failed", "cancelled", "lost"].includes(String(task.status)) ||
-    (typeof task.exit_code === "number" && task.exit_code !== 0)
-  )) ? "error" : "done"
-}
 
 export interface RawEvent {
   log_seq?: number
@@ -72,35 +51,6 @@ export function hasChatRunEvent(events: RawEvent[]): boolean {
       !event.type.startsWith("compaction:"),
   )
 }
-
-/**
- * 缺失 chat:end 时的终态兜底。只有被投影接受到当前 assistant turn 的 followup
- * 才能结束流式态；陈旧 followup 或其后已有新轮事件时均返回 false。
- */
-export function acceptedPostChatFollowupCompletesLatestRun(
-  events: RawEvent[],
-  updates: ProjectionUpdate[],
-): boolean {
-  const acceptedAssistantEntryIds = new Set(
-    updates.flatMap((update) => {
-      if (update.kind !== "upsert") return []
-      const followup = update.turn.post_chat_followup
-      return followup?.assistant_entry_id ? [followup.assistant_entry_id] : []
-    }),
-  )
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index]
-    if (event?.type !== "session:post_chat_followup") continue
-    const assistantEntryId = String(event.payload.assistant_entry_id ?? "")
-    return (
-      acceptedAssistantEntryIds.has(assistantEntryId) &&
-      !hasChatRunEvent(events.slice(index + 1))
-    )
-  }
-  return false
-}
-
-type FollowupTurn = TurnProjection
 
 function isConversationTurn(turn: TurnProjection): boolean {
   return (
@@ -188,10 +138,6 @@ export class ClientProjectionBuilder {
   private latestTurns = new Map<string, TurnProjection>()
   private turnsById = new Map<string, TurnProjection>()
   private loopDescriptions = new Map<string, string>()
-  private activeSubagentRuns = new Map<string, { runId: string; startedAt: string }>()
-  private pendingChildPauses = new Map<string, ChildPauseInfo>()
-  private answeredChildParents = new Map<string, { parentLoopName: string; parentToolCallId: string }>()
-  private pendingMemoryRefs = new Map<string, { turnId: string; refs: MemoryRef[] }>()
   private activeCompactions = new Map<string, Record<string, unknown>>()
   private failedCompactions = new Map<string, Record<string, unknown>>()
   private seq = 0
@@ -224,32 +170,12 @@ export class ClientProjectionBuilder {
     const loopId = String(payload.loop_name ?? "root")
 
     switch (event.type) {
-      case "memory:inject:done":
-        return this.onMemoryInject(loopId, payload)
-      case "memory:inject:none":
-        return null
-      case "context:entry":
-        return this.onContextEntry(payload)
       case "loop:turn":
         return this.onLoopTurn(loopId, payload)
-      case "mode:change":
-        return this.onModeChange(loopId, payload)
-      case "plan:status:update":
-        return this.onPlanStatusUpdate(loopId, payload)
       case "workspace:changed":
         return this.onWorkspaceChanged(loopId, payload)
-      case "agent:start":
-        return this.onAgentStart(loopId, payload)
       case "bg:started":
         return this.onBgStarted(loopId, payload)
-      case "bg:tasks_completed":
-        return this.onBgTasksCompleted(loopId, payload)
-      case "loop:ask_user_answer":
-        return this.onAskUserAnswer(loopId, payload)
-      case "user:message":
-        return this.onUserMessage(loopId, payload)
-      case "session:post_chat_followup":
-        return this.onPostChatFollowup(payload)
     }
 
     if (event.type.startsWith("compaction:"))
@@ -278,14 +204,7 @@ export class ClientProjectionBuilder {
     }
 
     const state = this.activeTurns.get(loopId)
-    if (!state) {
-      if (event.type === "chat:end") {
-        this.pendingMemoryRefs.delete(loopId)
-        return null
-      }
-      if (event.type === "agent:end") return this.onAgentEnd(null, loopId, payload)
-      return null
-    }
+    if (!state) return null
 
     switch (event.type) {
       case "llm:stream:reset":
@@ -321,18 +240,8 @@ export class ClientProjectionBuilder {
         return this.onToolResultDelta(state, payload)
       case "tool:result:done":
         return this.onToolResultDone(state, loopId, payload)
-      case "loop:tool_ui":
-        return this.onToolUi(state, payload)
-      case "loop:tool_bridge":
-        return this.onToolBridge(state, payload)
-      case "tool:approval:required":
-        return this.onToolApprovalRequired(state, payload)
-      case "loop:child_pause":
-        return this.onChildPause(state, loopId, payload)
       case "chat:end":
         return this.onChatEnd(state, loopId, payload)
-      case "agent:end":
-        return this.onAgentEnd(state, loopId, payload)
       default:
         return null
     }
@@ -344,10 +253,6 @@ export class ClientProjectionBuilder {
     this.latestTurns.clear()
     this.turnsById.clear()
     this.loopDescriptions.clear()
-    this.activeSubagentRuns.clear()
-    this.pendingChildPauses.clear()
-    this.answeredChildParents.clear()
-    this.pendingMemoryRefs.clear()
     this.activeCompactions.clear()
     this.failedCompactions.clear()
     this.seq = 0
@@ -404,47 +309,11 @@ export class ClientProjectionBuilder {
   }
 
 
-  private onMemoryInject(
-    loopId: string,
-    payload: Record<string, unknown>,
-  ): null {
-    const refs = payload.memory_refs
-    const turnId = String(payload.turn_id ?? "")
-    if (Array.isArray(refs) && refs.length > 0) {
-      this.pendingMemoryRefs.set(loopId, {
-        turnId,
-        refs: refs.map((r: Record<string, unknown>) => ({
-          id: Number(r.id),
-          content_preview: String(r.content_preview ?? ""),
-          skill_name: r.skill_name != null ? String(r.skill_name) : null,
-        })),
-      })
-    }
-    return null
-  }
-
-  private onContextEntry(
-    payload: Record<string, unknown>,
-  ): ProjectionUpdate[] | null {
-    if (!isRecord(payload.entry)) return null
-    const turn = buildContextTurn(payload.entry, this.nextSeq())
-    return turn ? [{ kind: "upsert", turn }] : null
-  }
-
   private onLoopTurn(
     loopId: string,
     payload: Record<string, unknown>,
   ): ProjectionUpdate[] {
-    let turnId = String(payload.turn_id ?? this.nextTurnId(`turn:${loopId}`))
-    let memoryRefs: MemoryRef[] | null = null
-
-    const pending = this.pendingMemoryRefs.get(loopId)
-    if (pending && (!pending.turnId || pending.turnId === turnId)) {
-      this.pendingMemoryRefs.delete(loopId)
-      if (pending.turnId) turnId = pending.turnId
-      memoryRefs = pending.refs
-    }
-
+    const turnId = String(payload.turn_id ?? this.nextTurnId(`turn:${loopId}`))
     const rawCw = payload.context_window
     const contextWindow =
       typeof rawCw === "number" && rawCw > 0 ? Math.trunc(rawCw) : 0
@@ -452,7 +321,6 @@ export class ClientProjectionBuilder {
     const state = createTurnState(turnId, loopId, {
       model: optStr(payload.model),
       contextWindow,
-      memoryRefs,
     })
 
     this.activeTurns.set(loopId, state)
@@ -461,41 +329,6 @@ export class ClientProjectionBuilder {
     const turn = snapshot(state, this.nextSeq(), "streaming")
     this.latestTurns.set(loopId, turn)
     this.turnsById.set(turn.turn_id, turn)
-    return [{ kind: "upsert", turn }]
-  }
-
-  private onModeChange(
-    loopId: string,
-    payload: Record<string, unknown>,
-  ): ProjectionUpdate[] {
-    const content: Record<string, string> = {}
-    if (payload.from != null && payload.from !== "") content.from = String(payload.from)
-    if (payload.to != null && payload.to !== "") content.to = String(payload.to)
-    const turn = buildMarkerTurn(
-      this.nextSeq(),
-      optStr(payload.entry_id) ?? this.nextTurnId("mode_change"),
-      loopId,
-      "mode_change",
-      content,
-    )
-    return [{ kind: "upsert", turn }]
-  }
-
-  private onPlanStatusUpdate(
-    loopId: string,
-    payload: Record<string, unknown>,
-  ): ProjectionUpdate[] {
-    let statuses = payload.statuses
-    if (typeof statuses !== "object" || statuses === null) {
-      statuses = payload._statuses ?? {}
-    }
-    const turn = buildMarkerTurn(
-      this.nextSeq(),
-      this.nextTurnId("plan_status"),
-      loopId,
-      "plan_status",
-      { plan_yaml: payload.plan_yaml ?? "", statuses },
-    )
     return [{ kind: "upsert", turn }]
   }
 
@@ -551,36 +384,6 @@ export class ClientProjectionBuilder {
     return updates
   }
 
-  private onAgentStart(
-    loopId: string,
-    payload: Record<string, unknown>,
-  ): ProjectionUpdate[] {
-    const description = optStr(payload.description)
-    if (description) this.loopDescriptions.set(loopId, description)
-    const subagentStartedAt = optStr(payload.started_at)
-    if (subagentStartedAt) {
-      this.activeSubagentRuns.set(loopId, {
-        runId: optStr(payload.run_id) ?? loopId,
-        startedAt: subagentStartedAt,
-      })
-    }
-    const turn = buildSystemNotificationTurn(
-      this.nextSeq(),
-      this.nextTurnId("agent:start"),
-      loopId,
-      "agent:start",
-      "running",
-      `Agent: ${payload.description ?? payload.skill_id ?? "agent"}`,
-      optStr(payload.prompt),
-      {
-        skill_id: optStr(payload.skill_id),
-        description: optStr(payload.description),
-        parent_fork_tool_call_id: optStr(payload.parent_fork_tool_call_id),
-      },
-    )
-    return [{ kind: "upsert", turn }]
-  }
-
   private onBgStarted(
     loopId: string,
     payload: Record<string, unknown>,
@@ -600,152 +403,6 @@ export class ClientProjectionBuilder {
     )
     return [{ kind: "upsert", turn }]
   }
-
-  private onBgTasksCompleted(
-    loopId: string,
-    payload: Record<string, unknown>,
-  ): ProjectionUpdate[] {
-    const taskIds = Array.isArray(payload.task_ids) ? payload.task_ids : []
-    const count = typeof payload.count === "number" ? payload.count : taskIds.length
-    const detail = taskIds.map(String).join(", ")
-    const turn = buildSystemNotificationTurn(
-      this.nextSeq(),
-      this.nextTurnId("bg:tasks_completed"),
-      loopId,
-      "bg:tasks_completed",
-      backgroundTaskStatus(payload),
-      `Background tasks completed (${count})`,
-      detail || null,
-      { task_ids: taskIds, count },
-    )
-    return [{ kind: "upsert", turn }]
-  }
-
-  private onAskUserAnswer(
-    loopId: string,
-    payload: Record<string, unknown>,
-  ): ProjectionUpdate[] {
-    const toolCallId = String(payload.tool_call_id ?? "")
-    const pending = this.pendingChildPauses.get(toolCallId)
-    const parent = pending ?? [...this.latestTurns.values()].flatMap((turn) =>
-      turn.tool_calls
-        .filter((call) => call.pending_question_ref?.child_tool_call_id === toolCallId)
-        .map((call) => ({ parentLoopName: turn.loop_id, parentToolCallId: call.id })),
-    )[0]
-    if (parent) {
-      this.answeredChildParents.set(loopId, {
-        parentLoopName: parent.parentLoopName,
-        parentToolCallId: parent.parentToolCallId,
-      })
-    }
-    const parentLoopId = parent?.parentLoopName
-
-    if (pending) {
-      this.pendingChildPauses.delete(toolCallId)
-      const childTurn =
-        this.activeTurns.get(pending.childLoopName) ??
-        this.latestTurns.get(pending.childLoopName)
-      restoreAnsweredAskUserJson(childTurn, pending.childToolCallId)
-      setToolCallStatus(childTurn, pending.childToolCallId, "done", null, null)
-    }
-    if (parent) {
-      const parentTurn =
-        this.activeTurns.get(parent.parentLoopName) ??
-        this.latestTurns.get(parent.parentLoopName)
-      setToolCallStatus(parentTurn, parent.parentToolCallId, "done", null, null)
-    }
-
-    const directTurn = this.activeTurns.get(loopId) ?? this.latestTurns.get(loopId)
-    restoreAnsweredAskUserJson(directTurn, toolCallId)
-    setToolCallStatus(directTurn, toolCallId, "done", null, null)
-
-    const updates = this.collectLoopUpdates(loopId, parentLoopId)
-    const entryId = typeof payload.entry_id === "string" ? payload.entry_id : ""
-    if (!entryId) return updates
-    const answerData = isRecord(payload.answer_data) ? payload.answer_data : {}
-    const answerTurn: TurnProjection = {
-      id: entryId,
-      sequence: this.nextSeq(),
-      turn_id: entryId,
-      loop_id: loopId,
-      kind: "message",
-      role: "assistant",
-      status: "completed",
-      blocks: [
-        {
-          type: "ask_user_answer",
-          content: answerData,
-          tool_call_id: toolCallId || null,
-        },
-      ],
-      tool_calls: [],
-      model: null,
-      usage: null,
-      duration_ms: 0,
-      client_request_id:
-        typeof payload.client_request_id === "string" ? payload.client_request_id : null,
-    }
-    return [...updates, { kind: "upsert", turn: answerTurn }]
-  }
-
-  private onUserMessage(
-    _loopId: string,
-    payload: Record<string, unknown>,
-  ): ProjectionUpdate[] {
-    const entryId = String(payload.entry_id ?? this.nextTurnId("user"))
-    const displayContent = payload.display_content ?? payload.content ?? ""
-    const refs = normalizeMessageRefs(payload.refs)
-    const turn: TurnProjection = {
-      id: entryId,
-      sequence: this.nextSeq(),
-      turn_id: entryId,
-      loop_id: "root",
-      kind: "message",
-      role: "user",
-      status: "completed",
-      blocks: [{ type: "text", content: displayContent }],
-      ...(refs.length ? { refs } : {}),
-      context_attachments: normalizeContextAttachments(payload.context_attachments),
-      topic_asset_refs: normalizeTopicAssetRefs(payload.topic_asset_refs),
-      tool_calls: [],
-      model: null,
-      usage: null,
-      duration_ms: 0,
-      client_request_id:
-        typeof payload.client_request_id === "string" ? payload.client_request_id : null,
-    }
-    if (payload.start_reason === "background-completion") {
-      turn.blocks.push({ type: "system_notification", content: { notification_type: "bg:wakeup" } })
-    }
-    const packEvent = packEventNotification(payload.pack_event)
-    if (packEvent) turn.blocks.push(packEvent)
-    this.latestTurns.set("root", turn)
-    return [{ kind: "upsert", turn }]
-  }
-
-  private onPostChatFollowup(
-    payload: Record<string, unknown>,
-  ): ProjectionUpdate[] | null {
-    const assistantEntryId = String(payload.assistant_entry_id ?? "")
-    const latest = this.latestTurns.get("root") as FollowupTurn | undefined
-    if (
-      !latest ||
-      latest.role !== "assistant" ||
-      latest.turn_id !== assistantEntryId
-    ) {
-      return null
-    }
-
-    const postChatFollowup = normalizePostChatFollowup(payload, assistantEntryId)
-    if (!postChatFollowup) return null
-    const turn: FollowupTurn = {
-      ...latest,
-      post_chat_followup: postChatFollowup,
-    }
-    this.latestTurns.set("root", turn)
-    return [{ kind: "upsert", turn }]
-  }
-
 
   private onDelta(
     state: TurnState,
@@ -819,24 +476,7 @@ export class ClientProjectionBuilder {
       replaceTextContent(state, completedResponseText(payload.content))
     }
 
-    if (state.toolCalls.length === 0) {
-      const childParent = this.answeredChildParents.get(loopId)
-      if (childParent) {
-        this.answeredChildParents.delete(loopId)
-        const parentTurn =
-          this.activeTurns.get(childParent.parentLoopName) ??
-          this.latestTurns.get(childParent.parentLoopName)
-        applyChildResultToParent(
-          parentTurn,
-          childParent.parentToolCallId,
-          completedResponseText(payload.content),
-        )
-      }
-      const updates = this.finalize(loopId, "completed") ?? []
-      return childParent
-        ? [...updates, ...this.collectLoopUpdates(childParent.parentLoopName)]
-        : updates
-    }
+    if (state.toolCalls.length === 0) return this.finalize(loopId, "completed")
     return this.syncPatch(state)
   }
 
@@ -899,20 +539,6 @@ export class ClientProjectionBuilder {
     const startedAt = typeof payload.started_at === "string" && payload.started_at ? payload.started_at : null
     applyToolResult(state, toolCallId, content, status, durationMs, ranInParallel, sl, startedAt)
     attachToolEvidence(state.toolCalls.find((call) => call.id === toolCallId), payload.evidence)
-    const pendingChild = [...this.pendingChildPauses.values()].find(
-      (pause) => pause.parentLoopName === loopId && pause.parentToolCallId === toolCallId,
-    )
-    if (pendingChild) {
-      applyChildPauseToParent(
-        state,
-        toolCallId,
-        pendingChild.childLoopName,
-        pendingChild.childToolCallId,
-        pendingChild.description,
-        this.displayNameResolver,
-      )
-    }
-
     if (this.shouldFinalizeAfterToolResults(state)) {
       return this.finalize(loopId, "completed")
     }
@@ -930,120 +556,6 @@ export class ClientProjectionBuilder {
       payload.content_reset === true,
     )
     return this.syncPatch(state)
-  }
-
-  private onToolUi(
-    state: TurnState,
-    payload: Record<string, unknown>,
-  ): ProjectionUpdate[] | null {
-    const toolCallId = String(payload.tool_call_id ?? "")
-    const ui = payload.ui
-    if (toolCallId && typeof ui === "object" && ui !== null) {
-      state.blocks.push({
-        type: "tool_ui",
-        content: ui,
-        tool_call_id: toolCallId,
-      })
-    }
-    return this.syncPatch(state)
-  }
-
-  private onToolBridge(
-    state: TurnState,
-    payload: Record<string, unknown>,
-  ): ProjectionUpdate[] | null {
-    const bridge = payload.bridge
-    if (typeof bridge !== "object" || bridge === null) return null
-    const toolCallId = String(payload.tool_call_id ?? "")
-    if (!toolCallId || !state.toolCalls.some((toolCall) => toolCall.id === toolCallId)) return null
-    state.blocks.push({
-      type: "tool_bridge",
-      content: bridge,
-      delivery_id: String(payload.delivery_id ?? "") || null,
-      tool_call_id: toolCallId,
-    })
-    return this.syncPatch(state)
-  }
-
-  private onToolApprovalRequired(
-    state: TurnState,
-    payload: Record<string, unknown>,
-  ): ProjectionUpdate[] | null {
-    const toolCallId = String(payload.tool_call_id ?? "")
-    const toolName = String(payload.tool_name ?? "")
-    const displayName = this.displayNameResolver(toolName)
-    upsertToolCall(state, toolCallId, toolName, displayName, "")
-    const relatedToolCallId = String(payload.related_tool_call_id ?? "")
-    if (relatedToolCallId && relatedToolCallId !== toolCallId) {
-      const related = state.toolCalls.find((toolCall) => toolCall.id === relatedToolCallId)
-      if (related) related.status = "awaiting_answer"
-    }
-    return this.syncPatch(state)
-  }
-
-  private onChildPause(
-    state: TurnState,
-    loopId: string,
-    payload: Record<string, unknown>,
-  ): ProjectionUpdate[] | null {
-    const pauseToolData = payload.pause_tool_data
-    if (typeof pauseToolData !== "object" || pauseToolData === null)
-      return this.syncPatch(state)
-
-    const ptd = pauseToolData as Record<string, unknown>
-    const sourceLoop = ptd.source_loop as Record<string, unknown> | undefined
-    if (typeof sourceLoop === "object" && sourceLoop) {
-      const slName = String(sourceLoop.name ?? "")
-      const slDesc = optStr(sourceLoop.description)
-      if (slName && slDesc) this.loopDescriptions.set(slName, slDesc)
-    }
-
-    const { childLoopName, childToolCallId, description } =
-      normalizeChildPause(payload as Record<string, unknown>)
-
-    if (!childToolCallId) return this.syncPatch(state)
-
-    const existing = this.pendingChildPauses.get(childToolCallId)
-    const parentLoopName = String(
-      payload.parent_loop_name ?? existing?.parentLoopName ?? "root",
-    )
-    const parentToolCallId = String(
-      payload.parent_fork_tool_call_id ?? existing?.parentToolCallId ?? "",
-    )
-    const resolvedChildLoopName =
-      String(payload.child_loop_name ?? "") || existing?.childLoopName || childLoopName || loopId
-
-    this.pendingChildPauses.set(childToolCallId, {
-      parentLoopName,
-      parentToolCallId,
-      childLoopName: resolvedChildLoopName,
-      childToolCallId,
-      description: description || existing?.description || "",
-    })
-
-    applyAskUserPauseToTurn(
-      state,
-      ptd,
-      childToolCallId,
-      resolvedChildLoopName,
-      this.pendingChildPauses.get(childToolCallId)!.description,
-      this.displayNameResolver,
-    )
-
-    const parentTurn =
-      this.activeTurns.get(parentLoopName) ?? this.latestTurns.get(parentLoopName)
-    if (parentTurn) {
-      applyChildPauseToParent(
-        parentTurn,
-        parentToolCallId,
-        resolvedChildLoopName,
-        childToolCallId,
-        this.pendingChildPauses.get(childToolCallId)!.description,
-        this.displayNameResolver,
-      )
-    }
-
-    return this.collectLoopUpdates(loopId, parentLoopName)
   }
 
   private onChatEnd(
@@ -1110,80 +622,7 @@ export class ClientProjectionBuilder {
 
     if (!finalStatus) return null
     if (finalStatus === "failed") this.dropIncompleteToolCalls(state)
-    if (!this.activeTurns.has(loopId)) {
-      this.pendingMemoryRefs.delete(loopId)
-    }
     return this.finalize(loopId, askPause ? "completed" : finalStatus)
-  }
-
-  private onAgentEnd(
-    state: TurnState | null,
-    loopId: string,
-    payload: Record<string, unknown>,
-  ): ProjectionUpdate[] | null {
-    const ok = payload.ok !== false
-    this.settleSubagentRun(loopId, payload)
-    if (payload.run_status === "paused") {
-      return state ? this.finalize(loopId, "completed") : null
-    }
-    const status = ok ? "done" : "error"
-    const title = `Agent: ${payload.description ?? payload.skill_id ?? "agent"}`
-    const detail = optStr(payload.error)
-    const metadata = {
-      skill_id: optStr(payload.skill_id),
-      description: optStr(payload.description),
-      parent_fork_tool_call_id: optStr(payload.parent_fork_tool_call_id),
-      ...(typeof payload.run_status === "string" ? { run_status: payload.run_status } : {}),
-      ok,
-    }
-    if (state) {
-      if (!ok) this.dropIncompleteToolCalls(state)
-      state.blocks.push(buildSystemNotificationBlock("agent:end", status, title, detail, metadata))
-      return this.finalize(loopId, ok ? "completed" : "failed")
-    }
-    const turn = buildSystemNotificationTurn(
-      this.nextSeq(), this.nextTurnId("agent:end"), loopId, "agent:end", status, title, detail, metadata,
-    )
-    return [{ kind: "upsert", turn }]
-  }
-
-  private settleSubagentRun(
-    loopId: string,
-    payload: Record<string, unknown>,
-  ): void {
-    const active = this.activeSubagentRuns.get(loopId)
-    this.activeSubagentRuns.delete(loopId)
-    const parentToolCallId = optStr(payload.parent_fork_tool_call_id)
-    if (!parentToolCallId) return
-    const rawDuration = payload.run_duration_ms
-    const durationMs =
-      typeof rawDuration === "number" && rawDuration >= 0 ? Math.round(rawDuration) : null
-    const rawStatus = optStr(payload.run_status)
-    const status: RunTiming["status"] =
-      rawStatus === "failed" ||
-      rawStatus === "cancelled" ||
-      rawStatus === "paused" ||
-      rawStatus === "incomplete"
-        ? rawStatus
-        : payload.ok === false
-          ? "failed"
-          : "completed"
-    const run: RunTiming = {
-      run_id: active?.runId ?? optStr(payload.run_id) ?? loopId,
-      scope: "subagent",
-      loop_id: loopId,
-      started_at: active?.startedAt ?? optStr(payload.run_started_at),
-      duration_ms: durationMs,
-      status,
-    }
-    const seen = new Set<TurnProjection>()
-    for (const turn of [...this.latestTurns.values(), ...this.turnsById.values()]) {
-      if (seen.has(turn)) continue
-      seen.add(turn)
-      const toolCall = turn.tool_calls.find((item) => item.id === parentToolCallId)
-      if (!toolCall) continue
-      toolCall.subagent_runs = [...(toolCall.subagent_runs ?? []), run]
-    }
   }
 
   private dropIncompleteToolCalls(state: TurnState): void {
@@ -1279,27 +718,6 @@ export class ClientProjectionBuilder {
         : tc.tool_name
       return PAUSE_TOOL_NAMES.has(normalized)
     })
-  }
-
-  private collectLoopUpdates(
-    ...loopIds: (string | undefined | null)[]
-  ): ProjectionUpdate[] {
-    const updates: ProjectionUpdate[] = []
-    for (const loopId of loopIds) {
-      if (!loopId) continue
-      const state = this.activeTurns.get(loopId)
-      if (state) {
-        updates.push(...this.syncPatch(state))
-        continue
-      }
-      const proj = this.latestTurns.get(loopId)
-      if (proj) {
-        const updated = { ...proj, sequence: this.nextSeq() }
-        this.latestTurns.set(loopId, updated)
-        updates.push({ kind: "upsert", turn: updated })
-      }
-    }
-    return updates
   }
 
   private nextSeq(): number {

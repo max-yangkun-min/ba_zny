@@ -7,11 +7,14 @@ import pytest
 
 from blade_agent.core.protocols.execution import GrepMatch
 from blade_agent.core.runtime.types import ToolCallContext
-from blade_agent.host.sandbox import LocalSandboxProvider, Sandbox
+from blade_agent.host.sandbox import Sandbox
+from tests._helpers.fake_sandbox import fake_runtime_provider
 
 
 def _sandbox(root: Path) -> Sandbox:
-    return Sandbox(LocalSandboxProvider(root))
+    provider = fake_runtime_provider(root)
+    del provider.CONTAINER_SESSION_DIR
+    return Sandbox(provider)
 
 
 def _context(cwd: Path) -> ToolCallContext:

@@ -12,7 +12,7 @@ func TestPackEventSourceSurvivesLiveAndHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	history, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{entry})
+	history, err := NewBuilder(BuilderOptions{}).ProjectHistory(HistoryInput{Entries: []map[string]any{entry}})
 	if err != nil || len(history) != 1 {
 		t.Fatal(history, err)
 	}

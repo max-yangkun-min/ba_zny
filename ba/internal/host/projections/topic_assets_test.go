@@ -8,7 +8,7 @@ import (
 
 func TestHistoryTopicAssetReferencesPreserveDisplayIdentity(t *testing.T) {
 	refs := []any{map[string]any{"topic_id": "topic", "path": "docs/report.txt", "content": "untrusted ignored"}}
-	turns, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{{"kind": "message", "id": "user1", "message": map[string]any{"role": "user", "content": "review this", "topic_asset_refs": refs}}})
+	turns, err := NewBuilder(BuilderOptions{}).ProjectHistory(HistoryInput{Entries: []map[string]any{{"kind": "message", "id": "user1", "message": map[string]any{"role": "user", "content": "review this", "topic_asset_refs": refs}}}})
 	if err != nil || len(turns) != 1 {
 		t.Fatal(turns, err)
 	}
@@ -41,7 +41,7 @@ func TestHistoryTopicAssetReferenceNullAndEmptyWireParity(t *testing.T) {
 			if err := json.Unmarshal([]byte(test.message), &message); err != nil {
 				t.Fatal(err)
 			}
-			turns, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{{"kind": "message", "id": "message1", "message": message}})
+			turns, err := NewBuilder(BuilderOptions{}).ProjectHistory(HistoryInput{Entries: []map[string]any{{"kind": "message", "id": "message1", "message": message}}})
 			if err != nil || len(turns) != 1 {
 				t.Fatal(turns, err)
 			}
@@ -76,7 +76,7 @@ func TestHistoryKeepsMixedSkillAndPluginReferences(t *testing.T) {
 		map[string]any{"provider": "skill", "id": "develop-skill", "label": "开发技能"},
 		map[string]any{"provider": "plugin", "plugin": "library", "server": "main", "id": "one", "label": "制度"},
 	}
-	turns, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{{"kind": "message", "id": "user", "message": map[string]any{"role": "user", "content": "比较 @开发技能", "refs": refs}}})
+	turns, err := NewBuilder(BuilderOptions{}).ProjectHistory(HistoryInput{Entries: []map[string]any{{"kind": "message", "id": "user", "message": map[string]any{"role": "user", "content": "比较 @开发技能", "refs": refs}}}})
 	if err != nil || len(turns) != 1 || len(turns[0].Refs) != 2 {
 		t.Fatal(turns, err)
 	}
@@ -87,7 +87,7 @@ func TestHistoryKeepsMixedSkillAndPluginReferences(t *testing.T) {
 
 func TestHistoryApplicationAttachmentSnapshot(t *testing.T) {
 	attachments := []any{map[string]any{"id": "receipt", "label": "报告", "content": "原始结果", "data": map[string]any{"taskId": "internal"}, "files": []any{map[string]any{"name": "报告.html", "session_id": "worker", "path": "报告.html"}}}}
-	turns, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{{"kind": "message", "id": "user1", "message": map[string]any{"role": "user", "content": "任务已完成", "context_attachments": attachments}}})
+	turns, err := NewBuilder(BuilderOptions{}).ProjectHistory(HistoryInput{Entries: []map[string]any{{"kind": "message", "id": "user1", "message": map[string]any{"role": "user", "content": "任务已完成", "context_attachments": attachments}}}})
 	if err != nil || len(turns) != 1 {
 		t.Fatal(turns, err)
 	}

@@ -392,8 +392,6 @@ async def test_child_spec_loads_skill_and_child_context_without_root_spec(monkey
     monkeypatch.setattr(internal_runner, "_run_spec", lambda *_args: pytest.fail("built root run spec"))
     parent_identity = SimpleNamespace(value=ContextValue(content="frozen parent identity", source=ContextSource(kind="agent-identity", form="snapshot", key="identity"), display={}))
     monkeypatch.setattr(internal_runner.ContextProjector, "prior_state", lambda self, **_kw: SimpleNamespace(values={"agent-identity": parent_identity}))
-    monkeypatch.setattr(internal_runner.ContextProjector, "project",
-                        lambda self, **_kw: pytest.fail("Python must not project child Context"))
 
     async def registry_pat(_user_id):
         return None

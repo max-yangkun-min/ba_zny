@@ -758,63 +758,6 @@ func jsonEmpty(v reflect.Value) bool {
 	return false
 }
 
-type PatchData struct {
-	Turn             *TurnProjection `json:"turn"`
-	WorkspaceChanged map[string]any  `json:"workspace_changed"`
-}
-
-func (p PatchData) MarshalJSON() ([]byte, error) {
-	data := make(map[string]any, 2)
-	if p.Turn != nil {
-		data["turn"] = p.Turn
-	}
-	if p.WorkspaceChanged != nil {
-		data["workspace_changed"] = p.WorkspaceChanged
-	}
-	return marshalPythonValue(data)
-}
-
-type PatchEnvelope struct {
-	Sequence  int            `json:"sequence"`
-	TurnID    string         `json:"turn_id"`
-	LoopID    string         `json:"loop_id"`
-	PatchType string         `json:"patch_type"`
-	Data      map[string]any `json:"data"`
-}
-
-func (p PatchEnvelope) MarshalJSON() ([]byte, error) {
-	type wire PatchEnvelope
-	x := wire(p)
-	if x.Data == nil {
-		x.Data = map[string]any{}
-	}
-	raw, err := json.Marshal(x)
-	if err != nil {
-		return nil, err
-	}
-	fields := map[string]json.RawMessage{}
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return nil, err
-	}
-	fields["data"], err = marshalPythonValue(x.Data)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(fields)
-}
-
-func (p *PatchEnvelope) UnmarshalJSON(data []byte) error {
-	type wire PatchEnvelope
-	var x wire
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	if err := dec.Decode(&x); err != nil {
-		return err
-	}
-	*p = PatchEnvelope(x)
-	return nil
-}
-
 // TopicAssetRef is historical display identity, never an authorization grant.
 type TopicAssetRef struct {
 	TopicID string `json:"topic_id"`

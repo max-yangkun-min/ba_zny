@@ -22,112 +22,192 @@
         "session_id": "fx-plan-update",
         "events": [
           {
-            "type": "memory:inject:none",
+            "type": "log:record",
+            "log_seq": 1,
             "payload": {
-              "chat_run_id": "run-plan-update-1",
-              "turn_id": "00000000-0000-4000-8000-000000000001"
+              "events": [],
+              "kind": "session_header"
             }
           },
           {
-            "type": "user:message",
+            "type": "log:record",
+            "log_seq": 2,
             "payload": {
-              "entry_id": "e0000001",
-              "display_content": "整理客户名单并去重",
-              "start_reason": null,
-              "client_request_id": null,
-              "chat_run_id": "run-plan-update-1"
-            }
-          },
-          {
-            "type": "loop:turn",
-            "payload": {
-              "loop_name": "root",
-              "turn": 1,
-              "turn_id": "00000000-0000-4000-8000-000000000001",
-              "model": "qwen3.5-122b",
-              "context_window": 131072
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "我先列一"
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "下步骤。"
-            }
-          },
-          {
-            "type": "llm:tool_call:created",
-            "payload": {
-              "loop_name": "root",
-              "id": "call_plan_1",
-              "function": {
-                "name": "update_plan"
-              },
-              "display_name": "更新任务进度"
-            }
-          },
-          {
-            "type": "llm:tool_call:arguments:delta",
-            "payload": {
-              "loop_name": "root",
-              "id": "call_plan_1",
-              "arguments_delta": "{\"explanation\":\"拆成三步\",\"plan\":[{\"step\":\"读取客户名单\",\"status\":\"in_progress\"},{\"step\":\"按手机号去重\",\"status\":\"pending\"},{\"step\":\"导出结果\",\"status\":\"pending\"}]}",
-              "display_name": "更新任务进度"
-            }
-          },
-          {
-            "type": "llm:response:done",
-            "payload": {
-              "loop_name": "root",
-              "role": "assistant",
-              "content": "我先列一下步骤。",
-              "tool_calls": [
+              "events": [
                 {
-                  "id": "call_plan_1",
-                  "type": "function",
-                  "function": {
-                    "name": "update_plan",
-                    "arguments": "{\"explanation\":\"拆成三步\",\"plan\":[{\"step\":\"读取客户名单\",\"status\":\"in_progress\"},{\"step\":\"按手机号去重\",\"status\":\"pending\"},{\"step\":\"导出结果\",\"status\":\"pending\"}]}"
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "整理客户名单并去重",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "e0000001",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "user",
+                      "saved_ratio": null,
+                      "sequence": 1,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:02.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "e0000001",
+                      "usage": null
+                    }
                   },
-                  "display_name": "更新任务进度"
+                  "type": "turn:snapshot"
                 }
               ],
-              "response_blocks": [
-                {
-                  "type": "text",
-                  "text": "我先列一下步骤。"
-                },
-                {
-                  "type": "tool_call",
-                  "id": "call_plan_1",
-                  "name": "update_plan",
-                  "arguments": "{\"explanation\":\"拆成三步\",\"plan\":[{\"step\":\"读取客户名单\",\"status\":\"in_progress\"},{\"step\":\"按手机号去重\",\"status\":\"pending\"},{\"step\":\"导出结果\",\"status\":\"pending\"}]}"
-                }
-              ],
-              "model": "qwen3.5-122b"
+              "kind": "message"
             }
           },
           {
-            "type": "tool:result:done",
+            "type": "log:record",
+            "log_seq": 3,
             "payload": {
-              "loop_name": "root",
-              "tool_call_id": "call_plan_1",
-              "function": {
-                "name": "builtin:update_plan"
-              },
-              "content": "Plan updated",
-              "is_error": false,
-              "duration_ms": 1,
-              "started_at": null,
-              "skill_origin": null,
-              "ran_in_parallel": null
+              "events": [
+                {
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "我先列一下步骤。",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        },
+                        {
+                          "content": "{\"explanation\":\"拆成三步\",\"plan\":[{\"step\":\"读取客户名单\",\"status\":\"in_progress\"},{\"step\":\"按手机号去重\",\"status\":\"pending\"},{\"step\":\"导出结果\",\"status\":\"pending\"}]}",
+                          "delivery_id": null,
+                          "display_name": "更新任务进度",
+                          "tool_call_id": "call_plan_1",
+                          "tool_name": "update_plan",
+                          "type": "tool_use"
+                        },
+                        {
+                          "content": "Plan updated",
+                          "delivery_id": null,
+                          "display_name": "更新任务进度",
+                          "tool_call_id": "call_plan_1",
+                          "tool_name": "update_plan",
+                          "type": "tool_result"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "00000000-0000-4000-8000-000000000001",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 2,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:03.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [
+                        {
+                          "arguments": "{\"explanation\":\"拆成三步\",\"plan\":[{\"step\":\"读取客户名单\",\"status\":\"in_progress\"},{\"step\":\"按手机号去重\",\"status\":\"pending\"},{\"step\":\"导出结果\",\"status\":\"pending\"}]}",
+                          "display_name": "更新任务进度",
+                          "duration_ms": 1,
+                          "id": "call_plan_1",
+                          "pending_question_ref": null,
+                          "ran_in_parallel": false,
+                          "result": "Plan updated",
+                          "started_at": null,
+                          "status": "done",
+                          "subagent_runs": [],
+                          "tool_name": "update_plan",
+                          "workflow_steps": null
+                        }
+                      ],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "00000000-0000-4000-8000-000000000001",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
+                }
+              ],
+              "kind": "message"
+            }
+          },
+          {
+            "type": "log:record",
+            "log_seq": 4,
+            "payload": {
+              "events": [],
+              "kind": "message"
             }
           }
         ]
@@ -139,77 +219,105 @@
         "session_id": "fx-plan-update",
         "events": [
           {
-            "type": "loop:turn",
+            "type": "log:record",
+            "log_seq": 5,
             "payload": {
-              "loop_name": "root",
-              "turn": 2,
-              "turn_id": "turn:root:2:00000000000000000000000000000002",
-              "model": "qwen3.5-122b",
-              "context_window": 131072
-            }
-          },
-          {
-            "type": "llm:tool_call:created",
-            "payload": {
-              "loop_name": "root",
-              "id": "call_plan_2",
-              "function": {
-                "name": "update_plan"
-              },
-              "display_name": "更新任务进度"
-            }
-          },
-          {
-            "type": "llm:tool_call:arguments:delta",
-            "payload": {
-              "loop_name": "root",
-              "id": "call_plan_2",
-              "arguments_delta": "{\"plan\":[{\"step\":\"读取客户名单\",\"status\":\"completed\"},{\"step\":\"按手机号去重\",\"status\":\"completed\"},{\"step\":\"导出结果\",\"status\":\"in_progress\"}]}",
-              "display_name": "更新任务进度"
-            }
-          },
-          {
-            "type": "llm:response:done",
-            "payload": {
-              "loop_name": "root",
-              "role": "assistant",
-              "content": "",
-              "tool_calls": [
+              "events": [
                 {
-                  "id": "call_plan_2",
-                  "type": "function",
-                  "function": {
-                    "name": "update_plan",
-                    "arguments": "{\"plan\":[{\"step\":\"读取客户名单\",\"status\":\"completed\"},{\"step\":\"按手机号去重\",\"status\":\"completed\"},{\"step\":\"导出结果\",\"status\":\"in_progress\"}]}"
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "{\"plan\":[{\"step\":\"读取客户名单\",\"status\":\"completed\"},{\"step\":\"按手机号去重\",\"status\":\"completed\"},{\"step\":\"导出结果\",\"status\":\"in_progress\"}]}",
+                          "delivery_id": null,
+                          "display_name": "更新任务进度",
+                          "tool_call_id": "call_plan_2",
+                          "tool_name": "update_plan",
+                          "type": "tool_use"
+                        },
+                        {
+                          "content": "Plan updated",
+                          "delivery_id": null,
+                          "display_name": "更新任务进度",
+                          "tool_call_id": "call_plan_2",
+                          "tool_name": "update_plan",
+                          "type": "tool_result"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "turn:root:2:00000000000000000000000000000002",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 3,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:05.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [
+                        {
+                          "arguments": "{\"plan\":[{\"step\":\"读取客户名单\",\"status\":\"completed\"},{\"step\":\"按手机号去重\",\"status\":\"completed\"},{\"step\":\"导出结果\",\"status\":\"in_progress\"}]}",
+                          "display_name": "更新任务进度",
+                          "duration_ms": 1,
+                          "id": "call_plan_2",
+                          "pending_question_ref": null,
+                          "ran_in_parallel": false,
+                          "result": "Plan updated",
+                          "started_at": null,
+                          "status": "done",
+                          "subagent_runs": [],
+                          "tool_name": "update_plan",
+                          "workflow_steps": null
+                        }
+                      ],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "turn:root:2:00000000000000000000000000000002",
+                      "usage": null
+                    }
                   },
-                  "display_name": "更新任务进度"
+                  "type": "turn:snapshot"
                 }
               ],
-              "response_blocks": [
-                {
-                  "type": "tool_call",
-                  "id": "call_plan_2",
-                  "name": "update_plan",
-                  "arguments": "{\"plan\":[{\"step\":\"读取客户名单\",\"status\":\"completed\"},{\"step\":\"按手机号去重\",\"status\":\"completed\"},{\"step\":\"导出结果\",\"status\":\"in_progress\"}]}"
-                }
-              ],
-              "model": "qwen3.5-122b"
+              "kind": "message"
             }
           },
           {
-            "type": "tool:result:done",
+            "type": "log:record",
+            "log_seq": 6,
             "payload": {
-              "loop_name": "root",
-              "tool_call_id": "call_plan_2",
-              "function": {
-                "name": "builtin:update_plan"
-              },
-              "content": "Plan updated",
-              "is_error": false,
-              "duration_ms": 1,
-              "started_at": null,
-              "skill_origin": null,
-              "ran_in_parallel": null
+              "events": [],
+              "kind": "message"
             }
           }
         ]
@@ -221,49 +329,74 @@
         "session_id": "fx-plan-update",
         "events": [
           {
-            "type": "loop:turn",
+            "type": "log:record",
+            "log_seq": 7,
             "payload": {
-              "loop_name": "root",
-              "turn": 3,
-              "turn_id": "turn:root:3:00000000000000000000000000000003",
-              "model": "qwen3.5-122b",
-              "context_window": 131072
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "名单已去重，共 1,024"
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": " 位客户，结果导出到 客户"
-            }
-          },
-          {
-            "type": "llm:content:delta",
-            "payload": {
-              "loop_name": "root",
-              "content": "名单_去重.xlsx。"
-            }
-          },
-          {
-            "type": "llm:response:done",
-            "payload": {
-              "loop_name": "root",
-              "role": "assistant",
-              "content": "名单已去重，共 1,024 位客户，结果导出到 客户名单_去重.xlsx。",
-              "response_blocks": [
+              "events": [
                 {
-                  "type": "text",
-                  "text": "名单已去重，共 1,024 位客户，结果导出到 客户名单_去重.xlsx。"
+                  "payload": {
+                    "turn": {
+                      "archived_count": null,
+                      "archived_files": null,
+                      "archived_tool_calls": null,
+                      "blocks": [
+                        {
+                          "content": "名单已去重，共 1,024 位客户，结果导出到 客户名单_去重.xlsx。",
+                          "delivery_id": null,
+                          "display_name": null,
+                          "tool_call_id": null,
+                          "tool_name": null,
+                          "type": "text"
+                        }
+                      ],
+                      "client_request_id": null,
+                      "compaction_id": null,
+                      "context_action": null,
+                      "context_content": null,
+                      "context_key": null,
+                      "context_kind": null,
+                      "context_name": null,
+                      "context_order": null,
+                      "context_revision": null,
+                      "context_window": 0,
+                      "display_summary": null,
+                      "display_title": null,
+                      "duration_ms": null,
+                      "error_message": null,
+                      "failure_reason": null,
+                      "fallback_applied": null,
+                      "first_token_delivery_ms": null,
+                      "first_token_ms": null,
+                      "has_reported_timing": false,
+                      "id": "turn:root:3:00000000000000000000000000000003",
+                      "kind": "message",
+                      "loop_id": "root",
+                      "memory_refs": null,
+                      "model": null,
+                      "parent_fork_tool_call_id": null,
+                      "post_chat_followup": null,
+                      "role": "assistant",
+                      "saved_ratio": null,
+                      "sequence": 4,
+                      "sources": null,
+                      "started_at": "2026-09-24T02:00:07.000000+00:00",
+                      "status": "completed",
+                      "stream_duration_ms": null,
+                      "summary_full": null,
+                      "summary_preview": null,
+                      "tokens_after": null,
+                      "tokens_before": null,
+                      "tool_calls": [],
+                      "topic_asset_refs": null,
+                      "trigger": null,
+                      "turn_id": "turn:root:3:00000000000000000000000000000003",
+                      "usage": null
+                    }
+                  },
+                  "type": "turn:snapshot"
                 }
               ],
-              "model": "qwen3.5-122b"
+              "kind": "message"
             }
           }
         ]
@@ -494,6 +627,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -560,6 +694,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -643,9 +778,11 @@
                   "started_at": null,
                   "status": "done",
                   "subagent_runs": [],
-                  "tool_name": "update_plan"
+                  "tool_name": "update_plan",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null
@@ -712,6 +849,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -795,9 +933,11 @@
                   "started_at": null,
                   "status": "done",
                   "subagent_runs": [],
-                  "tool_name": "update_plan"
+                  "tool_name": "update_plan",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null
@@ -873,9 +1013,11 @@
                   "started_at": null,
                   "status": "done",
                   "subagent_runs": [],
-                  "tool_name": "update_plan"
+                  "tool_name": "update_plan",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "turn:root:2:00000000000000000000000000000002",
               "usage": null
@@ -942,6 +1084,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "e0000001",
               "usage": null
@@ -1025,9 +1168,11 @@
                   "started_at": null,
                   "status": "done",
                   "subagent_runs": [],
-                  "tool_name": "update_plan"
+                  "tool_name": "update_plan",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "00000000-0000-4000-8000-000000000001",
               "usage": null
@@ -1103,9 +1248,11 @@
                   "started_at": null,
                   "status": "done",
                   "subagent_runs": [],
-                  "tool_name": "update_plan"
+                  "tool_name": "update_plan",
+                  "workflow_steps": null
                 }
               ],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "turn:root:2:00000000000000000000000000000002",
               "usage": null
@@ -1162,6 +1309,7 @@
               "tokens_after": null,
               "tokens_before": null,
               "tool_calls": [],
+              "topic_asset_refs": null,
               "trigger": null,
               "turn_id": "turn:root:3:00000000000000000000000000000003",
               "usage": null

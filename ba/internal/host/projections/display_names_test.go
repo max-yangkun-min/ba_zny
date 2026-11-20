@@ -62,7 +62,7 @@ func TestHistoryPreservesDisplayNamesPerToolCall(t *testing.T) {
 
 	turns, err := NewBuilder(BuilderOptions{
 		DisplayNameResolver: func(name string) string { return "默认:" + name },
-	}).FromHistory(entries)
+	}).ProjectHistory(HistoryInput{Entries: entries})
 	if err != nil {
 		t.Fatalf("history rebuild: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestChildPauseKeepsModelDisplayName(t *testing.T) {
 
 	turns, err := NewBuilder(BuilderOptions{
 		DisplayNameResolver: func(name string) string { return "默认:" + name },
-	}).FromHistory(entries)
+	}).ProjectHistory(HistoryInput{Entries: entries})
 	if err != nil {
 		t.Fatalf("history rebuild: %v", err)
 	}

@@ -14,8 +14,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 	_ "modernc.org/sqlite"
@@ -354,6 +356,43 @@ func TestPublicShareAllowsMetadataOnlyDaemonSession(t *testing.T) {
 	h.PublicShareHandler().ServeHTTP(w, r)
 	if w.Code != http.StatusOK || !called || loadedSession != "owned" || w.Body.String() != `[{"id":"turn-1"}]`+"\n" {
 		t.Fatalf("daemon public share status=%d called=%v session=%q body=%s", w.Code, called, loadedSession, w.Body.String())
+	}
+}
+
+func TestPublicShareProjectsRedactedHistoryAndRewritesNestedMedia(t *testing.T) {
+	db := sessionHandlerDB(t)
+	if _, err := db.Exec(`
+		CREATE TABLE session_shares(token TEXT PRIMARY KEY,session_id TEXT,created_by TEXT,created_at TEXT,expires_at TEXT,revoked INTEGER);
+		INSERT INTO session_shares VALUES ('tok','owned','u1','2026-01-01T00:00:00Z',NULL,0);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	digest := strings.Repeat("a", 64)
+	h := NewExportShareHandler(ExportShareOptions{
+		Reader: sessions.NewReader(db, sessions.SQLite),
+		LoadSharedTurns: func(_ context.Context, sessionID string) (any, error) {
+			image := func(id string) map[string]any {
+				return map[string]any{"type": "image_url", "image_url": map[string]any{"url": "/api/sessions/" + id + "/media/" + digest}}
+			}
+			return redactSharedContext([]map[string]any{
+				{"id": "private", "kind": "context", "message": map[string]any{"role": "user", "content": "owner-only secret"}},
+				{"id": "visible", "kind": "message", "message": map[string]any{"role": "user", "content": []any{image(sessionID), image("someone-else")}}},
+			})
+		},
+		ProjectSharedTurns: func(_ context.Context, entries []map[string]any) ([]projections.TurnProjection, error) {
+			return projections.NewBuilder(projections.BuilderOptions{}).ProjectHistory(projections.HistoryInput{Entries: entries, BranchSelected: true})
+		},
+	})
+	r := httptest.NewRequest(http.MethodGet, "/api/share/tok?format=turns", nil)
+	r.SetPathValue("token", "tok")
+	w := httptest.NewRecorder()
+	h.PublicShareHandler().ServeHTTP(w, r)
+	body := w.Body.String()
+	if w.Code != http.StatusOK || !strings.HasPrefix(body, `{"turns":[`) ||
+		!strings.Contains(body, "/api/share/tok/media/"+digest) ||
+		!strings.Contains(body, "/api/sessions/someone-else/media/"+digest) ||
+		strings.Contains(body, "/api/sessions/owned/media/") || strings.Contains(body, "owner-only secret") {
+		t.Fatalf("share status=%d body=%s", w.Code, body)
 	}
 }
 

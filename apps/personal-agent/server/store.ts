@@ -495,7 +495,7 @@ export class Store {
     if (!conversation || conversation.owner !== owner || !['main','assistant'].includes(conversation.role)) throw new Error('找不到此对话');
     return conversation;
   }
-  capability(token: string) { return this.get<ConversationRow>('SELECT * FROM conversations WHERE capability_hash=?', hash(token)); }
+
   event(owner: string, kind = 'state') {
     const sequence = Number(this.run('INSERT INTO events(owner,kind) VALUES(?,?)', owner, kind).lastInsertRowid);
     const writes = (this.eventWrites.get(owner) ?? 0) + 1;
@@ -755,11 +755,6 @@ export class Store {
   pushOwners(): string[] {
     return this.all<{ owner: string }>(`SELECT DISTINCT owner FROM channel_events
       WHERE push_source IS NOT NULL AND status='pending' AND owner IS NOT NULL`).map(r => r.owner);
-  }
-  markPushesRouted(ids: number[], commandId: string, reason: string) {
-    for (const id of ids) {
-      this.run("UPDATE channel_events SET status='routed',batch_key=?,reason=? WHERE id=?", commandId, reason, id);
-    }
   }
   channelEvents(owner: string, limit = 200): ChannelEventView[] {
     return this.all<any>(`SELECT id,event_uid,platform,chat_id,chat_type,message_id,sender_id,content,

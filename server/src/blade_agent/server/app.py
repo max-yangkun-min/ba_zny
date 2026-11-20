@@ -60,7 +60,6 @@ from .deps import (
     get_computer_transfer_store,
     get_engine,
     get_payload_log_store,
-    get_publish_service,
     get_analytics_store,
     get_scheduler,
     get_operations_analytics_scheduler,
@@ -175,9 +174,6 @@ _FRONTEND_ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable"
 _FRONTEND_STATIC_CACHE_CONTROL = "public, max-age=3600"
 SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7
 SESSION_ASSET_CLEANUP_INTERVAL_SECONDS = 3600.0
-PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS = float(
-    os.environ.get("PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS", "300")
-)
 APP_DEV_PORT_RECONCILE_INTERVAL_SECONDS = 60.0
 PAT_ENSURE_INTERVAL_SECONDS = 3600.0
 
@@ -468,19 +464,6 @@ async def _run_asset_cleanup(
             logger.debug("asset cleanup failed (non-fatal)", exc_info=True)
 
 
-async def _run_published_app_reconciler(interval_seconds: float) -> None:
-    import asyncio
-
-    while True:
-        await asyncio.sleep(interval_seconds)
-        try:
-            await get_publish_service().reconcile()
-        except Exception:
-            logger.debug(
-                "periodic published app reconcile failed (non-fatal)", exc_info=True
-            )
-
-
 async def _run_app_dev_port_reconciler(interval_seconds: float) -> None:
     import asyncio
     from blade_agent.host.worker_roles import is_daemon_worker, is_multi_worker
@@ -757,9 +740,6 @@ def create_app(
             _run_asset_cleanup(engine.session_asset_store)
         )
         analytics_cleanup_task = asyncio.create_task(_run_analytics_cleanup())
-        published_app_reconcile_task = asyncio.create_task(
-            _run_published_app_reconciler(PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS)
-        )
         app_dev_port_reconcile_task = asyncio.create_task(
             _run_app_dev_port_reconciler(APP_DEV_PORT_RECONCILE_INTERVAL_SECONDS)
         )
@@ -845,7 +825,6 @@ def create_app(
                 await get_payload_log_store().aclose()
             except Exception:
                 logger.debug("payload log store close failed", exc_info=True)
-            await _cancel_and_await(published_app_reconcile_task)
             await _cancel_and_await(app_dev_port_reconcile_task)
             await _cancel_and_await(startup_archive_tmp_cleanup_task)
             await _cancel_and_await(project_export_sweeper_task)

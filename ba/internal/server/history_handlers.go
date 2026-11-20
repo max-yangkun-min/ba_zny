@@ -64,84 +64,6 @@ type HistorySnapshot struct {
 	Branches     []string
 }
 
-// ProjectionStore adapts one immutable snapshot to the small history-store
-// interface used by the Go projection builder.  It intentionally lives in
-// the server package: loading a file and projecting it are separate concerns,
-// and the projection package must not learn about HTTP or workspace paths.
-//
-// The methods return fresh maps/slices on every call.  A projector is allowed
-// to mutate its input while reducing history, but that must never alter the
-// snapshot used by another endpoint in the same request.
-type ProjectionStore struct {
-	snapshot       HistorySnapshot
-	includeContext bool
-}
-
-func (s HistorySnapshot) NewProjectionStore() ProjectionStore {
-	return ProjectionStore{snapshot: cloneHistorySnapshot(s), includeContext: true}
-}
-
-// WithContextAccess returns a request-scoped view with private Context content
-// either retained (owner) or removed (shared viewer). The underlying snapshot
-// remains immutable and every method still decodes fresh maps.
-func (s ProjectionStore) WithContextAccess(include bool) ProjectionStore {
-	s.includeContext = include
-	return s
-}
-
-func (s ProjectionStore) Entries(branchTip *string) ([]map[string]any, error) {
-	tip := s.snapshot.ActiveBranch
-	if branchTip != nil {
-		tip = *branchTip
-	}
-	_, err := branchEntries(s.snapshot.Entries, tip)
-	if err != nil {
-		return nil, err
-	}
-	// Run controls have no node ID. Keep branch-associated outcomes so an
-	// interrupted question cannot become pending again on a history reload.
-	history := sessions.HistoryFromEntries(s.snapshot.Entries)
-	history.ActiveBranch = tip
-	primary := sessions.AnswerBranchEntries(history)
-	entries, err := entriesToMaps(primary)
-	if err != nil {
-		return nil, err
-	}
-	redactEntryMaps(entries, s.includeContext)
-	return entries, nil
-}
-
-func (s ProjectionStore) AllEntries() ([]map[string]any, error) {
-	entries, err := entriesToMaps(s.snapshot.allNodeEntries())
-	if err != nil {
-		return nil, err
-	}
-	redactEntryMaps(entries, s.includeContext)
-	return entries, nil
-}
-
-// BranchSelectionExplicit lets ProjectionBuilder distinguish an ordinary
-// legacy reload from a persisted rewind/branch boundary. On an ordinary reload
-// unlinked rootless child logs remain visible for compatibility; after a
-// boundary only children associated with the selected root branch are allowed.
-func (s ProjectionStore) BranchSelectionExplicit() bool {
-	for _, entry := range s.snapshot.Entries {
-		if entry.Kind == "rewind_marker" {
-			return true
-		}
-		if entry.ActivateBranch != nil && !*entry.ActivateBranch {
-			return true
-		}
-	}
-	return false
-}
-
-// Annotations returns detached metadata records for projection builders that
-// apply timing and post-chat follow-up information after node reduction.
-func (s ProjectionStore) Annotations() ([]map[string]any, error) {
-	return entriesToMaps(s.snapshot.Annotations)
-}
-
 func cloneHistorySnapshot(snapshot HistorySnapshot) HistorySnapshot {
 	return HistorySnapshot{
 		Entries:      append([]sessions.Entry(nil), snapshot.Entries...),
@@ -498,7 +420,7 @@ type SnapshotHistoryProjector interface {
 // live reducer maps), so it must never be shared by concurrent history
 // requests.
 type HistoryBuilder interface {
-	FromHistory(any, ...*string) ([]projections.TurnProjection, error)
+	ProjectHistory(projections.HistoryInput) ([]projections.TurnProjection, error)
 }
 
 // BuilderProjector creates one fresh HistoryBuilder for every request.  The
@@ -525,7 +447,7 @@ func NewBuilderProjectorFactory[T any, Builder interface {
 	}}, nil
 }
 
-func (p BuilderProjector) ProjectHistory(_ context.Context, entries, annotations []map[string]any, branchTip string, _ bool) ([]projections.TurnProjection, error) {
+func (p BuilderProjector) ProjectHistory(_ context.Context, entries, annotations []map[string]any, _ string, _ bool) ([]projections.TurnProjection, error) {
 	if p.newBuilder == nil {
 		return nil, errors.New("projection builder factory is required")
 	}
@@ -533,12 +455,9 @@ func (p BuilderProjector) ProjectHistory(_ context.Context, entries, annotations
 	if builder == nil {
 		return nil, errors.New("projection builder factory returned nil")
 	}
-	store := mapProjectionStore{
-		entries:     cloneEntryMaps(entries),
-		allEntries:  cloneEntryMaps(entries),
-		annotations: cloneEntryMaps(annotations),
-	}
-	return builder.FromHistory(store, &branchTip)
+	return builder.ProjectHistory(projections.HistoryInput{
+		Entries: cloneEntryMaps(entries), Annotations: cloneEntryMaps(annotations), BranchSelected: true,
+	})
 }
 
 // ProjectHistorySnapshot preserves the distinction between a selected root
@@ -554,14 +473,14 @@ func (p BuilderProjector) ProjectHistorySnapshot(_ context.Context, snapshot His
 	if builder == nil {
 		return nil, errors.New("projection builder factory returned nil")
 	}
-	store, err := newSnapshotProjectionStore(snapshot, includeContext)
+	store, err := snapshotHistoryInput(snapshot, includeContext)
 	if err != nil {
 		return nil, err
 	}
-	return builder.FromHistory(store)
+	return builder.ProjectHistory(store)
 }
 
-func newSnapshotProjectionStore(snapshot HistorySnapshot, includeContext bool) (snapshotProjectionInput, error) {
+func snapshotHistoryInput(snapshot HistorySnapshot, includeContext bool) (projections.HistoryInput, error) {
 	snapshot = cloneHistorySnapshot(snapshot)
 	for i, entry := range snapshot.Entries {
 		snapshot.Entries[i] = displayHistoryEntry(entry)
@@ -571,10 +490,8 @@ func newSnapshotProjectionStore(snapshot HistorySnapshot, includeContext bool) (
 			snapshot.Subagents[key][i] = displayHistoryEntry(entry)
 		}
 	}
-	raw := ProjectionStore{snapshot: snapshot, includeContext: includeContext}
 	// Decode a root node once for both the selected branch and the complete
-	// history. The store methods still clone maps before handing them to a
-	// builder, so request-local reuse never grants a reducer shared ownership.
+	// history. Copy the selected branch before handing both views to the reducer.
 	type decodedEntry struct {
 		entry sessions.Entry
 		value map[string]any
@@ -600,27 +517,33 @@ func newSnapshotProjectionStore(snapshot HistorySnapshot, includeContext bool) (
 		return values, nil
 	}
 	if _, err := branchEntries(snapshot.Entries, snapshot.ActiveBranch); err != nil {
-		return snapshotProjectionInput{}, err
+		return projections.HistoryInput{}, err
 	}
 	history := sessions.HistoryFromEntries(snapshot.Entries)
 	history.ActiveBranch = snapshot.ActiveBranch
 	primary, err := decode(sessions.AnswerBranchEntries(history))
 	if err != nil {
-		return snapshotProjectionInput{}, err
+		return projections.HistoryInput{}, err
 	}
 	all, err := decode(snapshot.allNodeEntries())
 	if err != nil {
-		return snapshotProjectionInput{}, err
+		return projections.HistoryInput{}, err
 	}
-	annotations, err := raw.Annotations()
+	annotations, err := entriesToMaps(snapshot.Annotations)
 	if err != nil {
-		return snapshotProjectionInput{}, err
+		return projections.HistoryInput{}, err
 	}
-	return snapshotProjectionInput{
-		primary:        primary,
-		allEntries:     all,
-		Annotations:    annotations,
-		branchSelected: raw.BranchSelectionExplicit(),
+	// Ordinary reloads retain legacy unlinked children. A persisted branch
+	// boundary restricts child continuations to the selected root branch.
+	branchSelected := false
+	for _, entry := range snapshot.Entries {
+		if entry.Kind == "rewind_marker" || (entry.ActivateBranch != nil && !*entry.ActivateBranch) {
+			branchSelected = true
+			break
+		}
+	}
+	return projections.HistoryInput{
+		Entries: cloneEntryMaps(primary), AllEntries: all, Annotations: annotations, BranchSelected: branchSelected,
 	}, nil
 }
 
@@ -628,49 +551,6 @@ func redactEntryMaps(entries []map[string]any, includeContext bool) {
 	for _, entry := range entries {
 		redactContext(entry, includeContext)
 	}
-}
-
-type snapshotProjectionInput struct {
-	primary        []map[string]any
-	Annotations    []map[string]any
-	allEntries     []map[string]any
-	branchSelected bool
-}
-
-// The branch was selected with its run controls before constructing this store.
-func (s snapshotProjectionInput) Entries(_ *string) ([]map[string]any, error) {
-	return cloneEntryMaps(s.primary), nil
-}
-
-func (s snapshotProjectionInput) BranchSelectionExplicit() bool { return s.branchSelected }
-
-func (s snapshotProjectionInput) AllEntries() []map[string]any {
-	return cloneEntryMaps(s.allEntries)
-}
-
-type mapProjectionStore struct {
-	entries     []map[string]any
-	allEntries  []map[string]any
-	annotations []map[string]any
-}
-
-func (s mapProjectionStore) Entries(_ *string) ([]map[string]any, error) {
-	return cloneEntryMaps(s.entries), nil
-}
-
-func (s mapProjectionStore) AllEntries() ([]map[string]any, error) {
-	entries := s.allEntries
-	if entries == nil {
-		entries = s.entries
-	}
-	return cloneEntryMaps(entries), nil
-}
-
-// Annotations is deliberately separate from AllEntries.  Timing and
-// post-chat-follow-up records enrich an already-built turn and must not be
-// interpreted as ordinary conversation nodes by child-continuation logic.
-func (s mapProjectionStore) Annotations() ([]map[string]any, error) {
-	return cloneEntryMaps(s.annotations), nil
 }
 
 func cloneEntryMaps(entries []map[string]any) []map[string]any {

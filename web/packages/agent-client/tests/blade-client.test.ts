@@ -111,6 +111,34 @@ describe("BladeClient 鉴权通道", () => {
 })
 
 describe("会话历史定位接口", () => {
+  it("collects projected pages in order and keeps the latest copy of an overlapping turn", async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const before = new URL(String(input)).searchParams.get("before")
+      return Response.json(before === "two" ? {
+        turns: [{ turn_id: "one" }, { turn_id: "two", version: "older" }],
+        next_before: null,
+      } : {
+        turns: [{ turn_id: "two", version: "latest" }, { turn_id: "three" }],
+        next_before: "two",
+      })
+    })
+    const client = new BladeClient({ baseUrl: "https://blade.example.com", fetchImpl })
+    await expect(client.sessions.getSessionTurns("s1")).resolves.toEqual([
+      { turn_id: "one" }, { turn_id: "two", version: "latest" }, { turn_id: "three" },
+    ])
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+  })
+
+  it("requests the share projection without credentials", async () => {
+    const fetchImpl = vi.fn(async () => Response.json({ turns: [{ turn_id: "one" }] }))
+    const client = new BladeClient({ baseUrl: "https://blade.example.com", fetchImpl })
+    await expect(client.sessions.getSharedSession("a/b")).resolves.toEqual([{ turn_id: "one" }])
+    expect(fetchImpl).toHaveBeenCalledWith(
+      "https://blade.example.com/api/share/a%2Fb?format=turns",
+      expect.objectContaining({ credentials: "omit" }),
+    )
+  })
+
   it("fromEntryId 走 from_entry_id，目录回驼峰字段", async () => {
     const urls: string[] = []
     const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {

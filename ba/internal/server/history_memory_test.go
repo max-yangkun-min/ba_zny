@@ -20,18 +20,15 @@ func TestSnapshotDecodedViewsKeepIndependentOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := newSnapshotProjectionStore(snapshot, true)
+	store, err := snapshotHistoryInput(snapshot, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	primary, err := store.Entries(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before, _ := json.Marshal(store.AllEntries())
+	primary := store.Entries
+	before, _ := json.Marshal(store.AllEntries)
 	primary[0]["message"].(map[string]any)["content"] = "changed"
 	primary[1]["message"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"] = "changed"
-	after, _ := json.Marshal(store.AllEntries())
+	after, _ := json.Marshal(store.AllEntries)
 	if !bytes.Equal(before, after) {
 		t.Fatal("selected branch mutation reached the complete history")
 	}

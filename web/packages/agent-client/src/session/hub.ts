@@ -2,7 +2,7 @@ import { syncServerTime } from "../server-clock"
 import { completedBackgroundTask, type BackgroundTaskEvent } from "./background"
 import { LogCursor } from "./log-cursor"
 import type { BladeClient } from "../blade-client"
-import type { PatchEnvelope, TurnProjection } from "../schemas/projection"
+import type { TurnProjection } from "../schemas/projection"
 import { AuthBusyReconnect } from "../shared/auth-busy"
 import { acknowledgeTurnEvents, type RawEvent } from "../shared/projection"
 import { AgentSession, type ChatEndPayload, type SessionDetailSnapshot, type SessionRuntime } from "./agent-session"
@@ -437,12 +437,6 @@ export class SessionHub {
     })
     socket.io.on("reconnect_attempt", () => this.setConnection("reconnecting"))
 
-    socket.on("turn:start", (data: TurnProjection & { session_id?: string }) => {
-      for (const session of this.route(data.session_id)) session._handleTurnStart(data)
-    })
-    socket.on("turn:patch", (data: PatchEnvelope & { session_id?: string }) => {
-      for (const session of this.route(data.session_id)) session._handleTurnPatch(data)
-    })
     socket.on("turn:end", (data: TurnProjection & { session_id?: string }) => {
       for (const session of this.route(data.session_id)) session._handleTurnEnd(data)
     })

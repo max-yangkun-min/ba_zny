@@ -40,7 +40,7 @@ func TestWorkspaceSelectionWaitsForConfirmedToolResultOnLiveAndReload(t *testing
 				t.Fatalf("prepared workspace emitted %d selections before confirmation", count)
 			}
 			pendingMap := map[string]any{"id": "workspace-1", "kind": "workspace_change", "loop_name": "root", "requires_confirmation": true, "data": map[string]any{"from": "/old", "to": "/new", "source": "tool:CD"}}
-			turns, err := projections.NewBuilder(projections.BuilderOptions{}).FromHistory([]map[string]any{pendingMap})
+			turns, err := projections.NewBuilder(projections.BuilderOptions{}).ProjectHistory(projections.HistoryInput{Entries: []map[string]any{pendingMap}})
 			if err != nil || len(turns) != 0 {
 				t.Fatalf("prepared history turns=%d err=%v", len(turns), err)
 			}
@@ -67,7 +67,7 @@ func TestWorkspaceSelectionWaitsForConfirmedToolResultOnLiveAndReload(t *testing
 			if err != nil || confirmedWorkspaceNotifications(history) != want {
 				t.Fatalf("reload selections=%d want=%d err=%v", confirmedWorkspaceNotifications(history), want, err)
 			}
-			turns, err = projections.NewBuilder(projections.BuilderOptions{}).FromHistory([]map[string]any{pendingMap, {"id": "cd-result", "kind": "message", "loop_name": "root", "message": message}})
+			turns, err = projections.NewBuilder(projections.BuilderOptions{}).ProjectHistory(projections.HistoryInput{Entries: []map[string]any{pendingMap, {"id": "cd-result", "kind": "message", "loop_name": "root", "message": message}}})
 			if err != nil || len(turns) != want {
 				t.Fatalf("history turns=%d want=%d err=%v", len(turns), want, err)
 			}

@@ -1,15 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inputTimeContext, inputTimeZone} from '../server/input-time.js';
+import {formatInputTime, freezeInputTime, inputTimeZone} from '../server/input-time.js';
 
 test('输入日期按来源时区跨午夜，保留原输入时间而非后续执行时间', () => {
   const stamp='2026-11-02T16:05:00.000Z';
-  const shanghai=inputTimeContext('Asia/Shanghai',stamp),losAngeles=inputTimeContext('America/Los_Angeles',stamp);
-  assert.equal(shanghai.data?.localDate,'2026-11-03'); assert.match(shanghai.content,/2026-11-03 00:05:00/);
-  assert.equal(losAngeles.data?.localDate,'2026-11-02'); assert.match(losAngeles.content,/2026-11-02 08:05:00/);
-  assert.equal(shanghai.data?.receivedAt,stamp); assert.equal(shanghai.update_format,'diff');
-  assert.equal(inputTimeContext('Asia/Shanghai','2026-12-31T16:00:00.000Z').data?.localDate,'2027-01-01');
-  assert.match(inputTimeContext('America/New_York','2026-03-08T07:00:00.000Z').content,/2026-03-08 03:00:00/);
+  const shanghai=formatInputTime(stamp,'Asia/Shanghai'),losAngeles=formatInputTime(stamp,'America/Los_Angeles');
+  assert.equal(shanghai.localDate,'2026-11-03'); assert.match(shanghai.localTime,/2026-11-03 00:05:00/);
+  assert.equal(losAngeles.localDate,'2026-11-02'); assert.match(losAngeles.localTime,/2026-11-02 08:05:00/);
+  assert.deepEqual(freezeInputTime('Asia/Shanghai',stamp),{receivedAt:stamp,timeZone:'Asia/Shanghai',localDate:'2026-11-03'});
+  assert.equal(formatInputTime('2026-12-31T16:00:00.000Z','Asia/Shanghai').localDate,'2027-01-01');
+  assert.match(formatInputTime('2026-03-08T07:00:00.000Z','America/New_York').localTime,/2026-03-08 03:00:00/);
   assert.equal(inputTimeZone.safeParse('not-a-timezone').success,false);
 });
 

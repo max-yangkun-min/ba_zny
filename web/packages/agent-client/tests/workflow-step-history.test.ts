@@ -1,79 +1,8 @@
 import { describe, expect, it } from "vitest"
-import { projectHistory, type RawHistoryEntry } from "../src/shared/projection/history"
 import { workflowEntriesFromSteps } from "../src/shared/projection/workflow"
-import { applyWorkflowEvent, rebuildWorkflowRuns, workflowNameFromArguments } from "../src/session/workflow"
-
-const step = (stepId: string, status: string, extra: Record<string, unknown> = {}): RawHistoryEntry => ({
-  id: `ws-${stepId}-${status}`,
-  kind: "workflow_step",
-  loop_name: "root",
-  data: {
-    workflow_run_id: "r1",
-    tool_call_id: "call_wf",
-    step_id: stepId,
-    desc: `步骤${stepId}`,
-    step_kind: "step",
-    status,
-    output: "",
-    ...extra,
-  },
-})
-
-const cancelledRun = (): RawHistoryEntry[] => [
-  { id: "u1", kind: "message", loop_name: "root", message: { role: "user", content: "/周报生成" } },
-  {
-    id: "a1",
-    kind: "message",
-    loop_name: "root",
-    message: {
-      role: "assistant",
-      content: "",
-      tool_calls: [
-        {
-          id: "call_wf",
-          type: "function",
-          function: { name: "workflow:run", arguments: '{"skill_id":"org/weekly","flow":"main"}' },
-        },
-      ],
-    },
-  },
-  step("git", "done", { output: "hi" }),
-  step("sum", "cancelled", { step_kind: "agent" }),
-  {
-    id: "t1",
-    kind: "message",
-    loop_name: "root",
-    message: { role: "tool", tool_call_id: "call_wf", content: "工具调用已取消" },
-  },
-]
+import { applyWorkflowEvent, workflowNameFromArguments } from "../src/session/workflow"
 
 describe("workflow_step history", () => {
-  it("attaches steps to the workflow:run tool call in order", () => {
-    const turns = projectHistory(cancelledRun())
-    const call = turns.flatMap((turn) => turn.tool_calls).find((tc) => tc.id === "call_wf")
-    expect(call?.workflow_steps?.map((s) => [s.step_id, s.status, s.step_kind])).toEqual([
-      ["git", "done", "step"],
-      ["sum", "cancelled", "agent"],
-    ])
-  })
-
-  it("rebuilds a cancelled run's timeline from steps, not from the tool result text", () => {
-    const turns = projectHistory(cancelledRun())
-    const call = turns.flatMap((turn) => turn.tool_calls).find((tc) => tc.id === "call_wf")
-    const finished = turns.map((turn) => ({
-      ...turn,
-      tool_calls: turn.tool_calls.map((tc) => (tc.id === "call_wf" ? { ...tc, status: "error" as const } : tc)),
-    }))
-    const runs = rebuildWorkflowRuns(finished, {})
-    expect(call).toBeDefined()
-    expect(runs.call_wf.status).toBe("cancelled")
-    expect(runs.call_wf.name).toBe("技能「org/weekly」")
-    expect(runs.call_wf.entries).toEqual([
-      { kind: "step", stepId: "git", desc: "步骤git", stepKind: "step", status: "done" },
-      { kind: "log", text: "  └ 输出: hi", stepId: "git" },
-      { kind: "step", stepId: "sum", desc: "步骤sum", stepKind: "agent", status: "cancelled" },
-    ])
-  })
 
   it("matches the live log wording for outputs and failures", () => {
     const long = "x".repeat(320)

@@ -107,7 +107,7 @@ function buildTools(engine: Engine, role: ConversationRow['role'], currentConver
           if (!source && name === 'send_user_message' && engine.feishuBots.binding(current.owner, current.id)) throw new Error('无法确认发布对应的来源消息');
           const invokeHandler = () => handler(schema.parse(input), context.signal, current, context);
           const invoke = () => source ? engine.store.ledger.source.run(source, invokeHandler) : engine.store.ledger.source.exit(invokeHandler);
-          if (['delegate_task','append_task','schedule_create','schedule_update','schedule_wait','schedule_start','schedule_renew'].includes(name)) {
+          if (['delegate_task','append_task','schedule_create','schedule_update','schedule_wait'].includes(name)) {
             const row = source && engine.store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', source.commandId);
             return await engine.withExecutionOrigins(current.owner, current.ba_id, context.executionId, invoke, row ? JSON.parse(row.payload).baPreviousExecutions : undefined);
           }
@@ -409,17 +409,7 @@ function buildTools(engine: Engine, role: ConversationRow['role'], currentConver
       const published = commandId && engine.store.get('SELECT 1 FROM activity_publications WHERE owner=? AND activity_id=? AND command_id=? LIMIT 1', conversation.owner, recorded.activityId, commandId);
       return published ? recorded : { ...recorded, notice: '已记录活动，尚未向用户发送任何消息；本条输入若需要答复，用 send_user_message 发布。' };
     })));
-    registerTool('schedule_list', {description:'查看本人定时任务摘要，含停止、到期与删除记录；完整脚本用 schedule_get。',inputSchema:{}},async () => result(async () => ({schedules:engine.schedules.list(conversation.owner)})));
-    registerTool('schedule_get', {description:'读取本人定时安排的脚本和执行说明。',inputSchema:{id:z.uuid()}},async input => result(async () => ({schedule:engine.schedules.get(conversation.owner,input.id)})));
     registerTool('schedule_update', {description:'修改定时安排；action=stop 暂停、start 恢复、renew 明确续开七天、delete 删除未来触发并保留历史。普通修改不延长到期时间。script 设为空字符串可移除检查，恢复到点直接执行；需要跳过时遵循 script 参数的 SKIPP_THIS_RUN 规则。',inputSchema:{requestId,id:z.uuid(),revision:z.number().int().positive().optional(),action:z.enum(['stop','start','renew','delete']).optional(),...scheduleUpdateInput.shape}},(input,signal) => result(() => execute('schedule_update',input,signal,() => () => ({schedule:engine.schedules.update(conversation.owner,input.id,input,new Date(),true)}))));
-    for (const action of ['start','renew','delete'] as const) registerTool(`schedule_${action}`, {
-      description: action==='renew'?'只有用户明确要求继续时才续开七天，不主动续期。':action==='start'?'恢复尚未到期的定时安排，不续期。':'删除定时安排，保留历史，不打断当前执行。',inputSchema:{requestId,id:z.uuid()},
-    },(input,signal) => result(() => execute(`schedule_${action}`,input,signal,() => () => ({schedule:engine.schedules.update(conversation.owner,input.id,{action})}))));
-    registerTool('schedule_runs',{description:'分页读取执行摘要；runId 单独读取脚本快照和原始输出。',inputSchema:{id:z.uuid(),offset:z.number().int().min(0).default(0),runId:z.uuid().optional()}},async input => result(async () => {
-      const run = input.runId ? engine.schedules.run(conversation.owner,input.runId) : null;
-      if (run && run.schedule_id!==input.id) throw new Error('执行记录不属于该定时任务');
-      return run ? {run} : {runs:engine.schedules.runs(conversation.owner,input.id,input.offset)};
-    }));
     const slimTaskReceipt = (task: Task) => ({
       id: task.id,
       title: task.title,

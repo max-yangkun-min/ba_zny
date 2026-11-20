@@ -1,7 +1,7 @@
 import type { TopicAssetRef } from "../schemas/topic-assets"
 import type { ChatMessage, CompactionInfo, MessageContent, ToolCallInfo } from "../schemas/message"
 import { normalizeMessageContent } from "../schemas/message-utils"
-import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
+import type { ContentBlock, TurnProjection } from "../schemas/projection"
 import { contextProjectionData } from "../schemas/context"
 import type { ReplaySpeed, ReplayState, SessionStatus } from "../schemas/session"
 import { isRecord } from "../shared/type-guards"
@@ -862,20 +862,6 @@ export function upsertTurn(state: SessionState, turn: TurnProjection): SessionSt
     existing.push(nextTurn)
   }
   return withTurns({ ...state, turns: existing }, existing)
-}
-
-export function applyTurnPatch(state: SessionState, patch: PatchEnvelope): SessionState {
-  const turn = patch.data.turn
-  if (!turn) return state
-
-  const existing = [...state.turns]
-  const index = existing.findIndex((item) => item.turn_id === turn.turn_id)
-  const lastSequence = index >= 0 ? existing[index].sequence : null
-  if (lastSequence !== null && patch.sequence <= lastSequence) {
-    return state
-  }
-
-  return upsertTurn(state, { ...turn, sequence: patch.sequence })
 }
 
 export function addErrorMessage(state: SessionState, content: string): SessionState {

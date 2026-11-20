@@ -89,54 +89,7 @@ func ParseChildPauseEntry(entry map[string]any) (parentLoopName, parentToolCallI
 	return parentLoopName, parentToolCallID, normalized, true
 }
 
-// CollectPendingChildPauses folds child_pause and ask_user_answer entries in
-// order, leaving only currently unanswered questions.
-func CollectPendingChildPauses(entries []map[string]any) PendingChildPauseMap {
-	pending := PendingChildPauseMap{}
-	for _, entry := range entries {
-		kind := pauseStringValue(entry["kind"])
-		if kind == "" {
-			kind = "message"
-		}
-		if kind == "child_pause" {
-			parentLoop, parentTool, payload, ok := ParseChildPauseEntry(entry)
-			if !ok {
-				continue
-			}
-			_, childLoop, childTool, description := NormalizeChildPause(payload, "")
-			if childTool == "" {
-				continue
-			}
-			pending[childTool] = map[string]string{
-				"parent_loop_name":    parentLoop,
-				"parent_tool_call_id": parentTool,
-				"child_loop_name":     childLoop,
-				"child_tool_call_id":  childTool,
-				"description":         description,
-			}
-			continue
-		}
-		if kind == "run_end" && pauseStringValue(entry["status"]) == "interrupted" && (pauseStringValue(entry["loop_name"]) == "" || pauseStringValue(entry["loop_name"]) == "root") {
-			clear(pending)
-			continue
-		}
-		if kind == "ask_user_answer" {
-			data, _ := entry["data"].(map[string]any)
-			if data == nil {
-				continue
-			}
-			if id := pauseStringValue(data["tool_call_id"]); id != "" {
-				delete(pending, id)
-			}
-		}
-	}
-	return pending
-}
-
-// ApplyChildPause updates both parent and child mutable turns. `parentTurn`
-// and `childTurn` may be *TurnState or *TurnProjection; accepting both keeps
-// the helper usable in live and rebuilt-history paths.
-func ApplyChildPause(parentTurn, childTurn any, parentLoopName, parentToolCallID string, pausePayload map[string]any, displayNameResolver func(string) string, pending PendingChildPauseMap) {
+func ApplyChildPause(parentTurn, childTurn *TurnProjection, parentLoopName, parentToolCallID string, pausePayload map[string]any, displayNameResolver func(string) string, pending PendingChildPauseMap) {
 	if displayNameResolver == nil {
 		displayNameResolver = func(name string) string { return name }
 	}
@@ -157,7 +110,7 @@ func ApplyChildPause(parentTurn, childTurn any, parentLoopName, parentToolCallID
 	ApplyChildPauseToParent(parentTurn, parentToolCallID, childLoop, childTool, description, displayNameResolver)
 }
 
-func ApplyChildPauseToChild(turn any, pauseToolData map[string]any, childLoopName, childToolCallID, description string, displayNameResolver func(string) string) {
+func ApplyChildPauseToChild(turn *TurnProjection, pauseToolData map[string]any, childLoopName, childToolCallID, description string, displayNameResolver func(string) string) {
 	if childToolCallID == "" {
 		return
 	}
@@ -166,8 +119,8 @@ func ApplyChildPauseToChild(turn any, pauseToolData map[string]any, childLoopNam
 
 // ApplyAskUserPauseToTurn marks a local AskUserQuestion as awaiting_answer
 // and creates the synthetic tool result consumed by the UI question card.
-func ApplyAskUserPauseToTurn(turn any, pauseToolData map[string]any, toolCallID, childLoopName, description string, displayNameResolver func(string) string) {
-	if toolCallID == "" || !validMutableTurn(turn) {
+func ApplyAskUserPauseToTurn(turn *TurnProjection, pauseToolData map[string]any, toolCallID, childLoopName, description string, displayNameResolver func(string) string) {
+	if toolCallID == "" || turn == nil {
 		return
 	}
 	if displayNameResolver == nil {
@@ -204,8 +157,8 @@ func ApplyAskUserPauseToTurn(turn any, pauseToolData map[string]any, toolCallID,
 	pauseUpsertToolResultBlock(turn, toolCallID, result, toolName, displayName)
 }
 
-func ApplyChildPauseToParent(parentTurn any, parentToolCallID, childLoopName, childToolCallID, description string, displayNameResolver func(string) string) {
-	if parentToolCallID == "" || !validMutableTurn(parentTurn) {
+func ApplyChildPauseToParent(parentTurn *TurnProjection, parentToolCallID, childLoopName, childToolCallID, description string, displayNameResolver func(string) string) {
+	if parentToolCallID == "" || parentTurn == nil {
 		return
 	}
 	if displayNameResolver == nil {
@@ -222,7 +175,7 @@ func ApplyChildPauseToParent(parentTurn any, parentToolCallID, childLoopName, ch
 // ClearChildPause marks both sides done. Lookups return either *TurnState or
 // *TurnProjection; absent loops are harmless and do not remove other pending
 // questions.
-func ClearChildPause(answerToolCallID string, pending PendingChildPauseMap, parentTurnLookup, childTurnLookup func(string) any) {
+func ClearChildPause(answerToolCallID string, pending PendingChildPauseMap, parentTurnLookup, childTurnLookup func(string) *TurnProjection) {
 	if answerToolCallID == "" || pending == nil {
 		return
 	}
@@ -239,12 +192,12 @@ func ClearChildPause(answerToolCallID string, pending PendingChildPauseMap, pare
 	}
 }
 
-func ClearAskUserPause(turn any, toolCallID string) {
+func ClearAskUserPause(turn *TurnProjection, toolCallID string) {
 	restoreAnsweredAskUserJSON(turn, toolCallID)
 	pauseSetToolCallStatus(turn, toolCallID, ToolDone, nil, nil)
 }
 
-func restoreAnsweredAskUserJSON(turn any, toolCallID string) {
+func restoreAnsweredAskUserJSON(turn *TurnProjection, toolCallID string) {
 	blocks, calls, ok := pauseTurnSlices(turn)
 	if !ok || toolCallID == "" {
 		return
@@ -383,35 +336,14 @@ func pauseStringValue(value any) string {
 	}
 }
 
-func validMutableTurn(turn any) bool {
-	switch value := turn.(type) {
-	case *TurnState:
-		return value != nil
-	case *TurnProjection:
-		return value != nil
-	default:
-		return false
-	}
-}
-
-func pauseTurnSlices(turn any) (*[]ContentBlock, *[]ToolCallProjection, bool) {
-	switch value := turn.(type) {
-	case *TurnState:
-		if value == nil {
-			return nil, nil, false
-		}
-		return &value.Blocks, &value.ToolCalls, true
-	case *TurnProjection:
-		if value == nil {
-			return nil, nil, false
-		}
-		return &value.Blocks, &value.ToolCalls, true
-	default:
+func pauseTurnSlices(turn *TurnProjection) (*[]ContentBlock, *[]ToolCallProjection, bool) {
+	if turn == nil {
 		return nil, nil, false
 	}
+	return &turn.Blocks, &turn.ToolCalls, true
 }
 
-func pauseUpsertToolCall(turn any, toolCallID, toolName, arguments, displayName string) {
+func pauseUpsertToolCall(turn *TurnProjection, toolCallID, toolName, arguments, displayName string) {
 	blocks, calls, ok := pauseTurnSlices(turn)
 	if !ok || toolCallID == "" {
 		return
@@ -452,7 +384,7 @@ block:
 	*blocks = append(*blocks, pauseNewToolBlock(ContentToolUse, arguments, toolCallID, toolName, displayName))
 }
 
-func pauseSetToolCallStatus(turn any, toolCallID string, status ToolCallStatus, result any, ref *PendingQuestionRef) {
+func pauseSetToolCallStatus(turn *TurnProjection, toolCallID string, status ToolCallStatus, result any, ref *PendingQuestionRef) {
 	_, calls, ok := pauseTurnSlices(turn)
 	if !ok || toolCallID == "" {
 		return
@@ -480,7 +412,7 @@ func pauseCloneObject(value map[string]any) map[string]any {
 	return out
 }
 
-func pauseUpsertToolResultBlock(turn any, toolCallID, result, toolName, displayName string) {
+func pauseUpsertToolResultBlock(turn *TurnProjection, toolCallID, result, toolName, displayName string) {
 	blocks, _, ok := pauseTurnSlices(turn)
 	if !ok || toolCallID == "" {
 		return

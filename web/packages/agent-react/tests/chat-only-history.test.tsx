@@ -10,7 +10,7 @@ it("lite renders the same final text, results and suggestions after live turn ev
   const user = makeTurn({role:"user",blocks:[{type:"text",content:"生成报告"}]})
   const answer = makeTurn({id:"answer",turn_id:"answer",role:"assistant",blocks:[{type:"text",content:"报告已生成。"}],post_chat_followup:{assistant_entry_id:"answer",recaption:"季度数据已整理",suggestions:["继续生成演示稿"],feedback_eligible:false,feedback_scope:"latest_result",final_artifacts:[{kind:"link",target:"https://example.com/report",label:"季度报告"}]}})
   const live = AgentSession.fromTurns("s",[user])
-  act(()=>{live._handleTurnStart({...answer,status:"streaming",blocks:[]});live._handleTurnEnd(answer)})
+  act(()=>{live._handleTurnEvents([{type:"turn:snapshot",payload:{turn:answer}}])})
   const history = AgentSession.fromTurns("s",[user,answer])
   const useVirtualizer:UseChatVirtualizer=options=>({getVirtualItems:()=>Array.from({length:options.count},(_,index)=>({key:options.getItemKey(index),index,start:index*100,size:100})),getTotalSize:()=>options.count*100,measureElement:()=>{},scrollToIndex:()=>{},getOffsetForIndex:()=>[0,"start"]})
   const show=(session:AgentSession)=>{

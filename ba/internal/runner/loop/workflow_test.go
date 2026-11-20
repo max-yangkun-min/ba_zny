@@ -149,7 +149,7 @@ func TestFlowRunsCommandThenChildWithValuesAndRecords(t *testing.T) {
 	if !strings.Contains(string(encoded), "child prompt: 猫 hi") {
 		t.Fatalf("child prompt not expanded: %s", encoded)
 	}
-	turns, err := projections.NewBuilder(projections.BuilderOptions{}).FromHistory(history)
+	turns, err := projectRunnerHistory(t, history)
 	if err != nil {
 		t.Fatal(err)
 	}

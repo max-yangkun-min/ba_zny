@@ -75,6 +75,54 @@ function runtime(
 }
 
 describe("projected history page reducer", () => {
+  it.each(["continuous", "gap", "retract", "epoch", "bare", "reconnect", "replay", "compaction"] as const)(
+    "reconciles terminal history only when needed (%s)", async (scenario) => {
+      const fetch = vi.fn(async () => projectedPage([]))
+      const session = new AgentSession("s1", runtime(fetch), "connected")
+      await session._bootstrap()
+      const terminal = { type: "chat:end", payload: { status: "completed", chat_run_id: "run" } }
+      const record = (log_seq: number, kind: string, events: RawEvent[], epoch?: number): RawEvent =>
+        ({ type: "log:record", log_seq, payload: { kind, events, epoch } })
+      session._handleTurnEvents([record(1, "run_start", [{ type: "chat:start", payload: { chat_run_id: "run" } }])])
+      session._handleTurnEvents([record(2, "message", [{ type: "turn:snapshot", payload: { turn: turn("done", 1) } }])])
+      const events: RawEvent[] = [
+        ...(scenario === "retract" ? [{ type: "log:retract", payload: {} }] : []),
+        ...(scenario === "epoch" ? [record(3, "truncate", [], 1)] : []),
+        ...(scenario === "compaction" ? [{ type: "compaction:start", payload: { compaction_id: "c" } }] : []),
+        ...(scenario === "replay" ? [{ type: "replay:start", payload: { playback_id: "p" } }] : []),
+        scenario === "bare" ? terminal : record(scenario === "gap" || scenario === "epoch" ? 4 : 3, "run_end", [terminal]),
+      ]
+      session._handleTurnEvents(events, scenario === "reconnect")
+      expect(session.getState().isStreaming).toBe(false)
+      if (scenario === "continuous") {
+        expect(session.getState().turns.map((item) => item.turn_id)).toEqual(["done"])
+        expect(fetch).toHaveBeenCalledTimes(1)
+      } else {
+        await vi.waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThan(1))
+      }
+      session.dispose()
+    },
+  )
+
+  it("settles a Go-generated durable run with no terminal history request", async () => {
+    const { frames } = JSON.parse(readFileSync(new URL("./fixtures/chat-consistency/samples/text-reply.json", import.meta.url), "utf8")) as {
+      frames: Array<{ event: string; data: { events?: RawEvent[] } }>
+    }
+    const fetch = vi.fn(async () => projectedPage([]))
+    const session = new AgentSession("s1", runtime(fetch), "connected")
+    await session._bootstrap()
+    const chatEnd = vi.fn()
+    session.on("chatEnd", chatEnd)
+    const records = frames.flatMap(({ data }) => data.events?.filter((event) => event.type === "log:record") ?? [])
+    expect(records.at(-1)?.payload.kind).toBe("run_end")
+    for (const record of records) session._handleTurnEvents([record])
+    expect(chatEnd).toHaveBeenCalledOnce()
+    expect(session.getState().status).toBe("completed")
+    expect(session.getState().messages.at(-1)?.role).toBe("assistant")
+    expect(fetch).toHaveBeenCalledTimes(1)
+    session.dispose()
+  })
+
   it("standalone commands preserve both idle and active chat state", async () => {
     const session = new AgentSession("s1", runtime(async () => projectedPage([])), "connected")
     await session._bootstrap()
@@ -768,36 +816,6 @@ describe("AgentSession projected paging", () => {
     expect(internals.liveRevisions.has(optimisticId!)).toBe(false)
     finishSend({ status: "ok", delivery: { status: "accepted", item_id: "one" } })
     await expect(sending).resolves.toMatchObject({ status: "accepted" })
-  })
-
-  it("ignores a stale patch for live freshness so terminal history can still win", async () => {
-    let resolveRepair!: (page: ReturnType<typeof projectedPage>) => void
-    let calls = 0
-    const fetch = vi.fn(async () => {
-      calls += 1
-      if (calls === 1) return projectedPage([turn("same", 5, "streaming snapshot")])
-      return new Promise<ReturnType<typeof projectedPage>>((resolve) => {
-        resolveRepair = resolve
-      })
-    })
-    const session = new AgentSession("s1", runtime(fetch), "connected")
-    await session._bootstrap()
-
-    session._handleChatEnd({ status: "completed" })
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
-    session._handleTurnPatch({
-      sequence: 4,
-      turn_id: "same",
-      loop_id: "root",
-      patch_type: "sync",
-      data: { turn: turn("same", 4, "stale patch") },
-    })
-    ;(session as unknown as { flushPatches(): void }).flushPatches()
-    resolveRepair(projectedPage([turn("same", 5, "completed history")]))
-
-    await vi.waitFor(() =>
-      expect(session.getState().messages[0]?.content).toBe("completed history"),
-    )
   })
 
   it("repairs the latest window when an older anchor is invalid", async () => {

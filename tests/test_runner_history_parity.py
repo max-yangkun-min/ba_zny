@@ -251,14 +251,7 @@ def test_turns_locate_window_matches_python_handler(tmp_path: Path) -> None:
 async def test_routed_context_raw_event_matches_history_projection(
     tmp_path: Path,
 ) -> None:
-    """Compare Go REST history with raw context events routed to the SDK.
-
-    The read-only messages endpoint is now owned by the Go service (#2215).
-    The Go test seam opens this same fixture workspace and runs the real
-    ``MessagesHandler`` (including readable-session auth), so this assertion
-    checks the production HTTP serializer against the fixture history. The SDK
-    parity test consumes the same history and a legacy raw event fixture.
-    """
+    """Compare Go REST turns with routed Go durable log snapshots in the SDK."""
     if shutil.which("pnpm") is None:
         pytest.skip("cross-language parity requires pnpm; CI runs it in validate-web")
 
@@ -306,30 +299,53 @@ async def test_routed_context_raw_event_matches_history_projection(
     rest_history = json.loads(go_history_path.read_text(encoding="utf-8"))
     assert rest_history == expected_history
 
-    # The SDK's legacy raw input remains a fixture. The production HTTP
-    # projection above comes from the Go messages handler.
-    events = [
-        {"type": "context:entry", "session_id": session_id,
-         "payload": {"loop_name": "root", "entry": entry}}
-        for entry in rest_history[:3]
-    ]
-    local_batches = [
+    fixture_env = {
+        **os.environ,
+        "GOWORK": "off",
+        "BLADE_HISTORY_PARITY_WORKSPACE": str(workspace),
+        "BLADE_HISTORY_PARITY_SESSION": session_id,
+        "BLADE_HISTORY_PARITY_USER": user_id,
+    }
+    turns_path = tmp_path / "go-turns.json"
+    log_path = tmp_path / "go-log.json"
+    for test, output in (
+        ("TestHistoryTurnsFixtureEndpoint", turns_path),
+        ("TestRunnerLogFixtureEndpoint", log_path),
+    ):
+        result = await asyncio.to_thread(
+            subprocess.run,
+            ["go", "test", "./internal/server", "-run", f"^{test}$", "-count=1"],
+            cwd=repo_root / "ba",
+            env={
+                **fixture_env,
+                "BLADE_HISTORY_PARITY_OUTPUT": str(output),
+                "BLADE_HISTORY_PARITY_LOG_REQUEST": json.dumps(
+                    {"session_id": session_id, "include_context": True}
+                ),
+            },
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + "\n" + result.stderr
+    rest_turns = json.loads(turns_path.read_text(encoding="utf-8"))["turns"]
+    events = []
+    for record in json.loads(log_path.read_text(encoding="utf-8"))["records"]:
+        events.append({
+            "type": "log:record", "log_seq": record["log_seq"],
+            "payload": {key: value for key, value in record.items() if key != "log_seq"},
+        })
+    assert len(events) >= 3
+    artifact_batches = [
         {"session_id": session_id, "events": events[:2]},
         {"session_id": session_id, "events": events[2:]},
     ]
     artifact_path = tmp_path / "context-parity-artifact.json"
     artifact_path.write_text(
-        json.dumps(
-            {"rest_history": rest_history, "live_batches": local_batches},
-            ensure_ascii=False,
-        ),
+        json.dumps({"rest_turns": rest_turns, "live_batches": artifact_batches}, ensure_ascii=False),
         encoding="utf-8",
     )
-    artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
-    artifact_history = artifact["rest_history"]
-    artifact_batches = artifact["live_batches"]
-    assert artifact_history == rest_history
-    assert artifact_batches == local_batches
     from blade_agent.server.socketio_bridge import BusinessSocket, decode
 
     transport = BusinessSocket()
@@ -347,26 +363,14 @@ async def test_routed_context_raw_event_matches_history_projection(
     assert forwarded == [
         ("turn:events", envelope, "sid-1") for envelope in artifact_batches
     ]
-    forwarded_context_entries = [
-        raw_event["payload"]["entry"]
-        for _event_name, payload, _sid in forwarded
-        for raw_event in payload["events"]
-        if raw_event["type"] == "context:entry"
-    ]
-    assert [entry["message"] for entry in forwarded_context_entries] == [
-        entry["message"] for entry in rest_history[:3]
-    ]
-
     sdk_result = await asyncio.to_thread(
         subprocess.run,
         [
             "pnpm",
-            "--dir",
-            str(repo_root / "web" / "packages" / "agent-client"),
             "run",
             "test:context-parity",
         ],
-        cwd=repo_root,
+        cwd=repo_root / "web" / "packages" / "agent-client",
         env={**os.environ, "BLADE_CONTEXT_PARITY_ARTIFACT": str(artifact_path)},
         capture_output=True,
         text=True,

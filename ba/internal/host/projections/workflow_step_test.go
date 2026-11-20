@@ -25,10 +25,10 @@ func stepRecord(stepID, status, kind, output string, seq any) map[string]any {
 }
 
 func TestWorkflowStepsAttachToToolCallInOrder(t *testing.T) {
-	turns, err := NewBuilder(BuilderOptions{}).FromHistory(workflowHistory(
+	turns, err := NewBuilder(BuilderOptions{}).ProjectHistory(HistoryInput{Entries: workflowHistory(
 		stepRecord("s1", "done", "step", "hi", json.Number("1")),
 		stepRecord("s2", "cancelled", "agent", "", json.Number("2")),
-	))
+	)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestWorkflowStepsAttachToToolCallInOrder(t *testing.T) {
 func TestWorkflowStepForUnknownCallIsIgnored(t *testing.T) {
 	record := stepRecord("s1", "done", "step", "", "1")
 	record["tool_call_id"] = "missing"
-	turns, err := NewBuilder(BuilderOptions{}).FromHistory(workflowHistory(record))
+	turns, err := NewBuilder(BuilderOptions{}).ProjectHistory(HistoryInput{Entries: workflowHistory(record)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestInterruptedWorkflowIsSettledFromItsEndRecord(t *testing.T) {
 		"data": map[string]any{"workflow_run_id": "r1", "tool_call_id": "tc1", "name": "技能「org/x」"}}}, entries[1:]...)...)
 	entries = append(entries, map[string]any{"kind": "workflow_run_ended", "loop_name": "root",
 		"data": map[string]any{"workflow_run_id": "r1", "status": "cancelled"}})
-	turns, err := NewBuilder(BuilderOptions{}).FromHistory(entries)
+	turns, err := NewBuilder(BuilderOptions{}).ProjectHistory(HistoryInput{Entries: entries})
 	if err != nil {
 		t.Fatal(err)
 	}

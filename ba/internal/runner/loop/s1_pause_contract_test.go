@@ -1,6 +1,7 @@
 package loop
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"reflect"
@@ -135,7 +136,7 @@ func TestS1ChildRepeatedQuestionsKeepFrozenToolsAndVisibleAnswers(t *testing.T) 
 	if !reflect.DeepEqual(pausedIDs, []string{"q1", "q2"}) || len(loopNames) != 2 || loopNames[0] != loopNames[1] || answers != 2 || results != 1 {
 		t.Fatalf("pause=%v loops=%v answers=%d parent results=%d", pausedIDs, loopNames, answers, results)
 	}
-	turns, err := projections.NewBuilder(projections.BuilderOptions{}).FromHistory(history)
+	turns, err := projectRunnerHistory(t, history)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,4 +349,30 @@ func TestS1ChildAnswerResumesWithFrozenLocalTimestampAcrossMidnight(t *testing.T
 		strings.Contains(string(reloadedWire), "2026-11-12T16:05:02") {
 		t.Fatalf("reloaded child history diverged from live resumed timestamp: %s", reloadedWire)
 	}
+}
+
+func projectRunnerHistory(t *testing.T, history sessions.History) ([]projections.TurnProjection, error) {
+	t.Helper()
+	convert := func(entries []sessions.Entry) ([]map[string]any, error) {
+		raw, err := json.Marshal(entries)
+		if err != nil {
+			return nil, err
+		}
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		var records []map[string]any
+		err = decoder.Decode(&records)
+		return records, err
+	}
+	primary, err := convert(sessions.AnswerBranchEntries(history))
+	if err != nil {
+		return nil, err
+	}
+	all, err := convert(history.Entries)
+	if err != nil {
+		return nil, err
+	}
+	return projections.NewBuilder(projections.BuilderOptions{}).ProjectHistory(projections.HistoryInput{
+		Entries: primary, AllEntries: all,
+	})
 }

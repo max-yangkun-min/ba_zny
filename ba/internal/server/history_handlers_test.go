@@ -69,7 +69,7 @@ type historyTestBuilder struct {
 	called int
 }
 
-func (b *historyTestBuilder) FromHistory(any, ...*string) ([]projections.TurnProjection, error) {
+func (b *historyTestBuilder) ProjectHistory(projections.HistoryInput) ([]projections.TurnProjection, error) {
 	b.mu.Lock()
 	b.called++
 	b.mu.Unlock()
@@ -677,27 +677,27 @@ func TestTurnCommandsPreserveRawOrderAndDuplicateActions(t *testing.T) {
 	}
 }
 
-func TestHistorySnapshotProjectionStoreDetachesAnnotationsAndClones(t *testing.T) {
+func TestHistorySnapshotInputDetachesAnnotationsAndClones(t *testing.T) {
 	snapshot := HistorySnapshot{
 		Entries:      []sessions.Entry{historyEntry("node", "", "message", "root", `{"role":"user","content":"x"}`)},
 		Annotations:  []sessions.Entry{historyDataEntry("timing", "", "turn_timing", "root", `{"turn_id":"node"}`)},
 		ActiveBranch: "node",
 	}
-	store := snapshot.NewProjectionStore()
-	all, err := store.AllEntries()
+	store, err := snapshotHistoryInput(snapshot, true)
 	if err != nil {
 		t.Fatal(err)
 	}
+	all := store.AllEntries
 	if len(all) != 1 || all[0]["id"] != "node" {
 		t.Fatalf("all entries=%#v", all)
 	}
-	annotations, err := store.Annotations()
+	annotations := store.Annotations
 	if err != nil || len(annotations) != 1 || annotations[0]["id"] != "timing" {
 		t.Fatalf("annotations=%#v err=%v", annotations, err)
 	}
 	all[0]["id"] = "mutated"
-	again, err := store.AllEntries()
-	if err != nil || again[0]["id"] != "node" {
+	again := store.Entries
+	if again[0]["id"] != "node" {
 		t.Fatalf("store was not detached: %#v err=%v", again, err)
 	}
 }

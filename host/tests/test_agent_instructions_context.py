@@ -22,7 +22,6 @@ from blade_agent.host.instructions.types import (
     SafeFileRead,
 )
 from blade_agent.host.orchestrator.prompt import PromptBuilder
-from blade_agent.host.prompting.context_projector import ContextProjector
 from blade_agent.host.prompting.types import (
     Absent,
     AssembledContext,
@@ -31,7 +30,7 @@ from blade_agent.host.prompting.types import (
     Present,
     Unavailable,
 )
-from blade_agent.host.sessions import ContextBuilder, JsonlHistoryStore, MODES, ModeId
+from blade_agent.host.sessions import JsonlHistoryStore, MODES, ModeId
 from blade_agent.host.solutions import Solution, SolutionRegistry, compile_template
 
 
@@ -853,125 +852,6 @@ def test_instruction_display_reports_only_rejection_category(
 
 
 @pytest.mark.asyncio
-async def test_agent_instructions_lifecycle_and_old_session_initial(
-    tmp_path: Path,
-) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    agents = workspace / "AGENTS.md"
-    agents.write_text("VERSION ONE", encoding="utf-8")
-    builder = PromptBuilder()
-    projector = ContextProjector()
-    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
-    context_builder = ContextBuilder(store)
-
-    result, first_context = await _agent_context(builder, workspace)
-    assert isinstance(first_context.result, Present)
-    assert "VERSION ONE" in str(first_context.result.value.content)
-    assert "VERSION ONE" not in result.system_prompt
-    initial = projector.project(
-        session_id="session-1",
-        context_builder=context_builder,
-        expected=(first_context,),
-        branch_tip=None,
-    )
-    assert initial.projected[0].reason == "initial"
-    tip = _append_projection(store, initial.history_entries, None)
-
-    _, unchanged_context = await _agent_context(builder, workspace)
-    unchanged = projector.project(
-        session_id="session-1",
-        context_builder=context_builder,
-        expected=(unchanged_context,),
-        branch_tip=tip,
-    )
-    assert unchanged.projected[0].action == "retained"
-    assert unchanged.history_entries == ()
-
-    agents.write_text("VERSION TWO", encoding="utf-8")
-    _, changed_context = await _agent_context(builder, workspace)
-    changed = projector.project(
-        session_id="session-1",
-        context_builder=context_builder,
-        expected=(changed_context,),
-        branch_tip=tip,
-    )
-    assert (changed.projected[0].action, changed.projected[0].reason) == (
-        "published",
-        "changed",
-    )
-
-    agents.unlink()
-    _, absent_context = await _agent_context(builder, workspace)
-    assert isinstance(absent_context.result, Absent)
-    removed = projector.project(
-        session_id="session-1",
-        context_builder=context_builder,
-        expected=(absent_context,),
-        branch_tip=tip,
-    )
-    assert removed.projected[0].action == "removed"
-
-    agents.write_text("VERSION ONE", encoding="utf-8")
-    compaction_tip = store.append(
-        {
-            "kind": "compaction",
-            "message": {
-                "role": "user",
-                "content": "<compaction-summary>summary</compaction-summary>",
-            },
-            "data": {
-                "summary_range": {
-                    "start_entry_id": tip,
-                    "end_entry_id": tip,
-                }
-            },
-        },
-        branch_tip=tip,
-    )
-    _, rehydrate_context = await _agent_context(builder, workspace)
-    retained_cut = projector.project(
-        session_id="session-1",
-        context_builder=context_builder,
-        expected=(rehydrate_context,),
-        branch_tip=compaction_tip,
-    )
-    assert retained_cut.projected[0].reason == "unchanged"
-    assert retained_cut.history_entries == ()
-
-    rangeless_tip = store.append(
-        {
-            "kind": "compaction",
-            "message": {
-                "role": "user",
-                "content": "<compaction-summary>summary</compaction-summary>",
-            },
-            "data": {},
-        },
-        branch_tip=tip,
-    )
-    rehydrated = projector.project(
-        session_id="session-1",
-        context_builder=context_builder,
-        expected=(rehydrate_context,),
-        branch_tip=rangeless_tip,
-    )
-    assert rehydrated.projected[0].reason == "rehydrated"
-
-    old_store = JsonlHistoryStore(tmp_path / "old-session", local_writes=True)
-    old_tip = old_store.append(
-        {"kind": "message", "message": {"role": "user", "content": "old"}}
-    )
-    old_initial = ContextProjector().project(
-        session_id="old-session",
-        context_builder=ContextBuilder(old_store),
-        expected=(rehydrate_context,),
-        branch_tip=old_tip,
-    )
-    assert old_initial.projected[0].reason == "initial"
-
-
-@pytest.mark.asyncio
 async def test_workspace_failure_is_not_covered_by_sandbox_description(
     tmp_path: Path,
 ) -> None:
@@ -1147,78 +1027,6 @@ async def test_dangling_candidate_keeps_other_agent_instructions_present(
         and source.get("adopted") is False
         for source in sources
     )
-
-
-@pytest.mark.asyncio
-async def test_agent_instructions_tool_change_waits_for_next_user_input(
-    tmp_path: Path,
-) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    agents = workspace / "AGENTS.md"
-    agents.write_text("BEFORE TOOL", encoding="utf-8")
-    builder = PromptBuilder()
-    projector = ContextProjector()
-    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
-    context_builder = ContextBuilder(store)
-    _, first_context = await _agent_context(builder, workspace)
-    first = projector.project(
-        session_id="session-1",
-        context_builder=context_builder,
-        expected=(first_context,),
-        branch_tip=None,
-    )
-    tip = _append_projection(store, first.history_entries, None)
-    user_id = store.append(
-        {"kind": "message", "message": {"role": "user", "content": "update"}},
-        branch_tip=tip,
-    )
-    assistant_id = store.append(
-        {
-            "kind": "message",
-            "message": {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {
-                        "id": "call-1",
-                        "type": "function",
-                        "function": {"name": "Write", "arguments": "{}"},
-                    }
-                ],
-            },
-        },
-        branch_tip=user_id,
-    )
-    tool_id = store.append(
-        {
-            "kind": "message",
-            "message": {
-                "role": "tool",
-                "tool_call_id": "call-1",
-                "content": "done",
-            },
-        },
-        branch_tip=assistant_id,
-    )
-    agents.write_text("AFTER TOOL", encoding="utf-8")
-
-    chain_after_tool = store.entries(branch_tip=tool_id)
-    assert not any(
-        entry.get("kind") == "context"
-        and "AFTER TOOL" in entry.get("message", {}).get("content", "")
-        for entry in chain_after_tool
-    )
-
-    _, changed_context = await _agent_context(builder, workspace)
-    assert isinstance(changed_context.result, Present)
-    assert "AFTER TOOL" in changed_context.result.value.content
-    changed = projector.project(
-        session_id="session-1", context_builder=context_builder,
-        expected=(changed_context,), branch_tip=tool_id,
-    )
-    assert changed.projected[0].reason == "changed"
-    assert "AFTER TOOL" in changed.history_entries[0]["data"]["full_content"]
 
 
 @pytest.mark.asyncio

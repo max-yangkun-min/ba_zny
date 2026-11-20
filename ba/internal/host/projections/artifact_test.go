@@ -1,7 +1,6 @@
 package projections
 
 import (
-	"reflect"
 	"testing"
 )
 
@@ -19,11 +18,6 @@ func TestArtifactUsesCommittedToolMessageOnLiveAndHistory(t *testing.T) {
 		}
 		if len(events) != 2 || events[0].Type != "workspace:changed" || events[1].Type != "artifact:created" || events[1].Payload["loop_name"] != "agent:child" {
 			t.Fatalf("history events=%v", events)
-		}
-		builder := NewBuilder(BuilderOptions{})
-		live, err := builder.OnRecordWithError(entry)
-		if err != nil || len(live.UIEvents) != 1 || !reflect.DeepEqual(live.UIEvents[0], events[1]) {
-			t.Fatalf("live=%v error=%v history=%v", live.UIEvents, err, events)
 		}
 		if _, exists := artifact["durable"]; exists {
 			t.Fatal("projection mutated stored artifact")

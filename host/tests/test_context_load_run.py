@@ -12,13 +12,10 @@ import pytest
 from blade_agent.host.orchestrator import PromptBuilder
 from blade_agent.host.prompting.assembler import PromptAssembler
 from blade_agent.host.prompting.context_projector import (
-    ContextProjector,
-    context_revision,
     frozen_contexts_from_values,
 )
 from blade_agent.host.prompting.registry import PromptRegistry
 from blade_agent.host.prompting.types import (
-    AssembledContext,
     AssembledPrompt,
     AssemblyTrace,
     Absent,
@@ -29,7 +26,7 @@ from blade_agent.host.prompting.types import (
     PriorContext,
     Unavailable,
 )
-from blade_agent.host.sessions import ContextBuilder, JsonlHistoryStore, SessionManager
+from blade_agent.host.sessions import SessionManager
 from tests._helpers.history import bind_offline_history
 from tests._helpers.replay import (
     go_replay_baseline_binary as go_replay_baseline_binary,
@@ -178,125 +175,6 @@ async def test_failing_source_keeps_other_sources() -> None:
     assert by_name["ok"] == _present("ok", kind="ok", key="ok")
 
 
-def test_unified_diff_publishes_patch_after_full_snapshot() -> None:
-    source = ContextSource(kind="doc", form="snapshot", key="main")
-    projector = ContextProjector()
-    builder = _VisibleHistory()
-    original = "alpha\nbeta\ngamma\n" + "\n".join(f"line {index}" for index in range(20))
-    updated = original.replace("beta", "BETA")
-
-    first = AssembledContext(
-        name="doc",
-        order=100,
-        result=Present(
-            ContextValue(
-                content=original,
-                source=source,
-                display={"title": "文档"},
-            )
-        ),
-        update_format="diff",
-    )
-    first_projection = projector.project(
-        session_id="s1",
-        context_builder=builder,
-        expected=(first,),
-        branch_tip=None,
-    )
-    assert len(first_projection.history_entries) == 1
-    first_entry = first_projection.history_entries[0]
-    assert first_entry["data"]["full_content"] == original
-    assert first_entry["data"]["update_format"] == "snapshot"
-    assert "alpha" in first_entry["message"]["content"]
-    assert first_entry["data"]["revision"] == context_revision(source, original)
-
-    builder.entries = [first_entry]
-    prior = projector.prior_state(
-        context_builder=builder, branch_tip=None, raw_entries=[first_entry]
-    )
-    second = AssembledContext(
-        name="doc",
-        order=100,
-        result=Present(
-            ContextValue(
-                content=updated,
-                source=source,
-                display={"title": "文档"},
-            )
-        ),
-        update_format="diff",
-    )
-    second_projection = projector.project(
-        session_id="s1",
-        context_builder=builder,
-        expected=(second,),
-        branch_tip=None,
-        prior=prior,
-        raw_entries=[first_entry],
-    )
-    assert len(second_projection.history_entries) == 1
-    entry = second_projection.history_entries[0]
-    assert entry["data"]["update_format"] == "diff"
-    assert entry["data"]["full_content"] == updated
-    assert entry["data"]["baseline_revision"] == first_entry["data"]["revision"]
-    content = entry["message"]["content"]
-    assert "-beta" in content and "+BETA" in content
-    assert entry["data"]["revision"] == context_revision(source, updated)
-
-
-def test_compacted_away_baseline_republishes_full_snapshot() -> None:
-    source = ContextSource(kind="doc", form="snapshot", key="main")
-    projector = ContextProjector()
-    full = "alpha\nbeta\ngamma\n"
-    entry = {
-        "kind": "context",
-        "loop_name": "root",
-        "source": {"kind": "doc", "form": "snapshot", "key": "main"},
-        "message": {"role": "user", "content": full},
-        "data": {
-            "contribution_name": "doc",
-            "order": 100,
-            "revision": context_revision(source, full),
-            "action": "published",
-            "reason": "initial",
-            "supersedes_entry_id": None,
-            "display": {"title": "文档"},
-            "full_content": full,
-            "update_format": "diff",
-        },
-    }
-    builder = _VisibleHistory([])
-    prior = projector.prior_state(
-        context_builder=builder, branch_tip=None, raw_entries=[entry]
-    )
-    expected = AssembledContext(
-        name="doc",
-        order=100,
-        result=Present(
-            ContextValue(
-                content="alpha\nBETA\ngamma\n",
-                source=source,
-                display={"title": "文档"},
-            )
-        ),
-        update_format="diff",
-    )
-
-    projection = projector.project(
-        session_id="s1",
-        context_builder=builder,
-        expected=(expected,),
-        branch_tip=None,
-        prior=prior,
-        raw_entries=[entry],
-    )
-
-    published = projection.history_entries[0]
-    assert published["data"]["update_format"] == "snapshot"
-    assert "alpha\nBETA\ngamma" in published["message"]["content"]
-    assert projection.projected[0].action == "published"
-
-
 def test_frozen_contexts_rebuild_present_values() -> None:
     source = ContextSource(kind="doc", form="snapshot", key="main")
     prior = {
@@ -350,89 +228,6 @@ async def test_continuation_reuses_frozen_contexts_without_loading(
     assert [entry["kind"] for entry in entries].count("context") == (0 if empty else 1)
     if not empty:
         assert next(entry for entry in entries if entry["kind"] == "context")["data"]["action"] == "published"
-
-
-@pytest.mark.parametrize("changed", [False, True], ids=["same-revision", "new-revision"])
-def test_compacted_diff_uses_rehydrated_full_baseline(
-    tmp_path: Path, changed: bool,
-) -> None:
-    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
-    builder = ContextBuilder(store)
-    projector = ContextProjector()
-    original = "\n".join(f"line {index}" for index in range(20))
-    updated = original.replace("line 10", "updated 10")
-    expected = AssembledContext(
-        name="doc", order=100, result=_present(original), update_format="diff",
-    )
-
-    def publish(item: AssembledContext) -> dict[str, Any]:
-        projection = projector.project(
-            session_id="s1", context_builder=builder, expected=(item,),
-            branch_tip=store.active_branch, raw_entries=store.entries(),
-        )
-        entry = projection.history_entries[0]
-        store.append(entry, branch_tip=store.active_branch)
-        return entry
-
-    publish(expected)
-    baseline_id = store.active_branch
-    expected = replace(expected, result=_present(updated))
-    patch = publish(expected)
-    assert patch["data"]["update_format"] == "diff"
-    assert "line 0\n" not in patch["message"]["content"]
-    store.append({
-        "kind": "compaction", "loop_name": "root",
-        "message": {"role": "user", "content": "summary"},
-        "data": {"trigger": "auto", "summary_range": {
-            "start_entry_id": baseline_id, "end_entry_id": baseline_id,
-        }},
-    }, branch_tip=store.active_branch)
-
-    full = updated.replace("line 15", "updated 15") if changed else updated
-    visible = builder.build_llm_context_entries(branch_tip=store.active_branch)
-    baseline = next(entry for entry in visible if entry.get("data", {}).get("reason") == "compaction_baseline")
-    assert original in baseline["message"]["content"]
-    projection = projector.project(
-        session_id="s1", context_builder=builder,
-        expected=(replace(expected, result=_present(full)),),
-        branch_tip=store.active_branch, raw_entries=store.entries(),
-    )
-    if changed:
-        restored = projection.history_entries[0]
-        assert restored["data"]["update_format"] == "diff"
-        assert restored["data"]["baseline_revision"] == patch["data"]["revision"]
-        assert restored["data"]["full_content"] == full
-    else:
-        assert projection.history_entries == ()
-
-
-@pytest.mark.asyncio
-async def test_failed_load_freezes_previous_value_for_compaction_recovery() -> None:
-    registry = PromptRegistry()
-    calls = 0
-
-    async def unavailable(_ctx: ContextLoadContext) -> Unavailable:
-        nonlocal calls
-        calls += 1
-        return Unavailable(error_code="offline")
-
-    registry.context(name="doc", order=100, load=unavailable)
-    previous = _value("last successful full content")
-    assembly = await PromptAssembler(registry).assemble_contexts(
-        replace(_load_context(), prior={"doc": PriorContext(
-            value=previous, content=previous.content, baseline_available=True, order=100,
-        )}), system=_system(),
-    )
-    projection = ContextProjector().project(
-        session_id="s1", context_builder=_VisibleHistory(),
-        expected=assembly.contexts, branch_tip=None,
-    )
-
-    assert calls == 1
-    assert assembly.trace.contexts[0].error_code == "offline"
-    assert projection.errors[0].error_code == "offline"
-    assert projection.history_entries[0]["data"]["full_content"] == previous.content
-    assert projection.history_entries[0]["data"]["update_format"] == "snapshot"
 
 
 @pytest.mark.asyncio

@@ -375,6 +375,13 @@ export async function startMockServer({ port, staticDir }) {
       const delivery = { status: "accepted", item_id: requestId, queue_status: "consumed", execution_id: executionId }
       if (requestId) record.deliveries.set(requestId, delivery)
       ack?.({ status: "accepted", delivery })
+      const emitRecord = (kind, events) => {
+        record.logSeq = (record.logSeq ?? 0) + 1
+        socket.emit("turn:events", { session_id: sessionId, events: [
+          { type: "log:record", log_seq: record.logSeq, payload: { kind, events } },
+        ] })
+      }
+      const emitSnapshot = (turn) => emitRecord("message", [{ type: "turn:snapshot", payload: { turn } }])
       const message = typeof payload?.message === "string" ? payload.message : "[多模态消息]"
 
       const userTurn = {
@@ -383,9 +390,8 @@ export async function startMockServer({ port, staticDir }) {
         client_request_id: payload?.client_request_id ?? null,
       }
       record.turns.push(userTurn)
-      socket.emit("chat:start", { session_id: sessionId, chat_run_id: executionId })
-      socket.emit("turn:start", userTurn)
-      socket.emit("turn:end", userTurn)
+      emitRecord("run_start", [{ type: "chat:start", payload: { chat_run_id: executionId } }])
+      emitSnapshot(userTurn)
 
       const reply = textTurn(sessionId, "assistant", `echo: ${message}`, "streaming")
       const usesTool = message === "运行 pwd 工具测试"
@@ -398,7 +404,7 @@ export async function startMockServer({ port, staticDir }) {
           status: "pending",
         }]
       }
-      socket.emit("turn:start", reply)
+      emitSnapshot(reply)
       const done = {
         ...reply,
         status: "completed",
@@ -416,11 +422,10 @@ export async function startMockServer({ port, staticDir }) {
               },
             ],
           }
-          socket.emit("turn:start", bridgeTurn)
-          socket.emit("turn:end", bridgeTurn)
+          emitSnapshot(bridgeTurn)
         }
-        socket.emit("turn:end", done)
-        socket.emit("chat:end", { session_id: sessionId, chat_run_id: executionId, status: "completed" })
+        emitSnapshot(done)
+        emitRecord("run_end", [{ type: "chat:end", payload: { chat_run_id: executionId, status: "completed" } }])
       }, usesTool ? 1500 : 50)
     }
     socket.on("chat:append", send)

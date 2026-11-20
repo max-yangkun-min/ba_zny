@@ -1,6 +1,5 @@
 package projections
 
-
 import (
 	"fmt"
 	"strconv"
@@ -110,13 +109,6 @@ func (b *ProjectionBuilder) specialNotification(eventType, loopID string, payloa
 		if description != nil {
 			b.LoopDescriptions[loopID] = *description
 		}
-		if startedAt := notificationOptionalString(payload["started_at"]); startedAt != nil {
-			runID := loopID
-			if value := notificationOptionalString(payload["run_id"]); value != nil {
-				runID = *value
-			}
-			b.activeSubagentRuns[loopID] = subagentRunStart{runID: runID, startedAt: *startedAt}
-		}
 		skillID := notificationOptionalString(payload["skill_id"])
 		title := "agent"
 		if description != nil {
@@ -134,40 +126,7 @@ func (b *ProjectionBuilder) specialNotification(eventType, loopID string, payloa
 			turnID = b.nextTurnID("agent:start")
 		}
 		turn = BuildSystemNotificationTurn(b.nextSequence(), turnID, loopID, eventType, "running", "Agent: "+title, notificationOptionalString(payload["prompt"]), metadata)
-	case "bg:started":
-		taskID := notificationString(payload["task_id"])
-		command := notificationOptionalString(payload["command"])
-		description := notificationOptionalString(payload["description"])
-		title := "Background: " + taskID
-		if taskID == "" {
-			title = "Background: task"
-		}
-		if description != nil {
-			title = *description
-		}
-		turn = BuildSystemNotificationTurn(b.nextSequence(), b.nextTurnID("bg:started"), loopID, eventType, "running", title, command, map[string]any{
-			"task_id": taskID, "command": skillIDValue(command), "description": skillIDValue(description),
-		})
-	case "bg:tasks_completed":
-		taskIDs := notificationAnySlice(payload["task_ids"])
-		count, ok := notificationInt(payload["count"])
-		if !ok {
-			count = len(taskIDs)
-		}
-		ids := make([]string, 0, len(taskIDs))
-		for _, id := range taskIDs {
-			ids = append(ids, notificationString(id))
-		}
-		detail := (*string)(nil)
-		if text := strings.Join(ids, ", "); text != "" {
-			detail = &text
-		}
-		turn = BuildSystemNotificationTurn(b.nextSequence(), b.nextTurnID("bg:tasks_completed"), loopID, eventType, backgroundTaskStatus(payload), "Background tasks completed ("+itoa(count)+")", detail, map[string]any{"task_ids": taskIDs, "count": count})
 	case "agent:end":
-		if b.ActiveTurns[loopID] != nil {
-			return nil
-		}
-		b.settleSubagentRun(loopID, payload)
 		ok := agentOK(payload)
 		description := notificationOptionalString(payload["description"])
 		skillID := notificationOptionalString(payload["skill_id"])
