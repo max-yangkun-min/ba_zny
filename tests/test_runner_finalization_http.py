@@ -84,3 +84,145 @@ async def test_provider_failure_is_a_controlled_response(monkeypatch, category, 
     assert response.status_code == 503
     assert response.json() == {"detail": {"category": category, "retryable": retryable}}
     assert "private" not in response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "exc_factory,expected_category,expected_retryable",
+    [
+        (
+            lambda: __import__(
+                "blade_agent.host.llm.errors", fromlist=["ContextLengthExceeded"]
+            ).ContextLengthExceeded("This model's maximum context length is 128000 tokens; secret-key-123"),
+            "context_length_exceeded",
+            False,
+        ),
+        (
+            lambda: __import__(
+                "blade_agent.host.llm.errors", fromlist=["ImageInputUnsupported"]
+            ).ImageInputUnsupported("当前模型不支持图片输入 secret-key-123"),
+            "image_input_unsupported",
+            False,
+        ),
+        (
+            lambda: __import__(
+                "blade_agent.host.llm.errors", fromlist=["IncompleteStreamError"]
+            ).IncompleteStreamError("stream truncated mid-frame secret-key-123"),
+            "incomplete_stream",
+            True,
+        ),
+        (
+            lambda: __import__(
+                "blade_agent.host.llm.errors", fromlist=["EmptyResponseError"]
+            ).EmptyResponseError("empty model response secret-key-123"),
+            "empty_response",
+            True,
+        ),
+        (
+            lambda: __import__("openai", fromlist=["APIStatusError"]).APIStatusError(
+                "Prompt too long secret-key-123",
+                response=httpx.Response(
+                    413,
+                    json={"error": {"code": "context_length_exceeded", "message": "Prompt too long secret-key-123"}},
+                    request=httpx.Request("POST", "https://llm.example/v1/chat/completions"),
+                ),
+                body={"error": {"code": "context_length_exceeded", "message": "Prompt too long secret-key-123"}},
+            ),
+            "context_length_exceeded",
+            False,
+        ),
+        (
+            lambda: __import__("openai", fromlist=["BadRequestError"]).BadRequestError(
+                "Invalid request schema secret-key-123",
+                response=httpx.Response(
+                    400,
+                    json={"error": {"type": "invalid_request_error", "message": "Invalid request schema secret-key-123"}},
+                    request=httpx.Request("POST", "https://llm.example/v1/chat/completions"),
+                ),
+                body={"error": {"type": "invalid_request_error", "message": "Invalid request schema secret-key-123"}},
+            ),
+            "invalid_request",
+            False,
+        ),
+    ],
+)
+async def test_semantic_and_stream_llm_errors_return_controlled_503_without_traceback(
+    monkeypatch, caplog, exc_factory, expected_category, expected_retryable
+):
+    import logging
+    from types import SimpleNamespace
+    from blade_agent.server import deps, runner_finalization, service_auth
+
+    class _FakeLLM:
+        async def complete(self, *args, **kwargs):
+            raise exc_factory()
+
+    class _FakeEngine:
+        _memory_store = object()
+        _memory_service = object()
+
+        def get_session(self, session_id: str):
+            return SimpleNamespace(
+                id=session_id,
+                user_id="u1",
+                memory_enabled=True,
+                solution_id="",
+                biz_role_id="",
+                intent="已有标题",
+            )
+
+        def _get_session_llm(self, session_id: str, model: str | None = None):
+            return _FakeLLM()
+
+    monkeypatch.setattr(deps, "get_engine", lambda: _FakeEngine())
+    monkeypatch.setattr(runner_finalization, "is_low_value_session", lambda _msgs: False)
+    monkeypatch.setattr(
+        runner_finalization,
+        "should_start_memory_review",
+        lambda _pending: SimpleNamespace(should_review=True, reason="ready"),
+    )
+
+    app = FastAPI()
+    app.dependency_overrides[service_auth.require_service_auth] = lambda: None
+    app.include_router(runner_finalization.create_finalization_router())
+
+    caplog.set_level(logging.WARNING, logger=runner_finalization.__name__)
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/internal/runner/finalization/generate",
+            json={
+                "session_id": "s-overflow",
+                "run_id": "r-overflow",
+                "task": "memory",
+                "run_end": {"run_id": "r-overflow", "status": "completed", "timestamp": 1700000000},
+                "entries": [
+                    {
+                        "id": "u1",
+                        "kind": "message",
+                        "log_seq": 1,
+                        "message": {"role": "user", "content": "请记住我的偏好"},
+                    },
+                    {
+                        "id": "a1",
+                        "parent_id": "u1",
+                        "kind": "message",
+                        "log_seq": 2,
+                        "message": {"role": "assistant", "content": "好的，已了解"},
+                    },
+                ],
+            },
+        )
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": {"category": expected_category, "retryable": expected_retryable}
+    }
+    assert "secret-key-123" not in response.text
+    assert "secret-key-123" not in caplog.text
+    assert "Traceback" not in caplog.text
+    matching = [
+        rec for rec in caplog.records if "Finalization LLM failure classified" in rec.getMessage()
+    ]
+    assert len(matching) == 1
+    assert matching[0].exc_info is None

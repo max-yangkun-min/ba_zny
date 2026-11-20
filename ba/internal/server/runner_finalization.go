@@ -378,24 +378,44 @@ type RunnerFinalizationQuery interface {
 	GenerateFinalization(context.Context, any, any) error
 }
 
+func classifyFinalizationStatus(status *serverapi.StatusError) error {
+	if status.Code == 409 {
+		return ErrMemoryNotReady
+	}
+	var body struct {
+		Detail struct {
+			Category  string `json:"category"`
+			Retryable bool   `json:"retryable"`
+		} `json:"detail"`
+	}
+	if json.Unmarshal([]byte(status.Body), &body) == nil && body.Detail.Category != "" {
+		return &consumer.FinalizationFailure{Category: body.Detail.Category, Retryable: body.Detail.Retryable}
+	}
+	switch status.Code {
+	case 401, 403:
+		return &consumer.FinalizationFailure{Category: "authentication", Retryable: false}
+	case 400, 404, 422:
+		return &consumer.FinalizationFailure{Category: "invalid_request", Retryable: false}
+	case 413:
+		return &consumer.FinalizationFailure{Category: "context_length_exceeded", Retryable: false}
+	case 429:
+		return &consumer.FinalizationFailure{Category: "rate_limit", Retryable: true}
+	case 504:
+		return &consumer.FinalizationFailure{Category: "timeout", Retryable: true}
+	case 500, 502, 503:
+		return &consumer.FinalizationFailure{Category: "upstream_unavailable", Retryable: true}
+	default:
+		return status
+	}
+}
+
 func NewRunnerFinalizerWithQuery(c consumer.Consumer, writes runner.HistoryWrites, query RunnerFinalizationQuery) *consumer.Finalizer {
 	return NewRunnerFinalizer(c, writes, func(ctx context.Context, job consumer.Finalization) (consumer.FinalizationResult, error) {
 		var result consumer.FinalizationResult
 		err := query.GenerateFinalization(ctx, job, &result)
 		var status *serverapi.StatusError
 		if errors.As(err, &status) {
-			if status.Code == 409 {
-				return result, ErrMemoryNotReady
-			}
-			var body struct {
-				Detail struct {
-					Category  string `json:"category"`
-					Retryable bool   `json:"retryable"`
-				} `json:"detail"`
-			}
-			if json.Unmarshal([]byte(status.Body), &body) == nil && body.Detail.Category != "" {
-				return result, &consumer.FinalizationFailure{Category: body.Detail.Category, Retryable: body.Detail.Retryable}
-			}
+			return result, classifyFinalizationStatus(status)
 		}
 		return result, err
 	})

@@ -6,13 +6,14 @@ Caller disconnect cancels model generation without committing partial effects.
 from __future__ import annotations
 
 import asyncio
-import json
 import contextlib
+import json
+import logging
 from typing import Any, cast
 
 from fastapi import Request
 
-from blade_agent.host.llm.errors import ProviderLLMError
+from blade_agent.host.llm.errors import classify_finalization_llm_error
 from blade_agent.host._async_io import run_sync_cancellation_safe
 from blade_agent.core.protocols.history import HistoryStore
 from blade_agent.core.runtime.types import LLMRequestConfig
@@ -371,6 +372,9 @@ async def drain_memory_indexes(db: Any, service: Any) -> int:
     return await run_sync_cancellation_safe(drain)
 
 
+logger = logging.getLogger(__name__)
+
+
 def create_finalization_router() -> Any:
     """Authenticated finalization service, independent from ordinary query timeouts."""
     from fastapi import APIRouter, Depends, HTTPException
@@ -386,12 +390,23 @@ def create_finalization_router() -> Any:
             raise HTTPException(422, "Invalid finalization source")
         try:
             return await _until_disconnect(request, generate_finalization(deps.get_engine(), payload))
-        except ProviderLLMError as error:
-            # A controlled response avoids an ASGI traceback on every attempt.
-            raise HTTPException(503, {"category": error.category,
-                                      "retryable": error.retryable}) from error
         except MemoryReviewNotReady as error:
             raise HTTPException(409, str(error)) from error
+        except Exception as error:
+            classified = classify_finalization_llm_error(error)
+            if classified is None:
+                raise
+            category, retryable = classified
+            logger.warning(
+                "Finalization LLM failure classified: session_id=%s run_id=%s task=%s category=%s retryable=%s",
+                payload.get("session_id"),
+                payload.get("run_id"),
+                payload.get("task") or "followup",
+                category,
+                retryable,
+            )
+            # A controlled response avoids an ASGI traceback on every attempt.
+            raise HTTPException(503, {"category": category, "retryable": retryable}) from None
     return router
 
 

@@ -701,21 +701,44 @@ func (q failingFinalizationQuery) GenerateFinalization(context.Context, any, any
 
 func TestFinalizationQueryErrorClassification(t *testing.T) {
 	c, writes := finalizationFixture(t)
+	t.Run("deferred-409", func(t *testing.T) {
+		f := NewRunnerFinalizerWithQuery(c, writes, failingFinalizationQuery{&serverapi.StatusError{Code: 409, Body: `{"detail":"idle wait"}`}})
+		_, err := f.Generate(context.Background(), consumer.Finalization{SessionID: "s1"})
+		if !errors.Is(err, ErrMemoryNotReady) || !errors.Is(err, consumer.ErrFinalizationDeferred) {
+			t.Fatalf("expected ErrMemoryNotReady / ErrFinalizationDeferred, got %v", err)
+		}
+	})
 	for _, tc := range []struct {
+		name      string
 		code      int
 		body      string
 		category  string
 		retryable bool
 	}{
-		{503, `{"detail":{"category":"model_not_found","retryable":false}}`, "model_not_found", false},
-		{503, `{"detail":{"category":"rate_limit","retryable":true}}`, "rate_limit", true},
-		{503, `{"detail":{"category":"upstream_unavailable","retryable":true}}`, "upstream_unavailable", true},
+		{"model_not_found", 503, `{"detail":{"category":"model_not_found","retryable":false}}`, "model_not_found", false},
+		{"context_length_exceeded", 503, `{"detail":{"category":"context_length_exceeded","retryable":false}}`, "context_length_exceeded", false},
+		{"image_input_unsupported", 503, `{"detail":{"category":"image_input_unsupported","retryable":false}}`, "image_input_unsupported", false},
+		{"incomplete_stream", 503, `{"detail":{"category":"incomplete_stream","retryable":true}}`, "incomplete_stream", true},
+		{"rate_limit", 503, `{"detail":{"category":"rate_limit","retryable":true}}`, "rate_limit", true},
+		{"upstream_unavailable", 503, `{"detail":{"category":"upstream_unavailable","retryable":true}}`, "upstream_unavailable", true},
+		{"plain_401", 401, `{"detail":"Unauthorized secret"}`, "authentication", false},
+		{"plain_403", 403, `{"detail":"Forbidden"}`, "authentication", false},
+		{"plain_413", 413, `Payload Too Large`, "context_length_exceeded", false},
+		{"plain_422", 422, `{"detail":"Invalid finalization source"}`, "invalid_request", false},
+		{"plain_500", 500, `Internal Server Error`, "upstream_unavailable", true},
+		{"plain_502", 502, `Bad Gateway`, "upstream_unavailable", true},
+		{"plain_504", 504, `{"detail":"Finalization generation timed out"}`, "timeout", true},
 	} {
-		f := NewRunnerFinalizerWithQuery(c, writes, failingFinalizationQuery{&serverapi.StatusError{Code: tc.code, Body: tc.body}})
-		_, err := f.Generate(context.Background(), consumer.Finalization{SessionID: "s1"})
-		var classified *consumer.FinalizationFailure
-		if !errors.As(err, &classified) || classified.Category != tc.category || classified.Retryable != tc.retryable {
-			t.Fatalf("classification=%v", err)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			f := NewRunnerFinalizerWithQuery(c, writes, failingFinalizationQuery{&serverapi.StatusError{Code: tc.code, Body: tc.body}})
+			_, err := f.Generate(context.Background(), consumer.Finalization{SessionID: "s1"})
+			var classified *consumer.FinalizationFailure
+			if !errors.As(err, &classified) || classified.Category != tc.category || classified.Retryable != tc.retryable {
+				t.Fatalf("classification=%v, want category=%s retryable=%v", err, tc.category, tc.retryable)
+			}
+			if strings.Contains(err.Error(), "secret") {
+				t.Fatalf("error leaked body secret: %v", err)
+			}
+		})
 	}
 }

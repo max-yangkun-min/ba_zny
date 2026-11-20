@@ -32,7 +32,11 @@ func TestFinalizationRetryPersistence(t *testing.T) {
 				retryable bool
 				delay     time.Duration
 			}{
-				{"model_not_found", false, time.Hour}, {"rate_limit", true, 30 * time.Second}, {"upstream_unavailable", true, 30 * time.Second},
+				{"model_not_found", false, time.Hour},
+				{"context_length_exceeded", false, time.Hour},
+				{"image_input_unsupported", false, time.Hour},
+				{"rate_limit", true, 30 * time.Second},
+				{"upstream_unavailable", true, 30 * time.Second},
 			} {
 				t.Run(tc.category, func(t *testing.T) {
 					payload, _ := json.Marshal(Finalization{SessionID: "s1", RunID: tc.category, Task: "memory"})
@@ -92,8 +96,109 @@ func TestFinalizationRetryPersistence(t *testing.T) {
 }
 
 func TestFinalizationBackoffBound(t *testing.T) {
+	if finalizationRetryDelay(1, false) != time.Hour || finalizationRetryDelay(10, false) != time.Hour {
+		t.Fatal("non-retryable delay must stay at 1h recheck window")
+	}
 	if finalizationRetryDelay(2, true) != time.Minute || finalizationRetryDelay(1000, true) != 30*time.Minute {
 		t.Fatal("unbounded or incorrect backoff")
+	}
+}
+
+func TestFinalizationRepeatedTransientFailuresCapBackoffAndReturnError(t *testing.T) {
+	c, _ := fixture(t)
+	ctx := context.Background()
+	if _, err := c.DB.Exec(`INSERT INTO session_event_progress VALUES('s1',0,0,0,'','')`); err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(Finalization{SessionID: "s1", RunID: "transient-cap", Task: "memory"})
+	if _, err := c.DB.Exec(`INSERT INTO session_pending_finalization(session_id,run_id,payload) VALUES ('s1','transient-cap',?)`, string(payload)); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	var calls atomic.Int32
+	f := &Finalizer{
+		Consumer: c,
+		Now:      func() time.Time { return now },
+		Generate: func(context.Context, Finalization) (FinalizationResult, error) {
+			calls.Add(1)
+			return FinalizationResult{}, &FinalizationFailure{Category: "upstream_unavailable", Retryable: true}
+		},
+		ApplyTx: func(context.Context, *sql.Tx, Finalization, FinalizationResult) error { return nil },
+	}
+	wantDelays := []time.Duration{
+		30 * time.Second,
+		1 * time.Minute,
+		2 * time.Minute,
+		4 * time.Minute,
+		8 * time.Minute,
+		16 * time.Minute,
+		30 * time.Minute,
+		30 * time.Minute,
+	}
+	for idx, wantDelay := range wantDelays {
+		err := f.Process(ctx, "s1", "transient-cap")
+		var classified *FinalizationFailure
+		if !errors.As(err, &classified) || classified.Category != "upstream_unavailable" {
+			t.Fatalf("attempt %d err=%v, want FinalizationFailure(upstream_unavailable)", idx+1, err)
+		}
+		var attempts int
+		var next int64
+		if err := c.DB.QueryRow(`SELECT attempts,next_attempt_at FROM session_finalization_retry WHERE run_id='transient-cap'`).Scan(&attempts, &next); err != nil {
+			t.Fatal(err)
+		}
+		if attempts != idx+1 || next != now.Add(wantDelay).UnixMilli() {
+			t.Fatalf("attempt %d got attempts=%d delay=%v, want delay=%v", idx+1, attempts, time.Duration(next-now.UnixMilli())*time.Millisecond, wantDelay)
+		}
+		now = time.UnixMilli(next)
+	}
+	if int(calls.Load()) != len(wantDelays) {
+		t.Fatalf("calls=%d, want %d", calls.Load(), len(wantDelays))
+	}
+}
+
+func TestFinalizationCallerCancellationStopsImmediately(t *testing.T) {
+	c, _ := fixture(t)
+	if _, err := c.DB.Exec(`INSERT INTO session_event_progress VALUES('s1',0,0,0,'','')`); err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(Finalization{SessionID: "s1", RunID: "cancel-run", Task: "memory"})
+	if _, err := c.DB.Exec(`INSERT INTO session_pending_finalization(session_id,run_id,payload) VALUES ('s1','cancel-run',?)`, string(payload)); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	started := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	f := &Finalizer{
+		Consumer: c,
+		Now:      func() time.Time { return now },
+		Generate: func(genCtx context.Context, _ Finalization) (FinalizationResult, error) {
+			close(started)
+			<-genCtx.Done()
+			return FinalizationResult{}, genCtx.Err()
+		},
+		ApplyTx: func(context.Context, *sql.Tx, Finalization, FinalizationResult) error { return nil },
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- f.Process(ctx, "s1", "cancel-run")
+	}()
+	<-started
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err=%v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Process hung after caller cancellation")
+	}
+	var attempts int
+	var next int64
+	if err := c.DB.QueryRow(`SELECT attempts,next_attempt_at FROM session_finalization_retry WHERE run_id='cancel-run'`).Scan(&attempts, &next); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 1 || next != now.Add(30*time.Second).UnixMilli() {
+		t.Fatalf("cancelled attempt persisted attempts=%d next_offset=%v", attempts, time.Duration(next-now.UnixMilli())*time.Millisecond)
 	}
 }
 

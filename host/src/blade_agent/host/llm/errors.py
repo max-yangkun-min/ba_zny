@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 import httpx
-from openai import APIConnectionError
+from openai import APIConnectionError, APIStatusError
 
 from .config import LLMProfile
 from .model_capabilities import mark_model_text_only
@@ -213,3 +213,39 @@ def _raise_if_context_length_exceeded(exc: Exception) -> None:
         or (status_code == 400 and message_matches)
     ):
         raise ContextLengthExceeded(message) from exc
+
+
+def classify_finalization_llm_error(error: Exception) -> tuple[str, bool] | None:
+    """Map expected LLM semantic/provider/stream failures to (category, retryable)."""
+    if isinstance(error, ProviderLLMError):
+        return error.category, error.retryable
+    if isinstance(error, ContextLengthExceeded):
+        return "context_length_exceeded", False
+    if isinstance(error, ImageInputUnsupported):
+        return "image_input_unsupported", False
+    if isinstance(error, IncompleteStreamError):
+        return "incomplete_stream", True
+    if isinstance(error, EmptyResponseError):
+        return "empty_response", True
+    if isinstance(error, APIStatusError):
+        status_code, err_payload, message = _extract_error_details(error)
+        code = str(err_payload.get("code") or err_payload.get("type") or "").lower()
+        if (
+            status_code == 413
+            or code == "context_length_exceeded"
+            or _message_indicates_context_overflow(message)
+        ):
+            return "context_length_exceeded", False
+        if status_code in {401, 403}:
+            return "authentication", False
+        if status_code == 402:
+            return "billing", False
+        if status_code == 404:
+            return "model_not_found", False
+        if status_code == 429:
+            return "rate_limit", True
+        if status_code is not None and 400 <= status_code < 500 and status_code not in {408, 409}:
+            return "invalid_request", False
+        if status_code is not None and (status_code >= 500 or status_code in {408, 409}):
+            return "upstream_unavailable", True
+    return None
