@@ -1003,7 +1003,7 @@ async def test_engine_skill_stats_and_session_skills_use_skill_id(
     _write_skill_doc(engine.session_manager.sandbox_skill_root(session_id), make_skill_disk_path("finance", "close"), "finance/close", "月结技能")
     builtin_ids = {meta.skill_id for meta in engine._builtin_skills}
     stats = await engine.get_skill_stats(session_id)
-    expected_ids = {"finance/close", "background_tasks", *builtin_ids}
+    expected_ids = {"finance/close", *builtin_ids}
     assert set(stats["loaded_skill_names"]) == expected_ids
     assert stats["loaded_skill_count"] == len(expected_ids)
 

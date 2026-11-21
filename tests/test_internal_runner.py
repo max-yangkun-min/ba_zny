@@ -645,7 +645,7 @@ async def test_platform_tool_rejects_session_filtered_name(monkeypatch) -> None:
         internal_runner.PlatformToolCall(session_id="s1", user_id="alice", name="builtin:WebSearch"), None, engine,
     )
     assert value["result"]["is_error"] is True
-    assert json.loads(value["result"]["output"])["error"].startswith("Tool 'builtin:WebSearch' is not registered")
+    assert json.loads(value["result"]["output"])["error"] == "Tool 'builtin:WebSearch' is not registered."
 
 
 def test_convert_rich_file_accepts_binary_body(monkeypatch, tmp_path) -> None:

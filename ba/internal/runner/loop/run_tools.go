@@ -88,7 +88,7 @@ func (r *runState) startTool(call llm.ToolCall, failure *ToolResult, after []*sc
 			case failure != nil:
 				out.result = *failure
 			case name == "":
-				payload, _ := json.Marshal(map[string]string{"error": fmt.Sprintf("Tool '%s' is not registered. 请先调用加载工具来激活工具，然后再重试。", call.Function.Name)})
+				payload, _ := json.Marshal(map[string]string{"error": fmt.Sprintf("Tool '%s' is not registered.", call.Function.Name)})
 				out.result = ToolResult{Output: string(payload), IsError: true}
 			case !plan.AllowsTool(spec.Mode, name):
 				out.result = ToolResult{Output: "当前模式未提供此工具", IsError: true}
@@ -210,9 +210,30 @@ func (r *runState) awaitTool(task *scheduledTool) (toolOutcome, bool) {
 
 func (r *runState) runToolBatch(answer llm.Message, failures map[string]ToolResult) (pause, terminal map[string]any, finished bool, err error) {
 	tasks := map[int]*scheduledTool{}
+	recordUnscheduled := func(from int) error {
+		result := ToolResult{Output: "已停止，未执行", IsError: true}
+		var writeErr error
+		for j := from; j < len(answer.ToolCalls); j++ {
+			if tasks[j] != nil {
+				continue
+			}
+			call := answer.ToolCalls[j]
+			name := resolveToolName(r.spec.ToolNames, call.Function.Name)
+			display := name
+			if display == "" {
+				display = call.Function.Name
+			}
+			task := &scheduledTool{call: call, name: name, displayName: display}
+			writeErr = errors.Join(writeErr, r.recordTool(r.ctx, r.handle, task, result, false))
+		}
+		return writeErr
+	}
 	yieldRemaining := false
 	var earlier []*scheduledTool
 	for i, call := range answer.ToolCalls {
+		if r.workCtx != nil && r.workCtx.Err() != nil && tasks[i] == nil {
+			return pause, terminal, false, recordUnscheduled(i)
+		}
 		if _, started := tasks[i]; !started {
 			end := i + 1
 			if r.spec.ToolNames[call.Function.Name] == "fork:Agent" {
@@ -254,7 +275,7 @@ func (r *runState) runToolBatch(answer llm.Message, failures map[string]ToolResu
 		if !completed {
 			r.pendingTools = append(r.pendingTools, task)
 			if r.workCtx.Err() != nil {
-				return pause, terminal, false, nil
+				return pause, terminal, false, recordUnscheduled(i + 1)
 			}
 			placeholder := ToolResult{Output: `{"_tool_pending":true,"message":"工具仍在执行，完成后会自动提供结果，请先处理用户的新消息。"}`}
 			if err := r.recordTool(r.ctx, r.handle, task, placeholder, true); err != nil {
@@ -263,6 +284,9 @@ func (r *runState) runToolBatch(answer llm.Message, failures map[string]ToolResu
 			continue
 		}
 		if finished, err = r.commitTool(task, out); finished || err != nil {
+			if out.result.Interrupted {
+				err = errors.Join(err, recordUnscheduled(i+1))
+			}
 			return pause, terminal, finished, err
 		}
 		pause, terminal = r.pendingPause, r.pendingTerminal

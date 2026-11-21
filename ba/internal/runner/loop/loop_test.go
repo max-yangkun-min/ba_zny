@@ -1045,6 +1045,9 @@ func TestUnregisteredToolIsPairedWithoutDispatch(t *testing.T) {
 		}
 		var message map[string]any
 		if json.Unmarshal(entry.Message, &message) == nil && message["_error"] == true && message["tool_call_id"] == "call-1" && message["name"] == "Bash" && message["_duration_ms"] == nil {
+			if want := `{"error":"Tool 'Bash' is not registered."}`; message["content"] != want {
+				t.Fatalf("registration error=%q, want %q", message["content"], want)
+			}
 			found = true
 		}
 	}

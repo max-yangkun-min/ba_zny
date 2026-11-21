@@ -1037,8 +1037,7 @@ async def call_platform_tool(
 
     registry = await asyncio.to_thread(scoped_registry)
     if payload.name not in registry.list_runtime_names():
-        message = (f"Tool '{payload.name}' is not registered. "
-                   "请先调用加载工具来激活工具，然后再重试。")
+        message = f"Tool '{payload.name}' is not registered."
         return {"result": {"output": json.dumps({"error": message}, ensure_ascii=False),
                            "is_error": True}, "append_records": []}
     local = payload.name.rsplit(":", 1)[-1]

@@ -4,6 +4,5 @@ version: 0.1.0
 description: 回答问题、处理文件并协助完成通用任务
 layout_type: default
 initial_mode: executing
-local_skills:
-  - background_tasks
+local_skills: []
 imported_skills: []
