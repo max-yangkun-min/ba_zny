@@ -217,10 +217,14 @@ class ChatRoomUnsubscribe(BaseModel):
     room_id: str = Field(min_length=1, max_length=64)
 
 
+class BoardTaskSnapshot(_AllowExtraModel):
+    status: Literal["todo", "running", "ended", "archive"]
+
+
 class AgentBoardBoardTaskChanged(_AllowExtraModel):
     project_id: int
     action: Literal["created", "updated", "deleted"]
-    task: dict[str, Any]
+    task: BoardTaskSnapshot
 
 
 class AgentBoardFileOp(_AllowExtraModel):
@@ -327,10 +331,16 @@ class SessionUpdated(_AllowExtraModel):
     project_name: str | None = None
 
 
+class CreatedSessionSnapshot(_AllowExtraModel):
+    parent_session_id: str | None = None
+    subagent_name: str | None = None
+    subagent_readonly: bool | None = None
+
+
 class SessionCreated(_AllowExtraModel):
     session_id: str
     # Same object as a GET /api/sessions list item; absent when it could not be read.
-    session: dict[str, Any] | None = None
+    session: CreatedSessionSnapshot | None = None
 
 
 class WorkspaceFilesChanged(_AllowExtraModel):

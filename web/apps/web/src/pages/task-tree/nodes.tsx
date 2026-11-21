@@ -141,15 +141,13 @@ function TaskNode({
     agentSessionId?: string | null
     cardHeight?: number
     isMine?: boolean
-    isReviewer?: boolean
     canStart?: boolean
     onStart?: (task: TaskStartInput) => void | Promise<void>
   } & CollapseData
 }) {
   const [starting, setStarting] = useState(false)
   const isMyTodo = Boolean(data.isMine) && data.status === "todo"
-  const isMyReview = Boolean(data.isReviewer) && data.status === "review"
-  const highlight = isMyTodo || isMyReview
+  const highlight = isMyTodo
   return (
     <div
       className="relative h-full"
@@ -195,7 +193,7 @@ function TaskNode({
                 highlight ? "bg-primary text-primary-foreground" : STATUS_CLASS[data.status]
               }`}
             >
-              {isMyTodo ? "我的待办" : isMyReview ? "待我确认" : STATUS_LABEL[data.status]}
+              {isMyTodo ? "我的待办" : STATUS_LABEL[data.status]}
             </span>
             {data.canStart ? (
               <button

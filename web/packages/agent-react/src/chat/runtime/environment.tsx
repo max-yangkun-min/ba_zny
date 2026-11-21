@@ -100,6 +100,8 @@ export interface ChatEnvironment {
 
   /** 打开工具界面卡片的预览页签。 */
   openToolPreview?: (target: { sessionId: string; toolCall: ToolCallInfo; card: ToolUiCard; title: string }) => void
+  /** 打开宿主自己的任务详情。 */
+  openBoardTask?: (projectId: number, taskId: string) => void
   /** 打开「计划」侧栏。 */
   openPlanPanel?: (sessionId: string) => void
   /** Optional, session-scoped execution lookup and authorized read-only opener. */

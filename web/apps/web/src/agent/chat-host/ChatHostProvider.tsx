@@ -9,6 +9,7 @@ import {
 } from "@blade-hq/agent-react/internal"
 import { type ReactNode, useMemo } from "react"
 import { toast } from "sonner"
+import { useLocation } from "wouter"
 import { useRenderModeStore } from "../../stores/render-mode-store"
 import { useHideTodoPreference } from "../hooks/use-todo-preference"
 import { buildToolUiPreviewTarget, isAppDevApplicationPreview } from "../lib/ui-meta"
@@ -58,11 +59,15 @@ const staticEnvironment: Omit<ChatEnvironment, "renderMode"> = {
 }
 
 export function ChatHostProvider({ client, children }: { client: BladeClient; children: ReactNode }) {
+  const [, navigate] = useLocation()
   const renderMode = useRenderModeStore((state) => state.renderMode)
   const includeBuiltinSkills = useRenderModeStore((state) => Boolean(state.showBuiltinSkills))
   const environment = useMemo<ChatEnvironment>(
-    () => ({ ...staticEnvironment, renderMode, includeBuiltinSkills }),
-    [renderMode, includeBuiltinSkills],
+    () => ({
+      ...staticEnvironment, renderMode, includeBuiltinSkills,
+      openBoardTask: (projectId, taskId) => navigate(`/p/${projectId}/tasks/${encodeURIComponent(taskId)}`),
+    }),
+    [renderMode, includeBuiltinSkills, navigate],
   )
   const inputServices = useBuiltinInputServices()
   return (

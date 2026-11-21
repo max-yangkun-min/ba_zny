@@ -205,3 +205,13 @@ func TestCDChangesCWDOnlyAfterCommittedResult(t *testing.T) {
 		t.Fatalf("committed CWD=%q", d.cwd())
 	}
 }
+
+func TestSubagentExecutionRejectsFrozenBlockedTools(t *testing.T) {
+	dispatcher := &Dispatcher{spec: serverapi.RunSpec{Subagent: true}}
+	for _, name := range []string{"builtin:AskUserQuestion", "builtin:spawn_agent"} {
+		result := dispatcher.call(context.Background(), "root", name, "call", nil)
+		if !result.IsError {
+			t.Fatalf("subagent executed blocked tool %s: %+v", name, result)
+		}
+	}
+}

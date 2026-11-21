@@ -1139,37 +1139,13 @@ async def resume_session_rest(
     if run_state not in {"stale", "interrupted"}:
         raise HTTPException(409, "只能继续未在运行或已中断的会话")
 
-    def read_board_task():
-        store = get_agent_board_store_optional()
-        if store is None:
-            return None
-        link = store.get_session_link(session_id)
-        if link is None or link.board_task_id is None:
-            return None
-        project = store.get(link.project_id)
-        task = store.get_task(link.board_task_id, link.project_id)
-        run = store.get_active_task_run(task.id, link.project_id) if task is not None else None
-        return project, task, run
-
-    linked = await asyncio.to_thread(read_board_task)
+    store = get_agent_board_store_optional()
+    link = await asyncio.to_thread(store.get_session_link, session_id) if store else None
+    if link is not None and link.board_task_id is not None:
+        task = await asyncio.to_thread(store.get_task, link.board_task_id, link.project_id)
+        if task is not None and task.assignee_type == "agent":
+            raise HTTPException(409, "请在看板上继续追问原任务")
     recovery_message = "<system-reminder>服务已恢复，请从当前历史和工作目录继续未完成的工作。</system-reminder>"
-
-    if linked is not None:
-        project, task, run = linked
-        if project is None or task is None or run is None or run.session_id != session_id:
-            raise HTTPException(409, "看板任务没有可恢复的执行记录")
-        from ._agent_board_runtime_binding import project_runtime
-        from ._agent_board_task_runs import _start_run_background
-
-        runtime = await project_runtime(project.id, project.user_id)
-        await _start_run_background(
-            task=task,
-            run=run,
-            runtime=runtime,
-            initialize_solution=False,
-            recovery_message=recovery_message,
-        )
-        return {"status": "resumed", "source": "board_task"}
 
     token = await _registry_token(auth)
     ready = asyncio.get_running_loop().create_future()
@@ -1999,7 +1975,7 @@ async def delete_session_owned(
         from ._agent_board_task_runs import stop_container_board_work
 
         _stopped, stop_failures = await stop_container_board_work(
-            container.id, session_id
+            container.id
         )
         if stop_failures:
             raise HTTPException(

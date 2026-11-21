@@ -1,4 +1,4 @@
-import { Archive, Bot, CircleCheck, CircleDashed, CircleDot, RefreshCw } from "lucide-react"
+import { Archive, Bot, CircleCheck, CircleDashed, RefreshCw } from "lucide-react"
 import type { BoardAssigneeType } from "../api/types"
 import { getAssigneeInitial } from "./board-model"
 
@@ -62,11 +62,8 @@ export function StatusFlowIcon({ status, size = 14 }: { status: string; size?: n
   if (status === "running") {
     return <RefreshCw size={size} className={`${commonClass} text-[hsl(var(--swf-warning))]`} aria-label="Running" />
   }
-  if (status === "review") {
-    return <CircleDot size={size} className={`${commonClass} text-[hsl(var(--swf-warning))]`} aria-label="Review" />
-  }
-  if (status === "done") {
-    return <CircleCheck size={size} className={`${commonClass} text-[hsl(var(--swf-success))]`} aria-label="Done" />
+  if (status === "ended") {
+    return <CircleCheck size={size} className={`${commonClass} text-[hsl(var(--swf-success))]`} aria-hidden="true" />
   }
   if (status === "archive") {
     return <Archive size={size} className={`${commonClass} text-muted-foreground`} aria-label="Archive" />

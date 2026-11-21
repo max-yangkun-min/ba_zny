@@ -57,16 +57,6 @@ func (r *runState) runStep(index int) (bool, error) {
 		return true, r.handoff(index)
 	}
 
-	completions, err := r.handle.TakeBackgroundNotifications(r.ctx, e.Workspace, r.lookup.SessionID)
-	if err != nil {
-		return true, err
-	}
-	for _, entry := range completions {
-		r.branchTip = entry.ID
-		if projected, ok := entryModelMessage(entry); ok {
-			r.messages = append(r.messages, projected)
-		}
-	}
 	inputCount, stopped, err := r.drainInputs()
 	if err != nil {
 		return true, err

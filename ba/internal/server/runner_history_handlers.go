@@ -22,7 +22,7 @@ type RunnerSessionMaintenanceQuery interface {
 	SessionMaintenance(context.Context, any, any) error
 }
 
-func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrites, c consumer.Consumer, query RunnerSessionMaintenanceQuery) {
+func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrites, c consumer.Consumer, query RunnerSessionMaintenanceQuery, removeChildren ...func(context.Context, string) error) {
 	mux.HandleFunc("POST /api/internal/runner/history/write", func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			SessionID string              `json:"session_id"`
@@ -131,6 +131,12 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 				active := sessions.ActiveBusinessRun(sessions.HistoryFromEntries(entries))
 				if active != nil && active.Kind != "run_end" {
 					writeError(sessions.ErrHistoryBusy)
+					return
+				}
+			}
+			if operation == "delete" && len(removeChildren) > 0 {
+				if err := removeChildren[0](r.Context(), sid); err != nil {
+					writeError(err)
 					return
 				}
 			}

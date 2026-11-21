@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { isReadOnlySession } from "../src/session/state"
 import type { SessionStatus } from "../src/schemas/session"
 import { AgentSession, type SessionRuntime } from "../src/session/agent-session"
 
@@ -36,6 +37,19 @@ function makeRuntime(fetchSessionInfo: SessionRuntime["fetchSessionInfo"]): Sess
 type DetailSync = { syncSessionFromDetail(): Promise<void> }
 
 describe("会话详情里的 status 写入", () => {
+  it("保留子会话归属和业务名，并识别所有者只读权限", async () => {
+    const runtime = makeRuntime(async () => ({
+      status: "completed", viewer_role: "owner", parent_session_id: "parent",
+      subagent_name: "/root/财务口径核对", subagent_readonly: true,
+    }))
+    const session = new AgentSession("child", runtime, "connected")
+    await (session as unknown as DetailSync).syncSessionFromDetail()
+    expect(session.getState()).toMatchObject({
+      parentSessionId: "parent", subagentName: "/root/财务口径核对", subagentReadonly: true,
+    })
+    expect(isReadOnlySession(session.getState())).toBe(true)
+  })
+
   it("请求期间 status 没变过：用详情里的状态（已结束的会话不再是 null）", async () => {
     const detail = deferred<{ status?: SessionStatus }>()
     const session = new AgentSession("s1", makeRuntime(() => detail.promise), "connected")

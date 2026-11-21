@@ -64,6 +64,9 @@ func TestSessionListSearchPythonResponseFixture(t *testing.T) {
 				values := make([]any, len(columns))
 				for i, col := range columns {
 					values[i] = row[col]
+					if col == "subagent_readonly" && values[i] == nil {
+						values[i] = false
+					}
 				}
 				if _, err := db.Exec("INSERT INTO sessions("+strings.Join(columns, ",")+") VALUES("+strings.Join(holders, ",")+")", values...); err != nil {
 					t.Fatal(err)

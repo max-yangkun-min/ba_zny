@@ -44,8 +44,6 @@ func (e *Engine) Serve(ctx context.Context) error {
 	defer func() { stopLife(); <-heartbeatDone }()
 	reclaim := time.NewTicker(5 * time.Second)
 	defer reclaim.Stop()
-	background := time.NewTicker(2 * time.Second)
-	defer background.Stop()
 	if err := e.Redis.Heartbeat(ctx, e.RunnerID); err != nil {
 		return err
 	}
@@ -142,15 +140,6 @@ func (e *Engine) Serve(ctx context.Context) error {
 			}
 		default:
 		}
-		select {
-		case <-background.C:
-			if ctx.Err() == nil {
-				if err := e.Redis.ScanBackground(ctx, e.Workspace); err != nil && ctx.Err() == nil {
-					logger.Error("background scan failed", "error_type", fmt.Sprintf("%T", err))
-				}
-			}
-		default:
-		}
 	}
 	e.BeginDrain()
 	runs.Wait()
@@ -185,8 +174,6 @@ func logRunFailure(logger *slog.Logger, sessionID, runID string, err error) {
 			category = "lease_held"
 		case errors.Is(err, sessions.ErrHistoryBusy):
 			category = "history_busy"
-		case errors.Is(err, runner.ErrBackgroundPending):
-			category = "background_pending"
 		case errors.Is(err, errDraining):
 			category = "draining"
 		}

@@ -248,6 +248,7 @@ func (r *runState) rememberSupplementAttachments(entry sessions.Entry) {
 
 func (r *runState) rehydrateAfterCompaction(compactTip string) error {
 	r.branchTip = compactTip
+	r.refreshSubagentRoster()
 	fresh, err := r.handle.History()
 	if err != nil {
 		return err
@@ -268,5 +269,57 @@ func (r *runState) rehydrateAfterCompaction(compactTip string) error {
 	}
 	r.messages = modelHistory(fresh.ActiveBranchEntries())
 	r.planChanged = false
+	return nil
+}
+
+// The roster is mutable Context, independent of the frozen system prompt.
+func (r *runState) refreshSubagentRoster() *serverapi.Atom {
+	if r.spec.Subagent || r.spec.ToolNames["spawn_agent"] != "builtin:spawn_agent" {
+		return nil
+	}
+	source, ok := r.e.Server.(interface {
+		SubagentRoster(context.Context, serverapi.Lookup) (serverapi.Atom, error)
+	})
+	if !ok {
+		return nil
+	}
+	atom, err := source.SubagentRoster(r.workCtx, r.lookup)
+	if err != nil {
+		return nil
+	}
+	for i := range r.atoms {
+		if r.atoms[i].Name == atom.Name {
+			r.atoms[i] = atom
+			return &r.atoms[i]
+		}
+	}
+	r.atoms = append(r.atoms, atom)
+	return &r.atoms[len(r.atoms)-1]
+}
+
+func (r *runState) projectSubagentRoster(ctx context.Context) error {
+	atom := r.refreshSubagentRoster()
+	if atom == nil {
+		return nil
+	}
+	history, err := r.handle.History()
+	if err != nil {
+		return err
+	}
+	entries, err := contextprojection.Project([]serverapi.Atom{*atom}, history)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		entry.ParentID = r.branchTip
+		written, err := r.handle.Append(ctx, entry)
+		if err != nil {
+			return err
+		}
+		r.branchTip = written.ID
+		if projected, ok := entryModelMessage(written); ok {
+			r.messages = append(r.messages, projected)
+		}
+	}
 	return nil
 }

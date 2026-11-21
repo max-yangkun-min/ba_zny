@@ -216,11 +216,7 @@ func (s Store) write(ctx context.Context, sid string, work func(queryer) error) 
 		}
 		defer tx.Rollback()
 		q = tx
-		if _, e = q.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", sid); e != nil {
-			return e
-		}
-		var header string
-		if e = q.QueryRowContext(ctx, "SELECT session_id FROM session_message_queues WHERE session_id=$1 FOR UPDATE", sid).Scan(&header); e != nil && !errors.Is(e, sql.ErrNoRows) {
+		if e = s.lockPostgres(ctx, q, sid); e != nil {
 			return e
 		}
 	} else {
@@ -245,6 +241,21 @@ func (s Store) write(ctx context.Context, sid string, work func(queryer) error) 
 	_, e = conn.ExecContext(ctx, "COMMIT")
 	return e
 }
+func (s Store) lockPostgres(ctx context.Context, q queryer, sid string) error {
+	if !s.Postgres {
+		return nil
+	}
+	if _, err := q.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", sid); err != nil {
+		return err
+	}
+	var header string
+	err := q.QueryRowContext(ctx, "SELECT session_id FROM session_message_queues WHERE session_id=$1 FOR UPDATE", sid).Scan(&header)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return err
+}
+
 func (s Store) bump(ctx context.Context, q queryer, sid, at string) error {
 	_, e := q.ExecContext(ctx, s.query("INSERT INTO session_message_queues(session_id,revision,paused,pause_reason,updated_at) VALUES(?,1,?,NULL,?) ON CONFLICT(session_id) DO UPDATE SET revision=session_message_queues.revision+1,updated_at=excluded.updated_at"), sid, false, at)
 	return e
@@ -396,11 +407,36 @@ func sameInputIntent(a, b []byte) bool {
 }
 
 func (s Store) enqueueInput(ctx context.Context, sid, content string, request *string, message, options, appContext json.RawMessage, resolution string, meta InputMeta) (Snapshot, error) {
+	return s.mutate(ctx, sid, func(q queryer, at string) error {
+		return s.insertInput(ctx, q, sid, at, content, request, message, options, appContext, resolution, meta)
+	})
+}
+
+// EnqueueInputTx writes an input alongside the caller's durable event cursor.
+func (s Store) EnqueueInputTx(ctx context.Context, tx *sql.Tx, sid, request, content string, options json.RawMessage, meta InputMeta) error {
+	if err := s.lockPostgres(ctx, tx, sid); err != nil {
+		return err
+	}
+	message, err := json.Marshal(content)
+	if err != nil {
+		return err
+	}
+	return s.insertInput(ctx, tx, sid, now(), content, &request, message, options, nil, "", meta)
+}
+
+func (s Store) insertInput(ctx context.Context, q queryer, sid, at, content string, request *string, message, options, appContext json.RawMessage, resolution string, meta InputMeta) error {
+	var deleting bool
+	if err := q.QueryRowContext(ctx, s.query("SELECT EXISTS (SELECT 1 FROM session_message_queues WHERE session_id=? AND paused AND pause_reason=?)"), sid, DeletingChild).Scan(&deleting); err != nil {
+		return err
+	}
+	if deleting {
+		return ErrSessionDeleting
+	}
 	if options != nil && (request == nil || *request == "") {
-		return Snapshot{}, errors.New("input requires client_request_id")
+		return errors.New("input requires client_request_id")
 	}
 	if options != nil && !json.Valid(options) {
-		return Snapshot{}, errors.New("invalid input options")
+		return errors.New("invalid input options")
 	}
 	opts := options
 	if opts == nil {
@@ -415,54 +451,54 @@ func (s Store) enqueueInput(ctx context.Context, sid, content string, request *s
 	}
 	payload, e := json.Marshal(value)
 	if e != nil {
-		return Snapshot{}, e
+		return e
 	}
 	inputKind := nullableMetaString(meta.InputKind)
 	receivedAt := nullableMetaString(meta.ReceivedAt)
 	timeZone := nullableMetaString(meta.TimeZone)
-	return s.mutate(ctx, sid, func(q queryer, at string) error {
-		if request != nil && *request != "" {
-			var existing string
-			e := q.QueryRowContext(ctx, s.query("SELECT id FROM queued_chat_messages WHERE session_id=? AND client_request_id=?"), sid, *request).Scan(&existing)
-			if e == nil {
-				var previous string
-				e = q.QueryRowContext(ctx, s.query("SELECT payload FROM prepared_chat_requests WHERE session_id=? AND client_request_id=?"), sid, *request).Scan(&previous)
-				if e != nil && !errors.Is(e, sql.ErrNoRows) {
-					return e
-				}
-				if (e == nil || options != nil) && (e != nil || !sameInputIntent([]byte(previous), payload)) {
-					return s.conflict(ctx, q, sid, "同一请求 ID 不能变更发送内容或参数")
-				}
-				if options != nil && s.OnPrepared != nil {
-					return s.OnPrepared(ctx, q, sid, *request, existing)
-				}
-				return nil
+
+	if request != nil && *request != "" {
+		var existing string
+		e := q.QueryRowContext(ctx, s.query("SELECT id FROM queued_chat_messages WHERE session_id=? AND client_request_id=?"), sid, *request).Scan(&existing)
+		if e == nil {
+			var previous string
+			e = q.QueryRowContext(ctx, s.query("SELECT payload FROM prepared_chat_requests WHERE session_id=? AND client_request_id=?"), sid, *request).Scan(&previous)
+			if e != nil && !errors.Is(e, sql.ErrNoRows) {
+				return e
 			}
-			if !errors.Is(e, sql.ErrNoRows) {
+			if (e == nil || options != nil) && (e != nil || !sameInputIntent([]byte(previous), payload)) {
+				return s.conflict(ctx, q, sid, "同一请求 ID 不能变更发送内容或参数")
+			}
+			if options != nil && s.OnPrepared != nil {
+				return s.OnPrepared(ctx, q, sid, *request, existing)
+			}
+			return nil
+		}
+		if !errors.Is(e, sql.ErrNoRows) {
+			return e
+		}
+	}
+	item, e := id("qm_")
+	if e != nil {
+		return e
+	}
+	_, e = q.ExecContext(ctx, s.query("INSERT INTO queued_chat_messages(id,session_id,client_request_id,position,content,version,status,input_kind,received_at,time_zone,created_at,updated_at) SELECT ?,?,?,COALESCE(MAX(position),-1)+1,?,1,'pending',?,?,?,?,? FROM queued_chat_messages WHERE session_id=? AND status IN ('pending','delivering')"), item, sid, request, content, inputKind, receivedAt, timeZone, at, at, sid)
+	if e != nil {
+		return e
+	}
+	if options != nil {
+		if _, e = q.ExecContext(ctx, s.query("INSERT INTO prepared_chat_requests(session_id,client_request_id,item_id,payload) VALUES(?,?,?,?)"), sid, *request, item, string(payload)); e != nil {
+			return e
+		}
+		if s.OnPrepared != nil {
+			if e = s.OnPrepared(ctx, q, sid, *request, item); e != nil {
 				return e
 			}
 		}
-		item, e := id("qm_")
-		if e != nil {
-			return e
-		}
-		_, e = q.ExecContext(ctx, s.query("INSERT INTO queued_chat_messages(id,session_id,client_request_id,position,content,version,status,input_kind,received_at,time_zone,created_at,updated_at) SELECT ?,?,?,COALESCE(MAX(position),-1)+1,?,1,'pending',?,?,?,?,? FROM queued_chat_messages WHERE session_id=? AND status IN ('pending','delivering')"), item, sid, request, content, inputKind, receivedAt, timeZone, at, at, sid)
-		if e != nil {
-			return e
-		}
-		if options != nil {
-			if _, e = q.ExecContext(ctx, s.query("INSERT INTO prepared_chat_requests(session_id,client_request_id,item_id,payload) VALUES(?,?,?,?)"), sid, *request, item, string(payload)); e != nil {
-				return e
-			}
-			if s.OnPrepared != nil {
-				if e = s.OnPrepared(ctx, q, sid, *request, item); e != nil {
-					return e
-				}
-			}
-		}
-		return s.bump(ctx, q, sid, at)
-	})
+	}
+	return s.bump(ctx, q, sid, at)
 }
+
 func (s Store) Prepared(ctx context.Context, sid, request string) (Receipt, error) {
 	v := Receipt{Status: "not_found", RequestID: request}
 	var payload string
@@ -559,6 +595,9 @@ func (s Store) Pause(ctx context.Context, sid string, paused bool, reason *strin
 		v, e := s.snapshot(ctx, q, sid)
 		if e != nil {
 			return e
+		}
+		if v.PauseReason != nil && *v.PauseReason == DeletingChild {
+			return ErrSessionDeleting
 		}
 		if onlyActive && len(v.Items) == 0 {
 			var n int
@@ -791,4 +830,28 @@ func (s Store) RequestActive(ctx context.Context, sid, request string) (bool, er
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// CancelUnstartedTx settles a pending item or a claim that the caller proved
+// never started. The same immutable attempt guard is used for normal recovery.
+func (s Store) CancelUnstartedTx(ctx context.Context, tx *sql.Tx, item Item, reason string) (bool, error) {
+	if item.Status != Pending && item.Status != Claimed {
+		return false, errors.New("only an unstarted input may be cancelled")
+	}
+	if err := s.lockPostgres(ctx, tx, item.SessionID); err != nil {
+		return false, err
+	}
+	at := now()
+	result, err := tx.ExecContext(ctx, s.query(`UPDATE queued_chat_messages
+		SET status='cancelled',execution_id=NULL,target_run_id=NULL,error=?,version=version+1,updated_at=?
+		WHERE session_id=? AND id=? AND status=? AND version=? AND COALESCE(execution_id,'')=COALESCE(?,'')`),
+		reason, at, item.SessionID, item.ID, item.Status, item.Version, item.ExecutionID)
+	if err != nil {
+		return false, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil || changed == 0 {
+		return false, err
+	}
+	return true, s.bump(ctx, tx, item.SessionID, at)
 }

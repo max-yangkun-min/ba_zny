@@ -16,6 +16,7 @@ export interface BoardProject {
   description: string
   workspace_path: string
   owner_session_id?: string | null
+  user_id?: string
 }
 
 export interface TaskRuntimeSummary {
@@ -49,21 +50,14 @@ export interface BoardColumnWithItems extends BoardColumn {
   items: BoardTask[]
 }
 
-export const PROGRESS_COLUMNS: Array<{ key: BoardTaskStatus; title: string }> = [
-  { key: "todo", title: "待办" },
-  { key: "running", title: "进行中" },
-  { key: "review", title: "待确认" },
-  { key: "done", title: "已完成" },
-  { key: "archive", title: "已归档" },
-]
-
 export const BOARD_COLUMNS: BoardColumn[] = [
   { key: "todo", title: "待办", createStatus: "todo", statuses: ["todo"] },
   { key: "running", title: "进行中", statuses: ["running"] },
-  { key: "review", title: "待确认", statuses: ["review"] },
-  { key: "done", title: "已完成", statuses: ["done"] },
+  { key: "ended", title: "已结束", statuses: ["ended"] },
   { key: "archive", title: "已归档", statuses: ["archive"] },
 ]
+
+export const PROGRESS_COLUMNS = BOARD_COLUMNS
 
 export function normalizeText(value?: string | null) {
   const text = (value ?? "").trim()
@@ -95,26 +89,18 @@ export function extractTurnText(blocks: Array<{ type: string; content: unknown }
 export const PROGRESS_COLUMN_BG_CLASS: Record<string, string> = {
   todo: "bg-card",
   running: "bg-[hsl(var(--swf-warning-soft))]",
-  review: "bg-card",
-  done: "bg-card",
+  ended: "bg-card",
   archive: "bg-muted",
 }
 
 export const PROGRESS_STATUS_LABEL: Record<BoardTaskStatus, string> = {
   todo: "待办",
   running: "进行中",
-  review: "待确认",
-  done: "已完成",
+  ended: "已结束",
   archive: "已归档",
 }
 
-export const PROGRESS_STATUS_DISPLAY: Record<BoardTaskStatus, string> = {
-  todo: "待办",
-  running: "进行中",
-  review: "待确认",
-  done: "已完成",
-  archive: "已归档",
-}
+export const PROGRESS_STATUS_DISPLAY = PROGRESS_STATUS_LABEL
 
 export function displayAssigneeName(name: string, neutral = false): string {
   if (name === "default" || name === "默认智能体") return neutral ? "智能体" : "开发智能体"
@@ -146,19 +132,17 @@ export function displayTaskText(text: string) {
     .replace(/创建\s+变更记录/g, "提交变更记录")
     .replace(/通过\s+变更\s+交付/g, "通过变更交付")
     .replace(/填写\s+变更\s+链接/g, "关联变更记录")
-    .replace(/\breview\b/g, "待确认")
     .replace(/\btodo\b/g, "待办")
     .replace(/\brunning\b/g, "进行中")
-    .replace(/\bdone\b/g, "已完成")
+    .replace(/\bended\b/g, "已结束")
+    .replace(/返工/g, "继续追问")
     .replace(/\bapp-dev\/default\b/g, "默认开发智能体")
 }
 
 export const PROGRESS_STATUS_PILL_CLASS: Record<string, string> = {
   todo: "bg-muted text-muted-foreground ring-1 ring-border",
   running: "bg-muted text-foreground ring-1 ring-[hsl(var(--swf-border-strong))]",
-  review:
-    "bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))] ring-1 ring-[hsl(var(--swf-warning)/0.3)]",
-  done: "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))] ring-1 ring-[hsl(var(--swf-success)/0.3)]",
+  ended: "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))] ring-1 ring-[hsl(var(--swf-success)/0.3)]",
   archive: "bg-muted text-[hsl(var(--swf-disabled-foreground))] ring-1 ring-border",
 }
 
@@ -178,8 +162,7 @@ export function getProgressStatusPillStyle(status: BoardTaskStatus): CSSProperti
 export const CARD_BORDER_CLASS: Record<BoardTaskStatus, string> = {
   todo: "border-border",
   running: "border-[hsl(var(--swf-border-strong))]",
-  review: "border-[hsl(var(--swf-warning)/0.3)]",
-  done: "border-[hsl(var(--swf-success)/0.3)]",
+  ended: "border-[hsl(var(--swf-success)/0.3)]",
   archive: "border-border bg-muted text-[hsl(var(--swf-disabled-foreground))]",
 }
 
@@ -212,6 +195,43 @@ function getSubmitPayload(toolCall: { arguments?: string; result?: unknown }) {
     description: getStringField(source, "description"),
     errMsg: getStringField(source, "err_msg") || getStringField(source, "error"),
   }
+}
+
+export function taskChanges(task: BoardTask | null) {
+  const data = parseRecord(task?.execution_json)
+  const dirty = Boolean(getStringField(data, "uncommitted_status"))
+  const commits = typeof data?.commit_count === "number" ? data.commit_count : 0
+  return {
+    branch: getStringField(data, "branch"),
+    diffstat: getStringField(data, "diffstat"),
+    directory: getStringField(data, "worktree_root"),
+    dirty,
+    commits,
+    summary: [
+      commits > 0 ? `${commits} 个提交` : "",
+      dirty ? "有未提交的改动" : "",
+    ].filter(Boolean).join(" · "),
+  }
+}
+
+const END_REASON_LABEL: Record<string, string> = {
+  completed: "本轮已结束",
+  interrupted: "任务已中断",
+  user_stop: "任务已停止",
+  cancelled: "任务已取消",
+  failed: "执行失败",
+  max_turns: "达到执行步数上限",
+  missing_result: "本轮没有生成结果",
+  context_length_exceeded: "本轮处理的内容超出上限",
+  workspace_commit_failed: "未能保存工作目录的改动",
+}
+
+export function taskOutcome(task: BoardTask): string {
+  if (task.runtime_state === "queued" || (task.status !== "ended" && task.status !== "archive")) return ""
+  const text = task.runtime_err_msg?.trim() || task.runtime_description?.trim() || task.end_reason?.trim()
+  if (!text) return task.history_unavailable_reason || ""
+  const [status, reason] = text.split(" / ", 2)
+  return END_REASON_LABEL[reason] ?? END_REASON_LABEL[status] ?? text
 }
 
 export function getLatestToolDescription(messages: ChatMessages) {
@@ -298,7 +318,7 @@ export function getTaskConversationUrl(
   projectId: string,
   isConversationBoard: boolean,
 ) {
-  if (!task.session_id) return null
+  if (!task.session_id || task.history_available === false) return null
   if (isEliteDesignSession(task)) {
     return eliteDesignStudioPath(task.session_id, isConversationBoard ? null : projectId)
   }

@@ -203,7 +203,6 @@ func (r *runState) admit() error {
 	defer func() { observability.Stage("admit", time.Since(started)) }()
 	e := r.e
 	var err error
-	var checkpointTip *string
 	r.handle, err = e.Redis.StartClaim(r.ctx, e.Workspace, e.RunnerID, r.sessionLimit, r.claim, r.spec.Raw, func(prepareCtx context.Context, lockedEntries []sessions.Entry) error {
 		if err := sessions.ValidatePrepareVersion(e.Workspace, r.lookup.SessionID, r.prepared.HistoryVersion); err != nil {
 			return &PreclaimError{Err: err}
@@ -225,8 +224,12 @@ func (r *runState) admit() error {
 		}
 		// With no journal, a newly created session and one deleted between
 		// PrepareRun and this claim both have the same history fingerprint.
-		if len(lockedEntries) == 0 || r.prepared.HistoryVersion == "" {
-			if err := e.Server.ValidateSession(prepareCtx, r.lookup); err != nil {
+		if r.spec.Subagent || len(lockedEntries) == 0 || r.prepared.HistoryVersion == "" {
+			lookup := r.lookup
+			if input := r.claim.Request.Input; r.spec.Subagent && !r.resuming && input != nil {
+				lookup.SubagentRequestID = input.ClientRequestID
+			}
+			if err := e.Server.ValidateSession(prepareCtx, lookup); err != nil {
 				return err
 			}
 		}
@@ -240,19 +243,12 @@ func (r *runState) admit() error {
 		if e.draining.Load() {
 			return errDraining
 		}
-		if !r.resuming && r.claim.Request.NotificationID != "" {
-			tip := sessions.HistoryFromEntries(lockedEntries).ActiveBranch
-			checkpointTip = &tip
-		}
 		return nil
 	})
 	if err != nil || r.handle == nil {
 		return err
 	}
 	r.started = true
-	if checkpointTip != nil {
-		r.snapshotFiles(*checkpointTip)
-	}
 	r.handle.PrepareInput = r.prepareInput
 	r.handle.InputContext = r.applicationContext
 	r.history, err = r.handle.History()
@@ -260,7 +256,7 @@ func (r *runState) admit() error {
 		return err
 	}
 	explicitTip := r.claim.Request.Input != nil && r.claim.Request.Input.BranchTip != ""
-	if r.claim.Request.NotificationID != "" || (!r.resuming && !explicitTip) {
+	if !r.resuming && !explicitTip {
 		r.spec.BranchTip = r.history.ActiveBranch
 	}
 	if r.spec.BranchTip != "" && !slices.ContainsFunc(r.history.Entries, func(entry sessions.Entry) bool {
@@ -282,7 +278,7 @@ func (r *runState) admit() error {
 				}
 			}
 		}
-		if r.claim.Request.NotificationID == "" && input != nil && len(input.Message) > 0 && string(input.Message) != "null" {
+		if input != nil && len(input.Message) > 0 && string(input.Message) != "null" {
 			r.snapshotFiles(r.spec.BranchTip)
 		}
 	}

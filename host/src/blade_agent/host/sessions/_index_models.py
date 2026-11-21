@@ -50,6 +50,11 @@ class SessionInfo:
     ba_version: str | None = None
     sandbox_version: str | None = None
     chat_group_id: str | None = None
+    parent_session_id: str | None = None
+    subagent_name: str | None = None
+    subagent_create_request_id: str | None = None
+    subagent_isolation: str | None = None
+    subagent_readonly: bool = False
 
     @property
     def solution_id(self) -> str | None:

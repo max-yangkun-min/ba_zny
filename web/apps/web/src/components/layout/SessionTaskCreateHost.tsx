@@ -1,9 +1,12 @@
 import { apiFetch } from "@/agent"
-import { AgentBoardPanel } from "@/components/agent-board/AgentBoardPanel"
 import { useQueryClient } from "@tanstack/react-query"
-import { useCallback, useEffect, useState } from "react"
+import { lazy, Suspense, useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"
 import { appDevBoardProjectQueryKey, type AppDevBoardProject } from "./app-dev-board-project"
+
+const AgentBoardPanel = lazy(() =>
+  import("@/components/agent-board/AgentBoardPanel").then(({ AgentBoardPanel }) => ({ default: AgentBoardPanel })),
+)
 
 export function SessionTaskCreateHost({ sessionId }: { sessionId: string | null }) {
   const [project, setProject] = useState<AppDevBoardProject | null>(null)
@@ -39,15 +42,17 @@ export function SessionTaskCreateHost({ sessionId }: { sessionId: string | null 
 
   if (!sessionId || !project) return null
   return (
-    <AgentBoardPanel
-      key={`${sessionId}-${project.id}-${pending ? "loading" : "ready"}`}
-      projectId={String(project.id)}
-      project={project}
-      variant="compact"
-      currentSessionId={sessionId}
-      externalCreate
-      externalCreateOriginSessionId={sessionId}
-      onExternalDialogClose={close}
-    />
+    <Suspense fallback={null}>
+      <AgentBoardPanel
+        key={`${sessionId}-${project.id}-${pending ? "loading" : "ready"}`}
+        projectId={String(project.id)}
+        project={project}
+        variant="compact"
+        currentSessionId={sessionId}
+        externalCreate
+        externalCreateOriginSessionId={sessionId}
+        onExternalDialogClose={close}
+      />
+    </Suspense>
   )
 }

@@ -220,7 +220,7 @@ func (h *ExportShareHandler) sharedSession(w http.ResponseWriter, r *http.Reques
 		writeExportError(w, 500, "failed to read session")
 		return "", false
 	}
-	if session == nil {
+	if session == nil || session.SubagentReadonly {
 		writeExportError(w, 410, "Share link expired")
 		return "", false
 	}

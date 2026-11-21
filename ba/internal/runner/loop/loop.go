@@ -255,6 +255,14 @@ func (e *PreclaimError) Error() string { return e.Err.Error() }
 func (e *PreclaimError) Unwrap() error { return e.Err }
 
 func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error) {
+	// Old releases queued background wakeups as special runs. The durable
+	// notification scan now owns these completions, including after upgrade.
+	if claim.Request.NotificationID != "" || strings.HasPrefix(claim.Request.RunID, "bg:") {
+		if err := e.Redis.AckRun(ctx, claim.ID); err != nil {
+			return &PreclaimError{Err: err}
+		}
+		return nil
+	}
 	if claim.Request.Input != nil && claim.Request.Input.StartReason == "replay" {
 		return e.runReplay(ctx, claim)
 	}
@@ -347,6 +355,15 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	if finished, err := r.writeTurnInput(); finished || err != nil {
 		return err
 	}
+	if input := r.claim.Request.Input; input != nil && input.StartReason == "ask-user-resume" {
+		if staging, ok := e.Server.(interface {
+			StageSteers(context.Context, serverapi.Lookup, string) error
+		}); ok {
+			if err := staging.StageSteers(r.workCtx, r.lookup, r.claim.Request.RunID); err != nil && e.Logger != nil {
+				e.Logger.Warn("queued steer delivery deferred", "session_id", r.lookup.SessionID, "error", err)
+			}
+		}
+	}
 
 	r.prepareSteps()
 	if r.pendingTerminal != nil {
@@ -412,7 +429,6 @@ func retryablePreclaim(err error) bool {
 	var network net.Error
 	var request *url.Error
 	return errors.Is(err, errDraining) || errors.Is(err, runner.ErrUserLimit) || errors.Is(err, runner.ErrLeaseHeld) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, runner.ErrBackgroundPending) ||
 		errors.Is(err, sessions.ErrHistoryBusy) ||
 		errors.As(err, &network) || errors.As(err, &request)
 }

@@ -74,7 +74,7 @@ export function useProjectRoute() {
     ? "members"
     : paramsProjectMyTodos
       ? "my-todos"
-      : tasksSubTab
+      : tasksSubTab || routeTaskId
         ? "tasks"
         : null
 

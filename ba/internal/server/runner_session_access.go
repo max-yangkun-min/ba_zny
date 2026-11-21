@@ -15,6 +15,7 @@ func registerRunnerSessionAccess(mux *http.ServeMux, db *sql.DB, postgres bool) 
 			CheckIdle       bool   `json:"check_idle"`
 			RunID           string `json:"run_id"`
 			ConsumedRequest string `json:"consumed_request"`
+			RequestID       string `json:"request_id"`
 		}
 		if !decodeRunnerRequest(w, r, &lookup) {
 			return
@@ -28,6 +29,21 @@ func registerRunnerSessionAccess(mux *http.ServeMux, db *sql.DB, postgres bool) 
 				writeJSONError(w, http.StatusServiceUnavailable, "暂时无法读取会话")
 			}
 			return
+		}
+		if lookup.RequestID != "" {
+			var cancelled bool
+			err := db.QueryRowContext(r.Context(), `SELECT EXISTS (
+				SELECT 1 FROM queued_chat_messages q JOIN sessions s ON s.id=q.session_id
+				WHERE q.session_id=`+sqlBind(postgres, 1)+` AND q.client_request_id=`+sqlBind(postgres, 2)+`
+				AND q.status='cancelled' AND (s.subagent_readonly OR q.client_request_id LIKE 'board-task:%'))`, lookup.SessionID, lookup.RequestID).Scan(&cancelled)
+			if err != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "暂时无法读取会话队列")
+				return
+			}
+			if cancelled {
+				writeJSONError(w, http.StatusGone, "后台执行请求已取消")
+				return
+			}
 		}
 		result := map[string]bool{"ok": true}
 		if lookup.CheckIdle {

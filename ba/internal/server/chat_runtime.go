@@ -87,7 +87,7 @@ func (c *chatRuntime) handlers() map[string]socketiogateway.BusinessHandler {
 				RunID     string `json:"chat_run_id"`
 				RequestID string `json:"client_request_id"`
 			}
-			if json.Unmarshal(raw, &request) != nil || request.SessionID == "" || utf8.RuneCountInString(request.RequestID) > 128 {
+			if json.Unmarshal(raw, &request) != nil || request.SessionID == "" || utf8.RuneCountInString(request.RequestID) > 128 || reservedNotificationRequest(request.RequestID) {
 				return invalid, nil
 			}
 			if event == "chat:stop" && request.RunID == "" {
@@ -97,7 +97,7 @@ func (c *chatRuntime) handlers() map[string]socketiogateway.BusinessHandler {
 					return invalid, nil
 				}
 			}
-			level, err := c.business.access(ctx, id.UserID, request.SessionID)
+			level, err := c.business.writeAccess(ctx, id.UserID, request.SessionID)
 			if err != nil {
 				return nil, err
 			}
@@ -549,6 +549,31 @@ func (c *chatRuntime) compact(ctx context.Context, user, sid, rid string, pendin
 }
 
 func (c *chatRuntime) registerInternal(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/internal/runner/stage-steers", func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			SessionID string `json:"session_id"`
+			UserID    string `json:"user_id"`
+			RunID     string `json:"run_id"`
+		}
+		if !decodeRunnerRequest(w, r, &request) {
+			return
+		}
+		level, err := c.business.access(r.Context(), request.UserID, request.SessionID)
+		if err != nil {
+			writeRunnerError(w, err)
+			return
+		}
+		if level != "owner" || request.RunID == "" {
+			http.Error(w, "Access denied", http.StatusForbidden)
+			return
+		}
+		if err := c.business.stageSteers(r.Context(), request.SessionID, request.RunID); err != nil {
+			writeRunnerError(w, err)
+			return
+		}
+		writeHistoryJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
 	mux.HandleFunc("POST /api/internal/runner/stop", func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			SessionID string `json:"session_id"`

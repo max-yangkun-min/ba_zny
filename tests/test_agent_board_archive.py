@@ -41,7 +41,7 @@ def _make_client(tmp_path: Path) -> TestClient:
     return TestClient(app)
 
 
-def test_agent_board_done_tasks_auto_archive_after_two_days(tmp_path: Path) -> None:
+def test_ended_tasks_stay_ended_until_archived(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     user_home = get_engine().session_manager.local_user_home("u1")
     app_root = user_home / "archive-app"
@@ -62,7 +62,7 @@ def test_agent_board_done_tasks_auto_archive_after_two_days(tmp_path: Path) -> N
     task = store.create_task(
         project_id,
         title="已完成任务",
-        status=AgentBoardTaskStatus.DONE,
+        status=AgentBoardTaskStatus.ENDED,
         assignee_type="agent",
         assignee_name="default",
     )
@@ -84,4 +84,26 @@ def test_agent_board_done_tasks_auto_archive_after_two_days(tmp_path: Path) -> N
 
     assert response.status_code == 200
     archived_task = next(item for item in response.json() if item["id"] == task.id)
-    assert archived_task["status"] == "archive"
+    assert archived_task["status"] == "ended"
+    assert archived_task["updated_at"] == old_done_time
+
+
+def test_only_bound_execution_can_end_agent_card(tmp_path):
+    client = _make_client(tmp_path)
+    store = get_agent_board_store()
+    project = store.create(
+        user_id="u1", name="Board", description="", workspace_path="/root/board", create_mode="local",
+    )
+    headers = _auth()
+    paths = {}
+    for assignee in ("user", "agent"):
+        task = store.create_task(project.id, title=assignee, status=AgentBoardTaskStatus.TODO,
+                                 assignee_type=assignee, assignee_name="")
+        paths[assignee] = f"/api/agent-board/projects/{project.id}/board-tasks/{task.id}"
+    for status in ("running", "ended", "archive"):
+        response = client.patch(paths["agent"], headers=headers, json={"status": status})
+        assert response.status_code == 409
+    for status in ("ended", "archive"):
+        response = client.patch(paths["user"], headers=headers, json={"status": status})
+        assert response.status_code == 200
+        assert response.json()["status"] == status

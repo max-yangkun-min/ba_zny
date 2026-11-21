@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
-	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/compaction"
 	contextprojection "github.com/blade-hq/blade-agent/ba/internal/runner/context"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/hooks"
@@ -241,22 +240,10 @@ func (r *runState) writeTurnInput() (bool, error) {
 	var err error
 	whatif := !r.resuming && r.claim.Request.Input != nil &&
 		len(r.claim.Request.Input.WhatIf) > 0 && string(r.claim.Request.Input.WhatIf) != "null"
-	if r.childContinuation || r.claim.Request.NotificationID != "" || whatif {
+	if r.childContinuation || whatif {
 		lookup := r.lookup
 		lookup.Section = "context"
 		lookup.Resume = true
-		if r.claim.Request.NotificationID != "" {
-			var input runner.ChatInput
-			if err := json.Unmarshal(lookup.Input, &input); err != nil {
-				return true, err
-			}
-			input.Message, input.DisplayMessage = nil, nil
-			input.BranchTip, input.StartReason = r.spec.BranchTip, "background-completion"
-			lookup.Input, err = json.Marshal(input)
-			if err != nil {
-				return true, err
-			}
-		}
 		fresh, err := r.e.Server.PrepareRun(r.workCtx, lookup)
 		if err != nil {
 			return true, err
@@ -283,7 +270,7 @@ func (r *runState) writeTurnInput() (bool, error) {
 		}
 	}
 	startHookEnabled := r.spec.Mode != "planning" && !r.resuming && !r.recovering && !r.childContinuation &&
-		((len(r.spec.Message) != 0 && string(r.spec.Message) != "null") || r.claim.Request.NotificationID != "")
+		len(r.spec.Message) != 0 && string(r.spec.Message) != "null"
 	deferContext := startHookEnabled && len(r.prepared.Configs) > 0
 	var turnRecords []sessions.Entry
 	if !deferContext {
@@ -393,6 +380,7 @@ func (r *runState) writeTurnInput() (bool, error) {
 				entry.Extra = map[string]json.RawMessage{}
 			}
 			entry.Extra["input_run_id"], _ = json.Marshal(r.claim.Request.RunID)
+			input.InputSource.WriteTo(entry.Extra)
 			var original map[string]json.RawMessage
 			_ = json.Unmarshal(r.lookup.Input, &original)
 			if sources, present := original["context_sources"]; present {
@@ -465,7 +453,7 @@ func (r *runState) writeTurnInput() (bool, error) {
 				break
 			}
 		}
-		if content == nil && r.claim.Request.NotificationID == "" && len(r.spec.Message) != 0 {
+		if content == nil && len(r.spec.Message) != 0 {
 			_ = json.Unmarshal(r.spec.Message, &content)
 		}
 		startHook := r.hookRunner.Run(r.ctx, hooks.Event{Name: "ChatStart", SessionID: r.lookup.SessionID, Message: messageText(content)})

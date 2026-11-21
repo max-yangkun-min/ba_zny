@@ -178,7 +178,7 @@ export function AgentBoardPanel({
       {externalDialogTaskId != null || externalCreate ? null : isRouteTaskDetail ? (
         !dialog.dialogState ? (
           <div className="grid h-full min-h-0 place-items-center bg-card text-sm text-muted-foreground">
-            加载任务详情中...
+            {tasksQuery.isPending ? "加载任务详情中..." : tasksQuery.isError ? "任务详情加载失败" : "未找到任务"}
           </div>
         ) : null
       ) : variant === "compact" ? (
@@ -220,6 +220,7 @@ export function AgentBoardPanel({
 
           {fullView === "list" ? (
             <BoardList
+              projectId={projectId}
               boardColumns={boardColumns}
               filteredTasks={filteredTasks}
               listChronological={listChronological}
@@ -252,6 +253,7 @@ export function AgentBoardPanel({
         project={project}
         isConversationBoard={isConversationBoard}
         isRouteTaskDetail={isRouteTaskDetail}
+        currentUserId={currentUserId}
       />
     </div>
   )

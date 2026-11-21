@@ -49,6 +49,7 @@ import {
   addUserMessage,
   withoutOptimisticUserTurns,
   createInitialSessionState,
+  isReadOnlySession,
   withWorkflowEvent,
   extractModeFromBlocks,
   markFailed,
@@ -110,6 +111,9 @@ export interface SessionDetailSnapshot {
   status?: SessionStatus
   replay_state?: ReplayState | null
   viewer_role?: "owner" | "viewer"
+  parent_session_id?: string | null
+  subagent_name?: string | null
+  subagent_readonly?: boolean | null
 }
 
 /** 服务端 chat:end 载荷里 AgentSession 关心的字段。 */
@@ -1193,7 +1197,7 @@ export class AgentSession {
   }
 
   private get canControlReplay(): boolean {
-    return this.state.viewerRole !== "viewer"
+    return !isReadOnlySession(this.state)
   }
 
   private async syncSessionFromDetail(options: { fresh: boolean }): Promise<void> {
@@ -1219,6 +1223,9 @@ export class AgentSession {
       ...s,
       replay,
       viewerRole,
+      parentSessionId: info.parent_session_id ?? null,
+      subagentName: info.subagent_name ?? null,
+      subagentReadonly: info.subagent_readonly === true,
       status: this.statusRevision === statusRevisionAtRequest &&
         !(s.status === "waiting_for_input" && info.status === "running" &&
           s.turns.some((turn) => turn.tool_calls.some((call) => call.status === "awaiting_answer")))
@@ -1400,6 +1407,13 @@ export class AgentSession {
 
   private processRawEventSlice(events: RawEvent[], replayed: boolean, skipRefresh = false): void {
     if (!events.length) return
+    for (const event of events) {
+      if (event.type !== "bg:tasks_completed" || event.payload.durable !== true || !Array.isArray(event.payload.tasks)) continue
+      for (const task of event.payload.tasks as BackgroundTaskEvent[]) {
+        const completed = completedBackgroundTask(task)
+        if (completed) this._handleBackgroundTask(completed)
+      }
+    }
     this.dispatchRawCommands(events)
     const terminalChatEndStatus = extractTerminalChatEndStatus(events)
     this.projectionBuilder._seedTurns(this.state.turns)

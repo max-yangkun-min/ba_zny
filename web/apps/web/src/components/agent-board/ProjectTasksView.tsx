@@ -4,6 +4,7 @@ import { TaskTreeView } from "@/pages/TaskTreePage"
 import { CalendarClock, Kanban, ListTodo, Workflow } from "lucide-react"
 import { useState } from "react"
 import { useLocation } from "wouter"
+import type { BoardProject } from "./board/board-model"
 
 type TaskSubTab = "types" | "tree" | "time-line" | "my-todos"
 
@@ -16,10 +17,14 @@ const TABS: { key: TaskSubTab; label: string; icon: typeof Kanban }[] = [
 
 export function ProjectTasksView({
   projectId,
+  project,
+  routeTaskId,
   currentUserId,
   subTab,
 }: {
   projectId: string
+  project: BoardProject
+  routeTaskId: number | null
   currentUserId?: string
   subTab: TaskSubTab
 }) {
@@ -54,9 +59,11 @@ export function ProjectTasksView({
         {subTab === "types" ? (
           <AgentBoardPanel
             projectId={projectId}
-            project={null}
+            project={project}
             variant="columns"
             initialView="board"
+            routeBase={`/p/${projectId}/tasks`}
+            initialTaskId={routeTaskId}
             surface="embedded"
             hideHeader
           />
@@ -65,7 +72,7 @@ export function ProjectTasksView({
         ) : subTab === "time-line" ? (
           <AgentBoardPanel
             projectId={projectId}
-            project={null}
+            project={project}
             variant="columns"
             initialView="list"
             surface="embedded"
@@ -80,7 +87,7 @@ export function ProjectTasksView({
       {dialogTaskId != null ? (
         <AgentBoardPanel
           projectId={projectId}
-          project={null}
+          project={project}
           variant="compact"
           externalDialogTaskId={dialogTaskId}
           onExternalDialogClose={() => setDialogTaskId(null)}

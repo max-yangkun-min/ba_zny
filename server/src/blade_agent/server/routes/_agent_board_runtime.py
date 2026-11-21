@@ -3,34 +3,6 @@ from __future__ import annotations
 import json
 from typing import Any
 
-HEADLESS_TASK_OUTPUT_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "summary": {
-            "type": "string",
-            "description": "任务结果摘要。完成或失败时都应填写。",
-        },
-        "outputs": {
-            "type": "array",
-            "description": "任务交付物列表。没有交付物时填写空数组。",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "type": {"type": "string", "enum": ["text"]},
-                    "content": {
-                        "type": "string",
-                        "description": "需要交付给用户的文本内容。",
-                    },
-                },
-                "required": ["type", "content"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    "required": ["summary", "outputs"],
-}
-
-
 def _parse_tool_arguments(value: object) -> dict[str, object]:
     if isinstance(value, dict):
         return value
@@ -177,7 +149,8 @@ def task_runtime_summary(task: Any) -> dict[str, Any]:
     submit_event = next(
         (event for event in reversed(events) if event.kind == "submit_result"), None
     )
-    latest_event = events[-1]
+    terminal = {"stopped", "interrupted", "run_failed", "run_succeeded"}
+    latest_event = next((item for item in reversed(events) if item.kind in terminal), events[-1])
     event = (
         latest_event
         if latest_event.kind
@@ -210,6 +183,8 @@ def task_runtime_summary(task: Any) -> dict[str, Any]:
         "runtime_state": runtime_state,
         "runtime_err_msg": event.err_msg,
     }
+    if event.kind in terminal:
+        summary["end_reason"] = json.loads(event.payload_json or "{}").get("end_reason", event.description)
     if submit_event is not None:
         outputs = extract_task_outputs(submit_event.payload_json)
         summary["outputs"] = outputs

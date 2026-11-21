@@ -15,7 +15,7 @@ import type { TaskDialogController } from "./use-task-dialog"
 export function TaskActivity({ dialog }: { dialog: TaskDialogController }) {
   const {
     dialogState,
-    activeStatus,
+    displayStatus,
     activeTaskIsRunning,
     titleInput,
     setTitleInput,
@@ -38,6 +38,10 @@ export function TaskActivity({ dialog }: { dialog: TaskDialogController }) {
     setCommentInput,
     isCommentPending,
     handleAddComment,
+    handleRework,
+    canRework,
+    changes,
+    isReworkPending,
   } = dialog
   if (!dialogState) return null
 
@@ -46,11 +50,11 @@ export function TaskActivity({ dialog }: { dialog: TaskDialogController }) {
       <div className="agent-board-task-main min-h-0 flex-1 overflow-y-auto px-8 py-7">
         <div className="flex items-center gap-2">
           <span
-            className={`inline-flex items-center gap-1.5 rounded-[8px] px-2 py-1 text-xs font-medium ${PROGRESS_STATUS_PILL_CLASS[activeStatus]}`}
-            style={getProgressStatusPillStyle(activeStatus)}
+            className={`inline-flex items-center gap-1.5 rounded-[8px] px-2 py-1 text-xs font-medium ${PROGRESS_STATUS_PILL_CLASS[displayStatus]}`}
+            style={getProgressStatusPillStyle(displayStatus)}
           >
-            <StatusFlowIcon status={activeStatus} size={14} />
-            {PROGRESS_STATUS_LABEL[activeStatus]}
+            <StatusFlowIcon status={displayStatus} size={14} />
+            {PROGRESS_STATUS_LABEL[displayStatus]}
           </span>
           {activeTaskIsRunning ? (
             <span className="rounded-[8px] border border-border bg-muted px-2 py-1 text-[11px] font-medium text-foreground">
@@ -96,7 +100,7 @@ export function TaskActivity({ dialog }: { dialog: TaskDialogController }) {
             <div className="flex items-center gap-3">
               <AssigneeAvatar name={activeAssigneeName} type="agent" />
               <span className="text-[12.5px] text-muted-foreground">
-                卡片创建并指派给智能体 · 当前{PROGRESS_STATUS_DISPLAY[activeTaskCurrent.status]}
+                任务已指派 · 当前{PROGRESS_STATUS_DISPLAY[activeTaskCurrent.status]}
               </span>
               <span className="ml-auto text-[11px] text-muted-foreground">
                 {formatRelativeTime(activeTaskCurrent.created_at)}
@@ -121,6 +125,32 @@ export function TaskActivity({ dialog }: { dialog: TaskDialogController }) {
             </div>
           ))}
 
+          {activeTaskCurrent?.history_available === false && (
+            <p className="text-sm text-muted-foreground">{activeTaskCurrent.history_unavailable_reason || "历史会话不可用"}</p>
+          )}
+          {(changes.branch || changes.dirty || changes.diffstat || activeTaskCurrent?.workspace_cleanup_url) && (
+            <div className="space-y-2 rounded-lg border border-border bg-card p-3 text-xs">
+              {changes.branch && <p className="break-all">分支 {changes.branch} · {changes.commits} 个提交</p>}
+              {changes.diffstat && <pre className="whitespace-pre-wrap break-words">{changes.diffstat}</pre>}
+              {changes.dirty && <p className="text-[hsl(var(--swf-warning))]">有未提交的改动</p>}
+              {activeTaskCurrent?.workspace_cleanup_url && changes.directory && (
+                <p className="break-all text-muted-foreground">工作目录保留在 {changes.directory}</p>
+              )}
+            </div>
+          )}
+          {activeTaskConversationUrl && (
+            <a
+              href={activeTaskConversationUrl}
+              target="_blank"
+              rel="noreferrer"
+              onClick={dismissDialogForConversation}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted"
+            >
+              <ArrowUpRight size={12} />
+              查看完整执行过程
+            </a>
+          )}
+
           {activeTaskReportText || activeTaskTextOutputs.length > 0 || activeProcessEvents.length > 0 ? (
             <div className="flex gap-3">
               <div className="mt-1">
@@ -130,14 +160,14 @@ export function TaskActivity({ dialog }: { dialog: TaskDialogController }) {
               <div className="mb-2 flex items-center gap-2">
                 <span className="h-2 w-2 rounded-full bg-[hsl(var(--swf-success))]" />
                 <span className="text-[12.5px] font-semibold text-[hsl(var(--swf-success))]">
-                  智能体 · {activeTaskIsRunning ? "执行中" : "本轮完成"}
+                  智能体 · {displayStatus === "running" ? "执行中" : "执行记录"}
                 </span>
                 <span className="text-[11px] text-[hsl(var(--swf-success))]">
                   {activeTaskCompletionEvent?.created_at ? formatRelativeTime(activeTaskCompletionEvent.created_at) : ""}
                 </span>
               </div>
               <div className="whitespace-pre-wrap text-[13px] leading-6 text-[hsl(var(--swf-success))]">
-                {displayTaskText(activeTaskReportText || activeRuntime?.text || "智能体已生成任务交付物。")}
+                {displayTaskText(activeTaskReportText || activeRuntime?.text || "暂无本轮回复")}
               </div>
               {activeTaskTextOutputs.length > 0 ? (
                 <div className="mt-3 space-y-2">
@@ -184,21 +214,6 @@ export function TaskActivity({ dialog }: { dialog: TaskDialogController }) {
                   </div>
                 </div>
               ) : null}
-              <div className="mt-3 flex flex-wrap gap-2">
-                {activeTaskConversationUrl ? (
-                  <a
-                    href={activeTaskConversationUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    onClick={dismissDialogForConversation}
-                    className="inline-flex items-center gap-1.5 rounded-[8px] border border-[hsl(var(--swf-success)/0.3)] bg-card px-3 py-1.5 text-xs font-medium text-[hsl(var(--swf-success))]"
-                    title="这是任务卡片上的后台对话，会在对话页中展示"
-                  >
-                    <ArrowUpRight size={12} />
-                    卡片后台对话
-                  </a>
-                ) : null}
-              </div>
             </div>
           </div>
           ) : activeTaskEvents.length === 0 ? (
@@ -215,24 +230,37 @@ export function TaskActivity({ dialog }: { dialog: TaskDialogController }) {
             <textarea
               value={commentInput}
               onChange={(event) => setCommentInput(event.target.value)}
-              placeholder="留下评审意见..."
-              disabled={isCommentPending}
+              placeholder={canRework ? "输入追问或评论…" : "留下评论…"}
+              disabled={isCommentPending || isReworkPending}
               rows={1}
               className="h-8 w-full resize-none border-0 bg-transparent px-1 py-0 text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
             />
             <div className="mt-1.5 flex items-center justify-between gap-3">
               <span className="text-[11px] text-muted-foreground">
-                评审意见会保存在看板；需要返工时请明确发起返工
+                {canRework ? "继续追问会交给智能体，评论保存在看板。" : "评论保存在看板。"}
               </span>
-              <button
-                type="button"
-                disabled={isCommentPending || !commentInput.trim()}
-                className="inline-flex h-8 items-center gap-1.5 rounded-[8px] bg-primary px-4 text-xs font-semibold text-primary-foreground disabled:cursor-not-allowed disabled:opacity-60"
-                onClick={() => void handleAddComment()}
-              >
-                {isCommentPending ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />}
-                发送
-              </button>
+              <div className="flex shrink-0 gap-2">
+                <button
+                  type="button"
+                  disabled={dialog.isSubmitting || !commentInput.trim()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-medium disabled:opacity-60"
+                  onClick={() => void handleAddComment()}
+                >
+                  {isCommentPending ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />}
+                  发表评论
+                </button>
+                {canRework && (
+                  <button
+                    type="button"
+                    disabled={dialog.isSubmitting || !commentInput.trim()}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground disabled:opacity-60"
+                    onClick={() => void handleRework()}
+                  >
+                    {isReworkPending && <Loader2 size={12} className="animate-spin" />}
+                    继续追问
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>

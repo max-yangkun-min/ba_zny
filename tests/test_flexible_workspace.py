@@ -19,13 +19,11 @@ from blade_agent.core.protocols.execution import ExecuteResult
 from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host.agent_board.git_runner import LocalGitRunner, SandboxGitRunner
 from blade_agent.host.agent_board.task_workspace import (
-    TaskWorkspace,
     cleanup_task_workspace,
     enrich_task_handoff,
     prepare_task_workspace,
     reopen_task_workspace,
     task_workspace_is_registered,
-    validate_task_handoff,
 )
 from blade_agent.host.agent_board.models import (
     AgentBoardProject,
@@ -40,13 +38,12 @@ from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_
 from blade_agent.server.routes import agent_board as agent_board_routes
 from blade_agent.server.routes._agent_board_messages import (
     ProjectBootstrapOrigin,
-    build_headless_message,
+    build_task_message,
 )
 from blade_agent.server.routes import agent_board_git as agent_board_git_routes
 from blade_agent.server.routes import (
     _agent_board_runtime_binding as runtime_binding_routes,
 )
-from blade_agent.server.routes import _agent_board_notify as board_notify
 from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
 
 
@@ -748,16 +745,12 @@ async def test_clean_git_task_uses_temporary_worktree_and_keeps_branch(
     assert "/.blade/worktrees/7/" in workspace.workspace_path
 
     (worktree / "a.txt").write_text("two", encoding="utf-8")
-    assert "未提交" in (
-        await validate_task_handoff(workspace, git=LocalGitRunner(), user_home=tmp_path)
-        or ""
-    )
+    (worktree / "new.txt").write_text("untracked", encoding="utf-8")
+    unfinished = await enrich_task_handoff(workspace, git=LocalGitRunner(), user_home=tmp_path)
+    assert " M a.txt" in unfinished.uncommitted_status or "M a.txt" in unfinished.uncommitted_status
+    assert "?? new.txt" in unfinished.uncommitted_status
     _git(worktree, "add", "a.txt")
     _git(worktree, "commit", "-m", "task")
-    assert (
-        await validate_task_handoff(workspace, git=LocalGitRunner(), user_home=tmp_path)
-        is None
-    )
     handoff = await enrich_task_handoff(
         workspace, git=LocalGitRunner(), user_home=tmp_path
     )
@@ -874,37 +867,6 @@ async def test_task_worktree_cleanup_removes_metadata_without_git(
     assert _git(project, "rev-parse", "--verify", workspace.branch)
 
 
-@pytest.mark.asyncio
-async def test_task_handoff_rejects_commits_on_another_branch(tmp_path: Path) -> None:
-    project = tmp_path / "project"
-    project.mkdir()
-    _git(project, "init")
-    _git(project, "config", "user.email", "test@example.com")
-    _git(project, "config", "user.name", "Test")
-    (project / "a.txt").write_text("one", encoding="utf-8")
-    _git(project, "add", "a.txt")
-    _git(project, "commit", "-m", "init")
-    workspace = await prepare_task_workspace(
-        git=LocalGitRunner(),
-        user_home=tmp_path,
-        project_workspace=project,
-        visible_project_workspace="/root/project",
-        project_id=7,
-        task_id=10,
-    )
-    worktree = tmp_path / workspace.worktree_root.removeprefix("/root/")
-    _git(worktree, "switch", "-c", "unexpected")
-    (worktree / "a.txt").write_text("two", encoding="utf-8")
-    _git(worktree, "add", "a.txt")
-    _git(worktree, "commit", "-m", "task")
-
-    error = await validate_task_handoff(
-        workspace, git=LocalGitRunner(), user_home=tmp_path
-    )
-
-    assert error is not None
-    assert workspace.branch in error
-    cleanup_task_workspace(workspace, user_home=tmp_path)
 
 
 @pytest.mark.asyncio
@@ -932,10 +894,6 @@ async def test_task_handoff_records_target_movement_with_unchanged_task_branch(
     _git(project, "add", "a.txt")
     _git(project, "commit", "-m", "unexpected target commit")
 
-    assert (
-        await validate_task_handoff(workspace, git=LocalGitRunner(), user_home=tmp_path)
-        is None
-    )
     handoff = await enrich_task_handoff(
         workspace, git=LocalGitRunner(), user_home=tmp_path
     )
@@ -976,237 +934,21 @@ def test_headless_task_message_keeps_agent_in_prepared_workspace() -> None:
         updated_at="2026-01-01T00:00:00+00:00",
     )
 
-    message = build_headless_message(project, task)
+    message = build_task_message(project, task)
 
     assert project.workspace_path not in message
     assert "默认工作目录" in message
     assert "相对路径" in message
 
 
-def test_task_notification_gives_parent_agent_complete_git_handoff(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    handoff = TaskWorkspace(
-        mode="git_worktree",
-        workspace_path="/root/.blade/worktrees/7/abc12345",
-        serial_reason="",
-        project_workspace_path="/root/projects/app",
-        repo_root="/home/user/projects/app",
-        worktree_root="/home/user/.blade/worktrees/7/abc12345",
-        branch="blade/task/9-abc12345",
-        target_branch="main",
-        base_sha="base123",
-        head_sha="head456",
-        short_id="abc12345",
-        repo_identity="/home/user/projects/app/.git",
-        commit_count=2,
-        diffstat=" 2 files changed, 8 insertions(+)",
-        changes_already_applied=False,
-    )
-    task = AgentBoardTask(
-        id=9,
-        project_id=7,
-        title="实现登录页",
-        description="",
-        status=AgentBoardTaskStatus.REVIEW,
-        assignee_type="agent",
-        assignee_name="开发智能体",
-        agent_config_id=None,
-        session_id="task-session",
-        solution_id="app-dev",
-        biz_role_id="default",
-        origin_session_id="parent-session",
-        created_at="2026-07-23T00:00:00+00:00",
-        updated_at="2026-07-23T00:01:00+00:00",
-        execution_json=handoff.to_json(),
-    )
-    monkeypatch.setattr(
-        board_notify, "_extract_submit_summary", lambda _task: "登录页已完成"
-    )
-
-    message = board_notify.build_task_notification_message(task, {})
-
-    assert "登录页已完成" in message
-    assert "blade/task/9-abc12345" in message
-    assert "目标分支：main" in message
-    assert "起点提交：base123" in message
-    assert "结果提交：head456" in message
-    assert "新增提交数：2" in message
-    assert "2 files changed" in message
-    assert "修改已在主工作目录：否" in message
-    assert "请自行检查提交并决定如何合并" in message
 
 
-def test_task_notification_warns_when_target_branch_changed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    handoff = TaskWorkspace(
-        mode="git_worktree",
-        workspace_path="/root/.blade/worktrees/7/abc12345",
-        serial_reason="",
-        project_workspace_path="/root/projects/app",
-        repo_root="/home/user/projects/app",
-        worktree_root="/home/user/.blade/worktrees/7/abc12345",
-        branch="blade/task/9-abc12345",
-        target_branch="main",
-        target_head_sha="target789",
-        target_branch_changed=True,
-        base_sha="base123",
-        head_sha="head456",
-        short_id="abc12345",
-        repo_identity="/home/user/projects/app/.git",
-        commit_count=1,
-        diffstat=" 1 file changed, 4 insertions(+)",
-        changes_already_applied=False,
-    )
-    task = AgentBoardTask(
-        id=9,
-        project_id=7,
-        title="实现登录页",
-        description="",
-        status=AgentBoardTaskStatus.REVIEW,
-        assignee_type="agent",
-        assignee_name="开发智能体",
-        agent_config_id=None,
-        session_id="task-session",
-        solution_id="app-dev",
-        biz_role_id="default",
-        origin_session_id="parent-session",
-        created_at="2026-07-23T00:00:00+00:00",
-        updated_at="2026-07-23T00:01:00+00:00",
-        execution_json=handoff.to_json(),
-    )
-    monkeypatch.setattr(
-        board_notify, "_extract_submit_summary", lambda _task: "登录页已完成"
-    )
-
-    message = board_notify.build_task_notification_message(task, {})
-
-    assert "目标分支当前提交：target789" in message
-    assert "目标分支在任务执行期间已发生变化" in message
-    assert "修改已在主工作目录：否" not in message
 
 
-def test_stopped_task_notification_does_not_claim_completion(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    task = AgentBoardTask(
-        id=9,
-        project_id=7,
-        title="实现登录页",
-        description="",
-        status=AgentBoardTaskStatus.REVIEW,
-        assignee_type="agent",
-        assignee_name="开发智能体",
-        agent_config_id=None,
-        session_id="task-session",
-        solution_id="app-dev",
-        biz_role_id="default",
-        origin_session_id="parent-session",
-        created_at="2026-07-23T00:00:00+00:00",
-        updated_at="2026-07-23T00:01:00+00:00",
-    )
-    monkeypatch.setattr(board_notify, "_extract_submit_summary", lambda _task: "")
-
-    message = board_notify.build_task_notification_message(
-        task,
-        {},
-        stopped=True,
-    )
-
-    assert "已停止执行" in message
-    assert "可能保留了部分修改" in message
-    assert "已完成执行" not in message
 
 
-def test_stopped_task_notification_reports_retained_worktree(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    workspace = TaskWorkspace(
-        mode="git_worktree",
-        workspace_path="/root/.blade/worktrees/7/partial",
-        serial_reason="",
-        project_workspace_path="/root/projects/app",
-        repo_root="/home/user/projects/app",
-        worktree_root="/home/user/.blade/worktrees/7/partial",
-        branch="blade/task/9-partial",
-        target_branch="main",
-        changes_already_applied=False,
-    )
-    task = AgentBoardTask(
-        id=9,
-        project_id=7,
-        title="实现登录页",
-        description="",
-        status=AgentBoardTaskStatus.REVIEW,
-        assignee_type="agent",
-        assignee_name="开发智能体",
-        agent_config_id=None,
-        session_id="task-session",
-        solution_id="app-dev",
-        biz_role_id="default",
-        origin_session_id="parent-session",
-        created_at="2026-07-23T00:00:00+00:00",
-        updated_at="2026-07-23T00:01:00+00:00",
-        execution_json=workspace.to_json(),
-    )
-    monkeypatch.setattr(board_notify, "_extract_submit_summary", lambda _task: "")
-
-    message = board_notify.build_task_notification_message(
-        task,
-        {},
-        stopped=True,
-    )
-
-    assert "/home/user/.blade/worktrees/7/partial" in message
-    assert "可能包含未提交的部分修改" in message
-    assert "worktree 已由平台清理" not in message
 
 
-def test_task_notification_uses_only_active_execution_generation(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    task = AgentBoardTask(
-        id=9,
-        project_id=7,
-        title="实现登录页",
-        description="",
-        status=AgentBoardTaskStatus.REVIEW,
-        assignee_type="agent",
-        assignee_name="开发智能体",
-        agent_config_id=None,
-        session_id="task-session",
-        solution_id="app-dev",
-        biz_role_id="default",
-        origin_session_id="parent-session",
-        created_at="2026-07-23T00:00:00+00:00",
-        updated_at="2026-07-23T00:01:00+00:00",
-        active_run_id=2,
-    )
-    active_events = [
-        SimpleNamespace(
-            kind="submit_result",
-            payload_json='{"summary":"返工结果"}',
-        ),
-    ]
-
-    def list_task_events(
-        _project_id: int,
-        _task_id: int,
-        *,
-        run_id: int,
-    ) -> list[SimpleNamespace]:
-        assert run_id == 2
-        return active_events
-
-    monkeypatch.setattr(
-        board_notify,
-        "get_agent_board_store",
-        lambda: SimpleNamespace(list_task_events=list_task_events),
-    )
-
-    assert board_notify._task_was_stopped(task) is False
-    assert board_notify._extract_submit_summary(task) == "返工结果"
 
 
 def test_agent_created_project_copies_files_and_switches_same_session(
@@ -1827,35 +1569,6 @@ def test_local_and_git_import_create_project_with_first_session(
     assert bootstrap_calls[2]["git_url"] == ssh_url
 
 
-def test_orphan_task_cleanup_keeps_legacy_session_worktrees(tmp_path: Path) -> None:
-    """历史版本的前台会话工作区（sessions/）可能有未合并修改，绝不能当孤儿删掉。"""
-    from blade_agent.host.agent_board.task_workspace import (
-        cleanup_orphan_task_worktrees,
-    )
-
-    user_home = tmp_path / "home"
-    project = user_home / "app"
-    project.mkdir(parents=True)
-    _git(project, "init")
-    _git(project, "config", "user.email", "test@example.com")
-    _git(project, "config", "user.name", "Test")
-    (project / "app.txt").write_text("one", encoding="utf-8")
-    _git(project, "add", ".")
-    _git(project, "commit", "-m", "initial")
-
-    worktree = user_home / ".blade" / "worktrees" / "11" / "sessions" / "abcd1234"
-    worktree.parent.mkdir(parents=True)
-    _git(project, "worktree", "add", "-b", "blade/session/legacy", str(worktree))
-    (worktree / "draft.txt").write_text("work in progress", encoding="utf-8")
-
-    cleaned = cleanup_orphan_task_worktrees(
-        user_home=user_home,
-        project_id=11,
-        known_worktree_roots=set(),
-    )
-
-    assert cleaned == 0
-    assert (worktree / "draft.txt").read_text(encoding="utf-8") == "work in progress"
 
 
 @pytest.mark.asyncio

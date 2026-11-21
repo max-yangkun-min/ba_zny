@@ -127,7 +127,7 @@ var Catalog = []Domain{
 		tool("list", "List cards; does not create an empty board", board),
 		tool("get", "Read a card", props(board, taskID), "task_id"),
 		tool("create", "Create and assign a task; agent tasks are scheduled automatically", props(board, fields, assignment), "title", "assignee_type", "assignee_name"),
-		tool("update", "Update card fields; mark done only after acceptance", props(board, taskID, fields, assignment, map[string]any{"status": choice("todo", "running", "review", "done", "archive")}), "task_id"),
+		tool("update", "Update card fields. Agent tasks end automatically; archive an ended task after reviewing its result. Human tasks can be updated manually", props(board, taskID, fields, assignment, map[string]any{"status": choice("todo", "running", "ended", "archive")}), "task_id"),
 		tool("stop", "Stop an agent task dispatched by this conversation; does not undo files", props(board, taskID), "task_id"),
 		tool("project_current", "Read the current board; does not create it", map[string]any{}),
 		tool("project_get", "Read project metadata", board, "project_id"),

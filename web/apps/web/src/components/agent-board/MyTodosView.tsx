@@ -3,16 +3,9 @@ import { ArrowUpRight, CheckCircle2, Loader2, MessageSquare, User } from "lucide
 import { toast } from "sonner"
 import { useLocation } from "wouter"
 import { buildTaskChatDraft, startBoardTask } from "./api/board-tasks"
-import type { BoardTask, BoardTaskStatus } from "./api/types"
+import type { BoardTask } from "./api/types"
+import { PROGRESS_STATUS_LABEL } from "./board/board-model"
 import { useBoardTasks } from "./use-board-tasks"
-
-const STATUS_LABEL: Record<BoardTaskStatus, string> = {
-  todo: "待办",
-  running: "进行中",
-  review: "待确认",
-  done: "已完成",
-  archive: "已归档",
-}
 
 export function MyTodosView({
   projectId,
@@ -32,8 +25,8 @@ export function MyTodosView({
       t.status === "todo" &&
       !t.session_id,
   )
-  const toReview = tasks.filter(
-    (t) => t.status === "review" && t.origin_owner_user_id === currentUserId,
+  const endedTasks = tasks.filter(
+    (t) => currentUserId && t.status === "ended" && t.assignee_type === "agent" && t.origin_owner_user_id === currentUserId,
   )
 
   const startTask = async (task: BoardTask) => {
@@ -95,7 +88,7 @@ export function MyTodosView({
                           ) : null}
                         </div>
                         <span className="shrink-0 rounded-full bg-muted px-2 py-1 text-[10px] font-semibold text-muted-foreground">
-                          {STATUS_LABEL[task.status]}
+                          {PROGRESS_STATUS_LABEL[task.status]}
                         </span>
                         {canStart ? (
                           <button
@@ -132,26 +125,24 @@ export function MyTodosView({
             <section>
               <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-foreground">
                 <CheckCircle2 size={16} className="text-[hsl(var(--swf-warning))]" />
-                待我确认的会话
+                我发起的已结束任务
                 <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-                  {toReview.length}
+                  {endedTasks.length}
                 </span>
               </h2>
-              {toReview.length === 0 ? (
+              {endedTasks.length === 0 ? (
                 <p className="rounded-[12px] border border-dashed border-border bg-card/60 px-4 py-6 text-center text-sm text-muted-foreground">
-                  暂时没有等待你确认的会话
+                  暂时没有已结束的任务
                 </p>
               ) : (
                 <div className="space-y-2">
-                  {toReview.map((task) => (
+                  {endedTasks.map((task) => (
                     <button
                       key={task.id}
                       type="button"
                       onClick={() =>
                         navigate(
-                          task.origin_session_id
-                            ? `/p/${projectId}/chat/${task.origin_session_id}`
-                            : `/p/${projectId}/tasks/${task.id}`,
+                          `/p/${projectId}/tasks/${task.id}`,
                         )
                       }
                       className="flex w-full items-start gap-3 rounded-[12px] border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] p-4 text-left transition hover:border-[hsl(var(--swf-warning)/0.3)]"
@@ -169,7 +160,7 @@ export function MyTodosView({
                         </div>
                       </div>
                       <span className="inline-flex shrink-0 items-center gap-1 self-center text-[12px] font-semibold text-[hsl(var(--swf-warning))]">
-                        去确认 <ArrowUpRight size={14} />
+                        查看任务 <ArrowUpRight size={14} />
                       </span>
                     </button>
                   ))}

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import sqlalchemy as sa
 import pytest
 from fastapi.testclient import TestClient
 
@@ -84,7 +85,7 @@ def test_delete_project_keeps_workspace_files(tmp_path: Path) -> None:
     )
 
 
-def test_delete_project_cleans_registered_task_worktrees(
+def test_delete_project_preserves_unbound_task_worktree(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -109,26 +110,16 @@ def test_delete_project_cleans_registered_task_worktrees(
     store.create_task(
         project.id,
         title="开发",
-        status=AgentBoardTaskStatus.REVIEW,
+        status=AgentBoardTaskStatus.ENDED,
         assignee_type="agent",
         assignee_name="开发智能体",
         execution_json=workspace.to_json(),
     )
-    cleaned: list[TaskWorkspace] = []
-    monkeypatch.setattr(
-        agent_board_routes,
-        "cleanup_task_workspace",
-        lambda task_workspace, *, user_home: cleaned.append(task_workspace),
-    )
+    response = client.delete(f"/api/agent-board/projects/{project.id}", headers=_auth())
 
-    response = client.delete(
-        f"/api/agent-board/projects/{project.id}",
-        headers=_auth(),
-    )
-
-    assert response.status_code == 200
-    assert cleaned == [workspace]
-    assert store.get_for_user(project.id, "u1") is None
+    assert response.status_code == 409
+    assert response.json()["detail"]["workspace_path"] == workspace.worktree_root
+    assert store.get_for_user(project.id, "u1") is not None
 
 
 def test_delete_project_record_at_user_root_does_not_delete_files(
@@ -722,17 +713,17 @@ def test_remove_project_session_refuses_board_task_execution_session(
     task = store.create_task(
         project.id,
         title="设计交付",
-        status=AgentBoardTaskStatus.REVIEW,
+        status=AgentBoardTaskStatus.ENDED,
         assignee_type="agent",
         assignee_name="设计智能体",
         session_id=session_id if association == "current" else None,
     )
     if association == "run":
-        run = store.create_task_run(task.id, project.id)
-        assert run is not None
-        assert store.claim_task_run(run.id) is not None
-        assert store.bind_task_run_session(run.id, session_id=session_id) is not None
-        store.update_task(task.id, project.id, session_id=None)
+        with engine.runner.db.begin() as conn:
+            conn.execute(sa.text(
+                "INSERT INTO agent_board_task_run(project_id,task_id,generation,state,session_id,created_at,updated_at) "
+                "VALUES(:project,:task,1,'completed',:session,'2026','2026')"
+            ), {"project": project.id, "task": task.id, "session": session_id})
     if association == "link":
         store.remove_session(project.id, session_id)
         store.add_session(

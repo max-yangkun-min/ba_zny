@@ -127,6 +127,15 @@ def _build_child_base_prompt(
     return "\n".join(lines)
 
 
+def subagent_responsibility(name: str) -> str:
+    return (
+        f"\n\n你是命名子智能体 {name}，向父会话汇报。"
+        "遇到信息不足或需要用户决定时，总结已完成的工作、已确认的事实和待决问题，"
+        "然后结束本轮，等父会话继续发消息。"
+        "你不能直接向用户提问或派生其他子智能体。"
+    )
+
+
 DEFAULT_BASE_PROMPT_COMMON = _build_common_base_prompt()
 
 DEFAULT_SKILL_GUIDANCE_PROMPT = """\
@@ -141,13 +150,13 @@ DEFAULT_SKILL_GUIDANCE_PROMPT = """\
 ## 技能执行原则
 
 - 当技能包含 [[子技能名]] 引用时，先在 `<available_skills>` 中按 path 读取；只有本地不存在时才搜索 Blade Hub
-- **调用 Agent 时，prompt 中必须列出该步骤涉及的所有 [[子技能名]]**，以便子智能体知道要读取和执行哪些子技能
+- **调用 spawn_agent 时，在 task 中列出该步骤涉及的所有 [[子技能名]]**，以便子智能体知道要读取和执行哪些子技能
 - 技能工具统一通过 mcp2cli 调用；不要执行 `blade skill run`，该命令不存在
 - 调用 `lazy_tool_run` 的 `platform:memory/write` 写入技能相关记忆时务必在 arguments 中提供 `skill_name`，系统不会自动推断归属
 
 ## 子智能体使用原则（map-reduce 模式）
 
-- 仅当子任务互不依赖且适合并行处理，或技能明确要求子智能体时，才调用 Agent 工具。
+- 仅当子任务互不依赖且适合并行处理，或技能明确要求子智能体时，才用 spawn_agent 提交任务。用 send_message 追加指令、用 interrupt_agent 停止，用 wait 有界等待。
 - 大多数派生子智能体的场景属于 map-reduce：让子智能体并行去**搜集信息、读取资料、总结内容**（map），由你这个主智能体负责**最终产出成果**（reduce）
 - **不要让子智能体直接产出最终交付物**（例如最终的 Word/PDF 报告、给用户的最终回复等）。子智能体只回传中间结果给你，由你来汇总、组织、生成成果
 - 例外：用户明确要求"让子智能体生成 X"，或技能 SKILL.md 里明确指定"由子智能体产出 X"——此时按要求执行"""

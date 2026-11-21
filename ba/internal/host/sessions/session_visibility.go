@@ -283,6 +283,9 @@ func (r *Reader) Readable(ctx context.Context, id, userID string) (bool, error) 
 	if err != nil || x == nil {
 		return false, err
 	}
+	if x.SubagentReadonly {
+		return IsSessionOwner(x.UserID, userID), nil
+	}
 	if IsOwnerOrShared(x.UserID, x.Shared, userID) {
 		return true, nil
 	}

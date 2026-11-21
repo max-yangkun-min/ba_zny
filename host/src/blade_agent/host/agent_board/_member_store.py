@@ -1,6 +1,6 @@
 """Project membership + pending-member access, split out of ``store.py``.
 
-Mixed into ``AgentBoardStore`` alongside ``TaskRunStoreMixin``; relies on the
+Mixed into ``AgentBoardStore``; relies on the
 host store providing ``self._lock`` and ``self._sessionmaker``. Kept
 self-contained (own ``_now_iso`` / column tuple) to avoid importing from
 ``store`` and creating a circular import.

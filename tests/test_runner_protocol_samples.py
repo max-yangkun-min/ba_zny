@@ -38,6 +38,11 @@ def test_runner_input_cannot_supply_arbitrary_metric_source() -> None:
     ("command_id", "command-1"), ("command_id", None),
     ("mode_override", "executing"), ("mode_override", None),
     ("whatif", {"question": "another branch"}), ("whatif", None),
+    ("input_source", {"source_kind": "board", "event_id": "board:1", "project_id": 7, "task_id": "1"}),
+    ("input_source", {
+        "source_kind": "bg_bash", "event_id": "bg:1", "task_id": "one", "nonce": "n",
+        "background_task": {"task_id": "one", "status": "succeeded", "exit_code": 0},
+    }),
 ])
 def test_new_query_input_fields_preserve_explicit_presence(field, value) -> None:
     sample = json.loads((SAMPLES / "protocol_previous.json").read_text())

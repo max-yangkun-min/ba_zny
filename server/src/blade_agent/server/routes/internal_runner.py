@@ -24,6 +24,8 @@ from blade_agent.host.sessions.history_writes import capture_pending_history_rec
 from blade_agent.host.sessions.history import DETACHED_ANNOTATION_KINDS, JsonlHistoryStore
 from blade_agent.host.sessions.prepare_history import PrepareHistoryStore, ProjectedSpec
 from blade_agent.host.orchestrator.tool_registry_setup import USER_HIDDEN_TODO_TOOL, build_mode_tool_registry
+from blade_agent.host.orchestrator.prompt import subagent_responsibility
+from ._runner_subagents import SUBAGENT_BLOCKED_TOOLS, SUBAGENT_TOOLS, SpawnIntent, prepare_subagent, subagent_tool_specs
 from blade_agent.host.orchestrator.headless_setup import build_headless_tool_filter, inject_submit_result_tool
 from blade_agent.host.tool_host.headless import build_submit_result_spec, _validate_arguments
 from blade_agent.host.resources.hooks import discover_hook_files
@@ -350,6 +352,28 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInp
     session_disabled = tuple(getattr(session, "disable_tools", ()) or ())
     if mode_id == "executing" and USER_HIDDEN_TODO_TOOL in session_disabled:
         session_disabled += ("builtin:plan_set", "builtin:plan_mark")
+    subagent_name = getattr(session, "subagent_name", None)
+    is_subagent = getattr(session, "parent_session_id", None) is not None
+    board_store = deps.get_agent_board_store_optional()
+    board_title = board_store.board_agent_title(lookup.session_id) if board_store is not None else None
+    if board_title is not None:
+        if headless and not lookup.resume:
+            raise HTTPException(409, "旧看板启动已中断，请在看板上继续追问")
+        is_subagent = True
+        subagent_name = board_title
+    replay = (getattr(session, "replay_state", None) or {}).get("status") == "replay"
+    can_delegate = not (is_subagent or headless or replay) and any(tool.name == "fork:Agent" for tool in tool_specs)
+    can_wait_commands = not replay and any(tool.name == "bash:BgBash" for tool in tool_specs)
+    new_tools = [
+        tool for tool in subagent_tool_specs(agents=can_delegate, commands=can_wait_commands)
+        if tool.name not in session_disabled and tool.display_name not in session_disabled
+    ]
+    blocked_tools = SUBAGENT_BLOCKED_TOOLS if is_subagent else set()
+    if can_delegate:
+        blocked_tools = {"fork:Agent"}
+    tool_specs = [tool for tool in tool_specs if tool.name not in blocked_tools] + new_tools
+    if is_subagent:
+        session_disabled += tuple(sorted(SUBAGENT_BLOCKED_TOOLS))
     prompt = runtime_services._build_prompt(
         message=message, solution=solution,
         session_id=lookup.session_id,
@@ -378,7 +402,19 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInp
     profile = replace(profile, supports_vision=multimodal.supports_image_input)
     provider = _runner_provider(profile)
     workspace = runtime_services._workspace_context(lookup.session_id)
-    tool_schemas = tool_registry.to_llm_schema()
+    tool_schemas = [
+        item for item in tool_registry.to_llm_schema()
+        if tool_registry.resolve_from_llm(item["function"]["name"]) not in blocked_tools
+    ]
+    tool_names = {
+        item["function"]["name"]: tool_registry.resolve_from_llm(item["function"]["name"])
+        for item in tool_schemas
+    }
+    for tool in new_tools:
+        tool_schemas.append({"type": "function", "function": {
+            "name": tool.display_name, "description": tool.description, "parameters": tool.parameters,
+        }})
+        tool_names[tool.display_name] = tool.name
     topic_asset_note = input.topic_asset_note
     if topic_asset_note is None and input.start_reason == "user" and input.message is not None:
         if (input.topic_asset_refs):
@@ -396,12 +432,12 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInp
         "message": message,
         "model": model,
         "provider": provider,
-        "system_prompt": prompt.system_prompt,
+        "system_prompt": prompt.system_prompt + (subagent_responsibility(subagent_name) if subagent_name else ""),
+        "subagent": is_subagent,
         "disable_tools": list(session_disabled),
         "tools": tool_schemas,
         "tool_specs": [asdict(tool) for tool in tool_specs],
-        "tool_names": {item["function"]["name"]: tool_registry.resolve_from_llm(item["function"]["name"])
-                       for item in tool_schemas},
+        "tool_names": tool_names,
 
         "bg_host_root": str(manager.bg_logs_dir(lookup.session_id)),
         "bg_container_root": (
@@ -755,6 +791,20 @@ class ChildSpecLookup(RunLookup):
     skill_id: str = ""
 
 
+class SpawnSubagentLookup(RunLookup):
+    intent: SpawnIntent
+
+
+@router.post("/prepare-subagent")
+async def prepare_subagent_session(
+    lookup: SpawnSubagentLookup,
+    _service: None = Depends(service_auth.require_service_auth),
+    engine: Any = Depends(deps.get_engine),
+) -> dict[str, Any]:
+    parent = await asyncio.to_thread(_owned_session, engine, lookup)
+    return await prepare_subagent(engine, parent, lookup.intent)
+
+
 @router.post("/child-spec")
 async def get_child_spec(
     lookup: ChildSpecLookup,
@@ -777,7 +827,9 @@ async def get_child_spec(
             for item in schemas
             if (runtime := registry.resolve_from_llm(item["function"]["name"]))
             and runtime.partition(":")[0] not in {"fork", "workflow"}
-            and not (lookup.loop_name.startswith("workflow:") and runtime == "builtin:AskUserQuestion")
+            and runtime not in SUBAGENT_TOOLS
+            and not ((lookup.loop_name.startswith("workflow:") or getattr(session, "parent_session_id", None))
+                     and runtime == "builtin:AskUserQuestion")
         }
         tools = [item for item in schemas if item["function"]["name"] in tool_names]
         tool_specs = [item for item in registry.list_tools() if item.name in tool_names.values()]

@@ -11,6 +11,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
 type toolOutcome struct {
@@ -502,6 +503,9 @@ func (r *runState) recordTool(ctx context.Context, owned *runner.RunHandle, task
 	}
 	if commitFailed {
 		return errWorkspaceCommit
+	}
+	if !pending && serverapi.IsSubagentTool(name) {
+		return r.projectSubagentRoster(ctx)
 	}
 	return nil
 }

@@ -1079,7 +1079,7 @@ def _restore_project_from_tar(
 
         status = AgentBoardTaskStatus.from_db(t.get("status", "not_started"))
         if status == AgentBoardTaskStatus.RUNNING or (
-            status == AgentBoardTaskStatus.REVIEW
+            status == AgentBoardTaskStatus.ENDED
             and old_task_id in tasks_with_unavailable_changes
         ):
             status = AgentBoardTaskStatus.TODO

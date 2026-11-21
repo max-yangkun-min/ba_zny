@@ -1,10 +1,9 @@
 import { ChevronDown, EyeOff, FileText, Square, Terminal } from "lucide-react"
 import { useMemo, useState } from "react"
-import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
+import { BackgroundLogDialog } from "../chat/RelatedWork"
 import type { BackgroundTask } from "@blade-hq/agent-client/internal"
 import { sendToSession } from "../chat/runtime/actions"
 import { useSessionHandle } from "../chat/runtime/session-source"
-import { useBladeClient } from "../context"
 import { cn } from "../lib/utils"
 import { backgroundTaskDismissals, useDismissedBackgroundTasks } from "../chat/runtime/background-task-dismissals"
 import { useBackgroundTaskList } from "./services"
@@ -88,20 +87,12 @@ function TaskCard({
 }
 
 export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
-  const client = useBladeClient()
   const session = useSessionHandle(sessionId)
   const { data: tasks = NO_TASKS } = useBackgroundTaskList(sessionId)
   const dismissed = useDismissedBackgroundTasks(sessionId)
   const [open, setOpen] = useState(false)
   const [historyOverride, setHistoryOverride] = useState<boolean | null>(null)
-  const [logTask, setLogTask] = useState<{
-    id: string
-    title: string
-    output: string
-    loading: boolean
-    error: string | null
-  } | null>(null)
-  const [logDialogOpen, setLogDialogOpen] = useState(false)
+  const [logTask, setLogTask] = useState<BackgroundTask | null>(null)
 
   const { activeTasks, historyTasks, runningCount, attentionCount } = useMemo(
     () => splitTasks(tasks, dismissed),
@@ -123,29 +114,7 @@ export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
     setHistoryOverride(false)
   }
 
-  const openTaskLog = async (task: BackgroundTask) => {
-    const title = `${task.id} ${task.description || task.command || "后台任务"}`
-    setLogTask({ id: task.id, title, output: "", loading: true, error: null })
-    setLogDialogOpen(true)
-    try {
-      const detail = await client.sessions.getBackgroundTask(sessionId, task.id, 300)
-      setLogTask({
-        id: task.id,
-        title,
-        output: detail.output || "暂无输出",
-        loading: false,
-        error: null,
-      })
-    } catch {
-      setLogTask({
-        id: task.id,
-        title,
-        output: "",
-        loading: false,
-        error: "日志已无法读取，可能已被清理",
-      })
-    }
-  }
+  const openTaskLog = setLogTask
 
   const requestStopTask = (task: BackgroundTask) => {
     const name = `${task.id}（${task.description || task.command || "后台任务"}）`
@@ -157,36 +126,10 @@ export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
 
   return (
     <>
-      <Dialog
-        open={logDialogOpen}
-        onOpenChange={(nextOpen) => {
-          if (!nextOpen) setLogDialogOpen(false)
-        }}
-      >
-        <DialogContent
-          showCloseButton={false}
-          className="flex max-h-[82vh] w-full max-w-3xl flex-col gap-0 overflow-hidden p-0"
-        >
-          <div className="flex items-center justify-between gap-3 border-b border-[hsl(var(--border))] px-4 py-3">
-            <div className="min-w-0">
-              <DialogTitle className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
-                {logTask?.title}
-              </DialogTitle>
-              <div className="text-xs text-[hsl(var(--muted-foreground))]">后台任务日志</div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setLogDialogOpen(false)}
-              className="rounded-md border border-[hsl(var(--border))] px-2.5 py-1 text-xs text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))]"
-            >
-              关闭
-            </button>
-          </div>
-          <pre className="min-h-64 flex-1 overflow-auto whitespace-pre-wrap p-4 font-mono text-xs leading-5 text-[hsl(var(--foreground))]">
-            {logTask?.loading ? "加载中..." : logTask?.error || logTask?.output}
-          </pre>
-        </DialogContent>
-      </Dialog>
+      {logTask && (
+        <BackgroundLogDialog key={logTask.id} sessionId={sessionId} taskId={logTask.id}
+          title={logTask.description || "后台任务日志"} onClose={() => setLogTask(null)} />
+      )}
       <div
         className="relative flex justify-start"
         onMouseEnter={() => setOpen(true)}

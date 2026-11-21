@@ -6,6 +6,7 @@ import type { ReplaySpeed, ReplayState } from "../src/schemas/session"
 import { AgentSession } from "../src/session/agent-session"
 import type { AgentSessionEvents } from "../src/session/events"
 import { SessionHub } from "../src/session/hub"
+import { completionNotice } from "../src/shared/completion-notices"
 import { ClientProjectionBuilder, type RawEvent } from "../src/shared/projection"
 import { makeTurn, textBlock } from "./factories"
 import runnerStream from "../../../../ba/internal/runner/testdata/stream_presentation.json"
@@ -1272,6 +1273,53 @@ describe("AgentSession + SessionHub", () => {
     expect(await session.send("整理开始后仍可接收")).toMatchObject({ status: "accepted" })
     session.dispose()
   })
+
+  it.each(["subagent", "board", "bg_bash"] as const)(
+    "keeps %s completion identical across log, raw, replay, and the turns page",
+    async (kind) => {
+      const source = { source_kind: kind, event_id: `${kind}:done`, source_session_id: "child", task_id: "task", project_id: 3 }
+      const message = "季度资料已整理"
+      const task = { task_id: "task", description: message, status: "succeeded" }
+      const notification = {
+        type: "system_notification" as const,
+        content: {
+          notification_type: kind === "bg_bash" ? "bg:wakeup" : `${kind}:completed`,
+          status: "done", title: message, detail: null, metadata: source,
+        },
+      }
+      const blocks = kind === "bg_bash" ? [textBlock(message), notification] : [notification]
+      const expected = makeTurn({ id: "notice", turn_id: "notice", role: "system", blocks })
+      const socket = new FakeSocket()
+      const client = makeClient(socket, { history: [expected] })
+      const hub = new SessionHub(client)
+      const log = await hub.connect("log")
+      const raw = await hub.connect("raw")
+      const history = await hub.connect("history")
+      const onLogBackground = vi.fn()
+      const onRawBackground = vi.fn()
+      log.on("backgroundTask", onLogBackground)
+      raw.on("backgroundTask", onRawBackground)
+      const bg = { type: "bg:tasks_completed", payload: { durable: true, tasks: [task] } }
+      const records = [{ type: "log:record", log_seq: 1, payload: { kind: "message", events: [
+        { type: "turn:snapshot", payload: { turn: expected } },
+        ...(kind === "bg_bash" ? [{ type: "log:notification", payload: { event: bg } }] : []),
+      ] } }]
+      socket.fire("turn:events", { session_id: "log", events: records })
+      socket.fire("turn:events", { session_id: "log", events: records, replayed: true })
+      socket.fire("turn:end", { ...expected, session_id: "raw" })
+      if (kind === "bg_bash") {
+        socket.fire("turn:events", { session_id: "raw", events: [bg] })
+        expect(onLogBackground).toHaveBeenCalledTimes(1)
+        expect(onRawBackground).toHaveBeenCalledWith(expect.objectContaining({ id: "task", status: "succeeded" }))
+      }
+      for (const session of [log, raw, history]) {
+        expect(session.getState().turns).toHaveLength(1)
+        expect(session.getState().messages).toEqual(history.getState().messages)
+        expect(completionNotice(session.getState().messages[0]?.blocks)).toMatchObject({ source, title: message })
+      }
+      hub.disposeAll()
+    },
+  )
 
   it.each(["root", "agent:child"])("log questions stay paused until %s resumes", async (loopName) => {
     const socket = new FakeSocket()

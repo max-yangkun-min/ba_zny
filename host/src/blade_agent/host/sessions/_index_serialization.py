@@ -137,6 +137,11 @@ def row_to_info(
         sandbox_version,
         chat_group_id,
         initiator,
+        parent_session_id,
+        subagent_name,
+        subagent_create_request_id,
+        subagent_isolation,
+        subagent_readonly,
     ) = row
     session_id = str(sid)
     solution_identity = None
@@ -197,4 +202,9 @@ def row_to_info(
         ba_version=None if ba_version is None else str(ba_version),
         sandbox_version=None if sandbox_version is None else str(sandbox_version),
         chat_group_id=None if chat_group_id is None else str(chat_group_id),
+        parent_session_id=parent_session_id,
+        subagent_name=subagent_name,
+        subagent_create_request_id=subagent_create_request_id,
+        subagent_isolation=subagent_isolation,
+        subagent_readonly=subagent_readonly,
     )

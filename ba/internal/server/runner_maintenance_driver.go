@@ -16,7 +16,7 @@ type RunnerMaintenanceDriver struct {
 	ready                   func() bool
 	consume, tick, finalize func(context.Context) error
 	dispatch                func(context.Context) error
-	packEvents              func(context.Context) error
+	packEvents, background  func(context.Context) error
 	cancel                  context.CancelFunc
 	done                    chan struct{}
 }
@@ -43,7 +43,7 @@ func (d *RunnerMaintenanceDriver) Start(parent context.Context) {
 		}{
 			{"consume", 5 * time.Second, d.consume}, {"tick", 5 * time.Second, d.tick}, {"finalize", 2 * time.Second, d.finalize},
 			{"dispatch", 5 * time.Second, d.dispatch},
-			{"pack events", time.Second, d.packEvents},
+			{"pack events", time.Second, d.packEvents}, {"background", 2 * time.Second, d.background},
 		} {
 			if unit.work == nil {
 				continue

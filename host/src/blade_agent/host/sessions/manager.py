@@ -1036,6 +1036,11 @@ class SessionManager:
         chat_group_id: str | None = None,
         scheduled_task: dict[str, Any] | None = None,
         enabled_plugin_ids: tuple[str, ...] = (),
+        parent_session_id: str | None = None,
+        subagent_name: str | None = None,
+        subagent_create_request_id: str | None = None,
+        subagent_isolation: str | None = None,
+        subagent_readonly: bool = False,
     ) -> tuple[SessionInfo, JsonlHistoryStore]:
         self.user_workspace(session_id).mkdir(parents=True, exist_ok=True)
         self.blade_meta_dir(session_id).mkdir(parents=True, exist_ok=True)
@@ -1067,6 +1072,11 @@ class SessionManager:
             chat_group_id=chat_group_id,
             scheduled_task=scheduled_task,
             enabled_plugin_ids=enabled_plugin_ids,
+            parent_session_id=parent_session_id,
+            subagent_name=subagent_name,
+            subagent_create_request_id=subagent_create_request_id,
+            subagent_isolation=subagent_isolation,
+            subagent_readonly=subagent_readonly,
         )
         self.heal_session_layout(session_id)
         if materialize_workspace:

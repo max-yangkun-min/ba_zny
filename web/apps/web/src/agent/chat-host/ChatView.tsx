@@ -1,3 +1,4 @@
+import { isReadOnlySession } from "@blade-hq/agent-client/internal"
 import { ChatPanel, type ChatPanelProps } from "@blade-hq/agent-react/internal"
 import { useCallback, useEffect, useState } from "react"
 import { SessionStatsSlot } from "../../components/chat/SessionStatsSlot"
@@ -41,10 +42,9 @@ export function ChatView(props: ChatViewProps) {
   const effectiveRenderMode = explicitRenderMode ?? sessionRenderMode
 
   const session = useSessionDetail(sessionId)
-  const viewerRole = useSessionState(sessionId, (state) => state.viewerRole)
+  const readOnly = useSessionState(sessionId, (state) => isReadOnlySession(state, session))
   const publicSharingEnabled = useRuntimeFeaturesStore((state) => state.publicSharingEnabled)
-  const isOwner =
-    Boolean(session) && session?.viewer_role !== "viewer" && viewerRole !== "viewer"
+  const isOwner = Boolean(session) && !readOnly
 
   const hasHeaderMenu = useSessionSurfaceRegistry(
     (state) => (state.headerMenuCountBySession[sessionId] ?? 0) > 0,

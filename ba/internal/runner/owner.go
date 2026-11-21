@@ -36,32 +36,6 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		return nil, r.AckRun(ctx, claim.ID)
 	}
 	step := lastStepEnd(entries, claim.Request.RunID)
-	if claim.Request.NotificationID != "" && !started && waitingForAnswer(entries) {
-		if err := writer.Close(); err != nil {
-			return nil, err
-		}
-		return nil, r.AckRun(ctx, claim.ID)
-	}
-	if claim.Request.NotificationID != "" && !started && backgroundInputPresent(entries, claim.Request.NotificationID) {
-		task, readErr := ReadBackgroundTask(workspace, claim.Request.SessionID, claim.Request.BackgroundTaskID)
-		if readErr != nil {
-			writer.Close()
-			return nil, readErr
-		}
-		if claim.Request.RunID != BackgroundRunID(task) || claim.Request.UserID != task.UserID ||
-			claim.Request.NotificationID != BackgroundNotificationID(task) {
-			writer.Close()
-			return nil, errors.New("background run does not match notification")
-		}
-		if err := MarkBackgroundNotified(workspace, task); err != nil {
-			writer.Close()
-			return nil, err
-		}
-		if err := writer.Close(); err != nil {
-			return nil, err
-		}
-		return nil, r.AckRun(ctx, claim.ID)
-	}
 	if err = r.PruneDeadLease(ctx, claim.Request.SessionID); err != nil {
 		writer.Close()
 		return nil, err
@@ -71,16 +45,6 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 			writer.Close()
 			return nil, err
 		}
-	}
-	if claim.Request.NotificationID != "" && started && claim.Request.Kind != "recover" {
-		_, appendErr := appendBackgroundInput(ctx, writer, workspace, claim.Request)
-		if appendErr != nil {
-			return nil, r.failStartedBackground(ctx, writer, claim)
-		}
-		if err := writer.Close(); err != nil {
-			return nil, err
-		}
-		return nil, r.AckRun(ctx, claim.ID)
 	}
 	var duplicate, interrupt, rewound bool
 	switch claim.Request.Kind {
@@ -244,11 +208,6 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		if _, err = writer.AppendImagesBatch(ctx, append([]sessions.Entry{record}, approval...)); err != nil {
 			return nil, err
 		}
-		if claim.Request.NotificationID != "" {
-			if _, err = appendBackgroundInput(ctx, writer, workspace, claim.Request); err != nil {
-				return nil, r.failStartedBackground(ctx, writer, claim)
-			}
-		}
 	}
 	if claim.Request.Kind == "recover" {
 		if _, err := writer.Append(ctx, sessions.Entry{Kind: "run_recovered", Extra: map[string]json.RawMessage{"run_id": quoted(claim.Request.RunID)}}); err != nil {
@@ -333,26 +292,6 @@ func interruptLostCompaction(ctx context.Context, writer *sessions.Writer, entri
 	return nil
 }
 
-func waitingForAnswer(entries []sessions.Entry) bool {
-	latest := sessions.ActiveBusinessRun(sessions.HistoryFromEntries(entries))
-	return latest != nil && sessions.BusinessRunStatus(*latest) == "waiting_for_input"
-}
-
-func (r Redis) failStartedBackground(ctx context.Context, writer *sessions.Writer, claim PendingRun) error {
-	end, err := sessions.RunEndEntry(claim.Request.RunID,
-		sessions.RunOutcome{Status: "failed", FinishReason: "background_notification_unavailable"})
-	if err == nil {
-		_, err = writer.Append(ctx, end)
-	}
-	closeErr := writer.Close()
-	if err != nil {
-		return errors.Join(err, closeErr)
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return r.AckRun(ctx, claim.ID)
-}
 func quoted(s string) json.RawMessage { raw, _ := json.Marshal(s); return raw }
 
 // FailClaim records a rejected delivery under the same history lock as normal

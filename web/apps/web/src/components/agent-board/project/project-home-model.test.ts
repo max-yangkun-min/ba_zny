@@ -13,7 +13,7 @@ describe("project home model", () => {
           { session_type: "requirements" },
           { session_type: "agent_board_task" },
         ],
-        tasks: [{ status: "running" }, { status: "done" }],
+        tasks: [{ status: "running" }, { status: "ended" }],
         publishedApps: [{ status: "running" }, { status: "exited" }],
         gitChanges: [{}, {}, {}],
       }),

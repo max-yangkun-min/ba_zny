@@ -15,6 +15,7 @@ from blade_agent.host.db import _alembic_config
 
 def seed(connection):
     connection.exec_driver_sql("CREATE TABLE users(id TEXT PRIMARY KEY)")
+    connection.exec_driver_sql("CREATE TABLE sessions(id TEXT PRIMARY KEY)")
     connection.exec_driver_sql(
         'CREATE TABLE user_preferences(user_id TEXT, "key" TEXT, value TEXT, '
         'updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(user_id,"key"))'

@@ -2,6 +2,7 @@ import { apiFetch } from "@/agent"
 
 export interface AppDevBoardProject {
   id: number
+  user_id?: string
   name: string
   description: string
   workspace_path: string

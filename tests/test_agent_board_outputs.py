@@ -5,9 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from blade_agent.host.tool_host.headless import SubmitResultToolProvider
 from blade_agent.server.routes._agent_board_runtime import (
-    HEADLESS_TASK_OUTPUT_SCHEMA,
     extract_task_outputs,
     task_runtime_summary,
 )
@@ -90,41 +88,3 @@ def test_terminal_run_failure_overrides_earlier_submit_success(
     assert summary["outputs"] == [
         {"type": "text", "content": "交付说明"}
     ]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("err_msg", ["", "\n"])
-async def test_submit_result_rejects_file_output(err_msg: str) -> None:
-    provider = SubmitResultToolProvider(HEADLESS_TASK_OUTPUT_SCHEMA)
-
-    result = await provider.call_tool(
-        "submit_result",
-        {
-            "summary": "完成",
-            "outputs": [{"type": "file", "path": "report.pdf"}],
-            "description": "完成任务",
-            "err_msg": err_msg,
-        },
-        context=SimpleNamespace(),
-    )
-
-    assert result.is_error is True
-    assert "outputs.0" in result.output
-
-
-@pytest.mark.asyncio
-async def test_submit_result_accepts_text_outputs() -> None:
-    provider = SubmitResultToolProvider(HEADLESS_TASK_OUTPUT_SCHEMA)
-
-    result = await provider.call_tool(
-        "submit_result",
-        {
-            "summary": "完成",
-            "outputs": [{"type": "text", "content": "结果说明"}],
-            "description": "完成任务",
-            "err_msg": "",
-        },
-        context=SimpleNamespace(),
-    )
-
-    assert result.is_error is False

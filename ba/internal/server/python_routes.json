@@ -2766,7 +2766,7 @@
   },
   "/api/agent-board/board-task-summary": {
    "get": {
-    "description": "Task counts per board column for every project visible to the caller.\n\nDone tasks older than two days count as archive, the same rule the\nper-project board-tasks list applies when it is read.",
+    "description": "Task counts per board column for every project visible to the caller.",
     "operationId": "get_board_task_summary_api_agent_board_board_task_summary_get",
     "responses": {
      "200": {
@@ -3668,6 +3668,53 @@
    }
   },
   "/api/agent-board/projects/{project_id}/board-tasks/{task_id}": {
+   "delete": {
+    "operationId": "delete_board_task_api_agent_board_projects__project_id__board_tasks__task_id__delete",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "title": "Project Id",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "path",
+      "name": "task_id",
+      "required": true,
+      "schema": {
+       "title": "Task Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Delete Board Task",
+    "tags": [
+     "agent-board"
+    ]
+   },
    "get": {
     "operationId": "get_board_task_api_agent_board_projects__project_id__board_tasks__task_id__get",
     "parameters": [
@@ -3768,6 +3815,65 @@
      }
     },
     "summary": "Update Board Task",
+    "tags": [
+     "agent-board"
+    ]
+   }
+  },
+  "/api/agent-board/projects/{project_id}/board-tasks/{task_id}/cleanup": {
+   "post": {
+    "operationId": "cleanup_board_task_api_agent_board_projects__project_id__board_tasks__task_id__cleanup_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "title": "Project Id",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "path",
+      "name": "task_id",
+      "required": true,
+      "schema": {
+       "title": "Task Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CleanupBoardTaskRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Cleanup Board Task",
     "tags": [
      "agent-board"
     ]
@@ -25663,8 +25769,12 @@
    "POST"
   ],
   "/api/agent-board/projects/{project_id}/board-tasks/{task_id}": [
+   "DELETE",
    "GET",
    "PATCH"
+  ],
+  "/api/agent-board/projects/{project_id}/board-tasks/{task_id}/cleanup": [
+   "POST"
   ],
   "/api/agent-board/projects/{project_id}/board-tasks/{task_id}/comments": [
    "POST"
@@ -27076,8 +27186,7 @@
    "enum": [
     "todo",
     "running",
-    "review",
-    "done",
+    "ended",
     "archive"
    ],
    "title": "AgentBoardTaskStatus",
@@ -28667,6 +28776,17 @@
     }
    },
    "title": "ChoiceLogprobs",
+   "type": "object"
+  },
+  "CleanupBoardTaskRequest": {
+   "properties": {
+    "confirm_dirty": {
+     "default": false,
+     "title": "Confirm Dirty",
+     "type": "boolean"
+    }
+   },
+   "title": "CleanupBoardTaskRequest",
    "type": "object"
   },
   "CommitProjectRequest": {
@@ -31899,16 +32019,12 @@
      "title": "Archive",
      "type": "integer"
     },
-    "done": {
-     "title": "Done",
+    "ended": {
+     "title": "Ended",
      "type": "integer"
     },
     "project_id": {
      "title": "Project Id",
-     "type": "integer"
-    },
-    "review": {
-     "title": "Review",
      "type": "integer"
     },
     "running": {
@@ -31924,8 +32040,7 @@
     "project_id",
     "todo",
     "running",
-    "review",
-    "done",
+    "ended",
     "archive"
    ],
    "title": "ProjectTaskSummary",
@@ -33730,6 +33845,17 @@
      ],
      "title": "Model"
     },
+    "parent_session_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Parent Session Id"
+    },
     "pinned_at": {
      "anyOf": [
       {
@@ -33848,6 +33974,28 @@
     "status": {
      "title": "Status",
      "type": "string"
+    },
+    "subagent_name": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Subagent Name"
+    },
+    "subagent_readonly": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Subagent Readonly"
     },
     "template_id": {
      "deprecated": true,

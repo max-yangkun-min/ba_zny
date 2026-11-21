@@ -5,8 +5,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useLocation } from "wouter"
 import {
   addBoardTaskComment,
+  cleanUpBoardTask,
   createBoardTask,
   fetchBoardTaskEvents,
+  reworkBoardTask,
   updateBoardTask,
 } from "../api/board-tasks"
 import type {
@@ -26,13 +28,20 @@ import {
   isRunningSessionStatus,
   type TaskDialogState,
   type TaskRuntimeSummary,
+  taskChanges,
+  taskOutcome,
   taskScopeLabel,
 } from "./board-model"
 
 export function useBoardTaskMutations(projectId: string) {
   const queryClient = useQueryClient()
   const invalidateTasks = useCallback(
-    () => void queryClient.invalidateQueries({ queryKey: queryKeys.agentBoard.boardTasks(projectId) }),
+    async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.agentBoard.boardTasks(projectId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.agentBoard.boardTaskSummary }),
+      ])
+    },
     [projectId, queryClient],
   )
   const createTaskMutation = useMutation({
@@ -54,7 +63,20 @@ export function useBoardTaskMutations(projectId: string) {
       })
     },
   })
-  return { createTaskMutation, updateTaskMutation, addCommentMutation, invalidateTasks }
+  const reworkMutation = useMutation({
+    mutationFn: ({ taskId, message }: { taskId: number; message: string }) =>
+      reworkBoardTask(projectId, taskId, message),
+    onSuccess: (_, { taskId }) => Promise.all([
+      invalidateTasks(),
+      queryClient.invalidateQueries({ queryKey: queryKeys.agentBoard.boardTaskEvents(projectId, taskId) }),
+    ]),
+  })
+  const cleanupMutation = useMutation({
+    mutationFn: ({ taskId, action }: { taskId: number; action: "cleanup" | "delete" }) =>
+      cleanUpBoardTask(projectId, taskId, action),
+    onSettled: invalidateTasks,
+  })
+  return { createTaskMutation, updateTaskMutation, addCommentMutation, reworkMutation, cleanupMutation, invalidateTasks }
 }
 
 export type BoardTaskMutations = ReturnType<typeof useBoardTaskMutations>
@@ -95,7 +117,7 @@ export function useTaskDialog({
   onExternalDialogClose,
 }: UseTaskDialogInput) {
   const [, navigate] = useLocation()
-  const { createTaskMutation, updateTaskMutation, addCommentMutation, invalidateTasks } = mutations
+  const { createTaskMutation, updateTaskMutation, addCommentMutation, reworkMutation, cleanupMutation, invalidateTasks } = mutations
   const [dialogState, setDialogState] = useState<TaskDialogState | null>(null)
   const [titleInput, setTitleInput] = useState("")
   const [descriptionInput, setDescriptionInput] = useState("")
@@ -112,7 +134,12 @@ export function useTaskDialog({
 
   const activeTask = dialogState?.task ?? null
   const activeTaskCurrent = activeTask ? (tasks.find((task) => task.id === activeTask.id) ?? activeTask) : null
+  const changes = useMemo(() => taskChanges(activeTaskCurrent), [activeTaskCurrent])
+  const outcome = activeTaskCurrent ? taskOutcome(activeTaskCurrent) : ""
   const activeTaskSessionId = activeTaskCurrent?.session_id ?? null
+  const awaitingExecution = activeTaskCurrent?.status === "running" || activeTaskCurrent?.runtime_state === "queued"
+  const canRework = activeTaskCurrent?.assignee_type === "agent" && !awaitingExecution &&
+    activeTaskCurrent.status === "ended" && !!activeTaskSessionId && activeTaskCurrent.history_available !== false
   const taskReportQuery = useQuery({
     queryKey: queryKeys.agentBoard.boardTaskReport(projectId, activeTaskSessionId),
     queryFn: async () => {
@@ -126,7 +153,8 @@ export function useTaskDialog({
       } while (before !== undefined)
       return ""
     },
-    enabled: !!projectId && !!activeTaskSessionId,
+    enabled: !!projectId && !!activeTaskSessionId && !outcome &&
+      activeTaskCurrent?.history_available !== false && !awaitingExecution,
   })
   const taskEventsQuery = useQuery({
     queryKey: queryKeys.agentBoard.boardTaskEvents(projectId, activeTask?.id),
@@ -138,9 +166,12 @@ export function useTaskDialog({
   })
   const activeTaskEvents = taskEventsQuery.data ?? []
   const activeTaskReport = taskReportQuery.data ?? ""
-  const activeTaskCompletionEvent = [...activeTaskEvents].reverse().find((event) => event.kind === "submit_result")
+  const activeTaskCompletionEvent = [...activeTaskEvents].reverse().find(
+    (event) => ["run_succeeded", "run_failed", "interrupted", "stopped", "submit_result"].includes(event.kind),
+  )
   const activeTaskReportText =
-    activeTaskReport || activeTaskCompletionEvent?.description || activeTaskCurrent?.runtime_description || ""
+    awaitingExecution ? "" :
+      outcome || activeTaskReport || activeTaskCompletionEvent?.description || ""
   const activeTaskTextOutputs = getTaskTextOutputs(activeTaskCurrent)
   const activeUserEvents = activeTaskEvents.filter((event) => event.actor === "user" || event.kind === "user_comment")
   const activeProcessEvents = activeTaskEvents.filter((event) => event.actor !== "user" && event.kind !== "user_comment")
@@ -279,20 +310,44 @@ export function useTaskDialog({
     }
   }, [addCommentMutation, commentInput, dialogState])
 
-  const handleAcceptTask = useCallback(async () => {
-    if (!activeTaskCurrent || activeTaskCurrent.assignee_type !== "agent" || activeTaskCurrent.status !== "review") {
-      return
-    }
+  const handleRework = async () => {
+    const message = commentInput.trim()
+    if (!activeTaskCurrent || !canRework || !message) return
     setActionError("")
     try {
-      await updateTaskMutation.mutateAsync({
-        taskId: activeTaskCurrent.id,
-        payload: { status: "done" },
-      })
+      await reworkMutation.mutateAsync({ taskId: activeTaskCurrent.id, message })
+      setCommentInput("")
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "确认任务完成失败")
+      setActionError(error instanceof Error ? error.message : "继续追问失败")
     }
-  }, [activeTaskCurrent, updateTaskMutation])
+  }
+
+  const handleArchive = async () => {
+    if (!activeTaskCurrent || activeTaskCurrent.status !== "ended") return
+    setActionError("")
+    try {
+      await updateTaskMutation.mutateAsync({ taskId: activeTaskCurrent.id, payload: { status: "archive" } })
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "归档失败")
+    }
+  }
+
+  const handleCleanup = async (action: "cleanup" | "delete") => {
+    if (!activeTaskCurrent) return
+    setActionError("")
+    try {
+      const result = await cleanupMutation.mutateAsync({ taskId: activeTaskCurrent.id, action })
+      if (result.deleted) {
+        closeTaskDetail()
+      } else if (!result.removed) {
+        setActionError(result.workspace_path
+          ? `工作目录已保留在 ${result.workspace_path}。请检查改动后再清理。`
+          : "操作未完成，请刷新任务后重试")
+      }
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "操作失败，请重试")
+    }
+  }
 
   const handleSubmit = useCallback(async () => {
     const trimmedTitle = titleInput.trim()
@@ -393,10 +448,11 @@ export function useTaskDialog({
   const activeTaskConversationUrl = activeTaskCurrent
     ? getTaskConversationUrl(activeTaskCurrent, projectId, isConversationBoard)
     : null
-  const activeTaskIsRunning = activeTaskCurrent?.session_id
+  const activeTaskIsRunning = activeTaskCurrent?.status === "running" && (activeTaskCurrent.session_id
     ? isRunningSessionStatus(sessionStatusById[activeTaskCurrent.session_id])
-    : false
-  const isSubmitting = createTaskMutation.isPending || updateTaskMutation.isPending || addCommentMutation.isPending
+    : false)
+  const isSubmitting = createTaskMutation.isPending || updateTaskMutation.isPending ||
+    addCommentMutation.isPending || reworkMutation.isPending || cleanupMutation.isPending
   const activeRuntime = activeTaskCurrent ? taskRuntimeByTaskId[activeTaskCurrent.id] : null
   const activeScopeLabel = activeTaskCurrent ? taskScopeLabel(activeTaskCurrent) : ""
   const activeAssigneeName = assigneeType === "user"
@@ -446,13 +502,17 @@ export function useTaskDialog({
     activeAgentTaskLocked,
     displayStatus,
     isCommentPending: addCommentMutation.isPending,
-    isUpdatePending: updateTaskMutation.isPending,
+    isReworkPending: reworkMutation.isPending,
+    canRework,
+    changes,
     openCreateDialog,
     handleCardClick,
     closeTaskDetail,
     dismissDialogForConversation,
     handleAddComment,
-    handleAcceptTask,
+    handleRework,
+    handleArchive,
+    handleCleanup,
     handleSubmit,
     selectHumanAssignee,
     selectAgentAssignee,

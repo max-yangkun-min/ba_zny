@@ -5,10 +5,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from blade_agent.host.agent_board.models import (
-    AgentBoardTaskRunState,
     AgentBoardTaskStatus,
 )
 from blade_agent.host.agent_board import AgentBoardStore, PortLeaseExhaustedError
@@ -21,7 +21,6 @@ from blade_agent.server.deps import (
     get_user_db,
 )
 from blade_agent.server.routes import agent_board as agent_board_routes
-from blade_agent.server.routes import _agent_board_task_runs as task_run_routes
 from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
 from blade_agent.services.sandbox_port_pool import (
     DEFAULT_USER_BLOCK_SIZE,
@@ -548,12 +547,13 @@ def test_agent_task_create_returns_todo_and_queues_run(
     assert project_response.status_code == 200
     project_id = project_response.json()["id"]
 
-    scheduled: list[int] = []
-    monkeypatch.setattr(
-        task_run_routes,
-        "schedule_task_run",
-        lambda run_id: scheduled.append(run_id),
-    )
+    scheduled = []
+
+    async def dispatch(task, _project, **_kwargs):
+        scheduled.append(task)
+        return task
+
+    monkeypatch.setattr(agent_board_routes, "dispatch_task", dispatch)
 
     task_response = client.post(
         f"/api/agent-board/projects/{project_id}/board-tasks",
@@ -570,7 +570,7 @@ def test_agent_task_create_returns_todo_and_queues_run(
     assert task_response.status_code == 200
     payload = task_response.json()
     assert payload["status"] == "todo"
-    assert payload["active_run_id"] == scheduled[0].id
+    assert payload["id"] == scheduled[0].id
 
 
 @pytest.mark.parametrize(
@@ -634,11 +634,11 @@ def test_agent_task_saves_owner_credential_before_queuing_imported_skill(
     monkeypatch.setattr(
         agent_board_routes, "get_registry_pat_for_user_async", resolve_pat
     )
-    monkeypatch.setattr(
-        task_run_routes,
-        "schedule_task_run",
-        lambda _run: events.append("dispatch"),
-    )
+    async def dispatch(task, _project, **_kwargs):
+        events.append("dispatch")
+        return task
+
+    monkeypatch.setattr(agent_board_routes, "dispatch_task", dispatch)
     headers = _auth()
     token = headers["Authorization"].removeprefix("Bearer ")
 
@@ -679,12 +679,13 @@ def test_human_task_does_not_create_execution_run(
     )
     assert project_response.status_code == 200
     project_id = project_response.json()["id"]
-    scheduled: list[int] = []
-    monkeypatch.setattr(
-        task_run_routes,
-        "schedule_task_run",
-        lambda run: scheduled.append(run.id),
-    )
+    scheduled = []
+
+    async def dispatch(task, _project, **_kwargs):
+        scheduled.append(task.id)
+        return task
+
+    monkeypatch.setattr(agent_board_routes, "dispatch_task", dispatch)
 
     response = client.post(
         f"/api/agent-board/projects/{project_id}/board-tasks",
@@ -723,7 +724,7 @@ def test_finished_human_task_cannot_be_started(
     task = get_agent_board_store().create_task(
         project_id,
         title="已经结束",
-        status=AgentBoardTaskStatus.DONE,
+        status=AgentBoardTaskStatus.ARCHIVE,
         assignee_type="user",
         assignee_name="user-u1",
         assignee_user_id="u1",
@@ -738,7 +739,7 @@ def test_finished_human_task_cannot_be_started(
     assert response.json()["detail"] == "任务当前状态不能发起"
     unchanged = get_agent_board_store().get_task(task.id, project_id)
     assert unchanged is not None
-    assert unchanged.status == AgentBoardTaskStatus.DONE
+    assert unchanged.status == AgentBoardTaskStatus.ARCHIVE
     assert unchanged.session_id is None
 
 
@@ -841,7 +842,7 @@ def test_reassigning_agent_task_to_human_preserves_workspace(
     task = store.create_task(
         project_id,
         title="已完成的智能体任务",
-        status=AgentBoardTaskStatus.REVIEW,
+        status=AgentBoardTaskStatus.ENDED,
         assignee_type="agent",
         assignee_name="default",
         origin_session_id="old-origin-session",
@@ -941,29 +942,24 @@ def test_task_events_endpoint_returns_only_active_run(
     task = store.create_task(
         project_id,
         title="返工任务",
-        status=AgentBoardTaskStatus.REVIEW,
+        status=AgentBoardTaskStatus.ENDED,
         assignee_type="agent",
         assignee_name="default",
     )
-    first = store.create_task_run(task.id, project_id)
-    assert first is not None
-    assert store.claim_task_run(first.id)
-    assert store.finish_task_run(
-        first.id,
-        state=AgentBoardTaskRunState.FAILED,
-    )
-    second = store.create_task_run(task.id, project_id)
-    assert second is not None
-    for run, description in (
-        (first, "上一轮结果"),
-        (second, "当前轮进展"),
-    ):
+    with get_engine().runner.db.begin() as conn:
+        for generation in (1, 2):
+            conn.execute(sa.text(
+                "INSERT INTO agent_board_task_run(id,project_id,task_id,generation,state,created_at,updated_at) "
+                "VALUES(:generation,:project,:task,:generation,'completed','2026','2026')"
+            ), {"generation": generation, "project": project_id, "task": task.id})
+    store.update_task(task.id, project_id, active_run_id=2)
+    for run_id, description in ((1, "上一轮结果"), (2, "当前轮进展")):
         store.add_task_event(
             project_id=project_id,
             task_id=task.id,
-            run_id=run.id,
+            run_id=run_id,
             session_id="board",
-            source_id=f"event:{run.id}",
+            source_id=f"event:{run_id}",
             kind="tool_description",
             description=description,
         )

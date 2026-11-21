@@ -64,7 +64,7 @@ func capacitySessionDB(t *testing.T, owners []string) *sql.DB {
 			is_example INTEGER, memory_enabled INTEGER, is_persistent INTEGER,
 			is_headless INTEGER, session_env TEXT, compaction_ratio REAL,
 			workspace_id TEXT, workspace_path TEXT, disable_tools_json TEXT,
-			ba_version TEXT, sandbox_version TEXT, chat_group_id TEXT, initiator TEXT
+			ba_version TEXT, sandbox_version TEXT, chat_group_id TEXT, initiator TEXT,parent_session_id TEXT,subagent_name TEXT,subagent_create_request_id TEXT,subagent_isolation TEXT,subagent_readonly BOOLEAN NOT NULL DEFAULT FALSE
 		);`); err != nil {
 		t.Fatal(err)
 	}

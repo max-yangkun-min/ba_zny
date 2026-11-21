@@ -1,3 +1,4 @@
+import { completionNotice } from "@blade-hq/agent-client/internal"
 import { groupAdjacentContextRuns, isBackgroundWakeMessage } from "@blade-hq/agent-client/internal"
 import { contentPreview, isHiddenInternalMessage } from "@blade-hq/agent-client/internal"
 import type { ChatMessage } from "@blade-hq/agent-client/internal"
@@ -216,7 +217,7 @@ export function buildMessageListBlocks({
       continue
     }
 
-    if (message.role === "assistant") {
+    if (message.role === "assistant" && !completionNotice(message.blocks)) {
       assistantBuffer.push(message)
       continue
     }

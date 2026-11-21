@@ -1,0 +1,62 @@
+package serverapi
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+)
+
+func (c *Client) SubagentTool(ctx context.Context, lookup Lookup, tool string, arguments map[string]any) (json.RawMessage, error) {
+	ctx, cancel := context.WithTimeout(ctx, 125*time.Second)
+	defer cancel()
+	gateway := *c
+	gateway.baseURL = c.pluginURL
+	var output json.RawMessage
+	err := gateway.post(ctx, "/api/internal/runner/subagents/"+tool, map[string]any{
+		"session_id": lookup.SessionID, "user_id": lookup.UserID, "arguments": arguments,
+	}, &output)
+	return output, err
+}
+
+func (c *Client) PrepareSubagent(ctx context.Context, input, output any) error {
+	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+	return c.post(ctx, "/internal/runner/prepare-subagent", input, output)
+}
+
+func (c *Client) SubagentRoster(ctx context.Context, lookup Lookup) (Atom, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	gateway := *c
+	gateway.baseURL = c.pluginURL
+	var atom Atom
+	err := gateway.post(ctx, "/api/internal/runner/subagents/roster", map[string]string{
+		"session_id": lookup.SessionID, "user_id": lookup.UserID,
+	}, &atom)
+	return atom, err
+}
+
+func IsSubagentTool(name string) bool {
+	switch name {
+	case "builtin:spawn_agent", "builtin:send_message", "builtin:interrupt_agent", "builtin:wait":
+		return true
+	default:
+		return false
+	}
+}
+
+// StageSteers keeps answer recovery on the same durable AppendInput path as
+// an ordinary running session, before the first model step drains commands.
+func (c *Client) StageSteers(ctx context.Context, lookup Lookup, runID string) error {
+	if c.pluginURL == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	gateway := *c
+	gateway.baseURL = c.pluginURL
+	var result struct{}
+	return gateway.post(ctx, "/api/internal/runner/stage-steers", map[string]string{
+		"session_id": lookup.SessionID, "user_id": lookup.UserID, "run_id": runID,
+	}, &result)
+}

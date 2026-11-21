@@ -1,6 +1,11 @@
 import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
-import { ArrowLeft, CircleCheck, Loader2, X } from "lucide-react"
-import { type BoardProject, getProjectDisplayName } from "./board-model"
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@blade-hq/ui/composites/alert-dialog"
+import { ArrowLeft, Loader2, X } from "lucide-react"
+import { useState } from "react"
+import { type BoardProject, displayTaskText, getProjectDisplayName } from "./board-model"
 import { TaskActivity } from "./TaskActivity"
 import { TaskAside } from "./TaskAside"
 import type { TaskDialogController } from "./use-task-dialog"
@@ -10,11 +15,13 @@ export function TaskDialog({
   project,
   isConversationBoard,
   isRouteTaskDetail,
+  currentUserId,
 }: {
   dialog: TaskDialogController
   project: BoardProject | null
   isConversationBoard: boolean
   isRouteTaskDetail: boolean
+  currentUserId?: string
 }) {
   const { dialogState, activeTaskCurrent, closeTaskDetail } = dialog
   if (!dialogState) return null
@@ -58,10 +65,15 @@ export function TaskDialog({
       </div>
 
       {dialog.actionError ? (
-        <div className="agent-board-task-error border-t border-border px-7 py-2 text-xs text-[hsl(var(--swf-danger))]">{dialog.actionError}</div>
+        <div className="agent-board-task-error border-t border-border px-7 py-2 text-xs text-[hsl(var(--swf-danger))]">{displayTaskText(dialog.actionError)}</div>
       ) : null}
 
-      <TaskDialogFooter dialog={dialog} />
+      <TaskDialogFooter
+        key={activeTaskCurrent?.id ?? "new"}
+        dialog={dialog}
+        projectOwner={!!currentUserId && project?.user_id === currentUserId}
+        currentUserId={currentUserId}
+      />
     </>
   )
 
@@ -90,31 +102,64 @@ export function TaskDialog({
   )
 }
 
-function TaskDialogFooter({ dialog }: { dialog: TaskDialogController }) {
-  const { dialogState, activeTaskCurrent, isUpdatePending, isSubmitting, closeTaskDetail } = dialog
-  if (
-    dialogState?.mode === "edit" &&
-    activeTaskCurrent?.assignee_type === "agent" &&
-    activeTaskCurrent.status === "review"
-  ) {
+function TaskDialogFooter({
+  dialog, projectOwner, currentUserId,
+}: {
+  dialog: TaskDialogController
+  projectOwner: boolean
+  currentUserId?: string
+}) {
+  const { dialogState, activeTaskCurrent, isSubmitting, closeTaskDetail, changes } = dialog
+  const [confirmation, setConfirmation] = useState<"cleanup" | "delete" | null>(null)
+  if (activeTaskCurrent) {
+    const { status, origin_owner_user_id, assignee_user_id } = activeTaskCurrent
+    const awaitingExecution = status === "running" || activeTaskCurrent.runtime_state === "queued"
+    const canArchive = status === "ended" && !awaitingExecution &&
+      ((!origin_owner_user_id && !assignee_user_id) ||
+        origin_owner_user_id === currentUserId || assignee_user_id === currentUserId)
+    const canCleanup = projectOwner && !!activeTaskCurrent.workspace_cleanup_url
+    const canDelete = projectOwner && !awaitingExecution
+    if (!canArchive && !canCleanup && !canDelete) return null
+    const cleanup = confirmation === "cleanup"
+    const actionClass = "rounded-[8px] border border-border px-3 py-2 text-xs hover:bg-muted disabled:opacity-60"
     return (
-      <div className="agent-board-task-footer flex shrink-0 items-center justify-between border-t border-border px-7 py-4">
-        <span className="text-xs text-muted-foreground">
-          请检查交付结果；确认后任务将进入已完成。
-        </span>
-        <button
-          type="button"
-          className="inline-flex items-center gap-1.5 rounded-[8px] bg-[hsl(var(--swf-success))] px-4 py-2 text-xs font-semibold text-[hsl(var(--swf-on-semantic))] transition-colors duration-[120ms] ease-out hover:bg-[hsl(var(--swf-success)/0.85)] disabled:cursor-not-allowed disabled:opacity-60"
-          disabled={isUpdatePending}
-          onClick={() => void dialog.handleAcceptTask()}
-        >
-          {isUpdatePending ? (
-            <Loader2 size={14} className="animate-spin" />
-          ) : (
-            <CircleCheck size={14} />
-          )}
-          确认完成
-        </button>
+      <div className="agent-board-task-footer flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border px-7 py-4">
+        {canArchive && (
+          <button type="button" className={actionClass} disabled={isSubmitting} onClick={() => void dialog.handleArchive()}>
+            归档
+          </button>
+        )}
+        {canCleanup && (
+          <button type="button" className={actionClass} disabled={isSubmitting} onClick={() => setConfirmation("cleanup")}>
+            清理工作目录
+          </button>
+        )}
+        {canDelete && (
+          <button type="button" className={actionClass} disabled={isSubmitting} onClick={() => setConfirmation("delete")}>
+            删除任务
+          </button>
+        )}
+        <AlertDialog open={confirmation !== null} onOpenChange={(open) => { if (!open) setConfirmation(null) }}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{cleanup ? "清理工作目录？" : "删除任务？"}</AlertDialogTitle>
+              <AlertDialogDescription>
+                {cleanup
+                  ? "清理后，目录里未提交的改动将永久丢失。请先保存需要的文件。"
+                  : "如果工作目录有未提交的改动，任务会先归档，并保留目录供你检查。"}
+                {changes.directory && <span className="mt-2 block break-all">{changes.directory}</span>}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>取消</AlertDialogCancel>
+              <AlertDialogAction disabled={isSubmitting} onClick={() => {
+                if (confirmation) void dialog.handleCleanup(confirmation)
+              }}>
+                {cleanup ? "确认清理" : "确认删除"}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </div>
     )
   }

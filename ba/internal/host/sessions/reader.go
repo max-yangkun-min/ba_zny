@@ -66,7 +66,7 @@ func parseTime(v any) (time.Time, error) {
 	return t, err
 }
 
-const sessionColumns = `id,intent,status,created_at,updated_at,plan_summary,user_id,solution_id,solution_identity_json,biz_role_id,model,shared,replay_state,is_pinned,pinned_at,is_example,memory_enabled,is_persistent,is_headless,session_env,compaction_ratio,workspace_id,workspace_path,disable_tools_json,ba_version,sandbox_version,chat_group_id,initiator`
+const sessionColumns = `id,intent,status,created_at,updated_at,plan_summary,user_id,solution_id,solution_identity_json,biz_role_id,model,shared,replay_state,is_pinned,pinned_at,is_example,memory_enabled,is_persistent,is_headless,session_env,compaction_ratio,workspace_id,workspace_path,disable_tools_json,ba_version,sandbox_version,chat_group_id,initiator,parent_session_id,subagent_name,subagent_create_request_id,subagent_isolation,subagent_readonly`
 
 type sessionScanDest struct {
 	x                                                         Session
@@ -79,7 +79,7 @@ type sessionScanDest struct {
 
 func newSessionScanDest(extras ...any) *sessionScanDest {
 	d := &sessionScanDest{}
-	d.values = []any{&d.x.ID, &d.x.Intent, &d.x.Status, &d.created, &d.updated, &d.x.PlanSummary, &d.x.UserID, &d.x.SolutionID, &d.identity, &d.x.BizRoleID, &d.x.Model, &d.shared, &d.replay, &d.pinnedFlag, &d.pinned, &d.example, &d.memory, &d.persistent, &d.headless, &d.env, &d.ratio, &d.x.WorkspaceID, &d.x.WorkspacePath, &d.tools, &d.x.BAVersion, &d.x.SandboxVersion, &d.x.ChatGroupID, &d.x.Initiator}
+	d.values = []any{&d.x.ID, &d.x.Intent, &d.x.Status, &d.created, &d.updated, &d.x.PlanSummary, &d.x.UserID, &d.x.SolutionID, &d.identity, &d.x.BizRoleID, &d.x.Model, &d.shared, &d.replay, &d.pinnedFlag, &d.pinned, &d.example, &d.memory, &d.persistent, &d.headless, &d.env, &d.ratio, &d.x.WorkspaceID, &d.x.WorkspacePath, &d.tools, &d.x.BAVersion, &d.x.SandboxVersion, &d.x.ChatGroupID, &d.x.Initiator, &d.x.ParentSessionID, &d.x.SubagentName, &d.x.SubagentCreateRequestID, &d.x.SubagentIsolation, &d.x.SubagentReadonly}
 	d.values = append(d.values, extras...)
 	return d
 }
@@ -208,7 +208,7 @@ func (r *Reader) Count(ctx context.Context, o ListOptions) (int, error) {
 
 func (r *Reader) sessionFilters(o ListOptions) ([]string, []any) {
 	var args []any
-	w := []string{`NOT EXISTS (SELECT 1 FROM scheduled_task_sessions st WHERE st.session_id=sessions.id)`}
+	w := []string{`(parent_session_id IS NULL OR NOT subagent_readonly)`, `NOT EXISTS (SELECT 1 FROM scheduled_task_sessions st WHERE st.session_id=sessions.id)`}
 	add := func(s string, v any) { args = append(args, v); w = append(w, s+r.bind(len(args))) }
 	if o.ViewerUserID != nil {
 		add("user_id = ", *o.ViewerUserID)

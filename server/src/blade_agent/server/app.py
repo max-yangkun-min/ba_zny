@@ -156,6 +156,7 @@ from .platform_config_fanout import (
     apply_reload as apply_platform_config_reload,
 )
 from .session_route_proxy import SessionRouteProxy
+from .session_service_routes import extract_session_id_from_path
 
 logger = logging.getLogger(__name__)
 
@@ -353,26 +354,26 @@ async def _run_transfer_sweeper(interval_seconds: int) -> None:
 
 
 async def _run_startup_agent_board_recovery() -> None:
-    from blade_agent.host.worker_roles import is_multi_worker, is_daemon_worker
-    if is_multi_worker() and not is_daemon_worker():
-        return
-    try:
-        from .routes._agent_board_task_runs import recover_task_runs
+    import redis
 
-        result = await recover_task_runs()
-        logger.info(
-            "startup agent board recovery finished: "
-            "scheduled=%d resumed=%d stopped=%d reconciled=%d "
-            "deferred=%d cleaned=%d",
-            result["scheduled"],
-            result["resumed"],
-            result["stopped"],
-            result["reconciled"],
-            result["deferred"],
-            result["cleaned"],
-        )
+    from blade_agent.host.db import get_engine as get_db_engine
+    from .routes._agent_board_upgrade import reconcile_board_once
+
+    manager = get_engine().session_manager
+    redis_url = os.environ.get("BLADE_RUNNER_REDIS_URL")
+
+    def reconcile() -> None:
+        database = get_db_engine(manager.workspace / ".sessions.db")
+        if redis_url:
+            with redis.Redis.from_url(redis_url, decode_responses=True, socket_timeout=2) as client:
+                reconcile_board_once(manager.workspace, manager, database, client)
+        else:
+            reconcile_board_once(manager.workspace, manager, database, None)
+
+    try:
+        await asyncio.to_thread(reconcile)
     except Exception:
-        logger.warning("agent board recovery failed (non-fatal)", exc_info=True)
+        logger.exception("could not reconcile legacy board executions")
 
 
 async def _run_startup_operations_analytics_session_cleanup() -> None:
@@ -904,6 +905,13 @@ def create_app(
 
     @app.middleware("http")
     async def route_session_to_owner(request: Request, call_next):
+        # Nginx sends Python-owned routes directly here, bypassing the Go write guard.
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            session_id = extract_session_id_from_path(request.url.path)
+            if session_id is not None and await asyncio.to_thread(
+                get_engine().session_manager.index.is_subagent_readonly, session_id,
+            ):
+                return JSONResponse(status_code=403, content={"detail": "This session is read-only"})
         proxy = request.app.state.session_route_proxy
         return await proxy.dispatch(request, call_next)
 

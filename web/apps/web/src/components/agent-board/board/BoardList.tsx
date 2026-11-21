@@ -5,15 +5,18 @@ import {
   displayTaskText,
   getProgressStatusPillStyle,
   getRuntimeLineClass,
+  getTaskConversationUrl,
   PROGRESS_STATUS_LABEL,
   PROGRESS_STATUS_PILL_CLASS,
   type TaskRuntimeSummary,
   taskAssigneeLabel,
+  taskChanges,
   taskDisplayTitle,
 } from "./board-model"
 import { AssigneeAvatar, StatusFlowIcon } from "./board-ui"
 
 export function BoardList({
+  projectId,
   boardColumns,
   filteredTasks,
   listChronological,
@@ -21,6 +24,7 @@ export function BoardList({
   isConversationBoard,
   onCardClick,
 }: {
+  projectId: string
   boardColumns: BoardColumnWithItems[]
   filteredTasks: BoardTask[]
   listChronological: boolean
@@ -71,6 +75,8 @@ export function BoardList({
         <tbody>
           {rows.map((item) => {
             const runtime = taskRuntimeByTaskId[item.id] ?? null
+            const changes = taskChanges(item)
+            const conversationUrl = item.status === "ended" ? getTaskConversationUrl(item, projectId, isConversationBoard) : null
             return (
               <tr key={item.id} className="bg-card hover:bg-muted/45">
                 <td className="border-b border-border px-5 py-3.5 align-top">
@@ -114,10 +120,16 @@ export function BoardList({
                       </span>
                     ) : (
                       <span className="text-[11px] text-muted-foreground">
-                        不活跃
+                        —
                       </span>
                     )}
                   </div>
+                  {changes.summary && <div className="mt-1 text-right text-[11px] text-muted-foreground">{changes.summary}</div>}
+                  {conversationUrl && (
+                    <a href={conversationUrl} target="_blank" rel="noreferrer" className="mt-1 block text-right text-[11px] text-primary hover:underline">
+                      查看完整执行过程
+                    </a>
+                  )}
                 </td>
               </tr>
             )

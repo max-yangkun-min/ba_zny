@@ -1,5 +1,5 @@
 import type { AgentSession, BladeClient, CreateSessionRequest } from "@blade-hq/agent-client/internal"
-import { BladeApiError } from "@blade-hq/agent-client/internal"
+import { BladeApiError, isReadOnlySession } from "@blade-hq/agent-client/internal"
 import { LockKeyhole } from "lucide-react"
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react"
 import type { PlanAgentActions } from "../chat/plan/presentation"
@@ -132,7 +132,7 @@ function ChatSessionView({
   const [notice, setNotice] = useState<string | null>(null)
   const source = useSingleSessionSource(session, !session || state === null)
   const resolvedSessionId = session?.sessionId
-  const isViewer = state?.viewerRole === "viewer"
+  const isViewer = state ? isReadOnlySession(state) : false
   const replaySpeed = state?.replay?.speed
   const replaying = state?.replay?.isReplay
   // biome-ignore lint/correctness/useExhaustiveDependencies: 这几个值只作为清除时机

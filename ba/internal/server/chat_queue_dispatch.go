@@ -164,14 +164,7 @@ func (d *queueDispatcher) dispatchSession(ctx context.Context, sid string) error
 			if err != nil {
 				return err
 			}
-			var options sendQueueOptions
-			if len(receipt.Options) == 0 {
-				continue
-			}
-			if err := json.Unmarshal(receipt.Options, &options); err != nil {
-				return err
-			}
-			if len(receipt.AppContext) == 0 && options.Answer == nil && options.WhatIf == nil && options.ReplayDecision == nil && len(options.Refs) == 0 && len(options.TopicAssetRefs) == 0 && options.OutputSchema == nil && options.QueueWhenRunning != nil && !*options.QueueWhenRunning {
+			if autoSteer(receipt) {
 				if _, err := q.deliver(ctx, sid, item.ID, item.Version); err != nil {
 					return err
 				}
@@ -232,6 +225,13 @@ func (d *queueDispatcher) dispatchSession(ctx context.Context, sid string) error
 					}
 					if retryBusy {
 						message = ""
+					}
+					if !retryBusy && q.readonly != nil {
+						if handled, err := q.settleUnstartedSubagent(ctx, item, message); err != nil {
+							return err
+						} else if handled {
+							continue
+						}
 					}
 					if _, changed, err := q.store.RecoverAttempt(ctx, item, message, true); err != nil {
 						return err
@@ -500,6 +500,8 @@ func (d *queueDispatcher) publish(ctx context.Context, user string, item chatque
 			preparationOptions["mode"], _ = json.Marshal(*intent.ModeOverride)
 			delete(preparationOptions, "mode_override")
 		}
+		source := queuedInputSource(item, options)
+		delete(preparationOptions, "input_source")
 		delete(preparationOptions, "next_turn_only")
 		for _, name := range []string{"queue_priority", "release_native_wait", "batch_key"} {
 			delete(preparationOptions, name)
@@ -604,6 +606,7 @@ func (d *queueDispatcher) publish(ctx context.Context, user string, item chatque
 		}
 
 		if err == nil {
+			prepared.Input.InputSource = source
 			if origin != nil {
 				prepared.Input.StartReason = "pack-event"
 				prepared.Input.PackEvent, _ = json.Marshal(origin)
@@ -636,6 +639,13 @@ func (d *queueDispatcher) publish(ctx context.Context, user string, item chatque
 	}
 	recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	if rejected && !delivered && definitePreparation && q.readonly != nil && item.Status == chatqueue.Claimed {
+		if handled, settleErr := q.settleUnstartedSubagent(recovery, item, message); settleErr != nil {
+			return errors.Join(err, settleErr)
+		} else if handled {
+			return nil
+		}
+	}
 	if _, changed, recoveryErr := q.store.RecoverAttempt(recovery, item, message, rejected); recoveryErr != nil {
 		return errors.Join(err, recoveryErr)
 	} else if changed && (rejected || definitePreparation) {

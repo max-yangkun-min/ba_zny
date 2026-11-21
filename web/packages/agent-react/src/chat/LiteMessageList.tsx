@@ -1,3 +1,4 @@
+import { CompletionNoticeRow, NamedSubagentCard } from "./RelatedWork"
 import { ChatLoadingIndicator, isPreparingReply } from "./ChatLoadingIndicator"
 import { useChatVirtualizer } from "./runtime/environment"
 import { ArrowRight, BookOpen, Download, ExternalLink, FilePenLine, FileText, Search, Terminal, Wrench } from "lucide-react"
@@ -12,7 +13,7 @@ import { useBladeClient } from "../context"
 import type { ChatMessage, ToolCallInfo } from "@blade-hq/agent-client/internal"
 import type { PostChatFollowup } from "@blade-hq/agent-client/internal"
 import type { ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client/internal"
-import { chatErrorForDisplay, isBackgroundWakeMessage } from "@blade-hq/agent-client/internal"
+import { chatErrorForDisplay, completionNotice, type CompletionNotice, isBackgroundWakeMessage, namedSubagent } from "@blade-hq/agent-client/internal"
 import { BackgroundWakeNotice } from "../components/BackgroundWakeNotice"
 import { PackEventNotice } from "../components/PackEventNotice"
 import { packEventTitle } from "@blade-hq/agent-client/internal"
@@ -81,6 +82,8 @@ type ContextDividerRow = { type: "context-divider"; key: string }
 
 type LiteRow =
   | { type: "background-wakeup"; key: string }
+  | { type: "completion-notice"; key: string; notice: CompletionNotice }
+  | { type: "named-subagent"; key: string; tool: ToolCallInfo }
   | { type: "pack-event"; key: string; title: string }
   | TextRow
   | MemoryRefsRow
@@ -138,6 +141,11 @@ export function buildLiteRows({
     if (block.type === "message") {
       const sourceTitle = packEventTitle(block.message)
       if (sourceTitle) rows.push({ type: "pack-event", key: `${block.key}:pack-event`, title: sourceTitle })
+      const notice = completionNotice(block.message.blocks)
+      if (notice) {
+        rows.push({ type: "completion-notice", key: block.key, notice })
+        continue
+      }
       if (isBackgroundWakeMessage(block.message)) {
         rows.push({ type: "background-wakeup", key: block.message.render_id ?? block.key })
         continue
@@ -205,6 +213,10 @@ export function buildLiteRows({
           }
         }
         for (const toolCall of message.tool_calls ?? []) {
+          if (namedSubagent(toolCall)) {
+            rows.push({ type: "named-subagent", key: toolCall.id, tool: toolCall })
+            continue
+          }
           const description = getToolDescription(toolCall)
           const running = getToolTone(toolCall.status) === "running"
           if (!description || !running) continue
@@ -407,7 +419,9 @@ export function LiteMessageList({
               ? `${row.key}:${row.feedback.updated_at}`
               : row.type === "memory-refs"
                 ? `${row.key}:${row.refs.length}`
-              : `${row.key}:${row.followup.suggestions.length}:${row.followup.final_artifacts?.length ?? 0}`,
+              : row.type === "followup"
+                  ? `${row.key}:${row.followup.suggestions.length}:${row.followup.final_artifacts?.length ?? 0}`
+                  : row.key,
     )
     .join("|")
 
@@ -512,6 +526,10 @@ export function LiteMessageList({
               >
                 {row.type === "text" ? (
                   <PlainTextMessage row={row} sessionId={sessionId} />
+                ) : row.type === "completion-notice" ? (
+                  <CompletionNoticeRow notice={row.notice} />
+                ) : row.type === "named-subagent" ? (
+                  <NamedSubagentCard tool={row.tool} sessionId={sessionId} />
                 ) : row.type === "background-wakeup" ? (
                   <BackgroundWakeNotice />
                 ) : row.type === "pack-event" ? (

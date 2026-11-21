@@ -79,8 +79,8 @@ export function ProjectListSection({
   }, [projects, query, sortBy])
 
   const runningProjects = projects.filter((project) => project.status === "running").length
-  const reviewCount = projects.reduce(
-    (sum, project) => sum + (taskSummaryByProjectId.get(project.id)?.review ?? 0),
+  const endedCount = projects.reduce(
+    (sum, project) => sum + (taskSummaryByProjectId.get(project.id)?.ended ?? 0),
     0,
   )
 
@@ -102,7 +102,7 @@ export function ProjectListSection({
             <span className="text-border">·</span>
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2 w-2 rounded-full bg-[hsl(var(--swf-success))]" />
-              {reviewCount} 个变更待评审
+              {endedCount} 个任务已结束
             </span>
           </div>
         </div>

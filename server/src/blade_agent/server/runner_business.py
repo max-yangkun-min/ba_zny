@@ -6,16 +6,11 @@ or passing an event callback never classifies an interactive run as a waiter.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timezone
-import json
 from typing import Any
 import uuid
 
 import sqlalchemy as sa
 
-from blade_agent.host.agent_board._task_run_store import TaskRunStoreMixin
-from blade_agent.host.agent_board.models import AgentBoardTaskRunState
-from blade_agent.host.db_models import AgentBoardTaskEvent, AgentBoardTaskRun
 from blade_agent.host.operations_analytics.store import OperationsAnalyticsStore
 from blade_agent.host.runner_port import RunTicket
 
@@ -28,41 +23,6 @@ Settlement = Callable[[sa.Connection, str, RunTicket], None]
 
 def new_ticket(session_id: str) -> RunTicket:
     return RunTicket(session_id, uuid.uuid4().hex)
-
-
-def settle_board_run(
-    conn: sa.Connection, run_id: int, *, state: AgentBoardTaskRunState,
-    description: str, error: str = "",
-) -> Any:
-    current = conn.execute(sa.select(AgentBoardTaskRun.state).where(
-        AgentBoardTaskRun.id == run_id,
-    ).with_for_update()).scalar_one_or_none()
-    if current == AgentBoardTaskRunState.STOPPING:
-        state = AgentBoardTaskRunState.STOPPED
-        description = "智能体任务已停止，可能保留部分修改"
-    run = TaskRunStoreMixin.finish_task_run_in_transaction(
-        conn, run_id, state=state, error=error,
-    )
-    if run is None:
-        return None
-    kind = {
-        AgentBoardTaskRunState.SUCCEEDED: "run_succeeded",
-        AgentBoardTaskRunState.FAILED: "run_failed",
-        AgentBoardTaskRunState.STOPPED: "stopped",
-    }[state]
-    if run.session_id:
-        conn.execute(sa.text(
-            "UPDATE session_run_waiters SET state='settled' "
-            "WHERE session_id=:sid AND owner=:owner AND state='waiting'"
-        ), {"sid": run.session_id, "owner": f"board:{run.id}"})
-    conn.execute(sa.insert(AgentBoardTaskEvent).values(
-        project_id=run.project_id, task_id=run.task_id, run_id=run.id,
-        session_id=run.session_id or "board", source_id=f"{kind}:{run.id}",
-        kind=kind, description=description, err_msg=error, actor="platform",
-        payload_json=json.dumps({"run_id": run.id, "generation": run.generation}),
-        created_at=datetime.now(timezone.utc).isoformat(),
-    ))
-    return run
 
 
 def interrupt_business(conn: sa.Connection, owner: str, ticket: RunTicket) -> None:

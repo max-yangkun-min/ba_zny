@@ -8,7 +8,7 @@ import asyncio
 import json
 import sqlite3
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 import sqlalchemy as sa
@@ -31,7 +31,6 @@ from ._task_event_store import TaskEventStoreMixin
 from ._task_run_store import (
     TASK_COLUMNS as _TASK_COLUMNS,
 )
-from ._task_run_store import TaskRunStoreMixin, insert_queued_task_run
 from .models import (
     AgentBoardProject,
     AgentBoardSession,
@@ -150,22 +149,10 @@ def _row_to_task(row) -> AgentBoardTask:  # noqa: ANN001
 
 
 _UNSET = object()
-_DONE_AUTO_ARCHIVE_AFTER = timedelta(days=2)
-
-
-def _parse_iso_datetime(value: str) -> datetime | None:
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
 
 
 class AgentBoardStore(
     PortLeaseStoreMixin,
-    TaskRunStoreMixin,
     MemberStoreMixin,
     AgentConfigStoreMixin,
     TaskEventStoreMixin,
@@ -770,36 +757,8 @@ class AgentBoardStore(
         return db.rowcount(result) > 0
 
 
-    def _archive_stale_done_tasks(self, project_id: int, s: Session) -> None:
-        now = datetime.now(timezone.utc)
-        threshold = now - _DONE_AUTO_ARCHIVE_AFTER
-        rows = s.execute(
-            sa.select(AgentBoardTaskRow.id, AgentBoardTaskRow.updated_at).where(
-                AgentBoardTaskRow.project_id == project_id,
-                AgentBoardTaskRow.status == AgentBoardTaskStatus.DONE,
-            )
-        ).all()
-        stale_ids = [
-            row[0]
-            for row in rows
-            if (updated_at := _parse_iso_datetime(str(row[1]))) is not None
-            and updated_at <= threshold
-        ]
-        if not stale_ids:
-            return
-        archive_time = now.isoformat()
-        s.execute(
-            sa.update(AgentBoardTaskRow)
-            .where(
-                AgentBoardTaskRow.project_id == project_id,
-                AgentBoardTaskRow.id.in_(stale_ids),
-            )
-            .values(status=AgentBoardTaskStatus.ARCHIVE, updated_at=archive_time)
-        )
-
     def list_tasks(self, project_id: int) -> list[AgentBoardTask]:
         with self._lock, self._sessionmaker() as s:
-            self._archive_stale_done_tasks(project_id, s)
             rows = s.execute(
                 sa.select(*_TASK_COLUMNS)
                 .where(AgentBoardTaskRow.project_id == project_id)
@@ -826,10 +785,7 @@ class AgentBoardStore(
         biz_role_id: str | None = None,
         origin_session_id: str | None = None,
         execution_json: str = "{}",
-        queue_run: bool = False,
     ) -> AgentBoardTask:
-        if queue_run and assignee_type != "agent":
-            raise ValueError("only agent tasks can queue an initial run")
         now = _now_iso()
         with self._lock, self._sessionmaker() as s:
             row = s.execute(
@@ -854,19 +810,6 @@ class AgentBoardStore(
                 .returning(*_TASK_COLUMNS)
             ).first()
             assert row is not None
-            if queue_run:
-                task = _row_to_task(row)
-                insert_queued_task_run(
-                    s,
-                    task=task,
-                    execution_json=execution_json,
-                    now=now,
-                )
-                row = s.execute(
-                    sa.select(*_TASK_COLUMNS).where(
-                        AgentBoardTaskRow.id == task.id
-                    )
-                ).first()
             s.commit()
         assert row is not None
         return _row_to_task(row)
@@ -889,7 +832,6 @@ class AgentBoardStore(
         origin_session_id: str | None | object = _UNSET,
         execution_json: str | object = _UNSET,
         active_run_id: int | None | object = _UNSET,
-        queue_run: bool = False,
     ) -> AgentBoardTask | None:
         values: dict[str, object] = {}
         for field, value in (
@@ -910,7 +852,7 @@ class AgentBoardStore(
             if value is _UNSET:
                 continue
             values[field] = value
-        if not values and not queue_run:
+        if not values:
             return self.get_task(task_id, project_id)
         now = _now_iso()
         values["updated_at"] = now
@@ -929,24 +871,78 @@ class AgentBoardStore(
                     AgentBoardTaskRow.project_id == project_id,
                 )
             ).first()
-            if queue_run and row is not None:
-                task = _row_to_task(row)
-                if task.assignee_type != "agent":
-                    raise ValueError("only agent tasks can queue a run")
-                insert_queued_task_run(
-                    s,
-                    task=task,
-                    execution_json=task.execution_json,
-                    now=now,
-                )
-                row = s.execute(
-                    sa.select(*_TASK_COLUMNS).where(
-                        AgentBoardTaskRow.id == task_id,
-                        AgentBoardTaskRow.project_id == project_id,
-                    )
-                ).first()
             s.commit()
         return _row_to_task(row) if row else None
+
+    def bind_prepared_task(self, task: AgentBoardTask, session_id: str, execution_json: str) -> bool:
+        with self._sessionmaker() as s:
+            result = s.execute(sa.update(AgentBoardTaskRow).where(
+                AgentBoardTaskRow.id == task.id,
+                AgentBoardTaskRow.assignee_type == "agent",
+                AgentBoardTaskRow.active_run_id == task.active_run_id,
+                AgentBoardTaskRow.status == task.status,
+                AgentBoardTaskRow.session_id.is_(None),
+            ).values(session_id=session_id, execution_json=execution_json))
+            s.commit()
+        return db.rowcount(result) == 1
+
+    @runner_read
+    def board_agent_title(self, session_id: str) -> str | None:
+        with self._sessionmaker() as s:
+            return s.scalar(sa.select(AgentBoardTaskRow.title).join(
+                AgentBoardSessionRow, AgentBoardSessionRow.board_task_id == AgentBoardTaskRow.id,
+            ).where(AgentBoardSessionRow.session_id == session_id, AgentBoardTaskRow.assignee_type == "agent"))
+
+    def save_task_workspace(self, task: AgentBoardTask, execution_json: str) -> AgentBoardTask | None:
+        with self._sessionmaker() as s:
+            s.execute(sa.update(AgentBoardTaskRunRow).where(
+                AgentBoardTaskRunRow.id == task.active_run_id,
+            ).values(execution_json=execution_json))
+            row = s.execute(
+                sa.update(AgentBoardTaskRow)
+                .where(
+                    AgentBoardTaskRow.id == task.id,
+                    AgentBoardTaskRow.active_run_id == task.active_run_id,
+                    AgentBoardTaskRow.status == task.status,
+                    AgentBoardTaskRow.execution_json == task.execution_json,
+                )
+                .values(execution_json=execution_json)
+                .returning(*_TASK_COLUMNS)
+            ).first()
+            if row is None:
+                return None
+            s.commit()
+        return _row_to_task(row) if row is not None else None
+
+    def archive_task(self, task: AgentBoardTask) -> AgentBoardTask | None:
+        with self._sessionmaker() as s:
+            row = s.execute(sa.update(AgentBoardTaskRow).where(
+                AgentBoardTaskRow.id == task.id,
+                AgentBoardTaskRow.active_run_id == task.active_run_id,
+                AgentBoardTaskRow.status == task.status,
+            ).values(status=AgentBoardTaskStatus.ARCHIVE, updated_at=_now_iso())
+            .returning(*_TASK_COLUMNS)).first()
+            s.commit()
+        return _row_to_task(row) if row else None
+
+    def delete_task(self, task: AgentBoardTask) -> bool:
+        with self._sessionmaker() as s:
+            result = s.execute(sa.delete(AgentBoardTaskRow).where(
+                AgentBoardTaskRow.id == task.id,
+                AgentBoardTaskRow.project_id == task.project_id,
+                AgentBoardTaskRow.active_run_id == task.active_run_id,
+                AgentBoardTaskRow.status == AgentBoardTaskStatus.ARCHIVE,
+            ))
+            s.commit()
+        return db.rowcount(result) > 0
+
+    def has_open_task_run(self, session_id: str) -> bool:
+        with self._sessionmaker() as s:
+            return bool(s.scalar(sa.select(sa.exists().where(
+                AgentBoardTaskRunRow.session_id == session_id,
+                AgentBoardTaskRunRow.state.in_(("", "queued", "starting", "running", "stopping")),
+                AgentBoardTaskRow.active_run_id == AgentBoardTaskRunRow.id,
+            ))))
 
     def get_task(self, task_id: int, project_id: int) -> AgentBoardTask | None:
         with self._sessionmaker() as s:

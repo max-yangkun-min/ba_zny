@@ -16,7 +16,7 @@ import (
 
 // Resolve once per control request, without creating or waking a sandbox. Every
 // probe and signal then uses the same container even if routing changes mid-stop.
-func backgroundBSSCommand(db *sql.DB, postgres bool, user string) runner.BackgroundCommand {
+func backgroundBSSCommand(db *sql.DB, postgres bool, user string, task *runner.BackgroundTask) runner.BackgroundCommand {
 	var route sandboxcluster.Route
 	var container string
 	return func(ctx context.Context, command string) (string, error) {
@@ -34,14 +34,21 @@ func backgroundBSSCommand(db *sql.DB, postgres bool, user string) runner.Backgro
 			if route.ServiceToken == "" {
 				return "", errors.New("BSS service credential is unavailable")
 			}
-			state, err := sandboxcluster.Lookup(ctx, route, subject, "default")
-			if err != nil {
-				return "", err
+			if task != nil && task.SandboxID != "" {
+				if task.NodeID != route.NodeID || task.Generation != route.Generation {
+					return "", errors.New("background sandbox binding has changed")
+				}
+				container = task.SandboxID
+			} else {
+				state, err := sandboxcluster.Lookup(ctx, route, subject, "default")
+				if err != nil {
+					return "", err
+				}
+				if state.GetStatus() != "running" || state.GetContainerId() == "" {
+					return "", errors.New("sandbox is not running")
+				}
+				container = state.GetContainerId()
 			}
-			if state.GetStatus() != "running" || state.GetContainerId() == "" {
-				return "", errors.New("sandbox is not running")
-			}
-			container = state.GetContainerId()
 		}
 		return runBackgroundBSSCommand(ctx, route, container, command)
 	}

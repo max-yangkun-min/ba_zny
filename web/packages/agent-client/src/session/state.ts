@@ -1,9 +1,10 @@
+import { completionNotice } from "../shared/completion-notices"
 import type { TopicAssetRef } from "../schemas/topic-assets"
 import type { ChatMessage, CompactionInfo, MessageContent, ToolCallInfo } from "../schemas/message"
 import { normalizeMessageContent } from "../schemas/message-utils"
 import type { ContentBlock, TurnProjection } from "../schemas/projection"
 import { contextProjectionData } from "../schemas/context"
-import type { ReplaySpeed, ReplayState, SessionStatus } from "../schemas/session"
+import type { ReplaySpeed, ReplayState, SessionInfo, SessionStatus } from "../schemas/session"
 import { isRecord } from "../shared/type-guards"
 import { hasTurnSandboxOom, OOM_MESSAGE, userFacingErrorText } from "../shared/oom"
 import { EMPTY_SESSION_QUEUE, shouldApplySnapshot, type SessionQueueSnapshot } from "./queue"
@@ -82,6 +83,9 @@ export interface SessionState {
   queue: SessionQueueSnapshot
   /** 当前身份对这个会话的权限；"viewer" 表示只读（分享链接打开的）。 */
   viewerRole: "owner" | "viewer" | null
+  parentSessionId?: string | null
+  subagentName?: string | null
+  subagentReadonly?: boolean
   /** 工作流运行时间线，按触发它的 workflow:run 工具调用 id 索引（见 workflow.ts）。 */
   workflowRuns: Record<string, WorkflowRunState>
   /** Stable anchor for the next older projected page. */
@@ -112,6 +116,15 @@ export function toReplaySnapshot(raw: ReplayState | null | undefined): ReplaySna
     speed: raw.speed ?? 1,
     sourceSessionId: raw.source_session_id ?? null,
   }
+}
+
+/** Session ownership and the child session's write permission are independent. */
+export function isReadOnlySession(
+  state?: Pick<SessionState, "viewerRole" | "subagentReadonly"> | null,
+  detail?: Pick<SessionInfo, "viewer_role" | "subagent_readonly"> | null,
+): boolean {
+  return state?.viewerRole === "viewer" || state?.subagentReadonly === true ||
+    detail?.viewer_role === "viewer" || detail?.subagent_readonly === true
 }
 
 export function createInitialSessionState(sessionId: string): SessionState {
@@ -430,7 +443,7 @@ function projectionToMessage(turn: TurnProjection): ChatMessage | null {
         }))
       : undefined
 
-  if (turn.role === "system" && !content && !toolCalls?.length) {
+  if (turn.role === "system" && !content && !toolCalls?.length && !completionNotice(turn.blocks)) {
     return null
   }
 

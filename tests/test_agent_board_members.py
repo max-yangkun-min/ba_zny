@@ -307,10 +307,10 @@ def test_task_dispatcher_and_assignee_can_update_task(
     assignee_response = client.patch(
         task_url,
         headers=_auth("assignee"),
-        json={"status": "review"},
+        json={"status": "ended"},
     )
     assert assignee_response.status_code == 200, assignee_response.text
-    assert assignee_response.json()["status"] == "review"
+    assert assignee_response.json()["status"] == "ended"
 
     dispatcher_response = client.patch(
         task_url,
@@ -323,7 +323,7 @@ def test_task_dispatcher_and_assignee_can_update_task(
     member_response = client.patch(
         task_url,
         headers=_auth("member"),
-        json={"status": "done"},
+        json={"status": "archive"},
     )
     assert member_response.status_code == 403
     assert member_response.json()["detail"] == "只有任务派发人或被指派人可以更新任务"

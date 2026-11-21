@@ -1,3 +1,4 @@
+import { isReadOnlySession } from "@blade-hq/agent-client/internal"
 import { isSkillEditorSession } from "@/agent/components/session/session-utils"
 import {
   compactSession,
@@ -61,7 +62,7 @@ export function CenterPanel({
   const isStreaming = useSessionState(activeSessionId, (s) => s.isStreaming)
   const [, navigate] = useLocation()
   const canRewind =
-    !onDoubleEscape && !isSkillEditorSession(activeSession) && activeSession?.viewer_role !== "viewer"
+    !onDoubleEscape && !isSkillEditorSession(activeSession) && !isReadOnlySession(null, activeSession)
 
   if (!activeSessionId) {
     return (
@@ -134,7 +135,7 @@ export function CenterPanel({
         onOpenSkills={() => navigate("/skills")}
         canShareSession={
           publicSharingEnabled
-          && activeSession?.viewer_role !== "viewer"
+          && !isReadOnlySession(null, activeSession)
           && !activeSession?.is_persistent
         }
         canCreateBoardTask

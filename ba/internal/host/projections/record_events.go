@@ -132,7 +132,15 @@ func EventsFromRecord(entry map[string]any) []Event {
 			}
 			return events
 		}
-		if asString(message["_start_reason"]) != "background-completion" {
+		source := mapValue(entry["input_source"])
+		if notification := completionNotification(source); notification != "" {
+			return []Event{event("system:notification", map[string]any{
+				"loop_name": loop, "notification_type": notification, "status": "done",
+				"title":    valueOr(message["_display_content"], message["content"]),
+				"metadata": source, "event_id": source["event_id"], "durable": true,
+			})}
+		}
+		if asString(message["_start_reason"]) != "background-completion" && asString(source["source_kind"]) != "bg_bash" {
 			return nil
 		}
 		tasks, ok := entry["background_tasks"].([]any)
@@ -299,4 +307,18 @@ func planStatusContent(data map[string]any) map[string]any {
 		statuses = map[string]any{}
 	}
 	return map[string]any{"plan_yaml": valueOr(data["plan_yaml"], ""), "statuses": statuses}
+}
+
+func completionNotification(source map[string]any) string {
+	if asString(source["event_id"]) == "" {
+		return ""
+	}
+	switch asString(source["source_kind"]) {
+	case "subagent":
+		return "subagent:completed"
+	case "board":
+		return "board:completed"
+	default:
+		return ""
+	}
 }

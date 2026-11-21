@@ -1,12 +1,16 @@
+import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import { CircleAlert, Eye } from "lucide-react"
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   chatErrorForDisplay,
+  isReadOnlySession,
   latestPostChatFollowup,
   type MessageContent,
   type QueuedMessage,
   type ResultFeedback,
 } from "@blade-hq/agent-client/internal"
+import { useAgentSession } from "../hooks/use-agent-session"
+import { BackgroundLogDialog, type RelatedWork, RelatedWorkContext } from "./RelatedWork"
 import { SessionQueuePanel } from "../components/SessionQueuePanel"
 import { McpAppMessageContext } from "../components/mcp-app-context"
 import { useBladeClient } from "../context"
@@ -42,6 +46,9 @@ import { useChatActions } from "./runtime/use-chat-actions"
 import { useSessionReplay } from "./runtime/use-session-replay"
 import {
   CurrentChatSessionProvider,
+  ReadOnlyChatProvider,
+  SessionSourceProvider,
+  useSingleSessionSource,
   useIsSessionHistoryLoading,
   useSessionHandle,
   useSessionState,
@@ -71,6 +78,8 @@ export function nextQueuedOrder(
 
 export interface ChatPanelProps extends ChatViewCustomization {
   sessionId: string
+  /** 显示完整执行过程时隐藏写入操作。 */
+  readOnly?: boolean
   /** 配色主题；宿主已经在祖先元素上写了 data-theme 时不用传。 */
   theme?: "light" | "dark"
   /** 下一条消息的模式与切换（内置 Web 由会话 store 管）；不传时用会话自己的模式、不给切换。 */
@@ -123,6 +132,7 @@ export interface ChatPanelProps extends ChatViewCustomization {
  */
 export function ChatPanel({
   sessionId,
+  readOnly = false,
   theme,
   mode: providedMode,
   onToggleMode,
@@ -178,6 +188,8 @@ export function ChatPanel({
   const connection = useSessionState(sessionId, (state) => state.connection)
   const stateStatus = useSessionState(sessionId, (state) => state.status)
   const viewerRole = useSessionState(sessionId, (state) => state.viewerRole)
+  const childReadonly = useSessionState(sessionId, (state) => state.subagentReadonly)
+  const [relatedWork, setRelatedWork] = useState<RelatedWork | null>(null)
   const stateError = useSessionState(sessionId, (state) => state.errorMessage)
   const preparationError = useSessionState(sessionId, (state) => state.preparationError)
   const nextBefore = useSessionState(sessionId, (state) => state.nextBefore)
@@ -237,7 +249,8 @@ export function ChatPanel({
   const mode = providedMode ?? (localMode?.sessionId === sessionId && localMode.baseline === stateMode
     ? localMode.mode : stateMode) ?? "executing"
   const sessionStatus = stateStatus ?? detail?.status
-  const isViewer = (viewerRole ?? detail?.viewer_role) === "viewer"
+  const isChild = childReadonly || detail?.subagent_readonly === true
+  const isViewer = readOnly || isReadOnlySession({ viewerRole, subagentReadonly: childReadonly }, detail)
   const isCompacting = activeCompaction != null || compactionPending
   const postChatFollowup = useMemo(() => latestPostChatFollowup(turns), [turns])
   const [resultFeedback, setResultFeedback] = useState<ResultFeedback[]>([])
@@ -397,6 +410,8 @@ export function ChatPanel({
   return (
     <ChatEnvironmentProvider value={scopedEnvironment}>
     <CurrentChatSessionProvider sessionId={sessionId || null}>
+      <ReadOnlyChatProvider value={isViewer}>
+      <RelatedWorkContext.Provider value={setRelatedWork}>
       <ChatCustomizationProvider value={customization}>
       <FollowupInteractionProvider value={onFollowupInteraction}>
         <McpAppMessageContext.Provider value={handleMcpAppMessage}>
@@ -406,7 +421,7 @@ export function ChatPanel({
             style={rootStyle}
             className={cn("blade-chat flex min-h-0 flex-1 flex-col overflow-hidden", classNames?.root)}
           >
-            {isViewer && (
+            {isViewer && !readOnly && !isChild && (
               <div
                 className={cn(
                   "flex items-center justify-center gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] py-2 text-xs text-[hsl(var(--muted-foreground))]",
@@ -419,7 +434,7 @@ export function ChatPanel({
             )}
             {!isViewer && <ConnectionBanner connection={connection} />}
             {banner}
-            <SessionReplayBar sessionId={sessionId} onExit={onExitReplay} />
+            {!isViewer && <SessionReplayBar sessionId={sessionId} onExit={onExitReplay} />}
             {errorMessage && (
               <div
                 part="error-bar"
@@ -534,12 +549,45 @@ export function ChatPanel({
                 <Composer {...composerProps} />
               </>
             )}
+            {(isChild || readOnly) && (
+              <div className="border-t border-[hsl(var(--border))] px-4 py-3 text-center text-xs text-[hsl(var(--muted-foreground))]">
+                如需补充要求或继续推进，请在主对话中回复
+              </div>
+            )}
             {footer}
           </div>
+          {relatedWork && ("taskId" in relatedWork ? (
+            <BackgroundLogDialog {...relatedWork} onClose={() => setRelatedWork(null)} />
+          ) : (
+            <SessionHistoryDialog key={relatedWork.sessionId} {...relatedWork} onClose={() => setRelatedWork(null)} />
+          ))}
         </McpAppMessageContext.Provider>
       </FollowupInteractionProvider>
       </ChatCustomizationProvider>
+      </RelatedWorkContext.Provider>
+      </ReadOnlyChatProvider>
     </CurrentChatSessionProvider>
     </ChatEnvironmentProvider>
+  )
+}
+
+
+function SessionHistoryDialog({
+  sessionId,
+  title,
+  onClose,
+}: { sessionId: string; title: string; onClose: () => void }) {
+  const { session, error } = useAgentSession(sessionId)
+  const source = useSingleSessionSource(session, !session && !error)
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
+      <DialogContent aria-describedby={undefined} className="flex h-[min(80dvh,52rem)] max-w-3xl flex-col gap-0 overflow-hidden p-0">
+        <DialogTitle className="truncate border-b border-[hsl(var(--border))] px-4 py-4 pr-14">{title} · 只读查看</DialogTitle>
+        <SessionSourceProvider source={source}>
+          <ChatPanel sessionId={sessionId} readOnly renderMode="normal"
+            errorMessage={error ? "执行记录暂时无法查看" : null} />
+        </SessionSourceProvider>
+      </DialogContent>
+    </Dialog>
   )
 }

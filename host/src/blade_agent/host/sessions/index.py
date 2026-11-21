@@ -95,6 +95,11 @@ _SELECT_COLUMNS = (
     SessionRow.sandbox_version,
     SessionRow.chat_group_id,
     SessionRow.initiator,
+    SessionRow.parent_session_id,
+    SessionRow.subagent_name,
+    SessionRow.subagent_create_request_id,
+    SessionRow.subagent_isolation,
+    SessionRow.subagent_readonly,
 )
 
 _SEQUENCE_BLOCK_SIZE = 512
@@ -162,6 +167,11 @@ class SessionIndex:
         sandbox_version: str | None = None,
         scheduled_task: dict[str, Any] | None = None,
         enabled_plugin_ids: tuple[str, ...] = (),
+        parent_session_id: str | None = None,
+        subagent_name: str | None = None,
+        subagent_create_request_id: str | None = None,
+        subagent_isolation: str | None = None,
+        subagent_readonly: bool = False,
     ) -> SessionInfo:
         now = _now()
         now_str = now.isoformat()
@@ -238,6 +248,11 @@ class SessionIndex:
                     ba_version=_clean_optional(ba_version),
                     sandbox_version=_clean_optional(sandbox_version),
                     chat_group_id=chat_group_value,
+                    parent_session_id=parent_session_id,
+                    subagent_name=subagent_name,
+                    subagent_create_request_id=subagent_create_request_id,
+                    subagent_isolation=subagent_isolation,
+                    subagent_readonly=subagent_readonly,
                     plugin_selection=json.dumps(enabled_plugin_ids, ensure_ascii=False),
                 )
             )
@@ -272,8 +287,26 @@ class SessionIndex:
             ba_version=_clean_optional(ba_version),
             sandbox_version=_clean_optional(sandbox_version),
             chat_group_id=chat_group_value,
+            parent_session_id=parent_session_id,
+            subagent_name=subagent_name,
+            subagent_create_request_id=subagent_create_request_id,
+            subagent_isolation=subagent_isolation,
+            subagent_readonly=subagent_readonly,
         )
         return info
+
+    def find_subagent(
+        self, parent_id: str, user_id: str, *, request_id: str | None = None, name: str | None = None,
+    ) -> SessionInfo | None:
+        reference = (
+            SessionRow.subagent_create_request_id == request_id
+            if request_id is not None else SessionRow.subagent_name == name
+        )
+        with self._sessionmaker() as session:
+            row = session.execute(sa.select(*_SELECT_COLUMNS).where(
+                SessionRow.parent_session_id == parent_id, SessionRow.user_id == user_id, reference,
+            )).first()
+        return _row_to_info(row, legacy_checker=self._legacy_checker) if row is not None else None
 
     def scheduled_task_context(self, session_id: str) -> dict[str, Any] | None:
         with self._sessionmaker() as session:
@@ -656,6 +689,12 @@ class SessionIndex:
             else _row_to_info(row, legacy_checker=self._legacy_checker)
         )
 
+    def is_subagent_readonly(self, session_id: str) -> bool:
+        with self._sessionmaker() as session:
+            return bool(session.scalar(
+                sa.select(SessionRow.subagent_readonly).where(SessionRow.id == session_id)
+            ))
+
     @staticmethod
     def _build_filters(
         user_id: str | None = None,
@@ -664,7 +703,9 @@ class SessionIndex:
         *,
         include_scheduled: bool = False,
     ) -> list[Any]:
-        conditions: list[Any] = []
+        conditions: list[Any] = [
+            sa.or_(SessionRow.parent_session_id.is_(None), SessionRow.subagent_readonly.is_(False)),
+        ]
         if not include_scheduled:
             conditions.append(~sa.exists().where(ScheduledSessionRow.session_id == SessionRow.id))
         if user_id is not None:

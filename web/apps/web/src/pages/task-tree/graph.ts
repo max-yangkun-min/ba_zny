@@ -77,7 +77,6 @@ export function buildGraph(
     const agentSessionId = isAgentExec ? t.session_id : null
     const humanSessionId = t.session_id && !isAgentExec ? t.session_id : null
     const isMine = Boolean(currentUserId) && t.assignee_user_id === currentUserId
-    const isReviewer = Boolean(currentUserId) && t.origin_owner_user_id === currentUserId
     const canStart = isMine && t.status === "todo" && !t.session_id
     nodes.push({
       id: `t:${t.id}`,
@@ -96,7 +95,6 @@ export function buildGraph(
         sessionId: humanSessionId,
         agentSessionId,
         isMine,
-        isReviewer,
         canStart,
         onStart: onStartTask,
       },

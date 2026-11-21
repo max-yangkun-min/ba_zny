@@ -61,6 +61,7 @@ func WithRegistryToken(ctx context.Context, sessionID, token string) context.Con
 }
 
 type Lookup struct {
+	SubagentRequestID string `json:"-"`
 	// inherited from the owning run; never supplied by the model
 	Section         string            `json:"section,omitempty"`
 	EffectiveMode   string            `json:"effective_mode,omitempty"`
@@ -81,7 +82,9 @@ func (c *Client) ValidateSession(ctx context.Context, lookup Lookup) error {
 	var result struct {
 		OK bool `json:"ok"`
 	}
-	return gateway.post(ctx, "/api/internal/runner/session-access", map[string]string{"session_id": lookup.SessionID, "user_id": lookup.UserID}, &result)
+	return gateway.post(ctx, "/api/internal/runner/session-access", map[string]string{
+		"session_id": lookup.SessionID, "user_id": lookup.UserID, "request_id": lookup.SubagentRequestID,
+	}, &result)
 }
 
 // CanCompactIdle reads the gateway's durable queue, without a Python hop.
@@ -101,6 +104,7 @@ func (c *Client) CanCompactIdle(ctx context.Context, lookup Lookup, runID, consu
 }
 
 type RunSpec struct {
+	Subagent               bool                `json:"subagent,omitempty"`
 	CompactionPreference   string              `json:"compaction_preference,omitempty"`
 	DisableTools           []string            `json:"disable_tools,omitempty"`
 	SandboxServiceSpec     *SandboxServiceSpec `json:"sandbox_service_spec,omitempty"`
@@ -425,6 +429,11 @@ func (c *Client) PrepareRun(ctx context.Context, lookup Lookup) (PreparedRun, er
 		}
 		if err == nil && value.Spec.StartReason != "manual-compaction" {
 			value.Atoms, err = c.completeAtoms(ctx, lookup, response.Atoms, response.ContextsFrozen, value.Spec.DisableTools)
+			if err == nil && c.pluginURL != "" && value.Spec.ToolNames["spawn_agent"] == "builtin:spawn_agent" {
+				if atom, rosterErr := c.SubagentRoster(ctx, lookup); rosterErr == nil {
+					value.Atoms = append(value.Atoms, atom)
+				}
+			}
 		}
 	}
 	return value, err

@@ -7,11 +7,9 @@ import pytest
 import sqlalchemy as sa
 
 from blade_agent.host import db
-from blade_agent.host.agent_board.models import AgentBoardTaskRunState, AgentBoardTaskStatus
-from blade_agent.host.agent_board.store import AgentBoardStore
 from blade_agent.host.operations_analytics import OperationsAnalyticsStore
 from blade_agent.host.runner_port import RunTicket
-from blade_agent.server.runner_business import interrupt_business, settle_board_run, settle_owned_run
+from blade_agent.server.runner_business import settle_owned_run
 from blade_agent.server.runner_lifecycle import settle_waited_run
 
 
@@ -36,33 +34,6 @@ def state(engine, ticket):
                             dict(rid=ticket.run_id)).scalar_one()
 
 
-@pytest.mark.asyncio
-async def test_board_result_event_and_marker_rollback_together(business_db):
-    path, engine = business_db
-    store = AgentBoardStore(path)
-    project = store.create(user_id="u", name="Board", description="", workspace_path="/root/board", create_mode="blank")
-    task = store.create_task(project.id, title="Task", status=AgentBoardTaskStatus.TODO,
-                             assignee_type="agent", assignee_name="agent", solution_id="app-dev")
-    run = store.create_task_run(task.id, project.id)
-    store.claim_task_run(run.id)
-    store.bind_task_run_session(run.id, session_id="s")
-    store.mark_task_run_running(run.id)
-    ticket = RunTicket("s", "r")
-    waiter(engine, ticket, f"board:{run.id}")
-
-    def settle(conn, owner, actual):
-        assert conn.in_transaction()
-        settle_board_run(conn, run.id, state=AgentBoardTaskRunState.SUCCEEDED, description="Done")
-        raise RuntimeError("crash after business write")
-
-    with pytest.raises(RuntimeError, match="crash"):
-        await settle_waited_run(engine, ticket, settle)
-    assert store.get_task_run(run.id).state == AgentBoardTaskRunState.RUNNING
-    assert state(engine, ticket) == "waiting"
-    with engine.connect() as conn:
-        assert conn.execute(sa.text("SELECT count(*) FROM agent_board_task_event WHERE kind='run_succeeded'")).scalar_one() == 0
-    assert await settle_waited_run(engine, ticket, lambda conn, owner, ticket: interrupt_business(conn, owner, ticket))
-    assert store.get_task_run(run.id).state == AgentBoardTaskRunState.FAILED
 
 
 @pytest.mark.asyncio
@@ -98,24 +69,3 @@ async def test_interrupted_owner_cannot_late_settle_or_run_business_callback(bus
     assert not await settle_owned_run(facade, ticket, "headless:request", lambda *args: called.append(args))
     assert called == []
     assert state(engine, ticket) == "interrupted"
-
-
-@pytest.mark.asyncio
-async def test_stop_fence_wins_before_atomic_success_settlement(business_db):
-    path, engine = business_db
-    store = AgentBoardStore(path)
-    project = store.create(user_id="u", name="Board", description="", workspace_path="/root/board", create_mode="blank")
-    task = store.create_task(project.id, title="Task", status=AgentBoardTaskStatus.TODO,
-                            assignee_type="agent", assignee_name="agent", solution_id="app-dev")
-    run = store.create_task_run(task.id, project.id)
-    store.claim_task_run(run.id)
-    store.bind_task_run_session(run.id, session_id="s")
-    store.mark_task_run_running(run.id)
-    ticket = RunTicket("s", "r")
-    waiter(engine, ticket, f"board:{run.id}")
-    store.fence_task_run_stop(run.id)
-    assert await settle_waited_run(engine, ticket, lambda conn, owner, ticket: settle_board_run(
-        conn, run.id, state=AgentBoardTaskRunState.SUCCEEDED, description="Done",
-    ))
-    assert state(engine, ticket) == "settled"
-    assert store.get_task_run(run.id).state == AgentBoardTaskRunState.STOPPED

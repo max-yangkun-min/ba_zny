@@ -49,7 +49,9 @@ func TestBackgroundLiveBSS(t *testing.T) {
 	if err = os.Symlink(filepath.Join(info.Root, "home"), filepath.Join(h.versions.workspace, "users", "alice")); err != nil {
 		t.Fatal(err)
 	}
-	h.command = func(user string) runner.BackgroundCommand { return backgroundBSSCommand(f.db, false, user) }
+	h.command = func(user string, task *runner.BackgroundTask) runner.BackgroundCommand {
+		return backgroundBSSCommand(f.db, false, user, task)
+	}
 	who := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "Bearer owner" {
 			fmt.Fprint(w, `{"user_id":"alice"}`)

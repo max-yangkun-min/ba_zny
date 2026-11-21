@@ -72,20 +72,32 @@ func (s BackgroundService) snapshot(id, probe string, now float64) (backgroundSn
 		return backgroundSnapshot{}, err
 	}
 	defer root.Close()
+	snap, err := readBackgroundSnapshot(id, func(name string) ([]byte, error) { return readSmall(root, name) })
+	if err == nil {
+		snap.setStatus(probe, now)
+	}
+	return snap, err
+}
+
+func readBackgroundSnapshot(id string, read func(string) ([]byte, error)) (backgroundSnapshot, error) {
 	var snap backgroundSnapshot
-	if !backgroundJSON(root, "meta.json", &snap.Meta) || snap.Meta.ID != id {
+	readJSON := func(name string, value any) bool {
+		data, err := read(name)
+		return err == nil && strings.HasPrefix(strings.TrimSpace(string(data)), "{") && json.Unmarshal(data, value) == nil
+	}
+	if !readJSON("meta.json", &snap.Meta) || snap.Meta.ID != id {
 		return snap, os.ErrNotExist
 	}
 	var request struct {
 		Reason string `json:"reason"`
 	}
-	if backgroundJSON(root, "stop_request.json", &request) {
+	if readJSON("stop_request.json", &request) {
 		snap.Stop = request.Reason
 		if snap.Stop != "log_budget" && snap.Stop != "session_teardown" {
 			snap.Stop = "user_stop"
 		}
 	}
-	if data, err := readSmall(root, "pgid"); err == nil {
+	if data, err := read("pgid"); err == nil {
 		snap.PGID, _ = strconv.Atoi(strings.TrimSpace(string(data)))
 		if snap.PGID < 1 {
 			snap.PGID = 0
@@ -93,12 +105,16 @@ func (s BackgroundService) snapshot(id, probe string, now float64) (backgroundSn
 	}
 	for _, name := range []string{"result.json", "result.synthesized.json"} {
 		var result backgroundResult
-		if backgroundJSON(root, name, &result) && (result.RunNonce == "" || result.RunNonce == snap.Meta.RunNonce) {
+		if readJSON(name, &result) && (result.RunNonce == "" || result.RunNonce == snap.Meta.RunNonce) {
 			result.Synthesized = name == "result.synthesized.json"
 			snap.Result = &result
 			break
 		}
 	}
+	return snap, nil
+}
+
+func (snap *backgroundSnapshot) setStatus(probe string, now float64) {
 	switch {
 	case snap.Result != nil:
 		result := snap.Result
@@ -142,7 +158,6 @@ func (s BackgroundService) snapshot(id, probe string, now float64) (backgroundSn
 			snap.Status = "running"
 		}
 	}
-	return snap, nil
 }
 func (s BackgroundService) persist(id, reason, status string) error {
 	root, err := s.task(id)

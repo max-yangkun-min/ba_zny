@@ -1,7 +1,10 @@
 
+import type { BoardTaskStatus } from "@blade-hq/agent-client/internal"
+import { PROGRESS_STATUS_LABEL } from "@/components/agent-board/board/board-model"
+
 export const API = "/api/agent-board"
 
-export type TaskStatus = "todo" | "running" | "review" | "done" | "archive"
+export type TaskStatus = BoardTaskStatus
 
 export interface TreeTask {
   id: number
@@ -40,19 +43,12 @@ export interface TaskStartInput {
   description: string
 }
 
-export const STATUS_LABEL: Record<TaskStatus, string> = {
-  todo: "待办",
-  running: "进行中",
-  review: "待确认",
-  done: "已完成",
-  archive: "已归档",
-}
+export const STATUS_LABEL: Record<TaskStatus, string> = PROGRESS_STATUS_LABEL
 
 export const STATUS_CLASS: Record<TaskStatus, string> = {
   todo: "bg-muted text-foreground",
   running: "bg-muted text-foreground",
-  review: "bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))]",
-  done: "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]",
+  ended: "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]",
   archive: "bg-muted text-muted-foreground",
 }
 

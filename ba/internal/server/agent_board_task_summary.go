@@ -2,7 +2,6 @@ package server
 
 import (
 	"net/http"
-	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/host/agentboard"
@@ -17,11 +16,10 @@ type boardTaskSummaryResponse struct {
 type BoardTaskSummaryHandler struct {
 	store *agentboard.Store
 	auth  *auth.Client
-	now   func() time.Time
 }
 
 func NewBoardTaskSummaryHandler(store *agentboard.Store, authClient *auth.Client) *BoardTaskSummaryHandler {
-	return &BoardTaskSummaryHandler{store: store, auth: authClient, now: time.Now}
+	return &BoardTaskSummaryHandler{store: store, auth: authClient}
 }
 
 // Handler serves GET /api/agent-board/board-task-summary. Visibility is
@@ -38,7 +36,7 @@ func (h *BoardTaskSummaryHandler) Handler() http.Handler {
 			writeJSONError(w, http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized))
 			return
 		}
-		summaries, err := h.store.TaskSummaries(r.Context(), userID, h.now())
+		summaries, err := h.store.TaskSummaries(r.Context(), userID)
 		if err != nil {
 			writeJSONError(w, http.StatusServiceUnavailable, "agent board storage is unavailable")
 			return

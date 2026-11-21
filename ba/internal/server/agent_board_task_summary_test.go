@@ -36,7 +36,7 @@ func TestBoardTaskSummaryHandler(t *testing.T) {
 
 	response := call(t, NewBoardTaskSummaryHandler(store, extraAuthClient(t, "u1")).Handler(),
 		http.MethodGet, boardTaskSummaryPath, "", nil)
-	want := `{"projects":[{"project_id":7,"todo":0,"running":0,"review":1,"done":0,"archive":0}]}`
+	want := `{"projects":[{"project_id":7,"todo":0,"running":0,"ended":1,"archive":0}]}`
 	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}

@@ -1,5 +1,6 @@
+import { CompletionNoticeRow } from "./RelatedWork"
 import { ChatLoadingIndicator, isPreparingReply } from "./ChatLoadingIndicator"
-import { isBackgroundWakeMessage, readPlanDocument } from "@blade-hq/agent-client/internal"
+import { completionNotice, isBackgroundWakeMessage, readPlanDocument } from "@blade-hq/agent-client/internal"
 import { ChevronDown, Lightbulb, MessageSquare } from "lucide-react"
 import { useEffectEvent } from "../lib/use-effect-event"
 import { cn } from "../lib/utils"
@@ -1571,6 +1572,7 @@ function MessageListContent({
         return <PlanSummaryCard messages={[block.message]} isHistorical />
       }
       const sourceTitle = packEventTitle(block.message)
+      const notice = completionNotice(block.message.blocks)
       return (
         <div
           id={block.anchorId ?? undefined}
@@ -1578,7 +1580,7 @@ function MessageListContent({
           className="msg-animate scroll-mt-6"
         >
           {sourceTitle && <PackEventNotice title={sourceTitle} />}
-          {isBackgroundWakeMessage(block.message) ? (
+          {notice ? <CompletionNoticeRow notice={notice} /> : isBackgroundWakeMessage(block.message) ? (
             <BackgroundWakeNotice />
           ) : isUserMessage(block.message) ? (
             customization?.components?.UserMessage ? (

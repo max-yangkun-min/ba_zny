@@ -41,7 +41,8 @@ export interface FactoryDraftSession {
   created_at: string
 }
 
-export type BoardTaskStatus = "todo" | "running" | "review" | "done" | "archive"
+export type { BoardTaskStatus, ProjectTaskSummary } from "@blade-hq/agent-client/internal"
+import type { BoardTaskStatus } from "@blade-hq/agent-client/internal"
 export type BoardAssigneeType = "user" | "agent"
 
 export interface BoardTaskTextOutput {
@@ -70,18 +71,14 @@ export interface BoardTask {
   runtime_description?: string
   runtime_state?: "running" | "success" | "error" | "interrupted" | string
   runtime_err_msg?: string
+  end_reason?: string
+  execution_json?: string
+  history_available?: boolean
+  history_unavailable_reason?: string
+  workspace_cleanup_url?: string
   outputs?: BoardTaskTextOutput[]
   created_at: string
   updated_at: string
-}
-
-export interface ProjectTaskSummary {
-  project_id: number
-  todo: number
-  running: number
-  review: number
-  done: number
-  archive: number
 }
 
 export interface BoardTaskChangedEvent {

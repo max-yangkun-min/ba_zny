@@ -1,3 +1,4 @@
+import { isReadOnlySession } from "@blade-hq/agent-client/internal"
 import { getSessionTitleWithoutInternalId, withPersonalAgentIntentPrefix } from "../session/session-list-utils"
 import {
   patchSessionCaches,
@@ -59,7 +60,7 @@ export function GlobalHeader() {
     session?.solution?.id === "skill_editor" && sessionIntent === "Skill Editor"
       ? session.solution.name
       : sessionIntent || "Blade"
-  const isOwner = session?.viewer_role !== "viewer"
+  const isOwner = !isReadOnlySession(null, session)
   const bizRoleName = useMemo(() => {
     const bizRoleId = session?.biz_role_id?.trim()
     if (!bizRoleId) return null

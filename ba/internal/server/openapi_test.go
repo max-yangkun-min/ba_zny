@@ -239,6 +239,15 @@ func TestAPIDocumentKeepsGoTypedDeclarations(t *testing.T) {
 			t.Fatal("history_busy must remain optional")
 		}
 	}
+	for _, field := range []string{"parent_session_id", "subagent_name", "subagent_readonly"} {
+		if props[field] == nil {
+			t.Fatalf("public session detail lost %s", field)
+		}
+	}
+	counts := schemas["ProjectTaskSummary"].(map[string]any)["properties"].(map[string]any)
+	if len(counts) != 5 || counts["todo"] == nil || counts["running"] == nil || counts["ended"] == nil || counts["archive"] == nil {
+		t.Fatalf("unexpected board columns: %v", counts)
+	}
 	list, ok := paths["/api/sessions"]["get"].(map[string]any)
 	if !ok {
 		t.Fatal("GET /api/sessions missing")

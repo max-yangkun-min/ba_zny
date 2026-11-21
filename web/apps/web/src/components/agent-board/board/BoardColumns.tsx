@@ -11,6 +11,7 @@ import {
   PROGRESS_COLUMN_BG_CLASS,
   type TaskRuntimeSummary,
   taskAssigneeLabel,
+  taskChanges,
   taskDisplayTitle,
 } from "./board-model"
 import { AssigneeAvatar, EmptyBoardGuidance, EmptyColumnPlaceholder, StatusFlowIcon } from "./board-ui"
@@ -58,7 +59,7 @@ export function BoardColumns({
   return (
     <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden">
       <div
-        className="relative grid h-full min-w-[1220px]"
+        className="relative grid h-full min-w-[980px]"
         style={{ gridTemplateColumns: `repeat(${Math.max(boardColumns.length, 1)}, minmax(0, 1fr))` }}
       >
         {!hasVisibleBoardTask ? <EmptyBoardGuidance /> : null}
@@ -110,19 +111,9 @@ export function BoardColumns({
         </div>
         <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2.5 pb-3">
           {column.items.map((item) => {
-            if (column.key === "archive") {
-              return (
-                <div
-                  key={item.id}
-                  {...dragProps(item)}
-                  className="flex w-full cursor-grab items-center gap-2 rounded-[8px] border border-border bg-card px-2.5 py-1.5 text-xs active:cursor-grabbing"
-                >
-                  <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">#{item.id}</span>
-                  <span className="min-w-0 flex-1 truncate text-[12px] text-muted-foreground">{taskDisplayTitle(item)}</span>
-                </div>
-              )
-            }
             const runtime = taskRuntimeByTaskId[item.id] ?? null
+            const conversationUrl = getTaskConversationUrl(item, projectId, isConversationBoard)
+            const changes = taskChanges(item)
             return (
               <div
                 key={item.id}
@@ -154,26 +145,25 @@ export function BoardColumns({
                     {runtime.kind === "running" ? <Loader2 size={12} className="animate-spin" /> : null}
                     <span className="truncate">{displayTaskText(runtime.text)}</span>
                   </div>
-                ) : item.assignee_type === "agent" ? (
+                ) : item.assignee_type === "agent" && item.status === "todo" ? (
                   <div className="mt-2.5 rounded-[6px] border border-border bg-muted px-2 py-1.5 text-[11px] text-foreground">
                     分配给智能体后自动开始
                   </div>
                 ) : null}
                 <div className="mt-2.5 flex items-center justify-between gap-2">
-                  <span className="truncate font-mono text-[10px] text-muted-foreground">
-                    {item.session_id || (item.assignee_type === "agent" ? "智能体任务准备中" : "待人工处理")}
+                  <span className="min-w-0 truncate text-[10.5px] text-muted-foreground">
+                    {changes.summary}
                   </span>
-                  {item.session_id ? (
+                  {conversationUrl ? (
                     <a
-                      href={getTaskConversationUrl(item, projectId, isConversationBoard) ?? undefined}
+                      href={conversationUrl}
                       target="_blank"
                       rel="noreferrer"
                       className="inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-border px-2 py-1 text-[10.5px] text-muted-foreground hover:bg-muted"
                       onClick={(event) => event.stopPropagation()}
-                      title="这是任务卡片上的后台对话，会在对话页中展示"
                     >
                       <ArrowUpRight size={10} />
-                      <span>卡片后台对话</span>
+                      <span>查看完整执行过程</span>
                     </a>
                   ) : startingTaskId === item.id ? (
                     <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">

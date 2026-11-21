@@ -140,6 +140,11 @@ class EngineSessionCreateMixin:
         chat_group_id: str | None = None,
         scheduled_task: dict[str, Any] | None = None,
         enabled_plugin_ids: tuple[str, ...] = (),
+        parent_session_id: str | None = None,
+        subagent_name: str | None = None,
+        subagent_create_request_id: str | None = None,
+        subagent_isolation: str | None = None,
+        subagent_readonly: bool = False,
     ) -> str:
         legacy_solution_inputs = sum(
             value is not None for value in (solution_ref, solution_id, session_solution)
@@ -285,6 +290,11 @@ class EngineSessionCreateMixin:
                         chat_group_id=chat_group_id,
                         scheduled_task=scheduled_task,
                         enabled_plugin_ids=enabled_plugin_ids,
+                        parent_session_id=parent_session_id,
+                        subagent_name=subagent_name,
+                        subagent_create_request_id=subagent_create_request_id,
+                        subagent_isolation=subagent_isolation,
+                        subagent_readonly=subagent_readonly,
                     )
                 except IntegrityError as exc:
                     if session_id is not None or attempt == attempts - 1:

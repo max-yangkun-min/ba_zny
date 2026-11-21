@@ -162,6 +162,9 @@ func (d *Dispatcher) call(ctx context.Context, loopName, name, callID string, ar
 	if !plan.AllowsTool(d.spec.Mode, name) {
 		return toolError("当前模式未提供此工具")
 	}
+	if d.spec.Subagent && (name == "builtin:AskUserQuestion" || name == "AskUserQuestion" || serverapi.IsSubagentTool(name) && name != "builtin:wait") {
+		return toolError("子智能体不能直接向用户提问或派生其他子智能体")
+	}
 	for _, disabled := range d.spec.DisableTools {
 		if name == disabled || "builtin:"+disabled == name || (name == "lazy:run" && disabled == "lazy_tool_run") || (name == "lazy:search" && disabled == "lazy_tool_search") {
 			return toolError("当前会话未提供此工具")
@@ -170,6 +173,21 @@ func (d *Dispatcher) call(ctx context.Context, loopName, name, callID string, ar
 
 	if name == plan.SetTool || name == plan.MarkTool {
 		return toolError("计划工具只能在主会话中调用")
+	}
+
+	if serverapi.IsSubagentTool(name) {
+		if loopName != "root" || (d.spec.Headless && name != "builtin:wait") || d.spec.StartReason == "replay" || d.api == nil {
+			return toolError("当前会话未提供此工具")
+		}
+		output, err := d.api.SubagentTool(ctx, d.lookup, strings.TrimPrefix(name, "builtin:"), args)
+		if err != nil {
+			var status *serverapi.StatusError
+			if errors.As(err, &status) && status.Code < 500 {
+				return toolError(strings.TrimSpace(status.Body))
+			}
+			return toolError("子智能体操作暂不可用，请使用原 request_id 重试")
+		}
+		return loop.ToolResult{Output: string(output)}
 	}
 	if name == "code:run" {
 		return d.codeMode(ctx, args)

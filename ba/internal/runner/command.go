@@ -109,6 +109,8 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 			TopicAssetRefs  json.RawMessage `json:"topic_asset_refs"`
 			ContextSources  json.RawMessage `json:"context_sources"`
 			Attachments     json.RawMessage `json:"context_attachments"`
+
+			InputSource *sessions.InputSource `json:"input_source"`
 		}
 		if err := json.Unmarshal(command.Payload, &payload); err != nil {
 			return written, stopped, err
@@ -209,6 +211,7 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 		record.Extra = map[string]json.RawMessage{"command_id": quoted(command.ID), "run_id": quoted(runID)}
 		if command.Kind == "AppendInput" {
 			record.Extra["input_run_id"] = quoted(runID)
+			payload.InputSource.WriteTo(record.Extra)
 			if len(payload.ContextSources) > 0 {
 				record.Extra["context_sources"] = payload.ContextSources
 			}

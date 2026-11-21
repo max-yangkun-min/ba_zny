@@ -25,6 +25,12 @@ async def session_maintenance(payload: dict[str, Any], request: Request) -> dict
         if operation == "configuration":
             from .routes.session_configuration import upgrade_configuration_owned
             return {"result": await upgrade_configuration_owned(engine, payload)}
+        if operation == "board-refresh":
+            from .routes._agent_board_task_runs import refresh_board_task
+            return await refresh_board_task(sid, bool(payload.get("ended")))
+        if operation == "board-cleanup":
+            from .routes._agent_board_task_runs import guarded_board_cleanup
+            return await guarded_board_cleanup(payload)
         if operation == "snapshot":
             from blade_agent.host.orchestrator.chat_checkpoints import maybe_snapshot_skill_files
             session = await asyncio.to_thread(engine.get_session, sid)
@@ -94,9 +100,22 @@ async def session_maintenance(payload: dict[str, Any], request: Request) -> dict
                 if expected_group is not None and getattr(session, "chat_group_id", None) != expected_group:
                     raise ValueError("Session group changed")
                 await prepare_session_delete(engine, sid, session)
-            return {"deleted": await engine._delete_session_owned(
+            child_cleanup = payload.get("subagent_cleanup") is True
+            if child_cleanup:
+                from .routes._runner_subagents import remove_subagent_worktree
+
+                child = await asyncio.to_thread(engine.get_session, sid)
+                if child is None:
+                    return {"deleted": False}
+                if child.parent_session_id is None or not child.subagent_readonly:
+                    raise HTTPException(409, "会话不是只读子智能体")
+                await remove_subagent_worktree(engine, child)
+            deleted = await engine._delete_session_owned(
                 sid, expected_chat_group_id=payload.get("expected_chat_group_id"),
-            )}
+            )
+            if deleted and child_cleanup:
+                await deps.get_session_message_queue().delete_session_queue(sid)
+            return {"deleted": deleted}
         if operation == "reset":
             def reset_skills() -> None:
                 manager = engine.session_manager

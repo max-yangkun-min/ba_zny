@@ -45,6 +45,7 @@ function useAutoResizeTextarea(value: string) {
 interface Props {
   data: AskUserQuestionData
   answered: boolean
+  readOnly?: boolean
   toolCallId: string
   sessionStatus: string
   answerData?: AskUserAnswerData | undefined
@@ -54,6 +55,7 @@ interface Props {
 export function AskUserQuestionBlock({
   data,
   answered,
+  readOnly = false,
   toolCallId,
   sessionStatus,
   answerData,
@@ -64,6 +66,7 @@ export function AskUserQuestionBlock({
   const [usingCustom, setUsingCustom] = useState<Set<number>>(new Set())
   const [note, setNote] = useState("")
   const [submitted, setSubmitted] = useState(false)
+  const locked = answered || readOnly
 
   useEffect(() => {
     if (sessionStatus === "failed" || sessionStatus === "interrupted") {
@@ -109,7 +112,7 @@ export function AskUserQuestionBlock({
   const displayNote = displayAnswerState.note
 
   const toggleOption = (qIdx: number, optIdx: number, multi: boolean) => {
-    if (answered || submitted) return
+    if (locked || submitted) return
     setSelections((prev) => {
       const next = new Map(prev)
       const current = new Set(next.get(qIdx) ?? [])
@@ -131,7 +134,7 @@ export function AskUserQuestionBlock({
   }
 
   const handleCustomFocus = (qIdx: number) => {
-    if (answered || submitted) return
+    if (locked || submitted) return
     setSelections((prev) => {
       const next = new Map(prev)
       next.delete(qIdx)
@@ -141,7 +144,7 @@ export function AskUserQuestionBlock({
   }
 
   const setCustomText = (qIdx: number, text: string) => {
-    if (answered || submitted) return
+    if (locked || submitted) return
     setCustomTexts((prev) => new Map(prev).set(qIdx, text))
   }
 
@@ -162,7 +165,7 @@ export function AskUserQuestionBlock({
   const allAnswered = data.questions.every((_, i) => getAnswer(i) !== null)
 
   const handleSubmit = () => {
-    if (answered || submitted || !allAnswered || !onAnswer) return
+    if (locked || submitted || !allAnswered || !onAnswer) return
 
     const trimmedNote = note.trim()
     const nextAnswerData: AskUserAnswerData = {
@@ -190,14 +193,14 @@ export function AskUserQuestionBlock({
       part="ask-card"
       className={cn(
         "ask-user-question blade-chat-ask-card ml-4 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]",
-        answered
+        locked
           ? "max-w-2xl space-y-3 p-3 text-xs text-[hsl(var(--muted-foreground))] opacity-80"
           : "max-w-lg space-y-5 p-4 text-sm",
       )}
     >
       {data.source_loop?.description && (
         <div className="rounded-lg bg-[hsl(var(--muted)/0.35)] px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
-          子智能体「{data.source_loop.description}」在等待你的回答
+          子智能体「{data.source_loop.description}」{readOnly ? "曾发起提问" : "在等待你的回答"}
         </div>
       )}
       {data.questions.map((q, qIdx) => (
@@ -205,7 +208,7 @@ export function AskUserQuestionBlock({
           key={q.question}
           question={q}
           qIdx={qIdx}
-          answered={answered}
+          answered={locked}
           selected={displaySelections.get(qIdx) ?? new Set()}
           isCustom={displayUsingCustom.has(qIdx)}
           customText={displayCustomTexts.get(qIdx) ?? ""}
@@ -216,13 +219,13 @@ export function AskUserQuestionBlock({
       ))}
 
       <NoteField
-        answered={answered}
+        answered={locked}
         submitted={submitted}
         note={displayNote}
         onChange={setNote}
       />
 
-      {!answered && !submitted && onAnswer && (
+      {!locked && !submitted && onAnswer && (
         <button
           type="button"
           onClick={handleSubmit}
@@ -233,7 +236,7 @@ export function AskUserQuestionBlock({
         </button>
       )}
 
-      {submitted && !answered && (
+      {submitted && !locked && (
         <button
           type="button"
           disabled

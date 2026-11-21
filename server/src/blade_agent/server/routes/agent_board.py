@@ -11,7 +11,7 @@ import shutil
 import threading
 import uuid
 from contextlib import suppress
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -28,10 +28,7 @@ from blade_agent.host.agent_board.models import (
     AgentBoardTask,
     AgentBoardTaskStatus,
 )
-from blade_agent.host.agent_board.task_workspace import (
-    TaskWorkspace,
-    cleanup_task_workspace,
-)
+from blade_agent.host.agent_board.task_workspace import TaskWorkspace
 from blade_agent.host.solutions import (
     BuiltinSolutionRef,
     SessionSolutionIdentity,
@@ -51,19 +48,13 @@ from ._agent_board_bootstrap import (
     start_project_bootstrap,
 )
 from ._agent_board_messages import ProjectBootstrapOrigin
-from ._agent_board_notify import notify_origin_session
 from ._agent_board_project_dir import rollback_project_directory
 from ._agent_board_projection import (
     emit_board_task_changed,
     task_payload as _task_payload,
     task_payloads as _task_payloads,
 )
-from ._agent_board_task_runs import (
-    enqueue_task_run,
-    schedule_queued_task_run,
-    stop_task_run,
-    task_run_route_session,
-)
+from ._agent_board_task_runs import cleanup_board_workspace, dispatch_task, stop_task_run
 from ._agent_board_project_fs import (
     delete_linked_sessions,
     reject_board_task_session_deletion,
@@ -1584,9 +1575,6 @@ async def delete_project(project_id: int, user_id: str = Depends(get_current_use
         return project, store
 
     project, store = await asyncio.to_thread(load_delete_project)
-    user_home = (
-        await get_engine().ensure_user_home_async(user_id)
-    )
     validate_linked_sessions(project.id, store, get_engine(), user_id)
     _reject_busy_sessions(
         [
@@ -1594,24 +1582,21 @@ async def delete_project(project_id: int, user_id: str = Depends(get_current_use
             for linked in await asyncio.to_thread(store.list_sessions, project.id)
         ]
     )
+    for task in await asyncio.to_thread(store.list_tasks, project_id):
+        if (task.assignee_type == "agent" and task.session_id) or TaskWorkspace.from_json(task.execution_json).mode == "git_worktree":
+            try:
+                result = await cleanup_board_workspace(task)
+            except RuntimeError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            if not result["removed"]:
+                raise HTTPException(409, {
+                    "message": "项目工作区仍有成果，请先在看板中确认清理",
+                    "workspace_path": result.get("workspace_path"),
+                    "cleanup_url": f"/api/agent-board/projects/{project_id}/board-tasks/{task.id}/cleanup",
+                })
     await delete_linked_sessions(project.id, store, get_engine(), user_id)
-
-    def finish_delete_project():
-        if user_home is not None:
-            for task in store.list_tasks(project.id):
-                try:
-                    workspace = TaskWorkspace.from_json(task.execution_json)
-                except (TypeError, ValueError, json.JSONDecodeError):
-                    logger.warning(
-                        "ignore invalid task workspace while deleting project: task=%s",
-                        task.id,
-                    )
-                    continue
-                cleanup_task_workspace(workspace, user_home=user_home)
-        store.delete_for_user(project_id, user_id)
-        return {"ok": True}
-
-    return await asyncio.to_thread(finish_delete_project)
+    await asyncio.to_thread(store.delete_for_user, project_id, user_id)
+    return {"ok": True}
 
 
 @router.get("/drafts")
@@ -2063,33 +2048,22 @@ async def stop_board_task(
             raise HTTPException(403, "只能停止当前会话自己派发的任务")
         if task.assignee_type != "agent":
             raise HTTPException(409, "只有智能体任务可以停止")
-        route_session_id = task_run_route_session(task) or task.origin_session_id
-        return requester_session_id, route_session_id, task
+        route_session_id = task.session_id or task.origin_session_id
+        pending = bool(task.session_id and store.has_open_task_run(task.session_id))
+        return route_session_id, task, pending
 
-    requester_session_id, route_session_id, task = await asyncio.to_thread(
-        load_stop_board_task
-    )
-    if task.status in {
-        AgentBoardTaskStatus.REVIEW,
-        AgentBoardTaskStatus.DONE,
-        AgentBoardTaskStatus.ARCHIVE,
-    }:
+    route_session_id, task, pending = await asyncio.to_thread(load_stop_board_task)
+    if task.status == AgentBoardTaskStatus.ARCHIVE or (
+        task.status == AgentBoardTaskStatus.ENDED and not pending
+    ):
         return _task_payload(task)
-    if task.status not in {
-        AgentBoardTaskStatus.TODO,
-        AgentBoardTaskStatus.RUNNING,
-    }:
-        raise HTTPException(409, "任务当前状态不能停止")
 
     if route_session_id:
         proxied = await _proxy_to_session_owner(request, route_session_id)
         if proxied is not None:
             return proxied
     try:
-        stopped_task = await stop_task_run(
-            task,
-            requester_session_id=requester_session_id,
-        )
+        stopped_task = await stop_task_run(task)
     except RuntimeError as exc:
         raise HTTPException(409, str(exc)) from exc
     return _task_payload(stopped_task)
@@ -2100,7 +2074,6 @@ async def request_board_task_rework(
     project_id: int,
     task_id: int,
     req: AddBoardTaskCommentRequest,
-    request: Request,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
     def load_request_board_task_rework():
@@ -2108,49 +2081,27 @@ async def request_board_task_rework(
         project = _get_project_or_404(project_id, user_id)
         comment = req.message.strip()
         if not comment:
-            raise HTTPException(400, "返工说明不能为空")
+            raise HTTPException(400, "追问内容不能为空")
         store = get_agent_board_store()
         task = store.get_task(task_id, project_id)
         if not task:
             raise HTTPException(404, "任务不存在")
-        if task.assignee_type != "agent" or task.status != AgentBoardTaskStatus.REVIEW:
-            raise HTTPException(409, "只有待确认的智能体任务可以发起返工")
-        return comment, project, store, task
+        if task.assignee_type != "agent" or task.status != AgentBoardTaskStatus.ENDED:
+            raise HTTPException(409, "只有已结束的智能体任务可以继续追问")
+        return comment, project, task
 
-    comment, project, store, task = await asyncio.to_thread(
+    comment, project, task = await asyncio.to_thread(
         load_request_board_task_rework
     )
-    if task.origin_session_id:
-        proxied = await _proxy_to_session_owner(
-            request,
-            task.origin_session_id,
-        )
-        if proxied is not None:
-            return proxied
+    if not task.session_id or await asyncio.to_thread(get_engine().session_manager.index.get, task.session_id) is None:
+        raise HTTPException(409, "历史会话不可用")
     await _ensure_board_task_skill_credentials(
         project, auth, task.solution_id, task.biz_role_id
     )
     try:
-        updated_task, run = enqueue_task_run(
-            task,
-            instruction=comment,
-            reuse_execution=True,
-        )
+        updated_task = await dispatch_task(task, project, actor=auth.user_id, instruction=comment)
     except RuntimeError as exc:
         raise HTTPException(409, str(exc)) from exc
-    await asyncio.to_thread(
-        lambda: store.add_task_event(
-            project_id=project_id,
-            task_id=task.id,
-            run_id=run.id,
-            session_id="board",
-            source_id=f"rework-requested:{run.id}",
-            kind="rework_requested",
-            description=comment,
-            payload_json=json.dumps({"message": comment}, ensure_ascii=False),
-            actor="user",
-        )
-    )
     await emit_board_task_changed(project_id, updated_task, "updated")
     return _task_payload(updated_task)
 
@@ -2468,7 +2419,6 @@ async def create_board_task(
                 solution_id=solution_id,
                 biz_role_id=biz_role_id,
                 origin_session_id=origin_session_id,
-                queue_run=req.assignee_type == "agent",
             )
         )
     )
@@ -2478,7 +2428,7 @@ async def create_board_task(
         task = await asyncio.shield(persistence)
     if task.assignee_type == "agent":
         try:
-            task, _run = schedule_queued_task_run(task)
+            task = await dispatch_task(task, project, actor=auth.user_id)
         except RuntimeError as exc:
             raise HTTPException(409, str(exc)) from exc
     await emit_board_task_changed(project_id, task, "created")
@@ -2567,6 +2517,9 @@ async def update_board_task(
         or target_solution_id != current_task.solution_id
         or target_biz_role_id != current_task.biz_role_id
     )
+    if assignment_changed and current_task.assignee_type == "agent" and current_task.session_id:
+        if await asyncio.to_thread(store.has_open_task_run, current_task.session_id):
+            raise HTTPException(409, "智能体任务正在准备或执行，请先停止后再修改执行配置")
     if (
         assignment_changed
         and current_task.assignee_type == "agent"
@@ -2579,24 +2532,20 @@ async def update_board_task(
         and current_task.assignee_type == "agent"
         and current_task.status
         in {
-            AgentBoardTaskStatus.REVIEW,
-            AgentBoardTaskStatus.DONE,
+            AgentBoardTaskStatus.ENDED,
             AgentBoardTaskStatus.ARCHIVE,
         }
         and target_assignee_type == "agent"
     ):
         raise HTTPException(409, "已结束本轮的智能体任务请通过返工重新执行")
 
-    if (
-        current_task.assignee_type == "agent"
-        and "status" in payload
-        and not assignment_changed
-    ):
-        if status == AgentBoardTaskStatus.DONE:
-            if current_task.status != AgentBoardTaskStatus.REVIEW:
-                raise HTTPException(409, "只有待确认的智能体任务可以标记完成")
-        elif status != current_task.status:
+    if current_task.assignee_type == "agent" and status is not None and status != current_task.status:
+        if status != AgentBoardTaskStatus.ARCHIVE or current_task.status != AgentBoardTaskStatus.ENDED:
             raise HTTPException(409, "智能体任务的执行状态由平台维护")
+        if current_task.session_id and await asyncio.to_thread(store.has_open_task_run, current_task.session_id):
+            raise HTTPException(409, "任务有待执行的请求，请先停止")
+    if target_assignee_type == "agent" and assignment_changed and status not in {None, AgentBoardTaskStatus.TODO}:
+        raise HTTPException(409, "智能体任务的执行状态由平台维护")
 
     if assignment_changed:
         status = AgentBoardTaskStatus.TODO
@@ -2607,7 +2556,7 @@ async def update_board_task(
         else (current_task.origin_session_id or "")
     )
     will_keep_origin = not (assignment_changed and target_assignee_type == "user")
-    if raw_origin and will_keep_origin:
+    if raw_origin and will_keep_origin and ("origin_session_id" in payload or assignment_changed):
         if "origin_session_id" in payload:
             await asyncio.to_thread(
                 _require_project_session, raw_origin, project_id, user_id
@@ -2725,12 +2674,16 @@ async def update_board_task(
             str(updates.get("solution_id", current_task.solution_id) or ""),
             str(updates.get("biz_role_id", current_task.biz_role_id) or ""),
         )
+    if current_task.assignee_type == "agent" and status == AgentBoardTaskStatus.ARCHIVE and status != current_task.status:
+        archived = await asyncio.to_thread(store.archive_task, current_task)
+        if archived is None:
+            raise HTTPException(409, "任务状态已变化，请刷新看板")
+        updates.pop("status", None)
     persistence = asyncio.create_task(
         asyncio.to_thread(
             store.update_task,
             task_id,
             project_id,
-            queue_run=assignment_changed and target_assignee_type == "agent",
             **updates,
         )
     )
@@ -2740,21 +2693,73 @@ async def update_board_task(
         task = await asyncio.shield(persistence)
     if not task:
         raise HTTPException(404, "任务不存在")
-    if assignment_changed and task.assignee_type == "agent":
+    if target_assignee_type == "agent" and task.status == AgentBoardTaskStatus.TODO and (assignment_changed or assignee_type == "agent"):
         try:
-            task, _run = schedule_queued_task_run(task)
+            task = await dispatch_task(task, project, actor=auth.user_id)
         except RuntimeError as exc:
             raise HTTPException(409, str(exc)) from exc
     await emit_board_task_changed(project_id, task, "updated")
-    if (
-        task.status in (AgentBoardTaskStatus.REVIEW, AgentBoardTaskStatus.DONE)
-        and current_task.status != task.status
-    ):
-        asyncio.create_task(
-            notify_origin_session(task, exclude_session_id=task.session_id),
-            name=f"board-notify:{task.id}",
-        )
     return _task_payload(task)
+
+
+class CleanupBoardTaskRequest(BaseModel):
+    confirm_dirty: bool = False
+
+
+@router.post("/projects/{project_id}/board-tasks/{task_id}/cleanup")
+async def cleanup_board_task(
+    project_id: int, task_id: int, req: CleanupBoardTaskRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    store = get_agent_board_store()
+    project = await asyncio.to_thread(_get_project_or_404, project_id, user_id)
+    task = await asyncio.to_thread(store.get_task, task_id, project_id)
+    if task is None:
+        raise HTTPException(404, "任务不存在")
+    if project.user_id != user_id:
+        raise HTTPException(403, "仅项目所有者可以清理任务工作区")
+    if task.status != AgentBoardTaskStatus.ARCHIVE:
+        raise HTTPException(409, "请先归档任务")
+    try:
+        result = await cleanup_board_workspace(task, confirm_dirty=req.confirm_dirty)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    workspace = TaskWorkspace.from_json(task.execution_json)
+    if result["removed"] and workspace.worktree_root:
+        cleared = replace(workspace, worktree_root="", uncommitted_status="")
+        updated = await asyncio.to_thread(store.save_task_workspace, task, cleared.to_json())
+        if updated is not None:
+            await emit_board_task_changed(project_id, updated, "updated")
+    return result
+
+
+@router.delete("/projects/{project_id}/board-tasks/{task_id}")
+async def delete_board_task(project_id: int, task_id: int, user_id: str = Depends(get_current_user_id)):
+    store = get_agent_board_store()
+    project = await asyncio.to_thread(_get_project_or_404, project_id, user_id)
+    task = await asyncio.to_thread(store.get_task, task_id, project_id)
+    if task is None:
+        raise HTTPException(404, "任务不存在")
+    if project.user_id != user_id:
+        raise HTTPException(403, "仅项目所有者可以删除任务")
+    if task.status == AgentBoardTaskStatus.RUNNING or (
+        task.session_id and await asyncio.to_thread(store.has_open_task_run, task.session_id)
+    ):
+        raise HTTPException(409, "请等待任务结束后再删除")
+    if task.status != AgentBoardTaskStatus.ARCHIVE:
+        task = await asyncio.to_thread(store.archive_task, task)
+        if task is None:
+            raise HTTPException(409, "任务状态已变化，请刷新看板")
+    try:
+        result = await cleanup_board_workspace(task)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if not result["removed"]:
+        await emit_board_task_changed(project_id, task, "updated")
+        return {**result, "deleted": False, "cleanup_url": f"/api/agent-board/projects/{project_id}/board-tasks/{task.id}/cleanup"}
+    deleted = await asyncio.to_thread(store.delete_task, task)
+    await emit_board_task_changed(project_id, task, "deleted")
+    return {"deleted": deleted}
 
 
 class CreateAgentConfigRequest(BaseModel):

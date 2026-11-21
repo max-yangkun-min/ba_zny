@@ -1233,8 +1233,8 @@ func Run(args []string) error {
 			return redactSharedContext(mapped)
 		},
 	})
-	backgroundHandler := &sessionBackground{versions: versionResolver, command: func(user string) runner.BackgroundCommand {
-		return backgroundBSSCommand(database, driver == sessions.PostgreSQL, user)
+	backgroundHandler := &sessionBackground{versions: versionResolver, command: func(user string, task *runner.BackgroundTask) runner.BackgroundCommand {
+		return backgroundBSSCommand(database, driver == sessions.PostgreSQL, user, task)
 	}}
 	originHTTP := &actionOriginHandler{store: &actiongate.Store{DB: database, Postgres: driver == sessions.PostgreSQL}, identity: consoleAuth, key: serviceKey}
 	activeRoutes := cloneRoutes(routes)
@@ -1466,7 +1466,17 @@ func Run(args []string) error {
 		}
 		return "", nil
 	}, redisOptions)
+	wakeChatQueue := func(ctx context.Context, sid string) error {
+		return runnerQueue.Client.Publish(ctx, "runner:queue-pending", sid).Err()
+	}
 	runnerConsumer := WithRunnerQueueSettlement(NewRunnerConsumer(database, configuration.Workspace, driver == sessions.PostgreSQL), socketGateway.EmitRoom)
+	runnerConsumer = withSubagentNotifications(runnerConsumer, wakeChatQueue)
+	boardUpdate := func(ctx context.Context, sid, rid string, ended bool) error {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		return runnerQuery.SessionMaintenance(ctx, map[string]any{"operation": "board-refresh", "session_id": sid, "run_id": rid, "ended": ended}, nil)
+	}
+	runnerConsumer = withBoardExecution(runnerConsumer, wakeChatQueue, boardUpdate)
 	runnerMux := http.NewServeMux()
 	runnerMux.HandleFunc("POST /api/internal/runner/background/{operation}", backgroundHandler.internal)
 	payloadStore := payloads.New(database, driver == sessions.PostgreSQL, configuration.Workspace, sandboxports.ResolveHostID())
@@ -1494,7 +1504,6 @@ func Run(args []string) error {
 		platformRouter, consoleAuth, sessionOwner))
 	runnerMux.HandleFunc("POST /api/internal/runner/plugins/publish", pluginInternal.publish)
 	maintenanceQuery := retainedRunnerMaintenance{Fallback: retainedWorker, Key: serviceKey}
-	RegisterRunnerHistoryHandlers(runnerMux, runnerWrites, runnerConsumer, maintenanceQuery)
 	RegisterRunnerReplayHandlers(runnerMux, runnerWrites, maintenanceQuery, runnerConsumer)
 	runnerFinalizer := NewRunnerFinalizerWithQuery(runnerConsumer, runnerWrites, runnerQuery)
 	runnerFinalizer.AfterCommit = runnerFinalizationNotifier(runnerConsumer, socketGateway.EmitRoom)
@@ -1515,6 +1524,7 @@ func Run(args []string) error {
 	}
 	queueBusiness := queueBusiness{
 		replay:       maintenanceQuery.SessionMaintenance,
+		readonly:     sessionReader.SubagentReadonly,
 		backendToken: func(token string) bool { return backendToken(serviceKey, token) },
 		store:        chatqueue.Store{DB: database, Postgres: driver == sessions.PostgreSQL, OnPrepared: confirmPreparedOrigin(originHTTP.store)},
 		access:       runnerStreamAccess(sessionReader), broadcast: socketGateway.EmitRoom, workspace: configuration.Workspace,
@@ -1527,9 +1537,7 @@ func Run(args []string) error {
 			_, err := runnerQueue.SendCommand(ctx, sid, cmd)
 			return err
 		},
-		notify: func(ctx context.Context, sid string) error {
-			return runnerQueue.Client.Publish(ctx, "runner:queue-pending", sid).Err()
-		},
+		notify: wakeChatQueue, boardUpdate: boardUpdate,
 	}
 	runtime := &chatRuntime{business: queueBusiness, queue: runnerQueue, key: serviceKey, prepare: runnerQuery.PrepareChatInput, selectModelInput: runnerQuery.SelectModel, history: readRoot}
 	handlers := queueBusiness.handlers()
@@ -1537,7 +1545,13 @@ func Run(args []string) error {
 		handlers[event] = handler
 	}
 	socketGateway.ConfigureBusiness(handlers)
+	RegisterRunnerHistoryHandlers(runnerMux, runnerWrites, runnerConsumer, maintenanceQuery, func(ctx context.Context, sid string) error {
+		return removeChildSessions(ctx, sid, sessionReader, runtime, runnerWrites, runnerConsumer, maintenanceQuery, backgroundHandler)
+	})
 	runtime.registerInternal(runnerMux)
+	registerBoardDispatch(runnerMux, runtime)
+	registerBoardCleanup(runnerMux, runtime, runnerWrites, runnerConsumer, maintenanceQuery, backgroundHandler)
+	registerSubagentTools(runnerMux, sessionReader, runtime, runnerQuery, backgroundHandler)
 	registerRunnerModelChoice(runnerMux, database, driver == sessions.PostgreSQL)
 	registerRunnerSessionAccess(runnerMux, database, driver == sessions.PostgreSQL)
 	registerRunnerApplicationContext(runnerMux, pluginStore, appTools)
@@ -1547,6 +1561,9 @@ func Run(args []string) error {
 	packEventHTTP.queue, packEventHTTP.history, packEventHTTP.create, packEventHTTP.notify = queueBusiness.store, readRoot, runnerQuery.EnsurePackSession, queueBusiness.notify
 	maintenanceDriver.packEvents = packEventHTTP.run
 	maintenanceDriver.dispatch = dispatcher.run
+	maintenanceDriver.background = func(ctx context.Context) error {
+		return queueBusiness.scanBackground(ctx, backgroundHandler)
+	}
 	maintenanceDriver.Start(ctx)
 	registerRunnerStateHandler(runnerMux, configuration.Workspace, readRoot, database, driver == sessions.PostgreSQL)
 	pythonQueries, err := registerRunnerPythonQueries(runnerMux, runnerQuery, retainedWorker, readRoot, packStore)
@@ -1562,7 +1579,7 @@ func Run(args []string) error {
 	publicHandler := accesslog.Middleware(metrics.Middleware(markBackend(gatewayCORS(
 		visits.Gateway(
 			visitsService,
-			routerWithSessionAdmission(activeRoutes, fallback, !publicSharingEnabled),
+			subagentWriteGuard(sessionReader, routerWithSessionAdmission(activeRoutes, fallback, !publicSharingEnabled)),
 		),
 	))))
 	srv := &http.Server{

@@ -227,7 +227,7 @@ func (r *Reader) Search(ctx context.Context, workspace, userID, query string, li
 // Global search excludes task sessions and Agent Board sessions. Some
 // installations lack the optional tables, so check each once per search.
 func (r *Reader) searchExclusions(ctx context.Context) (string, error) {
-	var filter string
+	filter := " AND (s.parent_session_id IS NULL OR NOT s.subagent_readonly)"
 	for _, table := range []string{"scheduled_task_sessions", "agent_board_session"} {
 		rows, err := r.db.QueryContext(ctx, "SELECT session_id FROM "+table+" WHERE 1=0")
 		if isMissingRelation(err) {

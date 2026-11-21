@@ -3,8 +3,6 @@ package runner
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,8 +19,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 )
 
-var ErrBackgroundPending = errors.New("background notification needs retry")
-
 // BackgroundTask is the durable index linking a sandbox completion to its
 // owning session. It holds no credentials and lives below the shared workspace.
 type BackgroundTask struct {
@@ -30,6 +26,9 @@ type BackgroundTask struct {
 	UserID        string  `json:"user_id"`
 	TaskID        string  `json:"task_id"`
 	RunNonce      string  `json:"run_nonce"`
+	SandboxID     string  `json:"sandbox_id,omitempty"`
+	NodeID        string  `json:"node_id,omitempty"`
+	Generation    int64   `json:"generation,omitempty"`
 	HostRoot      string  `json:"host_root"`
 	ContainerRoot string  `json:"container_root"`
 	Command       string  `json:"command"`
@@ -149,14 +148,6 @@ func ReadBackgroundTask(workspace, sid, taskID string) (BackgroundTask, error) {
 	if task.SessionID != sid || task.TaskID != taskID || task.RunNonce == "" || task.HostRoot == "" {
 		return BackgroundTask{}, errors.New("background index mismatch")
 	}
-	if dir, err := taskRoot(task); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			UnregisterBackgroundTask(workspace, sid, taskID)
-		}
-		return BackgroundTask{}, err
-	} else {
-		_ = dir.Close()
-	}
 	return task, nil
 }
 
@@ -180,7 +171,7 @@ func BackgroundTasks(workspace string) ([]BackgroundTask, error) {
 		if !session.IsDir() || !safeBackgroundID(session.Name()) {
 			continue
 		}
-		found, err := backgroundTasksForSession(workspace, session.Name())
+		found, err := BackgroundTasksForSession(workspace, session.Name())
 		if err == nil {
 			tasks = append(tasks, found...)
 		} else {
@@ -190,7 +181,7 @@ func BackgroundTasks(workspace string) ([]BackgroundTask, error) {
 	return tasks, nil
 }
 
-func backgroundTasksForSession(workspace, sid string) ([]BackgroundTask, error) {
+func BackgroundTasksForSession(workspace, sid string) ([]BackgroundTask, error) {
 	if !safeBackgroundID(sid) {
 		return nil, errors.New("invalid session ID")
 	}
@@ -227,11 +218,6 @@ func backgroundTasksForSession(workspace, sid string) ([]BackgroundTask, error) 
 }
 
 func BackgroundNotificationID(task BackgroundTask) string { return task.TaskID + ":" + task.RunNonce }
-func BackgroundRunID(task BackgroundTask) string {
-	digest := sha256.Sum256([]byte(task.SessionID + ":" + BackgroundNotificationID(task)))
-	return "bg:" + hex.EncodeToString(digest[:16])
-}
-
 func taskRoot(task BackgroundTask) (*os.Root, error) {
 	if !safeBackgroundID(task.TaskID) {
 		return nil, errors.New("invalid background task ID")
@@ -284,58 +270,7 @@ func logBackgroundError(operation string, task BackgroundTask, err error) {
 		"error_type", fmt.Sprintf("%T", err), "error", err)
 }
 
-func CheckBackgroundTask(task BackgroundTask) (BackgroundCompletion, bool, error) {
-	return checkBackgroundTask(task, false)
-}
-
-func checkBackgroundTask(task BackgroundTask, ignoreNotified bool) (BackgroundCompletion, bool, error) {
-	root, err := taskRoot(task)
-	if err != nil {
-		return BackgroundCompletion{}, false, err
-	}
-	defer root.Close()
-	notified, err := backgroundNotified(root)
-	if err != nil {
-		return BackgroundCompletion{}, false, err
-	}
-	if notified && !ignoreNotified {
-		return BackgroundCompletion{}, false, nil
-	}
-	meta, err := readSmall(root, "meta.json")
-	if err != nil {
-		return BackgroundCompletion{}, false, err
-	}
-	var metadata struct {
-		ID       string `json:"id"`
-		RunNonce string `json:"run_nonce"`
-	}
-	if json.Unmarshal(meta, &metadata) != nil || metadata.ID != task.TaskID || metadata.RunNonce != task.RunNonce {
-		return BackgroundCompletion{}, false, errors.New("background task metadata changed")
-	}
-	snapshot, err := (BackgroundService{Root: task.HostRoot}).snapshot(task.TaskID, "unknown", float64(time.Now().UnixNano())/1e9)
-	if err != nil {
-		return BackgroundCompletion{}, false, err
-	}
-	completion := BackgroundCompletion{Task: task, Status: snapshot.Status, FailureReason: snapshot.Failure}
-	if snapshot.Result != nil {
-		completion.ExitCode, completion.EndedAt = snapshot.Result.ExitCode, snapshot.Result.EndedAt
-		return completion, true, nil
-	}
-	if snapshot.terminal() {
-		return completion, true, nil
-	}
-	// Notification recovery has its own stale-task policy; public snapshots do not.
-	if task.CreatedAt > 0 && time.Since(time.Unix(0, int64(task.CreatedAt*1e9))) >= 30*time.Minute {
-		completion.Status = "lost"
-		if snapshot.Stop != "" {
-			completion.Status = "cancelled"
-		}
-		return completion, true, nil
-	}
-	return BackgroundCompletion{}, false, nil
-}
-
-func MarkBackgroundNotified(workspace string, task BackgroundTask) (err error) {
+func MarkBackgroundNotified(ctx context.Context, workspace string, task BackgroundTask, command BackgroundCommand) (err error) {
 	defer func() {
 		if err != nil {
 			logBackgroundError("mark notified", task, err)
@@ -343,9 +278,17 @@ func MarkBackgroundNotified(workspace string, task BackgroundTask) (err error) {
 	}()
 	root, err := taskRoot(task)
 	if err != nil {
+		if command == nil {
+			return err
+		}
+		_, err = remoteBackgroundFiles(ctx, task, command, true)
 		return err
 	}
 	defer root.Close()
+	var metadata backgroundMeta
+	if !backgroundJSON(root, "meta.json", &metadata) || metadata.ID != task.TaskID || metadata.RunNonce != task.RunNonce {
+		return errors.New("background task metadata changed")
+	}
 	if err := writeRootJSON(root, "notified", map[string]float64{"notified_at": float64(time.Now().UnixNano()) / 1e9}); err != nil {
 		return err
 	}
@@ -397,47 +340,27 @@ func pruneBackgroundTasks(workspace, hostRoot string) {
 	}
 }
 
-func persistStartFailure(task BackgroundTask) error {
-	root, err := taskRoot(task)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	return writeRootJSON(root, "result.synthesized.json", map[string]any{
-		"run_nonce": task.RunNonce, "exit_code": nil, "ended_at": float64(time.Now().UnixNano()) / 1e9,
-		"signal_forwarded": false, "synthesized": true,
-		"synthesized_reason": "start_failed", "synthesized_status": "failed",
-	})
-}
-
 func BackgroundPrompt(completion BackgroundCompletion) string {
-	return BackgroundPromptMany([]BackgroundCompletion{completion})
-}
-
-func BackgroundPromptMany(completions []BackgroundCompletion) string {
-	lines := []string{"<system-reminder>", "以下后台任务已完成："}
-	for _, completion := range completions {
-		task := completion.Task
-		summary := strings.TrimSpace(task.Description)
-		if summary == "" {
-			summary = strings.TrimSpace(task.Command)
-		}
-		if summary == "" {
-			summary = task.TaskID
-		}
-		detail := completion.Status
-		if completion.FailureReason != "" {
-			detail += ": " + completion.FailureReason
-		}
-		if completion.ExitCode != nil {
-			detail += fmt.Sprintf("，退出码 %d", *completion.ExitCode)
-		}
-		lines = append(lines, "- "+task.TaskID+": "+summary+" ("+detail+") 日志: "+filepath.ToSlash(filepath.Join(task.ContainerRoot, task.TaskID, "combined.log")))
+	task := completion.Task
+	summary := strings.TrimSpace(task.Description)
+	if summary == "" {
+		summary = strings.TrimSpace(task.Command)
 	}
-	return strings.Join(append(lines, "</system-reminder>"), "\n")
+	if summary == "" {
+		summary = task.TaskID
+	}
+	detail := completion.Status
+	if completion.FailureReason != "" {
+		detail += ": " + completion.FailureReason
+	}
+	if completion.ExitCode != nil {
+		detail += fmt.Sprintf("，退出码 %d", *completion.ExitCode)
+	}
+	return fmt.Sprintf("<system-reminder>\n后台任务 %s 已完成：%s (%s) 日志: %s\n</system-reminder>",
+		task.TaskID, summary, detail, filepath.ToSlash(filepath.Join(task.ContainerRoot, task.TaskID, "combined.log")))
 }
 
-func backgroundPublic(completion BackgroundCompletion) map[string]any {
+func BackgroundPublic(completion BackgroundCompletion) map[string]any {
 	task := completion.Task
 	var failure any
 	if completion.FailureReason != "" {
@@ -446,9 +369,11 @@ func backgroundPublic(completion BackgroundCompletion) map[string]any {
 	var started, elapsed any
 	if task.CreatedAt > 0 {
 		started = task.CreatedAt
-		end := float64(time.Now().UnixNano()) / 1e9
+		end := task.CreatedAt
 		if completion.EndedAt != nil {
 			end = *completion.EndedAt
+		} else if completion.Status == "running" || completion.Status == "starting" || completion.Status == "cancelling" {
+			end = float64(time.Now().UnixNano()) / 1e9
 		}
 		elapsed = math.RoundToEven(max(end-task.CreatedAt, 0)*10) / 10
 	}
@@ -507,7 +432,7 @@ func backgroundLogSummary(task BackgroundTask) ([]string, int) {
 	return lines, count
 }
 
-func backgroundInputPresent(entries []sessions.Entry, notificationID string) bool {
+func BackgroundInputPresent(entries []sessions.Entry, notificationID string) bool {
 	for _, entry := range entries {
 		if entry.Kind != "message" {
 			continue
@@ -526,128 +451,4 @@ func backgroundInputPresent(entries []sessions.Entry, notificationID string) boo
 		}
 	}
 	return false
-}
-
-func appendBackgroundInput(ctx context.Context, writer *sessions.Writer, workspace string, req RunRequest) (*sessions.Entry, error) {
-	task, err := ReadBackgroundTask(workspace, req.SessionID, req.BackgroundTaskID)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrBackgroundPending, err)
-	}
-	if req.RunID != BackgroundRunID(task) || req.UserID != task.UserID || req.NotificationID != BackgroundNotificationID(task) {
-		return nil, errors.New("background run does not match notification")
-	}
-	return appendTaskInput(ctx, writer, workspace, task)
-}
-
-func appendTaskInput(ctx context.Context, writer *sessions.Writer, workspace string, task BackgroundTask) (*sessions.Entry, error) {
-	notificationID := BackgroundNotificationID(task)
-	entries, err := writer.Entries()
-	if err != nil {
-		return nil, err
-	}
-	var written *sessions.Entry
-	if !backgroundInputPresent(entries, notificationID) {
-		completion, ready, err := checkBackgroundTask(task, true)
-		if err != nil || !ready {
-			return nil, fmt.Errorf("%w: completion unavailable: %v", ErrBackgroundPending, err)
-		}
-		if completion.FailureReason == "start_failed" {
-			if err := persistStartFailure(task); err != nil {
-				return nil, fmt.Errorf("%w: %v", ErrBackgroundPending, err)
-			}
-		}
-		history, err := writer.History()
-		if err != nil {
-			return nil, err
-		}
-		message, _ := json.Marshal(map[string]any{"role": "user", "content": BackgroundPrompt(completion),
-			"_display_content": BackgroundPrompt(completion), "_start_reason": "background-completion"})
-		idBytes, _ := json.Marshal(notificationID)
-		public, _ := json.Marshal([]map[string]any{backgroundPublic(completion)})
-		digest := sha256.Sum256([]byte(task.SessionID + ":" + notificationID))
-		entry := sessions.Entry{Kind: "message", ID: "bg:" + hex.EncodeToString(digest[:16]), ParentID: history.ActiveBranch,
-			LoopName: "root", Timestamp: time.Now().UTC().Format(time.RFC3339Nano), Message: message,
-			Extra: map[string]json.RawMessage{"notification_id": idBytes, "background_tasks": public}}
-		appended, err := writer.Append(ctx, entry)
-		if err != nil {
-			return nil, err
-		}
-		written = &appended
-	}
-	if err := MarkBackgroundNotified(workspace, task); err != nil {
-		return written, fmt.Errorf("%w: %v", ErrBackgroundPending, err)
-	}
-	return written, nil
-}
-
-func (h *RunHandle) TakeBackgroundNotifications(ctx context.Context, workspace, sessionID string) (written []sessions.Entry, err error) {
-	defer func() {
-		if err != nil {
-			logBackgroundError("take notifications", BackgroundTask{SessionID: sessionID}, err)
-		}
-	}()
-	tasks, err := backgroundTasksForSession(workspace, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	entries, err := h.writer.Entries()
-	if err != nil {
-		return nil, err
-	}
-	var completions []BackgroundCompletion
-	var pending []BackgroundTask
-	for _, task := range tasks {
-		if task.SessionID != sessionID {
-			continue
-		}
-		completion, ready, err := CheckBackgroundTask(task)
-		if err != nil {
-			logBackgroundError("consume completion", task, err)
-		}
-		if err != nil || !ready {
-			continue
-		}
-		if !backgroundInputPresent(entries, BackgroundNotificationID(task)) {
-			if completion.FailureReason == "start_failed" {
-				if err := persistStartFailure(task); err != nil {
-					return nil, err
-				}
-			}
-			completions = append(completions, completion)
-		}
-		pending = append(pending, task)
-	}
-	if len(completions) > 0 {
-		history, err := h.History()
-		if err != nil {
-			return nil, err
-		}
-		prompt := BackgroundPromptMany(completions)
-		message, _ := json.Marshal(map[string]any{"role": "user", "content": prompt,
-			"_display_content": prompt, "_start_reason": "background-completion"})
-		ids := make([]string, 0, len(completions))
-		for _, completion := range completions {
-			ids = append(ids, BackgroundNotificationID(completion.Task))
-		}
-		idBytes, _ := json.Marshal(ids)
-		public := make([]map[string]any, 0, len(completions))
-		for _, completion := range completions {
-			public = append(public, backgroundPublic(completion))
-		}
-		publicBytes, _ := json.Marshal(public)
-		digest := sha256.Sum256([]byte(sessionID + ":" + strings.Join(ids, ":")))
-		entry, err := h.writer.Append(ctx, sessions.Entry{Kind: "message", ID: "bg:" + hex.EncodeToString(digest[:16]), ParentID: history.ActiveBranch,
-			LoopName: "root", Timestamp: time.Now().UTC().Format(time.RFC3339Nano), Message: message,
-			Extra: map[string]json.RawMessage{"notification_ids": idBytes, "background_tasks": publicBytes}})
-		if err != nil {
-			return nil, err
-		}
-		written = append(written, entry)
-	}
-	for _, task := range pending {
-		if err := MarkBackgroundNotified(workspace, task); err != nil {
-			return written, err
-		}
-	}
-	return written, nil
 }

@@ -125,6 +125,10 @@ func (q queueBusiness) supplementPayload(ctx context.Context, item chatqueue.Ite
 			return nil, errors.New("这条输入需要在下一轮处理")
 		}
 
+		if source := queuedInputSource(item, receipt.Options); source != nil {
+			values["input_source"] = source
+		}
+
 		message, err := receipt.CurrentMessage(item.Content)
 		if err != nil {
 			return nil, err
@@ -172,4 +176,68 @@ func (q queueBusiness) supplementPayload(ctx context.Context, item chatqueue.Ite
 		values["time_zone"] = meta.TimeZone
 	}
 	return json.Marshal(values)
+}
+
+// stageSteers transfers eligible pending steers to a run that already owns the
+// session writer. It can also republish an immutable attempt after a crash
+// between marking delivery and sending the command.
+func (q queueBusiness) stageSteers(ctx context.Context, sid, runID string) error {
+	snapshot, err := q.store.Snapshot(ctx, sid)
+	if err != nil || snapshot.Paused {
+		return err
+	}
+	for _, item := range snapshot.Items {
+		if item.RequestID == nil || item.NextTurnOnly {
+			continue
+		}
+		if item.Status != chatqueue.Pending && (item.Status != chatqueue.Delivering || item.RunID == nil || *item.RunID != runID) {
+			continue
+		}
+		receipt, err := q.store.Prepared(ctx, sid, *item.RequestID)
+		if err != nil {
+			return err
+		}
+		if !autoSteer(receipt) {
+			continue
+		}
+		if item.Status == chatqueue.Pending {
+			if _, err = q.store.Deliver(ctx, sid, item.ID, item.Version, &runID); err != nil {
+				var conflict *chatqueue.Conflict
+				if !errors.As(err, &conflict) {
+					return err
+				}
+				// The normal dispatcher can race us once the answer run
+				// starts. Resend only if it claimed the same delivery.
+				item, err = q.store.Item(ctx, sid, item.ID)
+				if errors.Is(err, sql.ErrNoRows) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if item.Status != chatqueue.Delivering || item.RunID == nil || *item.RunID != runID {
+					continue
+				}
+			}
+		}
+		item.RunID = &runID
+		payload, err := q.supplementPayload(ctx, item)
+		if err != nil {
+			return err
+		}
+		if err = q.command(ctx, sid, runner.Command{ID: item.ID, Kind: "AppendInput", Payload: payload}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func autoSteer(receipt chatqueue.Receipt) bool {
+	var options sendQueueOptions
+	if json.Unmarshal(receipt.Options, &options) != nil {
+		return false
+	}
+	return len(receipt.AppContext) == 0 && options.Answer == nil && options.WhatIf == nil &&
+		options.ReplayDecision == nil && len(options.Refs) == 0 && len(options.TopicAssetRefs) == 0 &&
+		options.OutputSchema == nil && options.QueueWhenRunning != nil && !*options.QueueWhenRunning
 }

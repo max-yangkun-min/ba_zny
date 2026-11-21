@@ -1,3 +1,4 @@
+import { isReadOnlySession } from "@blade-hq/agent-client/internal"
 import {
   useConnectionStore,
   useRuntimeFeaturesStore,
@@ -46,7 +47,7 @@ export function UnifiedHeader({
     () => useConnectionStore.getState().lastConnectedAt,
   )
 
-  const isOwner = session?.viewer_role !== "viewer"
+  const isOwner = !isReadOnlySession(null, session)
   const isGroupSession = Boolean(session?.chat_group_id)
 
   const connectionMeta = getConnectionMeta(

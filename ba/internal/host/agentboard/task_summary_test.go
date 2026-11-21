@@ -70,12 +70,12 @@ func TestTaskSummariesFollowMembershipAndSkipContainers(t *testing.T) {
 	addTask(t, database, 3, "review", recent)
 	addTask(t, database, 4, "running", recent)
 
-	got, err := NewStore(database, false).TaskSummaries(context.Background(), "alice", now)
+	got, err := NewStore(database, false).TaskSummaries(context.Background(), "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []ProjectTaskSummary{
-		{ProjectID: 1, Running: 1, Review: 1},
+		{ProjectID: 1, Running: 1, Ended: 1},
 		{ProjectID: 2, Todo: 1},
 		{ProjectID: 5},
 	}
@@ -83,15 +83,12 @@ func TestTaskSummariesFollowMembershipAndSkipContainers(t *testing.T) {
 		t.Fatalf("summaries = %+v, want %+v", got, want)
 	}
 
-	none, err := NewStore(database, false).TaskSummaries(context.Background(), "nobody", now)
+	none, err := NewStore(database, false).TaskSummaries(context.Background(), "nobody")
 	if err != nil || len(none) != 0 {
 		t.Fatalf("stranger summaries = %+v err=%v", none, err)
 	}
 }
 
-// Python archives a done task on the next list read once it is two days old;
-// the summary must already count it as archive, and must map legacy spellings
-// the way AgentBoardTaskStatus.from_db does.
 func TestTaskSummariesMatchPythonStatusRules(t *testing.T) {
 	database := fixture(t)
 	now := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
@@ -108,11 +105,11 @@ func TestTaskSummariesMatchPythonStatusRules(t *testing.T) {
 	addTask(t, database, 1, "unassigned", "2026-09-25T00:00:00+00:00")
 	addTask(t, database, 1, "not_started", "2026-09-25T00:00:00+00:00")
 
-	got, err := NewStore(database, false).TaskSummaries(context.Background(), "alice", now)
+	got, err := NewStore(database, false).TaskSummaries(context.Background(), "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []ProjectTaskSummary{{ProjectID: 1, Todo: 2, Running: 1, Review: 1, Done: 3, Archive: 4}}
+	want := []ProjectTaskSummary{{ProjectID: 1, Todo: 2, Running: 1, Ended: 1, Archive: 7}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("summaries = %+v, want %+v", got, want)
 	}

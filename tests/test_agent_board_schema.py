@@ -10,7 +10,6 @@ from sqlalchemy.exc import IntegrityError
 
 from blade_agent.host.agent_board import AgentBoardStore
 from blade_agent.host.agent_board.models import (
-    AgentBoardTaskRunState,
     AgentBoardTaskStatus,
 )
 
@@ -350,16 +349,14 @@ def test_board_session_link_backfill_recovers_task_and_origin(
         assignee_name="default",
         origin_session_id="origin-chat",
     )
-    first = store.create_task_run(task.id, project.id)
-    assert first is not None
-    assert store.claim_task_run(first.id) is not None
-    assert store.bind_task_run_session(first.id, session_id="run-1-session")
-    assert store.mark_task_run_running(first.id) is not None
-    assert store.finish_task_run(first.id, state=AgentBoardTaskRunState.SUCCEEDED)
-    second = store.create_task_run(task.id, project.id, instruction="返工")
-    assert second is not None
-    assert store.claim_task_run(second.id) is not None
-    assert store.bind_task_run_session(second.id, session_id="run-2-session")
+    with sqlite3.connect(db_path) as conn:
+        for generation, sid in enumerate(("run-1-session", "run-2-session"), 1):
+            conn.execute(
+                "INSERT INTO agent_board_task_run(project_id,task_id,generation,state,session_id,"
+                "origin_session_id,created_at,updated_at) VALUES(?,?,?,'succeeded',?,?,?,?)",
+                (project.id, task.id, generation, sid, task.origin_session_id, "2026", "2026"),
+            )
+    store.update_task(task.id, project.id, session_id="run-2-session")
 
     for session_id in ("run-1-session", "run-2-session", "plain-chat"):
         store.add_session(

@@ -92,6 +92,51 @@ def test_get_run_spec_excludes_credentials(monkeypatch, tmp_path) -> None:
     assert "runtime_env" not in spec
     assert "http://llm" not in str(spec)
     assert spec["message"] == "hello"
+
+    session = engine.get_session("s1")
+    engine.get_session = lambda _: session
+    allowed_tools = {
+        "Agent": "fork:Agent", "AskUserQuestion": "builtin:AskUserQuestion", "Read": "file_ops:Read",
+        "BgBash": "bash:BgBash",
+    }
+    registry.list_tools = lambda: [
+        ToolSpec(runtime, name, "test", {}) for name, runtime in allowed_tools.items()
+    ]
+    registry.to_llm_schema = lambda: [
+        {"type": "function", "function": {"name": name, "parameters": {}}} for name in allowed_tools
+    ]
+    registry.resolve_from_llm = allowed_tools.get
+    lookup = internal_runner.RunLookup(session_id="s1", user_id="alice")
+    parent_spec = internal_runner._run_spec(engine, lookup)
+    assert set(parent_spec["tool_names"]) == {"AskUserQuestion", "Read", "BgBash", "spawn_agent", "send_message", "interrupt_agent", "wait"}
+    wait = next(tool["function"]["parameters"] for tool in parent_spec["tools"] if tool["function"]["name"] == "wait")
+    assert [
+        item["properties"]["kind"]["enum"] for item in wait["properties"]["targets"]["items"]["oneOf"]
+    ] == [["agent"], ["command"]]
+    session.parent_session_id = "parent"
+    session.subagent_name = "/root/核对"
+    child_spec = internal_runner._run_spec(engine, lookup)
+    assert child_spec["subagent"]
+    assert child_spec["tool_names"] == {"Read": "file_ops:Read", "BgBash": "bash:BgBash", "wait": "builtin:wait"}
+    wait = next(tool["function"]["parameters"] for tool in child_spec["tools"] if tool["function"]["name"] == "wait")
+    target = wait["properties"]["targets"]["items"]
+    assert target["properties"]["kind"]["enum"] == ["command"]
+    assert target["required"] == ["kind", "task_id"]
+    assert "总结已完成的工作、已确认的事实和待决问题" in child_spec["system_prompt"]
+    del session.parent_session_id, session.subagent_name
+    with monkeypatch.context() as patch:
+        patch.setattr(deps, "get_agent_board_store_optional", lambda: SimpleNamespace(
+            board_agent_title=lambda _session_id: "核对看板任务",
+        ))
+        board_spec = internal_runner._run_spec(engine, lookup)
+        ordinary_board_input = internal_runner.ChatInput(message="继续")
+        with pytest.raises(HTTPException, match="旧看板启动已中断"):
+            internal_runner._run_spec(engine, lookup.model_copy(update={
+                "input": ordinary_board_input.model_copy(update={"headless": True}),
+            }))
+    assert board_spec["subagent"] and not board_spec["headless"]
+    assert board_spec["tool_names"] == child_spec["tool_names"]
+    assert "核对看板任务" in board_spec["system_prompt"]
     monkeypatch.setattr(runner_validators, "load", lambda *_: {"type": "operations_analytics", "params": {"output_dir": "/workspace", "container_dir": "/sandbox"}})
     overridden = internal_runner._run_spec(engine, internal_runner.RunLookup(
         session_id="s1", user_id="alice",
@@ -779,39 +824,6 @@ def test_real_engine_query_service_survives_loop_removal(tmp_path, monkeypatch):
     assert env == {"env": {"KEY": "value"}}
 
 
-@pytest.mark.asyncio
-async def test_board_runner_validator_uses_authoritative_workspace_and_git(monkeypatch, tmp_path):
-    from contextlib import asynccontextmanager
-    from blade_agent.server.routes import _agent_board_runtime_binding as binding
-    from blade_agent.server.routes import _agent_board_task_runs as board
-
-    task = SimpleNamespace(id=1, project_id=2)
-    run = SimpleNamespace(id=3, session_id="s1", execution_json=json.dumps({
-        "mode": "git_worktree", "worktree_root": str(tmp_path), "branch": "task-branch",
-    }))
-    store = SimpleNamespace(get_task_by_session=lambda _: task, get_active_task_run=lambda *_: run)
-    engine = SimpleNamespace(session_manager=SimpleNamespace(blade_meta_dir=lambda _: tmp_path))
-    monkeypatch.setattr(deps, "get_agent_board_store_optional", lambda: store)
-    monkeypatch.setattr(deps, "get_agent_board_store", lambda: store)
-    runtime = SimpleNamespace(host_home=None)
-    monkeypatch.setattr(binding, "session_runtime", AsyncMock(return_value=runtime))
-    outputs = {"status": "dirty", "symbolic-ref": "task-branch", "rev-parse": "head"}
-
-    @asynccontextmanager
-    async def git_context(_runtime):
-        async def git_run(_path, command, *_args, **_kwargs):
-            return outputs[command]
-        yield SimpleNamespace(run=git_run)
-    monkeypatch.setattr(board, "_task_git", git_context)
-    assert runner_validators.load(engine, "s1") == {"type": "agent_board_task", "params": {"run_id": 3}}
-    assert "未提交" in (await runner_validators.validate(engine, "s1", "alice", {}))
-    outputs["status"] = ""
-    assert await runner_validators.validate(engine, "s1", "alice", {}) is None
-    outputs["symbolic-ref"] = "wrong-branch"
-    assert "不在任务分支" in (await runner_validators.validate(engine, "s1", "alice", {}))
-    run.session_id = "another"
-    with pytest.raises(ValueError, match="失效"):
-        runner_validators.load(engine, "s1")
 
 
 @pytest.mark.usefixtures("offline_model_metadata")

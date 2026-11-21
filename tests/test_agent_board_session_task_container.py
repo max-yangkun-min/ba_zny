@@ -9,13 +9,12 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from auth_test_utils import get_current_auth_harness
-from blade_agent.host.agent_board.models import AgentBoardTaskRunState, AgentBoardTaskStatus
+from blade_agent.host.agent_board.models import AgentBoardTaskStatus
 from tests._helpers.app_runtime import offline_maintenance as offline_maintenance
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_db
 from blade_agent.server.routes._agent_board_task_runs import (
     align_container_with_owner,
-    stop_container_board_work,
 )
 
 
@@ -259,7 +258,7 @@ def test_container_refuses_tasks_assigned_to_a_person(tmp_path: Path) -> None:
 
 
 def test_container_agent_task_runs_as_the_conversation_solution(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`--agent default` 排出来的 run 要用对话自己的 Solution。
 
@@ -267,6 +266,12 @@ def test_container_agent_task_runs_as_the_conversation_solution(
     显式传了 agent_config_id 时才查花名册，于是一个合同审阅对话派出去的任务会变成
     app-dev 智能体。
     """
+    from blade_agent.server.routes import agent_board
+
+    async def dispatch(task, *_args, **_kwargs):
+        return task
+
+    monkeypatch.setattr(agent_board, "dispatch_task", dispatch)
     client = _make_client(tmp_path)
     _new_session("chat-10", solution_id="general_chat")
     container = client.get(
@@ -289,7 +294,7 @@ def test_container_agent_task_runs_as_the_conversation_solution(
 
 
 def test_reassigning_to_an_agent_resolves_the_board_agent_roster(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """改派入口不能和创建入口各写一份解析。
 
@@ -297,6 +302,12 @@ def test_reassigning_to_an_agent_resolves_the_board_agent_roster(
     的"跑成两种不同的智能体。这里用软件工厂项目验证，因为容器上只有智能体任务、
     没有"人任务改派给智能体"这条路。
     """
+    from blade_agent.server.routes import agent_board
+
+    async def dispatch(task, *_args, **_kwargs):
+        return task
+
+    monkeypatch.setattr(agent_board, "dispatch_task", dispatch)
     client = _make_client(tmp_path)
     store = get_agent_board_store()
     project = store.create(
@@ -357,48 +368,6 @@ async def test_container_workspace_is_derived_at_dispatch(tmp_path: Path) -> Non
     assert aligned.workspace_path == "/root/合同审阅-二季度"
 
 
-@pytest.mark.asyncio
-async def test_teardown_stops_a_task_delegated_by_another_task(
-    tmp_path: Path, local_waiter_schema,
-) -> None:
-    """任务派出去的任务，来源会话是那个子任务会话，不是对话本身。
-
-    停止的门禁按 `origin_session_id` 校验调用者——那是"来源会话要停自己的任务"该有
-    的检查，但平台拆台不是替某个来源会话在动手，用它只会必然拒绝、把还在写工作区的
-    run 留在原地。
-    """
-    _make_client(tmp_path)
-    _new_session("chat-13")
-    local_waiter_schema(get_engine().runner.db)
-    store = get_agent_board_store()
-    container = store.get_or_create_session_container(
-        "chat-13",
-        user_id="u1",
-        name="合同审阅",
-        workspace_path="/root/合同审阅",
-    )
-    task = store.create_task(
-        container.id,
-        title="子任务派出来的任务",
-        description="",
-        status=AgentBoardTaskStatus.TODO,
-        assignee_type="agent",
-        assignee_name="default",
-        origin_session_id="some-child-task-session",
-        queue_run=True,
-    )
-
-    from blade_agent.server.routes._agent_board_task_runs import _waiter_ticket
-    run = store.get_active_task_run(task.id, container.id)
-    assert run is not None and run.session_id is None
-    assert await _waiter_ticket(run) is None
-    stopped, failed = await stop_container_board_work(container.id, "chat-13")
-
-    assert (stopped, failed) == (1, 0)
-    assert store.get_task_run(run.id).state == AgentBoardTaskRunState.STOPPED
-    assert store.get_task(task.id, container.id).origin_session_id == "some-child-task-session"
-    with get_engine().runner.db.connect() as conn:
-        assert conn.execute(sa.text("SELECT count(*) FROM session_run_waiters")).scalar_one() == 0
 
 
 def test_probe_does_not_create_a_board(tmp_path: Path) -> None:

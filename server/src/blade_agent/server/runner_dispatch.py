@@ -24,6 +24,7 @@ class ChatInput(BaseModel):
     display_message: Any | None = None
     client_request_id: str | None = None
     command_id: str | None = None
+    input_source: dict[str, Any] | None = None
     input_kind: Literal["user", "external_event", "system"] | None = None
     received_at: str | None = None
     time_zone: str | None = None
@@ -52,7 +53,7 @@ class ChatInput(BaseModel):
         data = serializer(self)
         for name in (
             "context_sources", "context_attachments", "refs", "plugin_context", "topic_asset_refs", "topic_asset_note",
-            "command_id", "input_kind", "received_at", "time_zone", "mode_override", "whatif", "pack_event",
+            "command_id", "input_source", "input_kind", "received_at", "time_zone", "mode_override", "whatif", "pack_event",
         ):
             if name not in self.model_fields_set:
                 data.pop(name, None)

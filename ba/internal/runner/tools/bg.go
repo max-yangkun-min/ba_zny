@@ -118,6 +118,14 @@ func (d *Dispatcher) bgBash(ctx context.Context, args map[string]any) loop.ToolR
 	task := runner.BackgroundTask{SessionID: d.spec.SessionID, UserID: d.spec.UserID, TaskID: taskID,
 		RunNonce: nonce, HostRoot: d.spec.BgHostRoot, ContainerRoot: d.spec.BgContainerRoot,
 		Command: command, Description: description, CWD: cwd, CreatedAt: meta["created_at"].(float64)}
+	if d.spec.SandboxServiceSpec != nil {
+		binding, err := execution.CodeModeBinding(ctx, d.execution)
+		if err != nil {
+			return environmentError(err)
+		}
+		instance := binding.Runtime.Open
+		task.SandboxID, task.NodeID, task.Generation = instance.ContainerId, instance.NodeId, instance.Generation
+	}
 	if err := runner.RegisterBackgroundTask(d.workspace, task); err != nil {
 		return toolError("无法登记后台任务")
 	}
@@ -150,7 +158,7 @@ func (d *Dispatcher) bgBash(ctx context.Context, args map[string]any) loop.ToolR
 		return toolError("启动后台命令失败")
 	}
 	created = true
-	response := map[string]any{"task_id": taskID, "status": "running", "description": description, "cwd": cwd}
+	response := map[string]any{"task_id": taskID, "nonce": nonce, "status": "running", "description": description, "cwd": cwd}
 	if cwd != d.cwd() {
 		response["cwd_reset"] = d.cwd()
 		response["cwd_reset_note"] = "工作目录已恢复为 " + d.cwd()

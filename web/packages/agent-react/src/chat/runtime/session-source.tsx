@@ -189,3 +189,11 @@ export function CurrentChatSessionProvider({ sessionId, children }: { sessionId:
 export function useCurrentChatSessionId(): string | null {
   return useContext(CurrentChatSessionContext)
 }
+
+
+const ReadOnlyChatContext = createContext(false)
+export const ReadOnlyChatProvider = ReadOnlyChatContext.Provider
+
+export function useReadOnlyChat(): boolean {
+  return useContext(ReadOnlyChatContext)
+}

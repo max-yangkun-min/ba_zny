@@ -9,6 +9,7 @@ import {
   isRunningSessionStatus,
   sessionStatusFromChatEnd,
   type TaskRuntimeSummary,
+  taskOutcome,
 } from "./board-model"
 
 const NO_SESSION_MESSAGES: Record<string, ChatMessage[]> = {}
@@ -87,6 +88,20 @@ export function useTaskRuntime(projectId: string, tasks: BoardTask[]) {
     const runtimeMap: Record<number, TaskRuntimeSummary> = {}
     for (const task of tasks) {
       const messages = task.session_id ? (chatMessagesBySession[task.session_id] ?? []) : []
+      if (task.runtime_state === "queued") {
+        runtimeMap[task.id] = { kind: "idle", text: "等待开始" }
+        continue
+      }
+      if (task.status === "ended" || task.status === "archive") {
+        const outcome = taskOutcome(task)
+        if (outcome || task.assignee_type === "agent") {
+          runtimeMap[task.id] = {
+            kind: task.runtime_state === "error" || task.runtime_state === "interrupted" ? task.runtime_state : "idle",
+            text: outcome || (task.status === "archive" ? "任务已归档" : "本轮已结束"),
+          }
+        }
+        continue
+      }
       const description = task.runtime_description || getLatestToolDescription(messages) || ""
       const runtimeState =
         task.runtime_state === "error" ||

@@ -36,7 +36,7 @@ func (c *chatRuntime) selectModelNow(ctx context.Context, id socketiogateway.Ide
 	if json.Unmarshal(raw, &request) != nil || request.SessionID == "" || strings.TrimSpace(request.Model) == "" {
 		return map[string]any{"status": "error", "message": "请选择可用模型"}, nil
 	}
-	level, err := c.business.access(ctx, id.UserID, request.SessionID)
+	level, err := c.business.writeAccess(ctx, id.UserID, request.SessionID)
 	if err != nil {
 		return nil, err
 	}

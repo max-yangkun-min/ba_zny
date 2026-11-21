@@ -16,6 +16,7 @@ import {
   collectInlineToolUiCards,
   collectPreviewToolUiCards,
   isWorkflowRunToolName,
+  namedSubagent,
 } from "@blade-hq/agent-client/internal"
 import { cn } from "../lib/utils"
 import type { ChatMessage, MemoryRefInfo, ToolCallInfo } from "@blade-hq/agent-client/internal"
@@ -38,6 +39,7 @@ import { isPlanUpdateTool } from "../components/PlanUpdateBlock"
 import { ToolUiCard } from "./ToolUiCard"
 import { ToolCallBlock, ToolFilePreviewAction, ToolPreviewAction } from "./ToolCallBlock"
 import { WorkflowRunBlock } from "./WorkflowRunBlock"
+import { NamedSubagentCard } from "./RelatedWork"
 import { type ChatViewCustomization, useChatCustomization } from "./customization"
 import { findLatestReasoningMessageIndex } from "./reasoning-visibility"
 import {
@@ -646,6 +648,9 @@ function AssistantTurnBlockBase({
           ))}
         </div>
       ) : null}
+      {effectiveMode === "compact" && allToolCalls.filter(namedSubagent).map((tool) => (
+        <NamedSubagentCard key={tool.id} tool={tool} sessionId={sessionId} />
+      ))}
       {resourceBlocks.some((block) => !compactOrderedToolIds.has(block.toolCallId)) ? (
         <div className="flex flex-col gap-3">
           {resourceBlocks.filter((block) => !compactOrderedToolIds.has(block.toolCallId)).map((block) => (

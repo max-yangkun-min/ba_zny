@@ -67,9 +67,6 @@ from blade_agent.server.deps import (
 )
 from blade_agent.server.env_validation import coerce_runtime_env
 from blade_agent.server.session_access import extract_session_access_host
-from blade_agent.server.routes._agent_board_task_runs import (
-    request_task_session_stop,
-)
 from blade_agent.server.session_service_routes import current_service_url_from_env
 from blade_agent.server.session_message_queue import PAUSE_REASON_USER_STOP
 from blade_agent.server.routes.sessions_helpers import (
@@ -216,7 +213,7 @@ _recent_projection_replays: OrderedDict[str, list[tuple[str, dict[str, Any]]]] =
 
 
 async def _resolve_session_access_level(
-    sio: BusinessSocket, sid: str, session_id: str
+    sio: BusinessSocket, sid: str, session_id: str, *, for_write: bool = False,
 ) -> str | None:
     if not isinstance(session_id, str) or not _SESSION_ID_RE.fullmatch(session_id):
         return None
@@ -232,8 +229,13 @@ async def _resolve_session_access_level(
     session = await asyncio.to_thread(engine.get_session, session_id)
     if not session:
         return None
-    if is_session_owner(session.user_id, user_id):
+    owner = is_session_owner(session.user_id, user_id)
+    if getattr(session, "subagent_readonly", False):
+        return "owner" if owner and not for_write else None
+    if owner:
         return "owner"
+    if for_write:
+        return None
     if is_owner_or_shared(session.user_id, session.shared, user_id):
         return "viewer"
     if await asyncio.to_thread(_is_session_project_member, session_id, user_id):
@@ -244,7 +246,7 @@ async def _resolve_session_access_level(
 async def _require_session_owner(
     sio: BusinessSocket, sid: str, session_id: str
 ) -> bool:
-    return await _resolve_session_access_level(sio, sid, session_id) == "owner"
+    return await _resolve_session_access_level(sio, sid, session_id, for_write=True) == "owner"
 
 
 async def _license_ok(sio: BusinessSocket, sid: str) -> bool:
@@ -400,7 +402,6 @@ async def stop_session(
     if state.maintenance_run_id:
         ticket = RunTicket(session_id, state.maintenance_run_id)
     if ticket is not None:
-        request_task_session_stop(session_id)
         await adapter.stop(ticket)
         return {"status": "stopping", "message": "Stop request accepted"}
     if verified_queued_cancelled:

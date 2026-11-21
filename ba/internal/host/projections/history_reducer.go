@@ -401,6 +401,10 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 			delete(r.pendingMemory, loopID)
 			display := valueOr(message["_display_content"], valueOr(message["content"], ""))
 			turn := TurnProjection{ID: entryID, Sequence: b.nextSequence(), TurnID: entryID, LoopID: loopID, Kind: KindMessage, Role: RoleUser, Status: StatusCompleted, Blocks: []ContentBlock{{Type: ContentText, Content: display}}, ToolCalls: []ToolCallProjection{}, DurationMS: nil, StartedAt: optionalStringValue(entry["timestamp"]), ClientRequestID: optionalStringValue(entry["client_request_id"])}
+			if source := mapValue(entry["input_source"]); completionNotification(source) != "" {
+				turn.Role = RoleSystem
+				turn.Blocks = []ContentBlock{BuildSystemNotificationBlock(completionNotification(source), "done", asString(display), nil, source)}
+			}
 			if refs, ok := message["refs"].([]any); ok {
 				for _, item := range refs {
 					if ref, ok := item.(map[string]any); ok && (ref["provider"] == "plugin" || ref["provider"] == "skill") {
@@ -416,7 +420,16 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 				}
 			}
 			turn.TopicAssetRefs = topicAssetRefs(message["topic_asset_refs"])
-			if message["_start_reason"] == "background-completion" {
+			source := mapValue(entry["input_source"])
+			if asString(source["source_kind"]) == "bg_bash" {
+				turn.Role = RoleSystem
+				var title string
+				if tasks, ok := entry["background_tasks"].([]any); ok && len(tasks) > 0 {
+					task := mapValue(tasks[0])
+					title = asString(task["description"])
+				}
+				turn.Blocks = append(turn.Blocks, BuildSystemNotificationBlock("bg:wakeup", "done", title, nil, source))
+			} else if message["_start_reason"] == "background-completion" {
 				turn.Blocks = append(turn.Blocks, ContentBlock{Type: ContentSystemNotification, Content: map[string]any{"notification_type": "bg:wakeup"}})
 			}
 			if source := mapValue(message["_pack_event"]); source != nil && asString(source["pack"]) != "" && asString(source["event_id"]) != "" {

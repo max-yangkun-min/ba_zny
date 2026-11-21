@@ -90,6 +90,7 @@ export function AgentBoardProjectPage() {
         projectHome={isProjectHome}
         projectView={route.projectView}
         tasksSubTab={route.tasksSubTab}
+        routeTaskId={route.routeTaskId}
         gitStatus={headerGitQuery.data}
         gitStatusLoading={headerGitQuery.isLoading}
         gitStatusError={headerGitQuery.isError}

@@ -9,10 +9,12 @@ import {
   displayTaskText,
   getProgressStatusPillStyle,
   getRuntimeLineClass,
+  getTaskConversationUrl,
   PROGRESS_STATUS_LABEL,
   PROGRESS_STATUS_PILL_CLASS,
   type TaskRuntimeSummary,
   taskAssigneeLabel,
+  taskChanges,
   taskDisplayTitle,
 } from "./board-model"
 import { AssigneeAvatar, EmptyTaskGuidance } from "./board-ui"
@@ -145,8 +147,10 @@ export function CompactBoard({
           )
         ) : (
           <div className="space-y-2">
-            {compactTasks.map(({ item, runtime }) => (
-              <div
+            {compactTasks.map(({ item, runtime }) => {
+              const changes = taskChanges(item)
+              const conversationUrl = item.status === "ended" ? getTaskConversationUrl(item, projectId, isConversationBoard) : null
+              return <div
                 key={item.id}
                 className="rounded-[8px] border border-border bg-card"
               >
@@ -193,13 +197,21 @@ export function CompactBoard({
                         <ArrowUpRight size={12} />
                         会话
                       </span>
-                    ) : (
+                    ) : item.status === "todo" ? (
                       <span className="text-[10px] text-muted-foreground">
                         {item.assignee_type === "agent" ? "准备中" : "待发起"}
                       </span>
-                    )}
+                    ) : null}
+                    {changes.summary && <span className="text-[10px] text-muted-foreground">{changes.summary}</span>}
                   </div>
                 </button>
+                {conversationUrl && (
+                  <div className="border-t border-border px-3 py-2 text-right">
+                    <a href={conversationUrl} target="_blank" rel="noreferrer" className="text-[11px] text-primary hover:underline">
+                      查看完整执行过程
+                    </a>
+                  </div>
+                )}
                 {item.assignee_type === "user" &&
                 item.assignee_user_id === currentUserId &&
                 !item.session_id &&
@@ -222,7 +234,7 @@ export function CompactBoard({
                   </div>
                 ) : null}
               </div>
-            ))}
+            })}
           </div>
         )}
       </div>

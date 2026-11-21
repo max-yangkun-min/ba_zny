@@ -229,3 +229,8 @@ export type { PluginFileOpener } from "./resources/plugins"
 export { packEventTitle } from "./shared/pack-events"
 
 export { readPlanDocument } from "./schemas/plan"
+
+export { completionNotice, namedSubagent } from "./shared/completion-notices"
+export type { CompletionNotice, CompletionSource, NamedSubagent } from "./shared/completion-notices"
+export type { BoardTaskStatus, ProjectTaskSummary } from "./schemas/board"
+export { isReadOnlySession } from "./session/state"

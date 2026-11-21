@@ -21,7 +21,6 @@ logger = logging.getLogger(__name__)
 _REPO_LOCKS: dict[str, asyncio.Lock] = {}
 _REPO_LOCKS_GUARD = threading.Lock()
 _CONFLICT_STATUSES = {"DD", "AU", "UD", "UA", "DU", "AA", "UU"}
-_SESSION_WORKTREE_DIR_NAME = "sessions"
 
 
 @dataclass(frozen=True)
@@ -42,6 +41,7 @@ class TaskWorkspace:
     repo_identity: str = ""
     commit_count: int = 0
     diffstat: str = ""
+    uncommitted_status: str = ""
     changes_already_applied: bool = True
 
     def to_json(self) -> str:
@@ -67,6 +67,7 @@ class TaskWorkspace:
             repo_identity=str(data.get("repo_identity") or ""),
             commit_count=int(data.get("commit_count") or 0),
             diffstat=str(data.get("diffstat") or ""),
+            uncommitted_status=str(data.get("uncommitted_status") or ""),
             changes_already_applied=bool(data.get("changes_already_applied", True)),
         )
 
@@ -239,48 +240,6 @@ async def prepare_task_workspace(
     )
 
 
-async def validate_task_handoff(
-    workspace: TaskWorkspace, *, git: GitRunner, user_home: Path | None = None
-) -> str | None:
-    """Return an actionable submit_result error, or None when handoff is ready."""
-    if workspace.mode != "git_worktree":
-        return None
-    worktree = _host_path(workspace.worktree_root, user_home)
-    if await git.run(worktree, "status", "--porcelain", "--untracked-files=all"):
-        return (
-            "当前任务工作区还有未提交的修改。请先检查修改并提交到当前任务分支，"
-            "再调用 submit_result。"
-        )
-    current_branch = await git.run(
-        worktree,
-        "symbolic-ref",
-        "--quiet",
-        "--short",
-        "HEAD",
-        check=False,
-    )
-    branch_head = await git.run(
-        worktree,
-        "rev-parse",
-        "--verify",
-        workspace.branch,
-        check=False,
-    )
-    current_head = await git.run(worktree, "rev-parse", "HEAD", check=False)
-    if (
-        not workspace.branch
-        or current_branch != workspace.branch
-        or not branch_head
-        or branch_head != current_head
-    ):
-        return (
-            f"当前任务工作区不在任务分支 {workspace.branch} 上。"
-            "请把修改提交或合并到该任务分支并切回该分支，"
-            "再调用 submit_result。"
-        )
-    return None
-
-
 async def enrich_task_handoff(
     workspace: TaskWorkspace, *, git: GitRunner, user_home: Path | None = None
 ) -> TaskWorkspace:
@@ -290,6 +249,7 @@ async def enrich_task_handoff(
     head = await git.run(worktree, "rev-parse", "HEAD")
     data = asdict(workspace)
     data["head_sha"] = head
+    data["uncommitted_status"] = await git.run(worktree, "status", "--porcelain", "--untracked-files=all")
     data["commit_count"] = int(
         await git.run(
             worktree,
@@ -370,30 +330,3 @@ async def reopen_task_workspace(
             repo_root, "worktree", "add", git.path(worktree_root), branch
         )
     return workspace
-
-
-def cleanup_orphan_task_worktrees(
-    *,
-    user_home: Path,
-    project_id: int,
-    known_worktree_roots: set[str],
-) -> int:
-    """Remove task worktrees that were created before their DB record was saved."""
-    parent = (user_home / ".blade" / "worktrees" / str(project_id)).resolve()
-    if not parent.is_dir():
-        return 0
-    known = {
-        _host_path(path, user_home).resolve()
-        for path in known_worktree_roots
-        if path
-    }
-    cleaned = 0
-    for child in parent.iterdir():
-        if child.name == _SESSION_WORKTREE_DIR_NAME:
-            continue
-        resolved = child.resolve()
-        if not child.is_dir() or resolved in known:
-            continue
-        _remove_worktree_files(resolved, user_home=user_home)
-        cleaned += 1
-    return cleaned

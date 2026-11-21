@@ -3,13 +3,21 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/runner"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 func backgroundTestHandler(t *testing.T) (*sessionBackground, *fakeSessionOwnerReader) {
@@ -109,5 +117,74 @@ func TestBackgroundInternalContractAndPublicValidation(t *testing.T) {
 		if out.Code != 422 {
 			t.Fatalf("%s: %d", query, out.Code)
 		}
+	}
+}
+
+type backgroundBSSFixture struct {
+	bsspb.UnimplementedExecServiceServer
+	T *testing.T
+}
+
+func (f backgroundBSSFixture) RunCommand(ctx context.Context, req *bsspb.RunCommandRequest) (*bsspb.RunCommandResponse, error) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	if req.GetContainerId() != "bound-instance" || len(md.Get("authorization")) != 1 ||
+		md.Get("authorization")[0] != "Bearer fixture-token" {
+		f.T.Errorf("background command escaped its authenticated sandbox binding: %+v", req)
+	}
+	if strings.Contains(req.GetCommand(), "/proc/") {
+		return nil, status.Error(codes.Unavailable, "isolated fixture disconnect")
+	}
+	if !strings.Contains(req.GetCommand(), "'bg-test' 'nonce'") {
+		f.T.Errorf("remote file read did not bind the nonce: %v", req.GetCommand())
+	}
+	return &bsspb.RunCommandResponse{
+		DaemonAvailable: true,
+		Output:          `{"meta.json":"{\"id\":\"bg-test\",\"run_nonce\":\"nonce\"}","pgid":"123"}`,
+	}, nil
+}
+
+func TestBackgroundRemoteObservationUsesBoundBSSInstance(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := grpc.NewServer()
+	bsspb.RegisterExecServiceServer(service, backgroundBSSFixture{T: t})
+	go func() { _ = service.Serve(listener) }()
+	t.Cleanup(service.Stop)
+	t.Setenv("BLADE_SANDBOX_CLUSTER_URL", "")
+	t.Setenv("BLADE_SERVICE_SANDBOX_URL", listener.Addr().String())
+	t.Setenv("BLADE_SERVICE_SANDBOX_PANEL_URL", "http://127.0.0.1:1")
+	t.Setenv("BLADE_SANDBOX_SERVICE_TOKEN", "fixture-token")
+	db := sessionHandlerDB(t)
+	if _, err := db.Exec(`CREATE TABLE oauth_accounts(user_id TEXT,provider TEXT,provider_user_id TEXT);
+		INSERT INTO oauth_accounts VALUES ('alice','casdoor','alice-subject')`); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := backgroundTestHandler(t)
+	h.command = func(user string, task *runner.BackgroundTask) runner.BackgroundCommand {
+		return backgroundBSSCommand(db, false, user, task)
+	}
+	task := runner.BackgroundTask{
+		SessionID: "session-1", UserID: "alice", TaskID: "bg-test", RunNonce: "nonce",
+		HostRoot: filepath.Join(t.TempDir(), "missing"), ContainerRoot: "/root/background",
+		SandboxID: "bound-instance",
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	observed, _, err := h.observe(ctx, task)
+	if err != nil || observed.Status != "running" {
+		t.Fatalf("unreachable BSS probe incorrectly settled the command: %+v %v", observed, err)
+	}
+	task.Generation = 2
+	if _, _, err := h.observe(ctx, task); err == nil || !strings.Contains(err.Error(), "binding has changed") {
+		t.Fatalf("replaced route was allowed to observe the old command: %v", err)
+	}
+	if err := runner.RegisterBackgroundTask(h.versions.workspace, task); err != nil {
+		t.Fatal(err)
+	}
+	list, err := h.addRemoteTasks(ctx, backgroundRequest{SessionID: task.SessionID, UserID: task.UserID}, nil)
+	if err != nil || len(list) != 1 || list[0]["status"] != "running" {
+		t.Fatalf("unreachable command disappeared: %+v %v", list, err)
 	}
 }

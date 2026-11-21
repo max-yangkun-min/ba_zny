@@ -590,6 +590,11 @@ func (h *SessionHandler) sessionPayload(session sessions.Session, viewerID strin
 	if payload["disable_tools"] == nil {
 		payload["disable_tools"] = []string{}
 	}
+	if session.ParentSessionID != nil {
+		payload["parent_session_id"] = session.ParentSessionID
+		payload["subagent_name"] = session.SubagentName
+		payload["subagent_readonly"] = session.SubagentReadonly
+	}
 	if isOwner {
 		payload["user_id"] = stringPtrAny(session.UserID)
 	}

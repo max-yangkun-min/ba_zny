@@ -76,9 +76,6 @@ export function ProjectOverview({
         task.assignee_user_id === currentUserId &&
         task.status === "todo" &&
         !task.session_id,
-    ).length +
-    tasks.filter(
-      (task) => task.status === "review" && task.origin_owner_user_id === currentUserId,
     ).length
   const membersQuery = useQuery({
     queryKey: queryKeys.agentBoard.members(project.id),

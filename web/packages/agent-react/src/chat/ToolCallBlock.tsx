@@ -1,3 +1,6 @@
+import { isReadOnlySession, namedSubagent } from "@blade-hq/agent-client/internal"
+import { NamedSubagentCard } from "./RelatedWork"
+import { useReadOnlyChat } from "./runtime/session-source"
 import { Check, ChevronRight, Loader2, MessageSquareMore, PanelRightOpen, X } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 import {
@@ -209,10 +212,11 @@ export function ToolCallBlock({
   const storedAnswerData = useSessionState(resolvedSessionId, (s) => s.askAnswers[toolCall.id])
   const liveSessionStatus = useSessionState(resolvedSessionId, (s) => s.status)
   const session = useSessionHandle(resolvedSessionId)
-  const isViewer = useSessionState(resolvedSessionId, (s) => s.viewerRole === "viewer")
+  const isSessionReadonly = useSessionState(resolvedSessionId, isReadOnlySession)
+  const readOnly = useReadOnlyChat() || isSessionReadonly
   const answerCallback = useMemo(
     () =>
-      session && !isViewer
+      session && !readOnly
         ? (answer: string, toolCallId: string, data: AskUserAnswerData) => {
             void sendToSession(session, answer, session.getState().mode ?? undefined, {
               tool_call_id: toolCallId,
@@ -220,7 +224,7 @@ export function ToolCallBlock({
             })
           }
         : undefined,
-    [isViewer, session],
+    [readOnly, session],
   )
   useEffect(() => {
     if (shouldAutoExpandWhileStreaming) {
@@ -234,7 +238,7 @@ export function ToolCallBlock({
     toolCall.status === "awaiting_answer"
       ? false
       : (answered ?? (!!resolvedAnswerData && resolvedSessionStatus !== "waiting_for_input"))
-  const resolvedOnAnswer = onAnswer ?? answerCallback
+  const resolvedOnAnswer = readOnly ? undefined : onAnswer ?? answerCallback
   if (isWorkflowRunToolName(toolCall.name)) {
     return null
   }
@@ -272,6 +276,7 @@ export function ToolCallBlock({
       const questionBlock = (
         <AskUserQuestionBlock
           data={askData}
+          readOnly={readOnly}
           answered={questionState.answered}
           toolCallId={toolCall.id}
           sessionStatus={resolvedSessionStatus ?? ""}
@@ -312,6 +317,8 @@ export function ToolCallBlock({
 
   const customToolCall = customization?.renderers?.toolCall?.(toolCall)
   if (customToolCall != null) return <>{customToolCall}</>
+
+  if (namedSubagent(toolCall)) return <NamedSubagentCard tool={toolCall} sessionId={resolvedSessionId} />
 
   const tone = getToolTone(toolCall.status)
   const displayName = getToolDisplayLabel(toolCall)

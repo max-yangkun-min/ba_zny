@@ -15,7 +15,6 @@ from blade_agent.host.runner_port import RunResult, RunState
 from blade_agent.server import chat_room_agents, deps, gis_analysis
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.routes import _agent_board_bootstrap as board
-from blade_agent.server.routes import _agent_board_notify as notify
 from blade_agent.server.routes import _topic_task_bootstrap as topic
 from blade_agent.server.routes import extension_chat, sessions
 
@@ -198,24 +197,6 @@ async def test_room_preserves_text_delivery_and_context(monkeypatch, busy):
         engine.take_pending_session_title.assert_not_called()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("busy", [False, True])
-async def test_notify_preserves_busy_append_without_bridge(monkeypatch, busy):
-    engine = make_engine()
-    engine.runner.state.return_value = RunState("s", "r", "running" if busy else "completed")
-    project = SimpleNamespace(id=1)
-    store = SimpleNamespace(get=Mock(return_value=project), is_member=Mock(return_value=True))
-    pending = AsyncMock()
-    monkeypatch.setattr(notify, "get_engine", lambda: engine)
-    monkeypatch.setattr(notify, "get_agent_board_store", lambda: store)
-    monkeypatch.setattr(notify, "get_session_message_queue", lambda: SimpleNamespace(append_notification=pending))
-    monkeypatch.setattr(notify, "task_runtime_summary", lambda task: {})
-    monkeypatch.setattr(notify, "build_task_notification_message", lambda *args, **kwargs: "original notice")
-    monkeypatch.setattr(notify, "_task_was_stopped", lambda task: False)
-    task = SimpleNamespace(project_id=1, origin_session_id="s", session_id=None)
-    await notify.notify_origin_session(task, None)
-    pending.assert_awaited_once_with("s", "original notice", request_id=None)
-    engine.chat.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -604,13 +604,19 @@ export type ChatQueueUpdatedPayload = ChatQueueUpdatedPayloadSchema.ChatQueueUpd
 
 export namespace SessionCreatedPayloadSchema {
   export type SessionId = string
-  export type Session = ({
-  [k: string]: unknown
-  } | null)
+  export type ParentSessionId = (string | null)
+  export type SubagentName = (string | null)
+  export type SubagentReadonly = (boolean | null)
 
   export interface SessionCreatedPayload {
   session_id: SessionId
-  session?: Session
+  session?: (CreatedSessionSnapshot | null)
+  [k: string]: unknown
+  }
+  export interface CreatedSessionSnapshot {
+  parent_session_id?: ParentSessionId
+  subagent_name?: SubagentName
+  subagent_readonly?: SubagentReadonly
   [k: string]: unknown
   }
 }
@@ -828,14 +834,16 @@ export type AsrErrorPayload = AsrErrorPayloadSchema.AsrErrorPayload
 export namespace AgentBoardBoardTaskChangedPayloadSchema {
   export type ProjectId = number
   export type Action = ("created" | "updated" | "deleted")
+  export type Status = ("todo" | "running" | "ended" | "archive")
 
   export interface AgentBoardBoardTaskChangedPayload {
   project_id: ProjectId
   action: Action
-  task: Task
+  task: BoardTaskSnapshot
   [k: string]: unknown
   }
-  export interface Task {
+  export interface BoardTaskSnapshot {
+  status: Status
   [k: string]: unknown
   }
 }

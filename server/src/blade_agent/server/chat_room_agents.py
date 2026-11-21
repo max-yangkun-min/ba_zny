@@ -344,7 +344,7 @@ async def _engage(
 ) -> None:
     """决定出面：把这批协同消息写进它的会话并发起执行。
 
-    投递模式沿用 ``routes/_agent_board_notify.py`` 那条已经踩过坑的路径：会话忙则
+    投递时，会话忙则
     入队、闲则通过 Engine facade 观察 runner。持久事件与收尾分别由订阅和 R4 负责。
     """
     from blade_agent.server.deps import (

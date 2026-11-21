@@ -447,7 +447,7 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 							events = append(events, map[string]any{"type": event.Type, "payload": event.Payload})
 						}
 					case "task:updated", "workflow:run:start", "workflow:run:end", "bg:tasks_completed",
-						"compaction:end", "compaction:error", "compaction:abort", "workspace:changed", "artifact:created":
+						"compaction:end", "compaction:error", "compaction:abort", "workspace:changed", "artifact:created", "system:notification":
 						if (record["kind"] == "compaction" || record["kind"] == "tool_result_archive") && control != nil {
 							continue
 						}

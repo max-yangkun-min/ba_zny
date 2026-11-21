@@ -62,6 +62,7 @@ export function ProjectWorkspace({
   projectHome = false,
   projectView = null,
   tasksSubTab = null,
+  routeTaskId = null,
   gitStatus,
   gitStatusLoading = false,
   gitStatusError = false,
@@ -80,6 +81,7 @@ export function ProjectWorkspace({
   projectHome?: boolean
   projectView?: ProjectView | null
   tasksSubTab?: TasksSubTab | null
+  routeTaskId?: number | null
   gitStatus?: GitStatus
   gitStatusLoading?: boolean
   gitStatusError?: boolean
@@ -466,6 +468,8 @@ export function ProjectWorkspace({
       ) : projectView === "tasks" ? (
         <ProjectTasksView
           projectId={projectId}
+          project={project}
+          routeTaskId={routeTaskId}
           currentUserId={currentUserId}
           subTab={tasksSubTab ?? "types"}
         />

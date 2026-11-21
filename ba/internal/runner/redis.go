@@ -56,7 +56,6 @@ type RunRequest struct {
 	RunID                   string  `json:"run_id"`
 	UserID                  string  `json:"user_id"`
 	Kind                    string  `json:"kind"`
-	BackgroundTaskID        string  `json:"background_task_id,omitempty"`
 	NotificationID          string  `json:"notification_id,omitempty"`
 	// Input carries only serializable, credential-free ChatRequest fields.
 	// The server verifies session ownership before resolving the rest.
@@ -104,6 +103,8 @@ type ChatInput struct {
 	TopicAssetNote         json.RawMessage `json:"topic_asset_note,omitempty"`
 	RoomNote               string          `json:"room_note,omitempty"`
 	PackEvent              json.RawMessage `json:"pack_event,omitempty"`
+
+	InputSource *sessions.InputSource `json:"input_source,omitempty"`
 }
 
 // Preserve explicit empty/null overrides when the runner forwards input to

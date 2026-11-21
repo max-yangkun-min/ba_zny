@@ -78,7 +78,7 @@ def build_project_initial_message(
     return "\n\n".join(part for part in parts if part)
 
 
-def build_headless_message(
+def build_task_message(
     project: AgentBoardProject, task: AgentBoardTask, comment: str | None = None
 ) -> str:
     base = (
@@ -96,9 +96,7 @@ def build_headless_message(
         + "需求访谈、项目登记或其他任务委派。\n"
         + "平台已准备好本任务的默认工作目录；项目文件读写和 Git 命令使用默认工作目录"
         + "或相对路径，不要显式传入项目原始目录或其他工作区的绝对路径。"
-        + "如果当前目录是 Git worktree，完成修改和验证后先用标准 Git 提交本任务改动；"
+        + "如果当前目录是 Git worktree，可以用标准 Git 提交本任务改动；"
         + "不需要 push。\n"
-        + "完成后必须调用 submit_result：summary 字段填写结果摘要，outputs 字段填写交付物列表。"
-        + '文本交付物使用 {"type":"text","content":"..."}；没有交付物时填写空数组；'
-        + "如果无法完成，不要伪造结果，在 err_msg 说明失败原因。\n"
+        + "完成后在回复中总结结果、验证和剩余问题。若需要确认，请把问题留给发起方。"
     )

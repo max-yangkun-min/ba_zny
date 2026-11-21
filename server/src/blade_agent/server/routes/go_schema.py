@@ -90,8 +90,7 @@ class ProjectTaskSummary(BaseModel):
     project_id: int
     todo: int
     running: int
-    review: int
-    done: int
+    ended: int
     archive: int
 
 
@@ -145,6 +144,9 @@ class SessionQueryItem(BaseModel):
 
 
 class SessionQueryDetail(SessionQueryItem):
+    parent_session_id: str | None = None
+    subagent_name: str | None = None
+    subagent_readonly: bool | None = None
     history_busy: bool | None = Field(default=None, description="Whether the history writer is occupied; absent means unknown.")
     solution: dict[str, Any] | None
     session_setup: dict[str, Any] | None
@@ -636,11 +638,7 @@ def get_public_config_asset(
 def get_board_task_summary(
     user_id: str = Depends(get_current_user_id),
 ) -> BoardTaskSummary:
-    """Task counts per board column for every project visible to the caller.
-
-    Done tasks older than two days count as archive, the same rule the
-    per-project board-tasks list applies when it is read.
-    """
+    """Task counts per board column for every project visible to the caller."""
     _go_owned_route()
 
 

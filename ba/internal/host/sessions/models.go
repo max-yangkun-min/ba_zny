@@ -23,6 +23,9 @@ type Session struct {
 	WorkspaceID, WorkspacePath                        *string
 	DisableTools                                      []string
 	BAVersion, SandboxVersion, ChatGroupID, Initiator *string
+
+	ParentSessionID, SubagentName, SubagentCreateRequestID, SubagentIsolation *string
+	SubagentReadonly                                                          bool
 }
 
 type Share struct {

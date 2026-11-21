@@ -30,7 +30,7 @@ func TestPlatformOperationsKeepCLIRequestSemantics(t *testing.T) {
 		{"kanban", "list", "GET", "/api/agent-board/projects/7/board-tasks", map[string]any{}},
 		{"kanban", "get", "GET", "/api/agent-board/projects/7/board-tasks/3", map[string]any{"task_id": 3}},
 		{"kanban", "create", "POST", "/api/agent-board/projects/7/board-tasks", map[string]any{"title": "任务", "assignee_type": "agent", "assignee_name": "default"}},
-		{"kanban", "update", "PATCH", "/api/agent-board/projects/7/board-tasks/3", map[string]any{"task_id": 3, "status": "done"}},
+		{"kanban", "update", "PATCH", "/api/agent-board/projects/7/board-tasks/3", map[string]any{"task_id": 3, "status": "ended"}},
 		{"kanban", "update", "PATCH", "/api/agent-board/projects/7/board-tasks/3", map[string]any{"project_id": 7, "task_id": 3, "assignee_type": "agent", "assignee_name": "default"}},
 		{"kanban", "stop", "POST", "/api/agent-board/projects/7/board-tasks/3/stop", map[string]any{"task_id": 3}},
 		{"kanban", "project_current", "GET", "/api/agent-board/sessions/s1/task-container", map[string]any{}},
@@ -83,6 +83,9 @@ func TestPlatformOperationsKeepCLIRequestSemantics(t *testing.T) {
 					}
 					if tc.tool == "update" && tc.domain == "kanban" && tc.args["assignee_type"] == "agent" && b["origin_session_id"] != "s1" {
 						t.Fatal("agent assignment lost completion and stop origin")
+					}
+					if status := tc.args["status"]; tc.domain == "kanban" && tc.tool == "update" && status != nil && b["status"] != status {
+						t.Fatalf("status = %v, want %v", b["status"], status)
 					}
 					if tc.tool == "stop" && tc.domain == "kanban" && b["requester_session_id"] != "s1" {
 						t.Fatal("stop origin missing")

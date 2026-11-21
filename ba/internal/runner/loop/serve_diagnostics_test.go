@@ -82,13 +82,12 @@ func TestLogRunFailureNonHTTPErrorKeepsExistingFields(t *testing.T) {
 
 func TestLogRunFailureTypedCategories(t *testing.T) {
 	for category, cause := range map[string]error{
-		"deadline":           context.DeadlineExceeded,
-		"canceled":           context.Canceled,
-		"user_limit":         runner.ErrUserLimit,
-		"lease_held":         runner.ErrLeaseHeld,
-		"history_busy":       sessions.ErrHistoryBusy,
-		"background_pending": runner.ErrBackgroundPending,
-		"draining":           errDraining,
+		"deadline":     context.DeadlineExceeded,
+		"canceled":     context.Canceled,
+		"user_limit":   runner.ErrUserLimit,
+		"lease_held":   runner.ErrLeaseHeld,
+		"history_busy": sessions.ErrHistoryBusy,
+		"draining":     errDraining,
 	} {
 		t.Run(category, func(t *testing.T) {
 			record, _ := captureRunFailure(t, &PreclaimError{Err: &unformattedRunError{cause: cause}})

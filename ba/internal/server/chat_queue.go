@@ -22,6 +22,8 @@ type trustedPreparedProducerKey struct{}
 type interactivePreparedProducerKey struct{}
 
 type queueBusiness struct {
+	boardUpdate    func(context.Context, string, string, bool) error
+	readonly       func(context.Context, string) (bool, error)
 	backendToken   func(string) bool
 	replay         func(context.Context, any, any) error
 	store          chatqueue.Store
@@ -71,7 +73,7 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 				ReceivedAt string          `json:"received_at"`
 				TimeZone   string          `json:"time_zone"`
 			}
-			if e = json.Unmarshal(raw, &p); e != nil || p.SessionID == "" {
+			if e = json.Unmarshal(raw, &p); e != nil || p.SessionID == "" || reservedNotificationRequest(p.RequestID) {
 				return invalid, nil
 			}
 			var messageText string
@@ -152,7 +154,11 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 					return invalid, nil
 				}
 			}
-			level, e := access(ctx, identity.UserID, p.SessionID)
+			checkAccess := access
+			if event != "chat:queue:list" {
+				checkAccess = q.writeAccess
+			}
+			level, e := checkAccess(ctx, identity.UserID, p.SessionID)
 			if e != nil {
 				return nil, e
 			}
@@ -280,11 +286,25 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 			case "chat:queue:list":
 				snapshot, e = store.Snapshot(ctx, p.SessionID)
 			case "chat:queue:update":
+				item, err := store.Item(ctx, p.SessionID, p.ItemID)
+				if err == nil && item.RequestID != nil && strings.HasPrefix(*item.RequestID, "board-task:") {
+					return map[string]any{"status": "error", "message": "请在看板上调整任务说明"}, nil
+				}
 				snapshot, e = store.Update(ctx, p.SessionID, p.ItemID, messageText, *p.Version)
 			case "chat:queue:cancel":
 				item, lookupErr := store.Item(ctx, p.SessionID, p.ItemID)
 				if lookupErr != nil && !errors.Is(lookupErr, sql.ErrNoRows) {
 					return nil, lookupErr
+				}
+				if lookupErr == nil && item.Status == chatqueue.Pending && (p.Version == nil || *p.Version == item.Version) {
+					var handled bool
+					handled, e = q.settleUnstartedBoard(ctx, item, "cancelled")
+					if handled {
+						if e == nil {
+							snapshot, e = store.Snapshot(ctx, p.SessionID)
+						}
+						break
+					}
 				}
 				snapshot, e = store.Cancel(ctx, p.SessionID, p.ItemID, p.Version)
 				if e == nil && lookupErr == nil {
@@ -360,4 +380,28 @@ func (q queueBusiness) enqueueInputWithMeta(ctx context.Context, sid string, mes
 		return snapshot, err
 	}
 	return snapshot, updateQueueRequestContext(q.workspace, sid, request, active)
+}
+
+func (q queueBusiness) writeAccess(ctx context.Context, userID, sessionID string) (string, error) {
+	level, err := q.access(ctx, userID, sessionID)
+	if err != nil || level != "owner" {
+		return level, err
+	}
+	if q.store.DB != nil {
+		state, err := q.store.State(ctx, sessionID)
+		if err != nil {
+			return "", err
+		}
+		if state.PauseReason != nil && *state.PauseReason == chatqueue.DeletingChild {
+			return "", nil
+		}
+	}
+	if q.readonly == nil {
+		return level, nil
+	}
+	readonly, err := q.readonly(ctx, sessionID)
+	if err != nil || readonly {
+		return "", err
+	}
+	return level, nil
 }

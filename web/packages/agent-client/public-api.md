@@ -2045,6 +2045,7 @@ is_pinned: boolean | undefined
 match: SessionSearchMatch | null | undefined
 memory_enabled: boolean | undefined
 model: string | null | undefined
+parent_session_id: string | null | undefined
 pinned_at: string | null | undefined
 plan_summary: string | null | undefined
 ports: SessionPortMapping[] | undefined
@@ -2057,6 +2058,8 @@ solution: Solution | null | undefined
 solution_id: string | null | undefined
 solution_ref: PublishedSolutionRef | null | undefined
 status: "completed" | "failed" | "interrupted" | "running" | "created" | "waiting_for_input"
+subagent_name: string | null | undefined
+subagent_readonly: boolean | null | undefined
 updated_at: string
 viewer_role: "owner" | "viewer" | undefined
 workspace_path: string | null | undefined
@@ -2078,6 +2081,9 @@ SessionInfo = type({
   "initiator?": "'ui' | 'sdk' | 'unknown' | null",
   "is_headless?": "boolean",
   "scheduled_task_id?": "string",
+  "parent_session_id?": "string | null",
+  "subagent_name?": "string | null",
+  "subagent_readonly?": "boolean | null",
   "viewer_role?": "'owner' | 'viewer'",
   "model?": "string | null",
   "enable_thinking?": "boolean | null",
@@ -2246,11 +2252,14 @@ loadingOlder: boolean
 messages: ChatMessage[]
 mode: "planning" | "executing" | null
 nextBefore: string | null
+parentSessionId: string | null | undefined
 preparationError: { requestId: string; runId: string; code: string; message: string; } | null | undefined
 queue: SessionQueueSnapshot
 replay: ReplaySnapshot | null
 sessionId: string
 status: "completed" | "failed" | "interrupted" | "running" | "created" | "waiting_for_input" | null
+subagentName: string | null | undefined
+subagentReadonly: boolean | undefined
 timelineRevision: number
 turns: TurnProjection[]
 viewerRole: "owner" | "viewer" | null

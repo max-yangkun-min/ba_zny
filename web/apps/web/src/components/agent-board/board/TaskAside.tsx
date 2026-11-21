@@ -127,10 +127,6 @@ export function TaskAside({
       <div className="border-t border-border pt-5">
         <div className="grid gap-3 text-xs">
           <div className="flex items-center justify-between gap-4">
-            <span className="text-muted-foreground">执行会话</span>
-            <span className="truncate font-mono text-foreground">{activeTaskCurrent?.session_id ? `...${activeTaskCurrent.session_id.slice(-9)}` : "尚未创建"}</span>
-          </div>
-          <div className="flex items-center justify-between gap-4">
             <span className="text-muted-foreground">创建</span>
             <span className="text-foreground">{activeTaskCurrent?.created_at ? formatRelativeTime(activeTaskCurrent.created_at) : "现在"}</span>
           </div>

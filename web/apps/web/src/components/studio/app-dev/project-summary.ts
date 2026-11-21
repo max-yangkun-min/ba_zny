@@ -3,36 +3,29 @@ import type { FactoryProject } from "@/lib/factory-projects"
 
 export function countTasks(counts: ProjectTaskSummary | undefined): number {
   if (!counts) return 0
-  return counts.todo + counts.running + counts.review + counts.done + counts.archive
+  return counts.todo + counts.running + counts.ended + counts.archive
 }
 
 export function countOpenTasks(counts: ProjectTaskSummary | undefined): number {
   if (!counts) return 0
-  return counts.todo + counts.running + counts.review
+  return counts.todo + counts.running
 }
 
 export function summarizeTasks(counts: ProjectTaskSummary | undefined, project: FactoryProject) {
   const total = countTasks(counts)
   const inProgress = counts?.running ?? 0
-  const inReview = counts?.review ?? 0
-  const done = counts?.done ?? 0
+  const ended = counts?.ended ?? 0
   const archived = counts?.archive ?? 0
 
-  if (inReview > 0) {
-    return {
-      label: `${inReview} 个待评审`,
-      className: "border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))]",
-    }
-  }
   if (inProgress > 0 || project.status === "running") {
     return {
       label: "开发中",
       className: "border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))]",
     }
   }
-  if (done > 0 && done + archived >= total && total > 0) {
+  if (ended > 0 && ended + archived >= total && total > 0) {
     return {
-      label: "已完成",
+      label: "已结束",
       className: "border-[hsl(var(--swf-success)/0.3)] bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]",
     }
   }
