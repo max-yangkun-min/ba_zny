@@ -277,7 +277,7 @@ func TestBackgroundScannerHonorsLegacyReceiptsAndQuietTerminalStates(t *testing.
 	}
 }
 
-func TestWaitBindsBackgroundNonceAndMixesCommandsWithAgents(t *testing.T) {
+func TestWaitScopesBackgroundCommandsAndMixesCommandsWithAgents(t *testing.T) {
 	d, c := subagentQueueFixture(t, false)
 	ctx := context.Background()
 	task := backgroundNoticeFixture(t, c.Workspace, "parent", "")
@@ -286,15 +286,11 @@ func TestWaitBindsBackgroundNonceAndMixesCommandsWithAgents(t *testing.T) {
 	}
 	name := "/root/one"
 	children := []sessions.Session{{ID: "s1", SubagentName: &name}}
-	wait := func(targets []subagentTarget) (map[string]any, error) {
-		return d.business.waitSubagents(ctx, targets, children, 0, nil, "parent", "u")
+	commands := []string{task.TaskID}
+	if _, err := d.business.waitSubagents(ctx, nil, commands, children, 0, nil, "parent", "other"); err == nil {
+		t.Fatal("wait accepted another user's command")
 	}
-	target := subagentTarget{Kind: "command", TaskID: task.TaskID, Nonce: "other"}
-	if _, err := wait([]subagentTarget{target}); err == nil || !strings.Contains(err.Error(), "nonce") {
-		t.Fatalf("nonce mismatch accepted: %v", err)
-	}
-	target.Nonce = ""
-	result, err := wait([]subagentTarget{target})
+	result, err := d.business.waitSubagents(ctx, nil, commands, children, 0, nil, "parent", "u")
 	if err != nil || result["timed_out"] != true {
 		t.Fatalf("running command wasn't left running: %+v %v", result, err)
 	}
@@ -304,8 +300,7 @@ func TestWaitBindsBackgroundNonceAndMixesCommandsWithAgents(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(task.HostRoot, task.TaskID, "result.json"), []byte(`{"run_nonce":"nonce","exit_code":0}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	target.Nonce = task.RunNonce
-	result, err = wait([]subagentTarget{{Kind: "agent", Name: "one", RequestID: "agent-req"}, target})
+	result, err = d.business.waitSubagents(ctx, []string{name}, commands, children, 0, nil, "parent", "u")
 	if err != nil || result["timed_out"] != true {
 		t.Fatalf("mixed wait unexpectedly settled: %+v %v", result, err)
 	}

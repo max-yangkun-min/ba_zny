@@ -120,8 +120,11 @@ async def test_child_prepare_retries_original_intent_and_protects_dirty_worktree
     assert child.parent_session_id == parent.id
     assert child.subagent_readonly and child.subagent_create_request_id == "first"
     assert child.model == parent.model and not child.session_env
-    retry = await prepare_subagent(engine, parent, intent)
+    retry = await prepare_subagent(engine, parent, intent.model_copy(update={"name": "/root/核对"}))
     assert retry == {**result, "created": False}
+    for name in ("root/核对", "/root/", "/root/核对/补充", "核对\x7f"):
+        with pytest.raises(HTTPException, match="名称必须使用"):
+            await prepare_subagent(engine, parent, intent.model_copy(update={"name": name}))
     with pytest.raises(HTTPException, match="创建参数有变化"):
         await prepare_subagent(engine, parent, intent.model_copy(update={"task": "changed"}))
     with pytest.raises(HTTPException, match="已存在"):

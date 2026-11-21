@@ -217,7 +217,13 @@ export function buildMessageListBlocks({
       continue
     }
 
-    if (message.role === "assistant" && !completionNotice(message.blocks)) {
+    const notice = completionNotice(message.blocks)
+    if (notice?.source.source_kind === "subagent") {
+      flushAssistant()
+      continue
+    }
+
+    if (message.role === "assistant" && !notice) {
       assistantBuffer.push(message)
       continue
     }
@@ -241,7 +247,7 @@ export function buildMessageListBlocks({
   flushAssistant()
   flushContexts()
 
-  if (sessionIsStreaming) {
+  if (sessionIsStreaming && completionNotice(visible.at(-1)?.blocks)?.source.source_kind !== "subagent") {
     const last = blocks[blocks.length - 1]
     if (last?.type === "assistant_turn") {
       last.isStreaming = true

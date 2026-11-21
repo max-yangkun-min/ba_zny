@@ -67,12 +67,12 @@ func boundedSubagentText(s string) string {
 	return string(chars)
 }
 
-func enqueueSubagentNotice(ctx context.Context, tx *sql.Tx, store chatqueue.Store, parent, name, child, runID, requestID, summary, reason string) error {
+func enqueueSubagentNotice(ctx context.Context, tx *sql.Tx, store chatqueue.Store, parent, name, child, runID, requestID, summary, reason, status string) error {
 	eventID := "subagent-notify:" + child + ":" + runID
 	if runID == "" {
 		eventID = "subagent-req-notify:" + child + ":" + requestID
 	}
-	source := sessions.InputSource{Kind: "subagent", EventID: eventID, SessionID: child, ExecutionID: runID, RequestID: requestID}
+	source := sessions.InputSource{Kind: "subagent", EventID: eventID, SessionID: child, ExecutionID: runID, RequestID: requestID, Status: status}
 	options, _ := json.Marshal(map[string]any{"queue_when_running": false, "batch_key": "subagent-notices", "input_source": source})
 	text := fmt.Sprintf("子智能体 %s 已结束（%s）", name, reason)
 	if summary != "" {
@@ -116,7 +116,7 @@ func withSubagentNotifications(c consumer.Consumer, wake func(context.Context, s
 			return err
 		}
 		summary, reason := subagentConclusion(entry)
-		return enqueueSubagentNotice(ctx, tx, store, parent, name, sid, runID, requestID, summary, reason)
+		return enqueueSubagentNotice(ctx, tx, store, parent, name, sid, runID, requestID, summary, reason, status)
 	}
 	after := c.AfterConsume
 	c.AfterConsume = func(ctx context.Context, sid string, entries []sessions.Entry) error {
@@ -158,7 +158,11 @@ func (q queueBusiness) settleUnstartedSubagent(ctx context.Context, item chatque
 	if err != nil || !changed {
 		return true, err
 	}
-	if err = enqueueSubagentNotice(ctx, tx, q.store, parent, name, item.SessionID, "", *item.RequestID, "", reason); err != nil {
+	status := "failed"
+	if reason == "cancelled" {
+		status = "cancelled"
+	}
+	if err = enqueueSubagentNotice(ctx, tx, q.store, parent, name, item.SessionID, "", *item.RequestID, "", reason, status); err != nil {
 		return true, err
 	}
 	if err := tx.Commit(); err != nil {

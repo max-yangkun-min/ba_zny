@@ -212,6 +212,23 @@ func TestSubagentNoticeCursorAndModelInput(t *testing.T) {
 				if len(events) != 1 || events[0].Type != "system:notification" {
 					t.Fatalf("notice source absent from raw projection: %+v", events)
 				}
+				source, _ := events[0].Payload["metadata"].(map[string]any)
+				if source["status"] != "completed" {
+					t.Fatalf("run status missing from raw projection: %+v", source)
+				}
+				reducer := projections.NewHistoryReducer(projections.NewProjectionBuilder(nil, nil))
+				if err := reducer.Append([]map[string]any{row}, nil); err != nil {
+					t.Fatal(err)
+				}
+				turns := reducer.Turns()
+				if len(turns) != 1 || turns[0].Role != projections.RoleSystem || len(turns[0].Blocks) != 1 {
+					t.Fatalf("notice missing from history projection: %+v", turns)
+				}
+				content, _ := turns[0].Blocks[0].Content.(map[string]any)
+				metadata, _ := content["metadata"].(map[string]any)
+				if metadata["status"] != source["status"] {
+					t.Fatalf("run status differs in history projection: %+v", metadata)
+				}
 				return
 			}
 			t.Fatal("notification ID absent from the durable input")
@@ -242,7 +259,7 @@ func testSubagentSteersJoinNativeAnswer(t *testing.T, entrypoint string) {
 	defer tx.Rollback()
 	for i := range 3 {
 		id := fmt.Sprintf("child-%d", i)
-		if err := enqueueSubagentNotice(ctx, tx, d.business.store, "parent", id, id, "execution", "request", id+" finished", "completed"); err != nil {
+		if err := enqueueSubagentNotice(ctx, tx, d.business.store, "parent", id, id, "execution", "request", id+" finished", "completed", "completed"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -329,9 +346,40 @@ func TestSubagentPrepareRejectionHasNoExecution(t *testing.T) {
 	if err != nil || notice.Status != "accepted" || !strings.Contains(string(notice.Message), "model unavailable") {
 		t.Fatalf("missing request-bound notice: %+v %v", notice, err)
 	}
+	var options struct {
+		Source sessions.InputSource `json:"input_source"`
+	}
+	if err := json.Unmarshal(notice.Options, &options); err != nil || options.Source.Status != "failed" {
+		t.Fatalf("rejected request lacks a failed status: %s %v", notice.Options, err)
+	}
 	progress, _ := c.ReadProgress(ctx, "s1")
 	if len(pendingQueueRuns(t, d.queue)) > 0 || progress != 0 {
 		t.Fatalf("unexpected child execution evidence: %d", progress)
+	}
+}
+
+func TestSubagentCancellationNoticeBeforeAdmission(t *testing.T) {
+	d, _ := subagentQueueFixture(t, false)
+	ctx := context.Background()
+	if err := d.business.enqueueSubagent(ctx, "s1", "cancelled-task", "compute result", ""); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := d.business.store.Snapshot(ctx, "s1")
+	if err != nil || len(snapshot.Items) != 1 {
+		t.Fatalf("expected one pending request: %+v %v", snapshot, err)
+	}
+	if handled, err := d.business.settleUnstartedSubagent(ctx, snapshot.Items[0], "cancelled"); err != nil || !handled {
+		t.Fatalf("cancellation did not settle: %t %v", handled, err)
+	}
+	notice, err := d.business.store.Prepared(ctx, "parent", "subagent-req-notify:s1:cancelled-task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var options struct {
+		Source sessions.InputSource `json:"input_source"`
+	}
+	if err := json.Unmarshal(notice.Options, &options); err != nil || options.Source.Status != "cancelled" {
+		t.Fatalf("unstarted request lacks a cancelled status: %s %v", notice.Options, err)
 	}
 }
 
@@ -357,7 +405,7 @@ func TestSubagentNoticeSteersRunningParent(t *testing.T) {
 				return llm.Message{}, err
 			}
 			defer tx.Rollback()
-			if err := enqueueSubagentNotice(ctx, tx, d.business.store, "parent", "/root/child", "s1", "child-run", "task", "child finished", "completed"); err != nil {
+			if err := enqueueSubagentNotice(ctx, tx, d.business.store, "parent", "/root/child", "s1", "child-run", "task", "child finished", "completed", "completed"); err != nil {
 				return llm.Message{}, err
 			}
 			if err := tx.Commit(); err != nil {

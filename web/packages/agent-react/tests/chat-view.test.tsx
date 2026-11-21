@@ -40,7 +40,7 @@ describe("ChatView", () => {
     expect(document.querySelectorAll("[data-nav-entry-id]")).toHaveLength(0)
   })
 
-  it("通过业务名卡片查看子会话全文，保留旧提问但隐藏写入入口", async () => {
+  it("发起和追发分别显示请求状态，并打开同一个子会话只读弹窗", async () => {
     const spawnArgs = JSON.stringify({ name: "财务口径核对" })
     const spawnResult = JSON.stringify({ name: "/root/财务口径核对", session_id: "child", execution_request_id: "spawn-1" })
     const parent = AgentSession.fromTurns("parent", [
@@ -51,13 +51,21 @@ describe("ChatView", () => {
       makeTurn({ role: "system", blocks: [{
         type: "system_notification",
         content: { title: "本轮已结束", metadata: {
-          source_kind: "subagent", event_id: "completed", source_session_id: "child", source_request_id: "spawn-1",
+          source_kind: "subagent", event_id: "completed", source_session_id: "child", source_request_id: "spawn-1", status: "completed",
         } },
+      }] }),
+      makeTurn({ tool_calls: [{
+        id: "send", tool_name: "builtin:send_message", display_name: "send_message",
+        arguments: JSON.stringify({ name: "/root/财务口径核对", request_id: "send-1" }),
+        result: JSON.stringify({ session_id: "child", queued_request_id: "send-1" }), status: "done",
       }] }),
     ])
     const child = AgentSession.fromTurns("child", [
       makeTurn({ role: "user", blocks: [{ type: "text", content: "核对全部财务明细" }] }),
-      makeTurn({ role: "assistant", blocks: [{ type: "text", content: "已核对明细" }], tool_calls: [{
+      makeTurn({ role: "assistant", blocks: [{ type: "text", content: [
+        "**已核对明细**", "", "| 项目 | 金额 |", "| --- | --- |", "| 收入 | 100 |", "",
+        "- 复核完成", "", "```text", "合计 100", "```",
+      ].join("\n") }], tool_calls: [{
         id: "old-ask", tool_name: "AskUserQuestion", display_name: "提问", status: "awaiting_answer",
         arguments: JSON.stringify({ questions: [{ question: "旧版提问", header: "金额", options: [
           { label: "确认金额", description: "选择原金额" },
@@ -68,18 +76,59 @@ describe("ChatView", () => {
     const connect = vi.spyOn(client.hub, "connect").mockImplementation(async (sessionId) =>
       sessionId === "child" ? child : parent)
     renderWithClient(<ChatView sessionId="parent" />, client)
-    expect(await screen.findByText("财务口径核对")).toBeTruthy()
-    expect(screen.getByText("已结束")).toBeTruthy()
-    expect(screen.getByText("子智能体已结束")).toBeTruthy()
-    fireEvent.click(screen.getByRole("button", { name: /^查看$/ }))
+    const links = await screen.findAllByRole("button", { name: /^查看$/ })
+    expect(links).toHaveLength(2)
+    expect(within(links[0].parentElement!).getByText("已完成")).toBeTruthy()
+    expect(within(links[1].parentElement!).getByText("运行中")).toBeTruthy()
+    expect(within(links[1].parentElement!).getByText("补充指令")).toBeTruthy()
+    expect(screen.queryByText("子智能体已结束")).toBeNull()
+    expect(screen.queryByText("本轮已结束")).toBeNull()
+    fireEvent.click(links[0])
     const dialog = within(await screen.findByRole("dialog", { name: "财务口径核对 · 只读查看" }))
     expect(await dialog.findByText("核对全部财务明细")).toBeTruthy()
-    expect(await dialog.findByText("已核对明细")).toBeTruthy()
+    expect((await dialog.findByText("已核对明细")).tagName).toBe("STRONG")
+    expect(dialog.getByRole("table")).toBeTruthy()
+    expect(dialog.getByText("复核完成").closest("li")).toBeTruthy()
+    expect(dialog.getByText("合计 100").closest("pre")).toBeTruthy()
     expect(dialog.getByText("旧版提问")).toBeTruthy()
     expect(dialog.queryByRole("button", { name: "提交回答" })).toBeNull()
     expect(dialog.queryAllByRole("textbox")).toHaveLength(0)
     expect(dialog.getByText("如需补充要求或继续推进，请在主对话中回复")).toBeTruthy()
     expect(connect).toHaveBeenCalledWith("child", expect.any(Object))
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" })
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    fireEvent.click(links[1])
+    expect(await within(await screen.findByRole("dialog", { name: "财务口径核对 · 只读查看" }))
+      .findByText("已核对明细")).toBeTruthy()
+  })
+
+  it.each([
+    ["failed", "spawn_agent", "done", "执行失败"],
+    ["interrupted", "send_message", "done", "已中断"],
+    ["cancelled", "send_message", "done", "已中断"],
+    [undefined, "spawn_agent", "done", "已结束"],
+    ["unknown", "spawn_agent", "done", "已结束"],
+    ["completed", "spawn_agent", "error", "未能启动"],
+    ["completed", "send_message", "cancelled", "发送失败"],
+  ] as const)("通知终态 %s，工具 %s，调用状态 %s 时显示 %s", async (status, tool, toolStatus, label) => {
+    const turns = [
+      makeTurn({ tool_calls: [{
+        id: "subagent-call", tool_name: `builtin:${tool}`, display_name: tool,
+        arguments: JSON.stringify({ name: "/root/核对", request_id: "request" }),
+        result: JSON.stringify({ session_id: "child", execution_request_id: "request" }),
+        status: toolStatus,
+      }] }),
+      makeTurn({ role: "system", blocks: [{
+        type: "system_notification",
+        content: { title: "子智能体回报", metadata: {
+          source_kind: "subagent", event_id: "terminal", source_session_id: "child",
+          source_request_id: "request", status,
+        } },
+      }] }),
+    ]
+    renderWithClient(<ChatView sessionId="parent" />, makeFakeClient({ turns }))
+    const link = await screen.findByRole("button", { name: /^查看$/ })
+    expect(within(link.parentElement!).getByText(label)).toBeTruthy()
   })
 
   it("未登录时渲染登录引导卡片", () => {

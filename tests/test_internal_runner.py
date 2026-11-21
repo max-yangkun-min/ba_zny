@@ -110,19 +110,20 @@ def test_get_run_spec_excludes_credentials(monkeypatch, tmp_path) -> None:
     parent_spec = internal_runner._run_spec(engine, lookup)
     assert set(parent_spec["tool_names"]) == {"AskUserQuestion", "Read", "BgBash", "spawn_agent", "send_message", "interrupt_agent", "wait"}
     wait = next(tool["function"]["parameters"] for tool in parent_spec["tools"] if tool["function"]["name"] == "wait")
-    assert [
-        item["properties"]["kind"]["enum"] for item in wait["properties"]["targets"]["items"]["oneOf"]
-    ] == [["agent"], ["command"]]
+    assert set(wait["properties"]) == {"agents", "commands", "timeout_seconds"}
+    assert wait["required"] == []
+    for name, required in (("send_message", {"name", "message", "request_id"}), ("interrupt_agent", {"name"})):
+        parameters = next(tool["function"]["parameters"] for tool in parent_spec["tools"] if tool["function"]["name"] == name)
+        assert set(parameters["properties"]) == set(parameters["required"]) == required
     session.parent_session_id = "parent"
     session.subagent_name = "/root/核对"
     child_spec = internal_runner._run_spec(engine, lookup)
     assert child_spec["subagent"]
     assert child_spec["tool_names"] == {"Read": "file_ops:Read", "BgBash": "bash:BgBash", "wait": "builtin:wait"}
     wait = next(tool["function"]["parameters"] for tool in child_spec["tools"] if tool["function"]["name"] == "wait")
-    target = wait["properties"]["targets"]["items"]
-    assert target["properties"]["kind"]["enum"] == ["command"]
-    assert target["required"] == ["kind", "task_id"]
-    assert "总结已完成的工作、已确认的事实和待决问题" in child_spec["system_prompt"]
+    assert set(wait["properties"]) == {"commands", "timeout_seconds"}
+    assert wait["required"] == ["commands"]
+    assert "摘要超过 200 字会被截断" in child_spec["system_prompt"]
     del session.parent_session_id, session.subagent_name
     with monkeypatch.context() as patch:
         patch.setattr(deps, "get_agent_board_store_optional", lambda: SimpleNamespace(

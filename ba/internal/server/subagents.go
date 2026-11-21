@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -19,20 +18,9 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
-type subagentTarget struct {
-	Kind        string `json:"kind"`
-	SessionID   string `json:"session_id"`
-	Name        string `json:"name"`
-	ExecutionID string `json:"execution_id"`
-	RequestID   string `json:"request_id"`
-	TaskID      string `json:"task_id"`
-	Nonce       string `json:"nonce"`
-}
-
 type subagentQueueRef struct {
-	child       sessions.Session
-	requestID   string
-	executionID string
+	child     sessions.Session
+	requestID string
 }
 
 type subagentResult struct {
@@ -44,45 +32,35 @@ type subagentResult struct {
 	Error       string `json:"error,omitempty"`
 }
 
-func resolveSubagent(children []sessions.Session, target subagentTarget) (sessions.Session, error) {
-	if (target.SessionID == "") == (target.Name == "") {
-		return sessions.Session{}, errors.New("session_id 与 name 必须二选一")
-	}
-	name := strings.TrimPrefix(strings.TrimSpace(target.Name), "/root/")
-	if strings.Contains(name, "/") {
-		return sessions.Session{}, errors.New("子智能体名称只能包含一层")
+func resolveSubagent(children []sessions.Session, name string) (sessions.Session, error) {
+	short, ok := strings.CutPrefix(name, "/root/")
+	if !ok || strings.TrimSpace(short) == "" || strings.Contains(short, "/") || strings.ContainsFunc(short, unicode.IsControl) {
+		return sessions.Session{}, errors.New("子智能体名称必须使用 /root/<名称> 格式")
 	}
 	for _, child := range children {
-		if child.ID == target.SessionID || child.SubagentName != nil && *child.SubagentName == "/root/"+name {
+		if child.SubagentName != nil && *child.SubagentName == name {
 			return child, nil
 		}
 	}
 	return sessions.Session{}, errors.New("找不到当前会话的直属子智能体")
 }
 
-func (q queueBusiness) bindSubagentWait(ctx context.Context, child sessions.Session, target subagentTarget) (subagentQueueRef, error) {
-	ref := subagentQueueRef{child: child, requestID: target.RequestID, executionID: target.ExecutionID}
-	b := func(n int) string { return sqlBind(q.store.Postgres, n) }
-	if target.RequestID == "" {
-		query := "SELECT client_request_id FROM queued_chat_messages WHERE session_id=" + b(1) + " AND client_request_id IS NOT NULL"
-		args := []any{child.ID}
-		if target.ExecutionID != "" {
-			query += " AND (execution_id=" + b(2) + " OR target_run_id=" + b(3) + ")"
-			args = append(args, target.ExecutionID, target.ExecutionID)
-		}
-		err := q.store.DB.QueryRowContext(ctx, query+" ORDER BY created_at DESC,id DESC LIMIT 1", args...).Scan(&ref.requestID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ref, errors.New("找不到子智能体的执行请求")
-		}
-		if err != nil {
-			return ref, err
-		}
+func (q queueBusiness) bindSubagentWait(ctx context.Context, child sessions.Session) (subagentQueueRef, error) {
+	ref := subagentQueueRef{child: child}
+	query := "SELECT client_request_id FROM queued_chat_messages WHERE session_id=" + sqlBind(q.store.Postgres, 1) +
+		" AND client_request_id IS NOT NULL ORDER BY created_at DESC,id DESC LIMIT 1"
+	err := q.store.DB.QueryRowContext(ctx, query, child.ID).Scan(&ref.requestID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ref, errors.New("找不到子智能体的执行请求")
+	}
+	if err != nil {
+		return ref, err
 	}
 	receipt, err := q.store.Prepared(ctx, child.ID, ref.requestID)
 	if err != nil {
 		return ref, err
 	}
-	if receipt.Status != "accepted" || (target.ExecutionID != "" && (receipt.ExecutionID == nil || *receipt.ExecutionID != target.ExecutionID)) {
+	if receipt.Status != "accepted" {
 		return ref, errors.New("找不到匹配的子智能体执行请求")
 	}
 	return ref, nil
@@ -106,8 +84,7 @@ func (q queueBusiness) subagentResult(ctx context.Context, ref subagentQueueRef)
 		}
 		return result, err
 	}
-	result.ExecutionID = ref.executionID
-	if result.ExecutionID == "" && receipt.ExecutionID != nil {
+	if receipt.ExecutionID != nil {
 		result.ExecutionID = *receipt.ExecutionID
 	}
 	if result.ExecutionID == "" {
@@ -125,39 +102,33 @@ func (q queueBusiness) subagentResult(ctx context.Context, ref subagentQueueRef)
 	return result, err
 }
 
-func (q queueBusiness) waitSubagents(ctx context.Context, targets []subagentTarget, children []sessions.Session, seconds float64, background *sessionBackground, sid, user string) (map[string]any, error) {
-	if len(targets) == 0 || len(targets) > 32 || seconds < 0 || seconds > 60 {
-		return nil, errors.New("targets 需要 1–32 个目标，等待时间为 0–60 秒")
+func (q queueBusiness) waitSubagents(ctx context.Context, agents, commands []string, children []sessions.Session, seconds float64, background *sessionBackground, sid, user string) (map[string]any, error) {
+	count := len(agents) + len(commands)
+	if count == 0 || count > 32 || seconds < 0 || seconds > 60 {
+		return nil, errors.New("agents 与 commands 共需 1–32 个目标，等待时间为 0–60 秒")
 	}
 	type waitRef struct {
 		agent subagentQueueRef
 		task  runner.BackgroundTask
 	}
-	refs := make([]waitRef, 0, len(targets))
-	for _, target := range targets {
-		switch target.Kind {
-		case "command":
-			ref, err := runner.ReadBackgroundTask(q.workspace, sid, target.TaskID)
-			if err != nil || ref.UserID != user {
-				return nil, errors.New("找不到当前会话的后台任务")
-			}
-			if target.Nonce != "" && target.Nonce != ref.RunNonce {
-				return nil, errors.New("后台任务 nonce 不匹配")
-			}
-			refs = append(refs, waitRef{task: ref})
-		case "agent":
-			child, err := resolveSubagent(children, target)
-			if err != nil {
-				return nil, err
-			}
-			ref, err := q.bindSubagentWait(ctx, child, target)
-			if err != nil {
-				return nil, err
-			}
-			refs = append(refs, waitRef{agent: ref})
-		default:
-			return nil, errors.New("kind 必须是 agent 或 command")
+	refs := make([]waitRef, 0, count)
+	for _, name := range agents {
+		child, err := resolveSubagent(children, name)
+		if err != nil {
+			return nil, err
 		}
+		ref, err := q.bindSubagentWait(ctx, child)
+		if err != nil {
+			return nil, err
+		}
+		refs = append(refs, waitRef{agent: ref})
+	}
+	for _, taskID := range commands {
+		ref, err := runner.ReadBackgroundTask(q.workspace, sid, taskID)
+		if err != nil || ref.UserID != user {
+			return nil, errors.New("找不到当前会话的后台任务")
+		}
+		refs = append(refs, waitRef{task: ref})
 	}
 	deadline, cancel := context.WithTimeout(ctx, time.Duration(seconds*float64(time.Second)))
 	defer cancel()
@@ -260,7 +231,7 @@ func registerSubagentTools(mux *http.ServeMux, reader *sessions.Reader, runtime 
 							if existing != nil && existing.ParentSessionID != nil && *existing.ParentSessionID == parent.ID &&
 								sessions.IsSessionOwner(existing.UserID, request.UserID) {
 								conflict.Detail["state"] = "ended"
-								if ref, err := q.bindSubagentWait(ctx, *existing, subagentTarget{}); err == nil {
+								if ref, err := q.bindSubagentWait(ctx, *existing); err == nil {
 									if result, err := q.subagentResult(ctx, ref); err == nil {
 										conflict.Detail["state"] = result.State
 									}
@@ -333,14 +304,19 @@ func registerSubagentTools(mux *http.ServeMux, reader *sessions.Reader, runtime 
 		}
 		if operation == "wait" {
 			args := struct {
-				Targets        []subagentTarget `json:"targets"`
-				TimeoutSeconds float64          `json:"timeout_seconds"`
+				Agents         []string `json:"agents"`
+				Commands       []string `json:"commands"`
+				TimeoutSeconds float64  `json:"timeout_seconds"`
 			}{TimeoutSeconds: 10}
 			if json.Unmarshal(request.Arguments, &args) != nil {
 				http.Error(w, "无效的等待参数", http.StatusBadRequest)
 				return
 			}
-			result, err := q.waitSubagents(ctx, args.Targets, children, args.TimeoutSeconds, background, parent.ID, request.UserID)
+			if len(args.Agents) != 0 && (parent.ParentSessionID != nil || parent.IsHeadless || boardTaskSession(ctx, q.store, parent.ID)) {
+				http.Error(w, "当前会话不能控制子智能体", http.StatusForbidden)
+				return
+			}
+			result, err := q.waitSubagents(ctx, args.Agents, args.Commands, children, args.TimeoutSeconds, background, parent.ID, request.UserID)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
@@ -349,14 +325,15 @@ func registerSubagentTools(mux *http.ServeMux, reader *sessions.Reader, runtime 
 			return
 		}
 		var args struct {
-			subagentTarget
-			Message string `json:"message"`
+			Name      string `json:"name"`
+			Message   string `json:"message"`
+			RequestID string `json:"request_id"`
 		}
 		if json.Unmarshal(request.Arguments, &args) != nil {
 			http.Error(w, "无效的子智能体参数", http.StatusBadRequest)
 			return
 		}
-		child, err := resolveSubagent(children, args.subagentTarget)
+		child, err := resolveSubagent(children, args.Name)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
@@ -488,8 +465,8 @@ func (q queueBusiness) subagentRoster(ctx context.Context, children []sessions.S
 	atom := serverapi.Atom{Name: source, Order: 58, Status: "absent", UpdateFormat: "diff", InjectionPolicy: "refresh"}
 	var lines []string
 	for _, child := range children {
-		label := fmt.Sprintf("%s (%s)", *child.SubagentName, child.ID)
-		ref, err := q.bindSubagentWait(ctx, child, subagentTarget{})
+		label := *child.SubagentName
+		ref, err := q.bindSubagentWait(ctx, child)
 		if err != nil {
 			lines = append(lines, label+" · 已结束 · 未提交任务")
 			continue

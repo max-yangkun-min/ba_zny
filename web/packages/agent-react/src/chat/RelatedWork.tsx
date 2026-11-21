@@ -88,19 +88,34 @@ export function CompletionNoticeRow({ notice }: { notice: CompletionNotice }) {
 export function NamedSubagentCard({ tool, sessionId }: { tool: ToolCallInfo; sessionId?: string }) {
   const agent = namedSubagent(tool)
   const open = useContext(RelatedWorkContext)
-  const ended = useSessionState(sessionId, (state) => agent?.sessionId ? state.turns.some((turn) => {
-    const source = completionNotice(turn.blocks)?.source
-    return source?.source_kind === "subagent" && source.source_session_id === agent.sessionId &&
-      (!agent.requestId || source.source_request_id === agent.requestId)
-  }) : false)
+  const runStatus = useSessionState(sessionId, (state) => {
+    if (!agent?.sessionId) return "运行中"
+    for (const turn of state.turns) {
+      const source = completionNotice(turn.blocks)?.source
+      if (source?.source_kind === "subagent" && source.source_session_id === agent.sessionId &&
+          (!agent.requestId || source.source_request_id === agent.requestId)) {
+        switch (source.status) {
+          case "completed": return "已完成"
+          case "failed": return "执行失败"
+          case "interrupted":
+          case "cancelled": return "已中断"
+          default: return "已结束"
+        }
+      }
+    }
+    return "运行中"
+  })
   if (!agent) return null
   const failed = tool.status === "error" || tool.status === "cancelled"
   return (
     <div className="flex items-center gap-2 rounded-lg border border-[hsl(var(--border))] px-3 py-2 text-sm">
       <Bot size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
       <span className="min-w-0 flex-1 truncate font-medium">{agent.name}</span>
-      <span className="text-xs text-[hsl(var(--muted-foreground))]">
-        {ended ? "已结束" : failed ? "未能启动" : "运行中"}
+      {agent.action === "send" && (
+        <span className="shrink-0 text-xs text-[hsl(var(--muted-foreground))]">补充指令</span>
+      )}
+      <span className="shrink-0 text-xs text-[hsl(var(--muted-foreground))]">
+        {failed ? (agent.action === "send" ? "发送失败" : "未能启动") : runStatus}
       </span>
       {agent.sessionId && (
         <WorkLink onClick={() => { if (agent.sessionId) open({ sessionId: agent.sessionId, title: agent.name }) }}>

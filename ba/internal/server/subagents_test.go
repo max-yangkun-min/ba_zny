@@ -67,25 +67,31 @@ func TestSubagentToolScopeAndUnstartedSettlement(t *testing.T) {
 	if spawn["state"] != "accepted" || spawn["execution_request_id"] != "spawn-init:child" {
 		t.Fatalf("misleading spawn receipt: %+v", spawn)
 	}
-	send := `{"name":"child","message":"second task","request_id":"follow-up"}`
+	send := `{"name":"/root/child","message":"second task","request_id":"follow-up"}`
 	call("owned", "u2", "send_message", send, http.StatusForbidden)
 	call("shared", "u2", "send_message", send, http.StatusNotFound)
 	call("child", "u1", "spawn_agent", `{}`, http.StatusForbidden)
 	for range 2 {
 		sent := call("owned", "u1", "send_message", send, http.StatusOK)
-		if sent["state"] != "accepted" || sent["queued_request_id"] != "follow-up" {
+		if sent["state"] != "accepted" || sent["queued_request_id"] != "follow-up" || sent["session_id"] != "child" {
 			t.Fatalf("follow-up receipt changed: %+v", sent)
 		}
 	}
 	call("owned", "u1", "send_message", strings.Replace(send, "second task", "changed", 1), http.StatusConflict)
-	wait := `{"targets":[{"kind":"agent","name":"/root/child","request_id":"follow-up"}],"timeout_seconds":0}`
+	wait := `{"agents":["/root/child"],"timeout_seconds":0}`
+	call("child", "u1", "wait", wait, http.StatusForbidden)
+	call("owned", "u1", "wait", `{"timeout_seconds":0}`, http.StatusBadRequest)
+	for _, name := range []string{`"child"`, `"root/child"`, `"/root/"`, `"/root/child/nested"`, `"/root/child\u007f"`} {
+		call("owned", "u1", "wait", `{"agents":[`+name+`],"timeout_seconds":0}`, http.StatusBadRequest)
+	}
+	call("owned", "u1", "interrupt_agent", `{"session_id":"child"}`, http.StatusNotFound)
 	if call("owned", "u1", "wait", wait, http.StatusOK)["timed_out"] != true {
 		t.Fatal("wait should time out while the request is pending")
 	}
 	if _, err := business.store.Claim(ctx, "child"); err != nil {
 		t.Fatal(err)
 	}
-	if call("owned", "u1", "interrupt_agent", `{"session_id":"child"}`, http.StatusOK)["acknowledged"] != true {
+	if call("owned", "u1", "interrupt_agent", `{"name":"/root/child"}`, http.StatusOK)["acknowledged"] != true {
 		t.Fatal("interrupt not acknowledged")
 	}
 	ended := call("owned", "u1", "wait", wait, http.StatusOK)

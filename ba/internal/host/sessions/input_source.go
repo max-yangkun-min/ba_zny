@@ -10,6 +10,7 @@ type InputSource struct {
 	SessionID   string `json:"source_session_id,omitempty"`
 	ExecutionID string `json:"source_execution_id,omitempty"`
 	RequestID   string `json:"source_request_id,omitempty"`
+	Status      string `json:"status,omitempty"`
 	ProjectID   int64  `json:"project_id,omitempty"`
 	TaskID      string `json:"task_id,omitempty"`
 	Nonce       string `json:"nonce,omitempty"`

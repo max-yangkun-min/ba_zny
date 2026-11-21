@@ -47,6 +47,22 @@ function blocks(messages: ChatMessage[], sessionIsStreaming = false) {
 }
 
 describe("message list block planning", () => {
+  it.each([false, true])("隐藏子智能体通知并保留回合分界（流式 %s）", (streaming) => {
+    const notice = (source_kind: "subagent" | "board" | "bg_bash") => message("user", source_kind, "", {
+      blocks: [{ type: "system_notification", content: { title: source_kind, metadata: { source_kind, event_id: source_kind } } }],
+    })
+    expect(blocks([message("assistant", "before"), notice("subagent")], streaming)[0].isStreaming).toBe(false)
+    expect(blocks([
+      notice("board"),
+      notice("bg_bash"),
+      message("assistant", "before"),
+      notice("subagent"),
+      message("assistant", "after"),
+    ], streaming).map((block) => [block.type, block.persistentId])).toEqual([
+      ["message", "board"], ["message", "bg_bash"], ["assistant_turn", "before"], ["assistant_turn", "after"],
+    ])
+  })
+
   it.each([
     ["agent-instructions", "published"],
     ["skill-catalog", "retained"],

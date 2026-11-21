@@ -7,6 +7,7 @@ export type CompletionSource = {
   source_session_id?: string
   source_execution_id?: string
   source_request_id?: string
+  status?: string
   project_id?: number
   task_id?: string
 }
@@ -27,6 +28,7 @@ export function completionSource(value: unknown): CompletionSource | null {
     source_session_id: text("source_session_id"),
     source_execution_id: text("source_execution_id"),
     source_request_id: text("source_request_id"),
+    status: text("status"),
     project_id: typeof value.project_id === "number" ? value.project_id : undefined,
     task_id: text("task_id"),
   }
@@ -42,13 +44,16 @@ export function completionNotice(blocks: readonly ContentBlock[] | undefined): C
 }
 
 export interface NamedSubagent {
+  action: "spawn" | "send"
   name: string
   sessionId?: string
   requestId?: string
 }
 
 export function namedSubagent(tool: { name: string; arguments: string; result?: unknown }): NamedSubagent | null {
-  if (tool.name !== "builtin:spawn_agent" && tool.name !== "spawn_agent") return null
+  const toolName = tool.name.replace(/^builtin:/, "")
+  if (toolName !== "spawn_agent" && toolName !== "send_message") return null
+  const action = toolName === "spawn_agent" ? "spawn" : "send"
   const record = (value: unknown) => {
     try {
       const decoded: unknown = typeof value === "string" ? JSON.parse(value) : value
@@ -60,9 +65,11 @@ export function namedSubagent(tool: { name: string; arguments: string; result?: 
   const result = record(tool.result)
   const args = record(tool.arguments)
   const name = typeof result.name === "string" ? result.name : args.name
+  const requestId = action === "spawn" ? result.execution_request_id : result.queued_request_id || args.request_id
   return {
+    action,
     name: typeof name === "string" && name ? name.replace(/^\/root\//, "") : "子智能体",
     sessionId: typeof result.session_id === "string" ? result.session_id : undefined,
-    requestId: typeof result.execution_request_id === "string" ? result.execution_request_id : undefined,
+    requestId: typeof requestId === "string" ? requestId : undefined,
   }
 }

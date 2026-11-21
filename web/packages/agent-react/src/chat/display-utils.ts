@@ -38,6 +38,10 @@ const TOOL_DISPLAY_LABELS: Record<string, string> = {
   WebSearch: "搜索网页",
   WebFetch: "整理网页内容",
   Agent: "派生子智能体",
+  spawn_agent: "发起子智能体",
+  send_message: "补充指令",
+  interrupt_agent: "停止子智能体",
+  wait: "等待执行结果",
   AskUserQuestion: "向用户提问",
   ReadSkill: "读取技能",
   UpdatePlan: "更新任务进度",
@@ -186,7 +190,7 @@ export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
   const normalized = formatToolName(toolCall.name)
   const args = safeParseJson(toolCall.arguments) as Record<string, unknown> | null
   const displayName = toolCall.display_name?.trim() ?? ""
-  const explicitLabel = displayName === toolCall.name ? "" : displayName
+  const explicitLabel = displayName === toolCall.name || displayName === toolCall.name.replace(/^builtin:/, "") ? "" : displayName
   const baseLabel = explicitLabel || TOOL_DISPLAY_LABELS[normalized] || displayName || normalized
   const metaDisplayName = getStringArgValue(args, "_meta_display_name")
   if (metaDisplayName) {
