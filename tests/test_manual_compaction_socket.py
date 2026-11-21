@@ -212,7 +212,6 @@ async def test_public_manual_stop_reaches_real_runner_abort(manual_socket, manua
         manual_socket.engine.set_runner(adapter)
         monkeypatch.setattr(handlers, "get_runner_adapter", lambda: adapter)
         monkeypatch.setattr(handlers, "get_background_sessions", lambda: {})
-        monkeypatch.setattr(handlers, "request_task_session_stop", lambda session_id: None)
         monkeypatch.setattr(handlers, "get_session_message_queue", lambda: SimpleNamespace(pause_if_active=AsyncMock()))
         state = await adapter.state("s1")
         assert not state.running and state.maintenance_run_id == "manual"

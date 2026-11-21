@@ -139,6 +139,7 @@ export const previewImport = (
   ...args: Parameters<SessionsResource["previewImport"]>
 ): Promise<ImportPreview> => r().previewImport(...args)
 export const importSession = (...args: Parameters<SessionsResource["importSession"]>) => r().importSession(...args)
+export const importReplay = (...args: Parameters<SessionsResource["importReplay"]>) => r().importReplay(...args)
 
 export function getSessionExtraInfoByTask(taskId: string): Promise<SessionExtraInfo> {
   return apiFetch<SessionExtraInfo>(

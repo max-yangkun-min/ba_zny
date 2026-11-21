@@ -35,7 +35,6 @@ from ._engine_helpers import (
 from .network_env import NetworkEnvMonitor
 from .worker_roles import prepare_once, sources_fingerprint
 from ._engine_model_config import EngineModelConfigMixin
-from ._engine_replay import EngineReplayMixin
 from ._engine_runtime import EngineRuntimeMixin
 from ._engine_session_create import EngineSessionCreateMixin
 from ._engine_session_state import EngineSessionStateMixin
@@ -97,7 +96,6 @@ class Engine(
     ForkResumeMixin,
     EngineSkillMixin,
     EngineModelConfigMixin,
-    EngineReplayMixin,
     EngineSessionCreateMixin,
     EngineSessionStateMixin,
     EngineBackgroundMixin,

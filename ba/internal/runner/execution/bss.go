@@ -459,6 +459,26 @@ func (s *sandboxServiceEnvironment) WriteWorkspaceFile(ctx context.Context, name
 	return s.writeFile(ctx, workspacePath, path.Clean(root), data, tags...)
 }
 
+func RemoveWorkspaceFile(ctx context.Context, env Environment, name, root string) error {
+	sandbox, ok := env.(*sandboxServiceEnvironment)
+	if !ok {
+		return errors.New("workspace file removal requires BSS")
+	}
+	container, client, callCtx, err := sandbox.fileClient(ctx)
+	if err != nil {
+		return err
+	}
+	info, err := client.Stat(callCtx, &bsspb.StatRequest{ContainerId: container, Path: name, WorkspaceRoot: root})
+	if err != nil || !info.GetExists() {
+		return err
+	}
+	if info.GetIsDir() {
+		return errors.New("recorded file is now a directory")
+	}
+	_, err = client.Remove(callCtx, &bsspb.RemoveRequest{ContainerId: container, Path: name, WorkspaceRoot: root})
+	return err
+}
+
 func resolveWorkspacePath(name, root string) (string, error) {
 	if strings.TrimSpace(root) == "" {
 		return "", errors.New("workspace root is required")
@@ -475,11 +495,27 @@ func resolveWorkspacePath(name, root string) (string, error) {
 }
 
 func (s *sandboxServiceEnvironment) List(ctx context.Context, name string) ([]FileEntry, error) {
+	return s.list(ctx, path.Clean(name), "")
+}
+
+func ListWorkspaceFiles(ctx context.Context, env Environment, name, root string) ([]FileEntry, error) {
+	sandbox, ok := env.(*sandboxServiceEnvironment)
+	if !ok {
+		return nil, errors.New("workspace listing requires BSS")
+	}
+	name, err := resolveWorkspacePath(name, root)
+	if err != nil {
+		return nil, err
+	}
+	return sandbox.list(ctx, name, path.Clean(root))
+}
+
+func (s *sandboxServiceEnvironment) list(ctx context.Context, name, root string) ([]FileEntry, error) {
 	id, client, callCtx, err := s.fileClient(ctx)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := client.List(callCtx, &bsspb.ListRequest{ContainerId: id, Path: path.Clean(name)})
+	resp, err := client.List(callCtx, &bsspb.ListRequest{ContainerId: id, Path: name, WorkspaceRoot: root})
 	if err != nil {
 		return nil, err
 	}

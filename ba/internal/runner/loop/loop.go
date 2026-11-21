@@ -216,6 +216,7 @@ type Engine struct {
 	Workspace string
 	RunnerID  string
 	UserLimit int
+	Replay    *serverapi.Client
 	// UserLimitFor overrides UserLimit per user. It returns zero when the user has
 	// no configured limit, in which case UserLimit stays in effect. A read failure
 	// is reported as zero so admission degrades to the start-up value instead of
@@ -332,6 +333,11 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	if err := r.admit(); err != nil || r.handle == nil {
 		return err
 	}
+	if e.Replay != nil && r.claim.Request.Input != nil && r.claim.Request.Input.StartReason == "replay-fallback" {
+		if err := e.updateReplayState(r.ctx, r.lookup, map[string]any{"status": "autonomous", "ended_at": time.Now().UTC()}); err != nil {
+			return err
+		}
+	}
 	r.startWatchers()
 	runStarted := time.Now()
 	observability.RunStart(r.spec.Headless, r.resuming || r.recovering)
@@ -364,6 +370,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			}
 		}
 	}
+	r.captureReplayFiles(false, "")
 
 	r.prepareSteps()
 	if r.pendingTerminal != nil {

@@ -126,9 +126,6 @@ class RunnerAdapter:
         owned = getattr(self, "_owned_run_settlements", None)
         if owned is not None and ticket in owned.not_delivered:
             return
-        if ticket.run_id == "replay":
-            await self.client.request("history/replay-stop", {"session_id": ticket.session_id}, timeout=None)
-            return
         await stop_run(self.redis, ticket)
 
     async def append_input(self, ticket: RunTicket, message: Any, *, command_id: str | None = None, topic_asset_refs: Any = UNSET) -> None:

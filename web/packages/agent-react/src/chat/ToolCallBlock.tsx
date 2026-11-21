@@ -425,6 +425,14 @@ export function ToolCallBlock({
                   </pre>
                 </>
               )}
+              {toolCall.recorded_result && (
+                <details className="mt-3 text-[11px]">
+                  <summary className="cursor-pointer text-[hsl(var(--muted-foreground))]">对照录制结果</summary>
+                  <pre className="mt-1 max-h-[200px] overflow-auto whitespace-pre-wrap rounded-md bg-[hsl(var(--muted))] p-2 font-mono">
+                    {toolCall.recorded_result}
+                  </pre>
+                </details>
+              )}
             </>
           )}
         </div>

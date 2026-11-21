@@ -356,7 +356,7 @@ sessionId: string | undefined
 ## `ReplayBar` (function)
 
 ```ts
-ReplayBar: ({ isReplay, speed, onSpeedChange, onExit, canControl, className, }: ReplayBarProps) => JSX.Element | null
+ReplayBar: ({ isReplay, speed, onSpeedChange, onExit, canControl, className, settings, onSettingsChange, onHint, onNext, onToolAction, }: ReplayBarProps) => JSX.Element | null
 ```
 
 ## `ReplayBarProps` (interface)
@@ -366,7 +366,12 @@ canControl: boolean | undefined
 className: string | undefined
 isReplay: boolean
 onExit: () => void
+onHint: ((hint: string) => void) | undefined
+onNext: ((hint: string) => void) | undefined
+onSettingsChange: ((settings: ReplaySettings) => void) | undefined
 onSpeedChange: (speed: ReplaySpeed) => void
+onToolAction: ((action: ReplayToolAction) => Promise<void>) | undefined
+settings: ReplayState | undefined
 speed: ReplaySpeed
 ```
 

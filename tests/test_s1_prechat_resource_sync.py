@@ -53,6 +53,28 @@ def _lookup(*, resume=False):
 
 
 @pytest.mark.asyncio
+async def test_replay_prepares_tools_without_model_access(query_engine, monkeypatch):
+    engine = query_engine
+    engine.session_manager.update_replay_state("s1", {"status": "replay"})
+
+    async def skip_sync(_session_id):
+        return None
+
+    def unavailable_model(*args, **kwargs):
+        raise AssertionError("tool-only replay must not resolve a model profile")
+
+    monkeypatch.setattr(engine, "_pre_chat_resource_sync", skip_sync)
+    monkeypatch.setattr(internal_runner, "resolve_user_model_profile", unavailable_model)
+    lookup = internal_runner.PrepareLookup.model_validate(_lookup().model_dump(exclude_unset=True))
+    lookup.input = lookup.input.model_copy(update={"start_reason": "replay"})
+    prepared = await internal_runner.prepare_run(lookup, None, engine)
+    assert prepared["spec"]["tools"]
+    assert prepared["spec"]["provider"] is None
+    assert set(prepared["credential"]) == {"blade_api_token"}
+    assert "atoms" not in prepared
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("old_hook", [False, True], ids=["new-session", "updated-hook"])
 async def test_first_run_query_syncs_hooks_before_building_real_spec(
     query_engine, monkeypatch, old_hook,

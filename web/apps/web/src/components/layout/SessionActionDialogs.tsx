@@ -5,6 +5,7 @@ import {
   copyToClipboard,
 } from "@/agent"
 import type { ReplaySpeed } from "@blade-hq/agent-client/internal"
+import type { ReplayMode, ReplayPreset } from "@blade-hq/agent-client"
 import { DEFAULT_REPLAY_SPEED } from "@blade-hq/agent-client/internal"
 import { Check, Copy, Link2, Loader2, Play, Rocket, Star } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
@@ -293,14 +294,24 @@ function ReplaySessionDialog({
   onClose: () => void
 }) {
   const [speed, setSpeed] = useState<ReplaySpeed>(DEFAULT_REPLAY_SPEED)
+  const [mode, setMode] = useState<ReplayMode>("sandbox_files_only")
+  const [preset, setPreset] = useState<ReplayPreset>("formal")
   const [starting, setStarting] = useState(false)
   const [linkCopied, setLinkCopied] = useState(false)
+  const [recording, setRecording] = useState<boolean | null>(null)
+  const [savingRecording, setSavingRecording] = useState(false)
   const [preview, setPreview] = useState<{ supported: boolean; reason: string | null } | null>(
     null,
   )
 
   useEffect(() => {
     let alive = true
+    setRecording(null)
+    sessionsApi.getSession(sessionId).then((detail) => {
+      if (alive && detail.replay_state?.status !== "replay") {
+        setRecording(detail.replay_state?.record_workspace_snapshots === true)
+      }
+    }).catch(() => {})
     sessionsApi
       .getReplayPreview(sessionId)
       .then((result) => {
@@ -316,10 +327,22 @@ function ReplaySessionDialog({
 
   const blocked = preview?.supported === false
 
+  const updateRecording = async (enabled: boolean) => {
+    setSavingRecording(true)
+    try {
+      await sessionsApi.updateReplaySession(sessionId, { record_workspace_snapshots: enabled })
+      setRecording(enabled)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "保存文件录制设置失败")
+    } finally {
+      setSavingRecording(false)
+    }
+  }
+
   const handleStart = async () => {
     setStarting(true)
     try {
-      const replaySessionId = await startReplaySessionOnce(sessionId, speed)
+      const replaySessionId = await startReplaySessionOnce(sessionId, speed, { mode, preset })
       if (!replaySessionId) return
       onClose()
       window.location.href = `/chat/${replaySessionId}`
@@ -333,6 +356,8 @@ function ReplaySessionDialog({
   const handleCopyLink = async () => {
     const url = new URL(`/sess/${sessionId}/replay/new`, window.location.origin)
     url.searchParams.set("speed", String(speed))
+    url.searchParams.set("mode", mode)
+    url.searchParams.set("preset", preset)
     if (!(await copyToClipboard(url.toString()))) return
     setLinkCopied(true)
     window.setTimeout(() => setLinkCopied(false), 2000)
@@ -349,18 +374,39 @@ function ReplaySessionDialog({
         <div className="border-b border-border px-5 py-4">
           <DialogTitle className="text-base font-semibold text-foreground">回放这个对话</DialogTitle>
           <p className="mt-1 text-xs leading-5 text-muted-foreground">
-            新开一个对话，把这次的过程原样重现一遍——用的是当时已经生成好的内容，
-            不会重新生成，所以每次结果都一样。适合演示和彩排。原对话不受影响。
+            新开一个对话，用录制的台词演示。你可以只还原文件，或让工具在当前环境重新执行。
           </p>
         </div>
 
         <div className="space-y-4 px-5 py-4">
+          {recording !== null && (
+            <label className="flex items-center justify-between gap-3 text-sm">
+              从后续对话开始录制工作区文件
+              <input type="checkbox" checked={recording} disabled={savingRecording}
+                onChange={(event) => void updateRecording(event.currentTarget.checked)} />
+            </label>
+          )}
           {blocked ? (
             <p className="rounded-md bg-[hsl(var(--swf-danger-soft))] px-3 py-2 text-xs leading-5 text-[hsl(var(--swf-danger))]">
               {preview?.reason || "这个对话不能回放"}
             </p>
           ) : (
             <>
+              <label className="flex items-center justify-between gap-3 text-sm">
+                回放方式
+                <select value={mode} onChange={(event) => setMode(event.currentTarget.value === "live_tools" ? "live_tools" : "sandbox_files_only")}>
+                  <option value="sandbox_files_only">只还原工作区文件</option>
+                  <option value="live_tools">现场重跑工具</option>
+                </select>
+              </label>
+              {mode === "live_tools" && <p className="text-xs text-muted-foreground">命令和外部工具将实际执行，可能修改文件或外部数据。</p>}
+              <label className="flex items-center justify-between gap-3 text-sm">
+                演示风格
+                <select value={preset} onChange={(event) => setPreset(event.currentTarget.value === "technical" ? "technical" : "formal")}>
+                  <option value="formal">大屏正式演示</option>
+                  <option value="technical">技术演示</option>
+                </select>
+              </label>
               <div>
                 <div className="mb-2 text-sm font-medium text-foreground">
                   播放速度

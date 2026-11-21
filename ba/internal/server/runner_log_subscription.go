@@ -534,7 +534,7 @@ func (r *RunnerLogReader) ProjectTemporary(event map[string]any) ([]map[string]a
 		return r.projectReplayPlayback(event)
 	}
 	switch event["kind"] {
-	case "compaction:start", "compaction:error", "compaction:abort", "bg:started", "workflow:log", "workflow:step":
+	case "compaction:start", "compaction:error", "compaction:abort", "bg:started", "workflow:log", "workflow:step", "workspace:changed":
 		payload, _ := event["payload"].(map[string]any)
 		if payload == nil {
 			payload = map[string]any{}

@@ -7,11 +7,12 @@ const replayCreating = new Set<string>()
 export async function startReplaySessionOnce(
   sessionId: string,
   speed: ReplaySpeed = DEFAULT_REPLAY_SPEED,
+  options?: Parameters<typeof sessionsApi.startReplaySession>[2],
 ): Promise<string | null> {
   if (replayCreating.has(sessionId)) return null
   replayCreating.add(sessionId)
   try {
-    const result = await sessionsApi.startReplaySession(sessionId, speed)
+    const result = await sessionsApi.startReplaySession(sessionId, speed, options)
     return result.session_id
   } finally {
     replayCreating.delete(sessionId)

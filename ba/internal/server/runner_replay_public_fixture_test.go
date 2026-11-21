@@ -171,9 +171,17 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	mux := http.NewServeMux()
 	maintenance := retainedRunnerMaintenance{Fallback: pythonURL, Key: key}
 	RegisterRunnerHistoryHandlers(mux, writes, c, maintenance)
-	RegisterRunnerReplayHandlers(mux, writes, maintenance, c)
+	driver := sessions.SQLite
+	if pg {
+		driver = sessions.PostgreSQL
+	}
+	registerRunnerReplay(mux, db, pg, sessions.NewReader(db, driver), workspace, nil)
 	api := httptest.NewServer(runnerServiceAuth(key, mux))
 	defer api.Close()
+	replayClient, err := serverapi.NewGateway(api.URL, key)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var modelCalls atomic.Int32
 	var gateMu sync.Mutex
 	var modelGate chan struct{}
@@ -202,8 +210,14 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	defer releaseModel()
 	engine := loop.Engine{NewTools: func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (loop.Tool, error) {
 		return replayPublicTools{}, nil
-	}, Redis: queue, Workspace: workspace, RunnerID: "fixture", ServiceKey: key, UserLimit: 2, Model: replayPublicModel{calls: &modelCalls, wait: waitModel}, Server: replayPublicServer{maintenance: maintenance}}
+	}, Redis: queue, Replay: replayClient, Workspace: workspace, RunnerID: "fixture", ServiceKey: key, UserLimit: 2, Model: replayPublicModel{calls: &modelCalls, wait: waitModel}, Server: replayPublicServer{maintenance: maintenance}}
 	public := http.NewServeMux()
+	replayHandler := NewSessionHandler(db, nil, workspace).replayHandler(db, pg, nil)
+	for _, pattern := range []string{"POST /api/sessions/{session_id}/replay", "PATCH /api/sessions/{session_id}/replay"} {
+		public.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			replayHandler.ServeHTTP(w, r.WithContext(auth.WithUserIdentityForTest(r.Context(), "u", "")))
+		})
+	}
 	continuity := os.Getenv("BLADE_PA_CONTINUITY_FIXTURE") == "1"
 	var actions *actiongate.Store
 	if continuity {
@@ -287,7 +301,7 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 			}
 			return value.(sessions.History), nil
 		}
-		business := queueBusiness{replay: maintenance.SessionMaintenance, command: func(ctx context.Context, sid string, command runner.Command) error {
+		business := queueBusiness{command: func(ctx context.Context, sid string, command runner.Command) error {
 			_, err := queue.SendCommand(ctx, sid, command)
 			return err
 		}, store: chatqueue.Store{DB: db, Postgres: pg}, workspace: workspace, access: runnerStreamAccess(sessions.NewReader(db, readDriver)), broadcast: gateway.EmitRoom, reconcile: c.Consume, control: func(ctx context.Context, sid string) (runnerControlState, error) {

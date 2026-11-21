@@ -51,6 +51,7 @@ func (r *runState) prepareRuntime() error {
 		// same user message and explicit mode it has always received.
 		input := *original
 		input.ApprovePlan = nil
+		input.RecordWorkspaceSnapshots = false
 		encoded, err := json.Marshal(input)
 		if err != nil {
 			return &PermanentError{Err: err}

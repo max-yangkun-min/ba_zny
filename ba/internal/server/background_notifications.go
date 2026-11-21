@@ -50,6 +50,9 @@ func (q queueBusiness) queueBackgroundNotice(ctx context.Context, background *se
 	if owner != task.UserID {
 		return fmt.Errorf("background task %s does not belong to the session owner", task.TaskID)
 	}
+	if task.Replay {
+		return runner.MarkBackgroundNotified(ctx, q.workspace, task, command)
+	}
 
 	history, err := sessions.ReadRootMetadataAt(q.workspace, task.SessionID)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {

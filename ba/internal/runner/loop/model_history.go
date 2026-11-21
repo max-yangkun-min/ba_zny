@@ -172,6 +172,14 @@ func entriesToMessages(entries []sessions.Entry, includeNonRoot bool, deprecated
 		var rawMessage map[string]any
 		if json.Unmarshal(entry.Message, &rawMessage) == nil && rawMessage != nil {
 			message := sessions.RuntimeMessage(rawMessage)
+			if message["role"] == "tool" {
+				if rawMessage["replayed_fallback"] == true {
+					message["content"] = prependHeaderToContent(message["content"], "以下是录制时的替代结果；没有确认本次工具执行成功。")
+				}
+				if rawMessage["replay_attempt"] == true {
+					message["replay_attempt"] = true
+				}
+			}
 			if message["role"] == "assistant" && pycompat.Truthy(message["_error"]) && strings.TrimSpace(contentText(message["content"])) == "" {
 				continue
 			}
@@ -357,6 +365,7 @@ func repairToolSequences(messages []any) []any {
 				}
 			}
 			satisfied := map[string]bool{}
+			replayAttempts := map[string]int{}
 			for i+1 < len(messages) {
 				following := messages[i+1].(map[string]any)
 				if following["role"] != "tool" {
@@ -366,7 +375,18 @@ func repairToolSequences(messages []any) []any {
 				id, _ := following["tool_call_id"].(string)
 				for _, expected := range ids {
 					if id == expected {
-						result = append(result, following)
+						position := len(result)
+						if previous, exists := replayAttempts[id]; exists {
+							position = previous
+							result[previous] = following
+							delete(replayAttempts, id)
+						} else {
+							result = append(result, following)
+						}
+						if following["replay_attempt"] == true {
+							replayAttempts[id] = position
+							delete(following, "replay_attempt")
+						}
 						satisfied[id] = true
 						break
 					}

@@ -94,7 +94,7 @@ export type {
   UploadFilesOptions,
 } from "./resources/sessions"
 export { DEFAULT_REPLAY_SPEED, SessionInfo, SessionStatus } from "./schemas/session"
-export type { ReplaySpeed, ReplayState, SessionDetail } from "./schemas/session"
+export type { ReplayMode, ReplayPreset, ReplaySettings, ReplaySpeed, ReplayState, ReplayToolAction, SessionDetail } from "./schemas/session"
 
 export type {
   ChatMessage,

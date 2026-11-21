@@ -75,34 +75,35 @@ func EconomicalCompactionRequest(sid, user, source string, sequence uint64) RunR
 }
 
 type ChatInput struct {
-	ApprovePlan            *plan.Approval `json:"approve_plan,omitempty"`
-	supplied               map[string]json.RawMessage
-	Message                json.RawMessage `json:"message,omitempty"`
-	DisplayMessage         json.RawMessage `json:"display_message,omitempty"`
-	ClientRequestID        string          `json:"client_request_id,omitempty"`
-	CommandID              string          `json:"command_id,omitempty"`
-	InputKind              string          `json:"input_kind,omitempty"`
-	ReceivedAt             string          `json:"received_at,omitempty"`
-	TimeZone               string          `json:"time_zone,omitempty"`
-	ModelOverride          string          `json:"model_override,omitempty"`
-	ModeOverride           string          `json:"mode_override,omitempty"`
-	WhatIf                 json.RawMessage `json:"whatif,omitempty"`
-	ThinkingOverride       *bool           `json:"thinking_override,omitempty"`
-	ReasoningLevelOverride string          `json:"reasoning_level_override,omitempty"`
-	BranchTip              string          `json:"branch_tip,omitempty"`
-	Headless               *bool           `json:"headless,omitempty"`
-	OutputSchema           json.RawMessage `json:"output_schema,omitempty"`
-	CompactionRatio        *float64        `json:"compaction_ratio,omitempty"`
-	StartReason            string          `json:"start_reason,omitempty"`
-	AppRuntimeNote         string          `json:"app_runtime_note,omitempty"`
-	ContextSources         json.RawMessage `json:"context_sources,omitempty"`
-	ContextAttachments     json.RawMessage `json:"context_attachments,omitempty"`
-	Refs                   json.RawMessage `json:"refs,omitempty"`
-	PluginContext          json.RawMessage `json:"plugin_context,omitempty"`
-	TopicAssetRefs         json.RawMessage `json:"topic_asset_refs,omitempty"`
-	TopicAssetNote         json.RawMessage `json:"topic_asset_note,omitempty"`
-	RoomNote               string          `json:"room_note,omitempty"`
-	PackEvent              json.RawMessage `json:"pack_event,omitempty"`
+	ApprovePlan              *plan.Approval `json:"approve_plan,omitempty"`
+	supplied                 map[string]json.RawMessage
+	Message                  json.RawMessage `json:"message,omitempty"`
+	DisplayMessage           json.RawMessage `json:"display_message,omitempty"`
+	ClientRequestID          string          `json:"client_request_id,omitempty"`
+	CommandID                string          `json:"command_id,omitempty"`
+	InputKind                string          `json:"input_kind,omitempty"`
+	ReceivedAt               string          `json:"received_at,omitempty"`
+	TimeZone                 string          `json:"time_zone,omitempty"`
+	ModelOverride            string          `json:"model_override,omitempty"`
+	ModeOverride             string          `json:"mode_override,omitempty"`
+	WhatIf                   json.RawMessage `json:"whatif,omitempty"`
+	ThinkingOverride         *bool           `json:"thinking_override,omitempty"`
+	ReasoningLevelOverride   string          `json:"reasoning_level_override,omitempty"`
+	BranchTip                string          `json:"branch_tip,omitempty"`
+	Headless                 *bool           `json:"headless,omitempty"`
+	OutputSchema             json.RawMessage `json:"output_schema,omitempty"`
+	CompactionRatio          *float64        `json:"compaction_ratio,omitempty"`
+	StartReason              string          `json:"start_reason,omitempty"`
+	RecordWorkspaceSnapshots bool            `json:"record_workspace_snapshots,omitempty"`
+	AppRuntimeNote           string          `json:"app_runtime_note,omitempty"`
+	ContextSources           json.RawMessage `json:"context_sources,omitempty"`
+	ContextAttachments       json.RawMessage `json:"context_attachments,omitempty"`
+	Refs                     json.RawMessage `json:"refs,omitempty"`
+	PluginContext            json.RawMessage `json:"plugin_context,omitempty"`
+	TopicAssetRefs           json.RawMessage `json:"topic_asset_refs,omitempty"`
+	TopicAssetNote           json.RawMessage `json:"topic_asset_note,omitempty"`
+	RoomNote                 string          `json:"room_note,omitempty"`
+	PackEvent                json.RawMessage `json:"pack_event,omitempty"`
 
 	InputSource *sessions.InputSource `json:"input_source,omitempty"`
 }

@@ -17152,6 +17152,47 @@
     ]
    }
   },
+  "/api/sessions/replay/import": {
+   "post": {
+    "operationId": "import_replay_api_sessions_replay_import_post",
+    "requestBody": {
+     "content": {
+      "multipart/form-data": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_import_replay_api_sessions_replay_import_post"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ReplaySessionCreated"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Import Replay",
+    "tags": [
+     "sessions"
+    ]
+   }
+  },
   "/api/sessions/with-skill-data": {
    "get": {
     "description": "List sessions that have skill_data directory.",
@@ -21538,7 +21579,7 @@
   },
   "/api/sessions/{session_id}/replay": {
    "patch": {
-    "operationId": "update_replay_session_api_sessions__session_id__replay_patch",
+    "operationId": "update_replay_api_sessions__session_id__replay_patch",
     "parameters": [
      {
       "in": "path",
@@ -21554,7 +21595,7 @@
      "content": {
       "application/json": {
        "schema": {
-        "$ref": "#/components/schemas/UpdateReplaySessionRequest"
+        "$ref": "#/components/schemas/PatchReplayRequest"
        }
       }
      },
@@ -21580,13 +21621,13 @@
       "description": "Validation Error"
      }
     },
-    "summary": "Update Replay Session",
+    "summary": "Update Replay",
     "tags": [
      "sessions"
     ]
    },
    "post": {
-    "operationId": "create_replay_session_api_sessions__session_id__replay_post",
+    "operationId": "create_replay_api_sessions__session_id__replay_post",
     "parameters": [
      {
       "in": "path",
@@ -21602,7 +21643,7 @@
      "content": {
       "application/json": {
        "schema": {
-        "$ref": "#/components/schemas/CreateReplaySessionRequest"
+        "$ref": "#/components/schemas/CreateReplayRequest"
        }
       }
      },
@@ -21612,7 +21653,9 @@
      "200": {
       "content": {
        "application/json": {
-        "schema": {}
+        "schema": {
+         "$ref": "#/components/schemas/ReplaySessionCreated"
+        }
        }
       },
       "description": "Successful Response"
@@ -21628,7 +21671,7 @@
       "description": "Validation Error"
      }
     },
-    "summary": "Create Replay Session",
+    "summary": "Create Replay",
     "tags": [
      "sessions"
     ]
@@ -21636,8 +21679,7 @@
   },
   "/api/sessions/{session_id}/replay/preview": {
    "get": {
-    "description": "能不能把这个会话当回放来源。\n\n这里必须和 ``POST /replay`` 检查同样的条件——它就是给界面提前禁用入口用的，\n少查一项就会出现\"按钮能点、点了报错\"。曾经漏过两项：只能回放自己的对话\n（POST 走 ``_get_owned_session``，项目协作者点了拿 403），以及运行快照\n是否完整（缺 Skill 快照要到真正创建时才炸）。",
-    "operationId": "get_replay_preview_api_sessions__session_id__replay_preview_get",
+    "operationId": "preview_replay_api_sessions__session_id__replay_preview_get",
     "parameters": [
      {
       "in": "path",
@@ -21653,7 +21695,9 @@
      "200": {
       "content": {
        "application/json": {
-        "schema": {}
+        "schema": {
+         "$ref": "#/components/schemas/ReplayPreviewResponse"
+        }
        }
       },
       "description": "Successful Response"
@@ -21669,7 +21713,7 @@
       "description": "Validation Error"
      }
     },
-    "summary": "Get Replay Preview",
+    "summary": "Preview Replay",
     "tags": [
      "sessions"
     ]
@@ -26550,6 +26594,9 @@
   "/api/sessions/preview-import": [
    "POST"
   ],
+  "/api/sessions/replay/import": [
+   "POST"
+  ],
   "/api/sessions/with-skill-data": [
    "GET"
   ],
@@ -27674,6 +27721,49 @@
     "file"
    ],
    "title": "Body_do_import_project_api_agent_board_projects_import_post",
+   "type": "object"
+  },
+  "Body_import_replay_api_sessions_replay_import_post": {
+   "properties": {
+    "file": {
+     "contentMediaType": "application/octet-stream",
+     "title": "File",
+     "type": "string"
+    },
+    "mode": {
+     "enum": [
+      "sandbox_files_only",
+      "live_tools"
+     ],
+     "title": "Mode",
+     "type": "string"
+    },
+    "name": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Name"
+    },
+    "preset": {
+     "default": "formal",
+     "enum": [
+      "formal",
+      "technical"
+     ],
+     "title": "Preset",
+     "type": "string"
+    }
+   },
+   "required": [
+    "file",
+    "mode"
+   ],
+   "title": "Body_import_replay_api_sessions_replay_import_post",
    "type": "object"
   },
   "Body_import_session_api_sessions_import_post": {
@@ -29523,20 +29613,92 @@
    "title": "CreateProjectFromSessionRequest",
    "type": "object"
   },
-  "CreateReplaySessionRequest": {
+  "CreateReplayRequest": {
    "properties": {
-    "speed": {
-     "default": 5,
-     "enum": [
-      1,
-      2,
-      5
+    "hide_failed_tools": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
      ],
-     "title": "Speed",
-     "type": "integer"
+     "title": "Hide Failed Tools"
+    },
+    "mode": {
+     "default": "sandbox_files_only",
+     "enum": [
+      "sandbox_files_only",
+      "live_tools"
+     ],
+     "title": "Mode",
+     "type": "string"
+    },
+    "on_mismatch": {
+     "anyOf": [
+      {
+       "enum": [
+        "silent",
+        "ask"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "On Mismatch"
+    },
+    "preset": {
+     "default": "formal",
+     "enum": [
+      "formal",
+      "technical"
+     ],
+     "title": "Preset",
+     "type": "string"
+    },
+    "show_input_hint": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Show Input Hint"
+    },
+    "show_next_button": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Show Next Button"
+    },
+    "speed": {
+     "anyOf": [
+      {
+       "enum": [
+        1,
+        2,
+        5
+       ],
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Speed"
     }
    },
-   "title": "CreateReplaySessionRequest",
+   "title": "CreateReplayRequest",
    "type": "object"
   },
   "CreateRoomRequest": {
@@ -31865,6 +32027,109 @@
    "title": "OkResponse",
    "type": "object"
   },
+  "PatchReplayRequest": {
+   "properties": {
+    "hide_failed_tools": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Hide Failed Tools"
+    },
+    "on_mismatch": {
+     "anyOf": [
+      {
+       "enum": [
+        "silent",
+        "ask"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "On Mismatch"
+    },
+    "record_workspace_snapshots": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Record Workspace Snapshots"
+    },
+    "show_input_hint": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Show Input Hint"
+    },
+    "show_next_button": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Show Next Button"
+    },
+    "speed": {
+     "anyOf": [
+      {
+       "enum": [
+        1,
+        2,
+        5
+       ],
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Speed"
+    },
+    "status": {
+     "anyOf": [
+      {
+       "const": "autonomous",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Status"
+    },
+    "tool_action": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/ReplayToolAction"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "title": "PatchReplayRequest",
+   "type": "object"
+  },
   "PathRequest": {
    "properties": {
     "path": {
@@ -32378,6 +32643,77 @@
     "display_name"
    ],
    "title": "RenameMemberRequest",
+   "type": "object"
+  },
+  "ReplayPreviewResponse": {
+   "properties": {
+    "intent": {
+     "title": "Intent",
+     "type": "string"
+    },
+    "reason": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Reason"
+    },
+    "session_id": {
+     "title": "Session Id",
+     "type": "string"
+    },
+    "supported": {
+     "title": "Supported",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "session_id",
+    "intent",
+    "supported",
+    "reason"
+   ],
+   "title": "ReplayPreviewResponse",
+   "type": "object"
+  },
+  "ReplaySessionCreated": {
+   "properties": {
+    "session_id": {
+     "title": "Session Id",
+     "type": "string"
+    }
+   },
+   "required": [
+    "session_id"
+   ],
+   "title": "ReplaySessionCreated",
+   "type": "object"
+  },
+  "ReplayToolAction": {
+   "properties": {
+    "choice": {
+     "enum": [
+      "retry",
+      "skip",
+      "stop"
+     ],
+     "title": "Choice",
+     "type": "string"
+    },
+    "id": {
+     "title": "Id",
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "choice"
+   ],
+   "title": "ReplayToolAction",
    "type": "object"
   },
   "ReportResponse": {
@@ -37476,40 +37812,6 @@
     }
    },
    "title": "UpdateProjectRequest",
-   "type": "object"
-  },
-  "UpdateReplaySessionRequest": {
-   "properties": {
-    "speed": {
-     "anyOf": [
-      {
-       "enum": [
-        1,
-        2,
-        5
-       ],
-       "type": "integer"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "title": "Speed"
-    },
-    "status": {
-     "anyOf": [
-      {
-       "const": "autonomous",
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "title": "Status"
-    }
-   },
-   "title": "UpdateReplaySessionRequest",
    "type": "object"
   },
   "UpdateRoomRequest": {

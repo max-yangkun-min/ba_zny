@@ -77,6 +77,7 @@ export interface ToolCallProjection {
   arguments: string
   status: "pending" | "done" | "error" | "cancelled" | "awaiting_answer" | string
   result?: unknown
+  recorded_result?: string
   duration_ms?: number | null
   /** 工具真正进入执行的墙钟起点；排队/待审批的调用没有该值。 */
   started_at?: string | null

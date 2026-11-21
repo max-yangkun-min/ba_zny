@@ -44,6 +44,7 @@ export interface ToolCallInfo {
   display_name?: string | null
   arguments: string
   result?: unknown
+  recorded_result?: string
   status?: "pending" | "done" | "error" | "cancelled" | "awaiting_answer"
   duration_ms?: number | null
   pending_question_ref?: PendingQuestionRef | null

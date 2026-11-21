@@ -10,7 +10,7 @@ import (
 // Stale rows are deliberately preserved but never consulted by the public
 // gateway or retained-capability selection.
 func TestRetainedCapabilityIgnoresRetiredSessionOwner(t *testing.T) {
-	c, d := chatRuntimeFixture(t)
+	_, d := chatRuntimeFixture(t)
 	ctx := context.Background()
 	if _, err := d.business.store.DB.Exec(`CREATE TABLE session_service_routes(session_id TEXT PRIMARY KEY,service_url TEXT)`); err != nil {
 		t.Fatal(err)
@@ -19,7 +19,7 @@ func TestRetainedCapabilityIgnoresRetiredSessionOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("BLADE_AGENT_SERVICE_URL", "http://127.0.0.1:18020")
-	retained, err := c.retained(ctx, "s1")
+	retained, err := retainedSessionCapability(ctx, d.business.store.DB, d.business.store.Postgres, "s1")
 	if err != nil || retained {
 		t.Fatalf("ordinary session still has an owner: %v %v", retained, err)
 	}
@@ -31,7 +31,7 @@ func TestRetainedCapabilityIgnoresRetiredSessionOwner(t *testing.T) {
 	if _, err := d.business.store.DB.Exec(`UPDATE sessions SET replay_state='{"status":"replay"}'`); err != nil {
 		t.Fatal(err)
 	}
-	if retained, err = c.retained(ctx, "s1"); err != nil || !retained {
+	if retained, err = retainedSessionCapability(ctx, d.business.store.DB, d.business.store.Postgres, "s1"); err != nil || !retained {
 		t.Fatalf("replay lost its cancellation capability: %v %v", retained, err)
 	}
 }

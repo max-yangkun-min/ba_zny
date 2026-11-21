@@ -9,6 +9,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"log"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -532,30 +533,29 @@ func (d *queueDispatcher) publish(ctx context.Context, user string, item chatque
 		if err != nil {
 			return err
 		}
-		playback, replayErr := retainedSessionCapability(ctx, q.store.DB, q.store.Postgres, item.SessionID)
+		replayMetadata, replayErr := sessionReplayMetadata(ctx, q.store.DB, q.store.Postgres, item.SessionID)
 		if replayErr != nil {
 			return replayErr
 		}
+		playback := replayMetadata.Status == "replay"
+		exitNativeReplay := false
 		if playback {
 			var explicitDecision string
 			_ = json.Unmarshal(preparationOptions["replay_decision"], &explicitDecision)
-			if explicitDecision != "" {
+			if explicitDecision != "" && !strings.HasPrefix(resolution, "keep_replay:") {
 				resolution = explicitDecision
 			}
-			if resolution == "continue_replay" {
-				if q.replay == nil {
-					return errors.New("replay domain is unavailable")
+			_, turn, native, err := q.nativeReplayTurn(ctx, item.SessionID, user)
+			if err != nil {
+				return err
+			}
+			if native {
+				recorded := recordedReplayInput(message, turn, resolution)
+				playback = recorded != nil
+				if playback {
+					message = recorded
 				}
-				var preview struct {
-					State json.RawMessage `json:"replay_state"`
-				}
-				if err := q.replay(ctx, map[string]any{"operation": "replay-preview", "session_id": item.SessionID, "message": message, "decision": resolution, "apply": true}, &preview); err != nil {
-					return err
-				}
-				if len(preview.State) > 0 && string(preview.State) != "null" && q.broadcast != nil {
-					_ = q.broadcast(ctx, "session:updated", item.SessionID, map[string]any{"session_id": item.SessionID, "replay_state": preview.State})
-				}
-				playback = false
+				exitNativeReplay = !playback
 			}
 		}
 		if playback {
@@ -607,9 +607,13 @@ func (d *queueDispatcher) publish(ctx context.Context, user string, item chatque
 
 		if err == nil {
 			prepared.Input.InputSource = source
+			prepared.Input.RecordWorkspaceSnapshots = replayMetadata.RecordWorkspace
 			if origin != nil {
 				prepared.Input.StartReason = "pack-event"
 				prepared.Input.PackEvent, _ = json.Marshal(origin)
+			}
+			if exitNativeReplay {
+				prepared.Input.StartReason = "replay-fallback"
 			}
 			var encrypted string
 			encrypted, err = serviceauth.EncryptRuntimeEnv(d.key, item.SessionID, *item.ExecutionID, prepared.Env)

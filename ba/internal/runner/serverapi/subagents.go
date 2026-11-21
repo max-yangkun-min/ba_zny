@@ -6,6 +6,35 @@ import (
 	"time"
 )
 
+func (c *Client) ReplayState(ctx context.Context, lookup Lookup, update map[string]any) (json.RawMessage, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	gateway := *c
+	gateway.baseURL = c.pluginURL
+	var output struct {
+		State json.RawMessage `json:"replay_state"`
+	}
+	err := gateway.post(ctx, "/api/internal/runner/replay-state", map[string]any{
+		"session_id": lookup.SessionID, "user_id": lookup.UserID, "update": update,
+	}, &output)
+	return output.State, err
+}
+
+func (c *Client) ReplayChildren(ctx context.Context, lookup Lookup, sourceID string, create bool) (map[string]string, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	gateway := *c
+	gateway.baseURL = c.pluginURL
+	var output struct {
+		Names    map[string]string `json:"names"`
+		TargetID string            `json:"target_id"`
+	}
+	err := gateway.post(ctx, "/api/internal/runner/replay-children", map[string]any{
+		"session_id": lookup.SessionID, "user_id": lookup.UserID, "source_id": sourceID, "create": create,
+	}, &output)
+	return output.Names, output.TargetID, err
+}
+
 func (c *Client) SubagentTool(ctx context.Context, lookup Lookup, tool string, arguments map[string]any) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 125*time.Second)
 	defer cancel()

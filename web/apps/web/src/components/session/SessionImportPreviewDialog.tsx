@@ -1,8 +1,10 @@
 import type { sessionsApi } from "@/agent"
+import type { ReplayMode } from "@blade-hq/agent-client"
 import { Button } from "@blade-hq/ui/composites/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@blade-hq/ui/composites/tabs"
 import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import { FileText, Loader2, Wrench } from "lucide-react"
+import { useState } from "react"
 
 export function ImportPreviewDialog({
   fileName,
@@ -14,10 +16,11 @@ export function ImportPreviewDialog({
   fileName: string
   preview: sessionsApi.ImportPreview
   importing: boolean
-  onConfirm: () => void
+  onConfirm: (mode?: ReplayMode) => void
   onCancel: () => void
 }) {
   type TabKey = "messages" | "skills"
+  const [mode, setMode] = useState<ReplayMode | "session">("session")
 
   const tabs: { key: TabKey; label: string; icon: React.ReactNode; count?: number }[] = [
     { key: "messages", label: "用户消息", icon: <FileText size={12} />, count: preview.user_messages.length },
@@ -110,7 +113,17 @@ export function ImportPreviewDialog({
         </div>
         </Tabs>
 
-        <div className="flex justify-end gap-2 border-t border-border px-5 py-4">
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-4">
+          <select aria-label="导入方式" className="mr-auto text-xs" disabled={importing} value={mode}
+            onChange={(event) => {
+              const value = event.currentTarget.value
+              setMode(value === "sandbox_files_only" || value === "live_tools" ? value : "session")
+            }}>
+            <option value="session">导入普通会话</option>
+            <option value="sandbox_files_only">导入演示：只还原文件</option>
+            <option value="live_tools">导入演示：现场重跑工具</option>
+          </select>
+          {mode === "live_tools" && <p className="w-full text-xs text-muted-foreground">开始回放后，工具会在当前环境实际执行。仅导入你信任的演示。</p>}
           <Button
             type="button"
             onClick={onCancel}
@@ -121,7 +134,7 @@ export function ImportPreviewDialog({
           </Button>
           <Button
             type="button"
-            onClick={onConfirm}
+            onClick={() => onConfirm(mode === "session" ? undefined : mode)}
             disabled={importing}
             className="flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground transition-colors hover:opacity-90 disabled:opacity-50"
           >

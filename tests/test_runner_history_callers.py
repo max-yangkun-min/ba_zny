@@ -7,7 +7,6 @@ import zipfile
 import importlib.util
 import json
 from pathlib import Path
-import threading
 
 import pytest
 
@@ -259,78 +258,6 @@ def test_runner_controls_do_not_advance_python_branch(tmp_path):
     assert [entry["id"] for entry in store.entries()] == ["before"]
 
 
-@pytest.mark.asyncio
-async def test_replay_writes_await_receipts_in_order_off_event_loop(monkeypatch):
-    from types import SimpleNamespace
-
-    from blade_agent.host.orchestrator import replay
-    from blade_agent.host.tool_host.registry import ToolRegistry
-
-    owner_thread = threading.get_ident()
-    records = []
-    events = []
-    statuses = []
-    history_reads = []
-
-    def append(entry):
-        assert threading.get_ident() != owner_thread
-        records.append(dict(entry))
-        return f"persisted-{len(records)}"
-
-    def update_status(sid, status):
-        assert threading.get_ident() != owner_thread
-        statuses.append(status)
-
-    def history_store(sid):
-        assert threading.get_ident() != owner_thread
-        history_reads.append(sid)
-        return SimpleNamespace(append=append, annotations=lambda: [])
-
-    def merge(sid, change):
-        assert threading.get_ident() != owner_thread
-        return change({"speed": 3})
-
-    source = replay.ReplaySlice(
-        source_user_entry={"id": "user", "kind": "message", "message": {"role": "user", "content": "source"}},
-        following_entries=[
-            {"kind": "message", "message": {"role": "assistant", "content": "answer"}},
-            {"kind": "message", "message": {"role": "tool", "content": "result"}},
-            {"kind": "mode_change", "data": {"from": "planning", "to": "executing"}},
-            {"kind": "ask_user_answer", "data": {"tool_call_id": "ask", "answer": "yes"}},
-        ],
-        next_source_entry_id=None,
-    )
-
-    def get_slice(*_args):
-        assert threading.get_ident() != owner_thread
-        return source
-
-    async def no_tool(**_kwargs):
-        return None
-
-    monkeypatch.setattr(replay, "get_next_replay_slice", get_slice)
-    monkeypatch.setattr(replay, "_replay_assistant_message", no_tool)
-    monkeypatch.setattr(replay, "_execute_recorded_tools", no_tool)
-    manager = SimpleNamespace(
-        history_store=history_store,
-        index=SimpleNamespace(update_status=update_status),
-        merge_replay_state=merge,
-    )
-    result = await replay.run_replay_slice(
-        session_manager=manager, tool_registry=ToolRegistry(), session_id="s",
-        user_message="current", replay_state={"source_session_id": "source", "mode": "planning", "speed": 5},
-        event_handler=SimpleNamespace(on_event=events.append),
-    )
-    assert [entry["kind"] for entry in records] == ["message", "message", "message", "mode_change", "ask_user_answer"]
-    assert records[0]["message"]["content"] == "current"
-    assert [status.value for status in statuses] == ["running", "completed"]
-    assert result["status"] == "autonomous"
-    assert result["speed"] == 3
-    assert history_reads == ["s", "source"]
-    answer = next(event for event in events if event.type == "loop:ask_user_answer")
-    assert answer.payload["entry_id"] == "persisted-5"
-
-
 def test_reset_delegates_header_and_authoritative_skills_path(tmp_path):
     from tests._helpers.replay import bind_offline_history
 
@@ -358,33 +285,6 @@ def test_delete_delegates_cas_conditions_without_local_file_cleanup(tmp_path):
     assert manager.delete_session("s", expected_chat_group_id="group")
     assert calls == [("s", "delete", {"expected_chat_group_id": "group"})]
     assert path.is_file(), "The remote lock owner, not Python, must perform cleanup"
-
-
-@pytest.mark.asyncio
-async def test_replay_cancel_drains_inflight_write_before_owner_returns():
-    from blade_agent.host.orchestrator.replay import _complete_replay_write
-
-    entered = threading.Event()
-    release = threading.Event()
-    persisted = threading.Event()
-
-    def write():
-        entered.set()
-        assert release.wait(timeout=2)
-        persisted.set()
-
-    task = asyncio.create_task(_complete_replay_write(write))
-    assert await asyncio.to_thread(entered.wait, 2)
-    task.cancel()
-    await asyncio.sleep(0)
-    assert not task.done()
-    task.cancel()
-    await asyncio.sleep(0)
-    assert not task.done()
-    release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert persisted.is_set()
 
 
 def test_offline_fixture_delete_uses_one_owner_and_preserves_lock(tmp_path, monkeypatch):

@@ -6,8 +6,12 @@ import type { McpAppArchive } from "../schemas/mcp-app"
 import { DEFAULT_REPLAY_SPEED } from "../schemas/session"
 import type {
   PublishedSolutionRef,
+  ReplayMode,
+  ReplayPreset,
   ReplayPreview,
+  ReplaySettings,
   ReplaySpeed,
+  ReplayToolAction,
   SessionDetail,
   SessionInfo,
 } from "../schemas/session"
@@ -868,13 +872,14 @@ export class SessionsResource {
   startReplaySession(
     sourceSessionId: string,
     speed: ReplaySpeed = DEFAULT_REPLAY_SPEED,
+    options?: ReplaySettings & { mode: ReplayMode; preset?: ReplayPreset },
   ): Promise<{ session_id: string }> {
-    return this.client.json("POST", `/api/sessions/${sourceSessionId}/replay`, { speed })
+    return this.client.json("POST", `/api/sessions/${sourceSessionId}/replay`, { speed, ...options })
   }
 
   updateReplaySession(
     sessionId: string,
-    payload: { speed?: ReplaySpeed; status?: "autonomous" },
+    payload: ReplaySettings & { speed?: ReplaySpeed; status?: "autonomous"; record_workspace_snapshots?: boolean; tool_action?: ReplayToolAction },
   ): Promise<{ replay_state: SessionInfo["replay_state"] }> {
     return this.client.json("PATCH", `/api/sessions/${sessionId}/replay`, payload)
   }
@@ -1350,6 +1355,19 @@ export class SessionsResource {
       }
     }
     const res = await this.client.formData("POST", "/api/sessions/import", form)
+    return res.json()
+  }
+
+  async importReplay(
+    file: File,
+    options: { mode: ReplayMode; preset?: ReplayPreset; name?: string },
+  ): Promise<{ session_id: string }> {
+    const form = new FormData()
+    form.append("file", file)
+    form.append("mode", options.mode)
+    if (options.name) form.append("name", options.name)
+    if (options.preset) form.append("preset", options.preset)
+    const res = await this.client.formData("POST", "/api/sessions/replay/import", form)
     return res.json()
   }
 }

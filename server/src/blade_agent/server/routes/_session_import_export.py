@@ -721,7 +721,7 @@ def _import_session_zip_file(
             rel = rel.replace("\\", "/")
             if not rel or rel.endswith("/"):
                 continue
-            if rel == "session_metadata.json":
+            if rel in {"session_metadata.json", "replay_manifest.json"}:
                 continue
             if rel == _ARCHIVED_SKILL_SNAPSHOT_DIR or rel.startswith(
                 f"{_ARCHIVED_SKILL_SNAPSHOT_DIR}/"
@@ -1106,7 +1106,7 @@ def _archive_has_legacy_nested_workspace(all_names: list[str], strip_prefix: str
         rel = _zip_rel(name, strip_prefix)
         if not rel or rel.endswith("/"):
             continue
-        if rel == "session_metadata.json":
+        if rel in {"session_metadata.json", "replay_manifest.json"}:
             continue
         if rel == _ARCHIVED_SKILL_SNAPSHOT_DIR or rel.startswith(
             f"{_ARCHIVED_SKILL_SNAPSHOT_DIR}/"

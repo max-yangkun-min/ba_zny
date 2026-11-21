@@ -386,6 +386,14 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 				}
 				AttachToolResultToProjectionWithSource(r.touch(index), toolID, result, duration, parallel, pycompat.Truthy(message["_error"]), sourceLoop, startedAt, message["_tool_pending"] == true)
 				applyToolEvidence(r.touch(index).ToolCalls, toolID, message["_evidence"], ToolDone)
+				if recorded := asString(message["replay_recorded_result"]); recorded != "" {
+					for call := range r.projections[index].ToolCalls {
+						if r.projections[index].ToolCalls[call].ID == toolID {
+							r.projections[index].ToolCalls[call].RecordedResult = recorded
+							break
+						}
+					}
+				}
 			}
 			for _, event := range EventsFromRecord(entry) {
 				if event.Type == "workspace:changed" {

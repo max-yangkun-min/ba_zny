@@ -25,6 +25,7 @@ type preparingChat struct {
 	session, request, run string
 	cancel                context.CancelFunc
 	sending               bool
+	recordReplayFiles     bool
 }
 
 type chatRuntime struct {
@@ -47,15 +48,22 @@ func chatRunID() (string, error) {
 }
 
 func retainedSessionCapability(ctx context.Context, database *sql.DB, postgres bool, sid string) (bool, error) {
+	replay, err := sessionReplayMetadata(ctx, database, postgres, sid)
+	return replay.Status == "replay", err
+}
+
+func sessionReplayMetadata(ctx context.Context, database *sql.DB, postgres bool, sid string) (sessions.ReplayState, error) {
+	var state sessions.ReplayState
 	var replay sql.NullString
 	err := database.QueryRowContext(ctx, "SELECT s.replay_state FROM sessions s WHERE s.id="+sqlBind(postgres, 1), sid).Scan(&replay)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return state, nil
 	}
 	if err != nil {
-		return false, err
+		return state, err
 	}
-	return retainedBinding(replay), nil
+	_ = json.Unmarshal([]byte(replay.String), &state)
+	return state, nil
 }
 
 func retainedBinding(replay sql.NullString) bool {
@@ -64,10 +72,6 @@ func retainedBinding(replay sql.NullString) bool {
 	}
 	_ = json.Unmarshal([]byte(replay.String), &state)
 	return state.Status == "replay"
-}
-
-func (c *chatRuntime) retained(ctx context.Context, sid string) (bool, error) {
-	return retainedSessionCapability(ctx, c.business.store.DB, c.business.store.Postgres, sid)
 }
 
 func (c *chatRuntime) handlers() map[string]socketiogateway.BusinessHandler {
@@ -109,12 +113,51 @@ func (c *chatRuntime) handlers() map[string]socketiogateway.BusinessHandler {
 					return nil, err
 				}
 			}
-			retained, err := c.retained(ctx, request.SessionID)
+			replay, err := sessionReplayMetadata(ctx, c.business.store.DB, c.business.store.Postgres, request.SessionID)
 			if err != nil {
 				return nil, err
 			}
-			if retained {
-				return nil, socketiogateway.ErrPythonBusiness
+			if replay.Status == "replay" {
+				_, _, native, err := c.business.nativeReplayTurn(ctx, request.SessionID, id.UserID)
+				if err != nil && event != "chat:stop" {
+					return nil, err
+				}
+				if !native {
+					return nil, socketiogateway.ErrPythonBusiness
+				}
+				switch event {
+				case "chat:stop":
+					return c.stop(ctx, request.SessionID, request.RunID)
+				case "chat:compact":
+					return map[string]any{"status": "error", "message": "回放期间不能压缩对话"}, nil
+				case "chat:send":
+					var fields map[string]json.RawMessage
+					_ = json.Unmarshal(raw, &fields)
+					options := make(map[string]json.RawMessage)
+					for _, key := range []string{"model", "context_attachments", "refs", "topic_asset_refs", "replay_decision", "headless"} {
+						if value, exists := fields[key]; exists {
+							options[key] = value
+						}
+					}
+					requestID := request.RequestID
+					if requestID == "" {
+						requestID, err = chatRunID()
+						if err != nil {
+							return nil, err
+						}
+					}
+					result, err := c.business.handlers()["chat:append"](ctx, id, []any{map[string]any{
+						"session_id": request.SessionID, "client_request_id": requestID, "message": fields["message"], "options": options,
+						"received_at": fields["received_at"], "time_zone": fields["time_zone"],
+					}})
+					response, _ := result.(map[string]any)
+					if err != nil || response["status"] != "ok" {
+						return result, err
+					}
+					return socketiogateway.PendingBusiness{Wait: func() (any, error) {
+						return c.awaitReplayAdmission(ctx, request.SessionID, requestID)
+					}}, nil
+				}
 			}
 			if event == "chat:stop" {
 				return c.stop(ctx, request.SessionID, request.RunID)
@@ -124,7 +167,8 @@ func (c *chatRuntime) handlers() map[string]socketiogateway.BusinessHandler {
 				return nil, err
 			}
 			workCtx, cancel := context.WithCancel(ctx)
-			pending := &preparingChat{session: request.SessionID, request: request.RequestID, run: rid, cancel: cancel}
+			pending := &preparingChat{session: request.SessionID, request: request.RequestID, run: rid, cancel: cancel,
+				recordReplayFiles: replay.RecordWorkspace}
 			c.mu.Lock()
 			if c.preparing == nil {
 				c.preparing = map[*preparingChat]struct{}{}
@@ -145,6 +189,27 @@ func (c *chatRuntime) handlers() map[string]socketiogateway.BusinessHandler {
 		}
 	}
 	return result
+}
+
+func (c *chatRuntime) awaitReplayAdmission(ctx context.Context, sessionID, requestID string) (any, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		receipt, err := c.business.store.Prepared(ctx, sessionID, requestID)
+		if err != nil {
+			return nil, err
+		}
+		if receipt.ExecutionID != nil {
+			return map[string]any{"status": "accepted", "chat_run_id": *receipt.ExecutionID}, nil
+		}
+		select {
+		case <-ctx.Done():
+			return map[string]any{"status": "queued", "client_request_id": requestID}, nil
+		case <-tick.C:
+		}
+	}
 }
 
 func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid, rid string, raw json.RawMessage, pending *preparingChat) (any, error) {
@@ -345,6 +410,7 @@ func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid
 			prepared.Input.TimeZone = answer.TimeZone
 		}
 	}
+	prepared.Input.RecordWorkspaceSnapshots = pending.recordReplayFiles
 	secrets, err := serviceauth.EncryptRuntimeSecrets(c.key, sid, rid, serviceauth.RuntimeSecrets{RuntimeEnv: prepared.Env, RegistryToken: prepared.Registry})
 	if err != nil {
 		return nil, err

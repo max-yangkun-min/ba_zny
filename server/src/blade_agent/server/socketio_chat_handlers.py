@@ -461,21 +461,6 @@ def register_chat_send_handler(sio: BusinessSocket):
                     "carry_parts": carry_parts,
                 }
 
-        replay_state = dict(getattr(session, "replay_state", None) or {})
-        if replay_state.get("status") == "replay" and replay_decision not in {
-            "keep_replay",
-            "continue_replay",
-        }:
-            mismatch_payload = engine.get_replay_mismatch_payload(
-                session_id,
-                raw_user_text,
-                user_message=message,
-            )
-            if mismatch_payload is not None:
-                await _reply(sio, "replay:input_mismatch", mismatch_payload, to=sid)
-                _untrack_pending_chat_send(session_id, request_task)
-                return {"status": "accepted"}
-
         async with _chat_send_lock(session_id):
             active_task = bg.get(session_id)
             finishing = False
@@ -672,34 +657,7 @@ def register_chat_send_handler(sio: BusinessSocket):
                     ) * 1000.0
 
 
-                replay_started = time.monotonic()
                 socket_session = await sio.get_session(sid) if sid is not None else {}
-                latest_session = await asyncio.to_thread(engine.get_session, session_id)
-                latest_replay_state = dict(getattr(latest_session, "replay_state", None) or {})
-                if latest_replay_state.get("status") == "replay":
-                    if replay_decision == "continue_replay":
-                        replay_state = engine.update_replay_session(
-                            session_id,
-                            status="autonomous",
-                            reason="mismatch",
-                        )
-                        await _reply(sio,
-                            "session:updated",
-                            {"session_id": session_id, "replay_state": replay_state},
-                            room=session_id,
-                        )
-                    else:
-                        replay_state = await engine.run_replay_turn(
-                            session_id, message, event_handler=None,
-                        )
-                        if replay_state is not None:
-                            observed_end = True
-                            run_terminal_status = "interrupted" if replay_state.get("_interrupted") else "completed"
-                            return
-                run_prestep_timing["replay_gate_ms"] = (time.monotonic() - replay_started) * 1000.0
-                replay_task = asyncio.current_task()
-                if replay_task is not None:
-                    socketio_handlers._replay_chat_tasks.pop(replay_task, None)
 
                 chat_kwargs = {
                     "askuser_answer": askuser_answer if has_resume_payload else None,
@@ -783,7 +741,6 @@ def register_chat_send_handler(sio: BusinessSocket):
                     whatif_plan_ms=run_prestep_timing.get("whatif_plan_ms", 0.0),
                     switch_mode_ms=run_prestep_timing.get("switch_mode_ms", 0.0),
                     whatif_apply_ms=run_prestep_timing.get("whatif_apply_ms", 0.0),
-                    replay_gate_ms=run_prestep_timing.get("replay_gate_ms", 0.0),
                     before_engine_chat_ms=run_prestep_timing["before_engine_chat_ms"],
                 )
                 if store is not None:
@@ -877,15 +834,6 @@ def register_chat_send_handler(sio: BusinessSocket):
 
         task = asyncio.create_task(_run_reserved())
         bg[session_id] = task
-
-        def _release_replay_task(done_task: asyncio.Task[None]) -> None:
-            socketio_handlers._replay_chat_tasks.pop(done_task, None)
-            if bg.get(session_id) is done_task:
-                bg.pop(session_id, None)
-
-        if replay_state.get("status") == "replay" and replay_decision != "continue_replay":
-            socketio_handlers._replay_chat_tasks[task] = (queue_run_id, client_request_id)
-            task.add_done_callback(_release_replay_task)
 
         def _settle_reservation_if_task_stops(done_task: asyncio.Task[None]) -> None:
             if reservation_ready.done():

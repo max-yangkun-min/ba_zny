@@ -35,6 +35,7 @@ type BackgroundTask struct {
 	Description   string  `json:"description"`
 	CWD           string  `json:"cwd"`
 	CreatedAt     float64 `json:"created_at"`
+	Replay        bool    `json:"replay,omitempty"`
 }
 
 type BackgroundCompletion struct {

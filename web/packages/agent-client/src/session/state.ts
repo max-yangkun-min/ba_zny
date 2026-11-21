@@ -106,6 +106,7 @@ export interface ReplaySnapshot {
   isReplay: boolean
   speed: ReplaySpeed
   sourceSessionId: string | null
+  settings?: ReplayState
 }
 
 /** 把服务端的 replay_state 归一化成快照；不是回放会话时返回 null。 */
@@ -115,6 +116,7 @@ export function toReplaySnapshot(raw: ReplayState | null | undefined): ReplaySna
     isReplay: raw.status === "replay",
     speed: raw.speed ?? 1,
     sourceSessionId: raw.source_session_id ?? null,
+    ...(raw.mode ? { settings: raw } : {}),
   }
 }
 
@@ -428,6 +430,7 @@ function projectionToMessage(turn: TurnProjection): ChatMessage | null {
           display_name: toolCall.display_name,
           arguments: toolCall.arguments,
           result: toolCall.result ?? undefined,
+          recorded_result: toolCall.recorded_result,
         ...(toolCall.evidence ? { evidence: toolCall.evidence } : {}),
           pending_question_ref: toolCall.pending_question_ref ?? undefined,
           workflow_steps: toolCall.workflow_steps ?? undefined,

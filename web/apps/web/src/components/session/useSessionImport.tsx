@@ -1,4 +1,5 @@
 import { sessionsApi } from "@/agent"
+import type { ReplayMode } from "@blade-hq/agent-client"
 import { useQueryClient } from "@tanstack/react-query"
 import { useRef, useState } from "react"
 import { toast } from "sonner"
@@ -66,11 +67,14 @@ export function useSessionImport(
     }
   }
 
-  const handleConfirmImport = async () => {
+  const handleConfirmImport = async (replayMode?: ReplayMode) => {
     if (!previewFile) return
     setImporting(true)
     try {
-      const { session_id: sessionId } = await importSessionFile(previewFile)
+      const name = previewFile.name.replace(/\.zip$/i, "")
+      const { session_id: sessionId } = replayMode
+        ? await sessionsApi.importReplay(previewFile, { mode: replayMode, name })
+        : await importSessionFile(previewFile)
       const session = await sessionsApi.getSession(sessionId)
       await queryClient.invalidateQueries({ queryKey: ["sessions"] })
       toast.success("会话导入成功")
@@ -99,7 +103,7 @@ export function useSessionImport(
           fileName={previewFile.name}
           preview={previewData}
           importing={importing}
-          onConfirm={() => void handleConfirmImport()}
+          onConfirm={(mode) => void handleConfirmImport(mode)}
           onCancel={() => {
             setPreviewData(null)
             setPreviewFile(null)

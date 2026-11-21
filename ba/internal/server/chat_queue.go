@@ -25,7 +25,6 @@ type queueBusiness struct {
 	boardUpdate    func(context.Context, string, string, bool) error
 	readonly       func(context.Context, string) (bool, error)
 	backendToken   func(string) bool
-	replay         func(context.Context, any, any) error
 	store          chatqueue.Store
 	access         runnerstream.Access
 	broadcast      func(context.Context, string, string, any) error
@@ -204,7 +203,7 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 				}
 			}
 			needsLiveModel := true
-			if event == "chat:append" && q.replay != nil {
+			if event == "chat:append" {
 				// A lost ACK must recover the immutable accepted intent, even if
 				// playback has advanced or the current page has since changed.
 				previous, err := store.Prepared(ctx, p.SessionID, p.RequestID)
@@ -225,24 +224,21 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 					if options.ReplayDecision != nil {
 						decision = *options.ReplayDecision
 					}
-					var preview struct {
-						Replay   bool            `json:"replay"`
-						Mismatch map[string]any  `json:"mismatch"`
-						State    json.RawMessage `json:"replay_state"`
-					}
-					if err := q.replay(ctx, map[string]any{"operation": "replay-preview", "session_id": p.SessionID, "message": p.Message, "decision": decision}, &preview); err != nil {
+					state, turn, native, err := q.nativeReplayTurn(ctx, p.SessionID, identity.UserID)
+					if err != nil {
 						return nil, err
 					}
-					if preview.Mismatch != nil {
-						return map[string]any{"status": "decision_required", "client_request_id": p.RequestID, "replay_mismatch": preview.Mismatch}, nil
-					}
-					// Recorded playback never prepares or calls a live model.
-					needsLiveModel = !preview.Replay
-					if !preview.Replay && options.ReplayDecision == nil {
-						p.Resolution = "continue_replay"
-					}
-					if len(preview.State) > 0 && string(preview.State) != "null" && q.broadcast != nil {
-						_ = q.broadcast(ctx, "session:updated", p.SessionID, map[string]any{"session_id": p.SessionID, "replay_state": preview.State})
+					if native {
+						if turn.Input != nil && state.OnMismatch == "ask" && decision == "" && !sessions.ReplayInputMatches(p.Message, turn.Input) {
+							return map[string]any{"status": "decision_required", "client_request_id": p.RequestID,
+								"replay_mismatch": map[string]any{"session_id": p.SessionID, "actual_message": messageText,
+									"expected_message": sessions.ExchangeInputText(turn.Input)}}, nil
+						}
+						if decision == "keep_replay" && turn.Input != nil {
+							decision = "keep_replay:" + turn.ID
+							p.Resolution = decision
+						}
+						needsLiveModel = recordedReplayInput(p.Message, turn, decision) == nil
 					}
 				}
 			}
@@ -349,6 +345,51 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 		}
 	}
 	return handlers
+}
+
+func recordedReplayInput(message json.RawMessage, turn sessions.ReplaySlice, resolution string) json.RawMessage {
+	if turn.Input == nil || resolution == "continue_replay" {
+		return nil
+	}
+	if resolution == "keep_replay:"+turn.ID {
+		return turn.Input
+	}
+	if sessions.ReplayInputMatches(message, turn.Input) {
+		return message
+	}
+	return nil
+}
+
+func (q queueBusiness) nativeReplayTurn(ctx context.Context, sessionID, userID string) (sessions.ReplayState, sessions.ReplaySlice, bool, error) {
+	var state sessions.ReplayState
+	var turn sessions.ReplaySlice
+	raw, err := sessions.ReadReplayState(ctx, q.store.DB, q.store.Postgres, sessionID, userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return state, turn, false, nil
+	}
+	if err != nil || len(raw) == 0 {
+		return state, turn, false, err
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return state, turn, false, err
+	}
+	native := state.Status == "replay"
+	if !native || state.NextSourceEntryID == nil {
+		return state, turn, native, nil
+	}
+	if !state.Imported {
+		if _, err := sessions.ReadReplayState(ctx, q.store.DB, q.store.Postgres, state.SourceSessionID, userID); err != nil {
+			return state, turn, native, err
+		}
+	}
+	history, err := sessions.ReadRootHistoryAt(sessions.ReplaySourceWorkspace(q.workspace, sessionID, state), state.SourceSessionID)
+	if err == nil {
+		if state.SourceBranchTip != "" {
+			history.ActiveBranch = state.SourceBranchTip
+		}
+		turn, _ = history.ReplaySlice(*state.NextSourceEntryID)
+	}
+	return state, turn, native, err
 }
 func queueAck(status string, snapshot chatqueue.Snapshot, message string) map[string]any {
 	v := map[string]any{"status": status, "session_id": snapshot.SessionID, "revision": snapshot.Revision, "paused": snapshot.Paused, "pause_reason": snapshot.PauseReason, "items": snapshot.Items}

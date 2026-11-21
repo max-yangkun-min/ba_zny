@@ -128,7 +128,6 @@ async def test_runner_stop_targets_control_without_cancelling_observer(monkeypat
         "get_session_message_queue",
         lambda: SimpleNamespace(pause_if_active=AsyncMock()),
     )
-    monkeypatch.setattr(handlers, "request_task_session_stop", lambda sid: None)
     monkeypatch.setattr(handlers, "get_engine", lambda: SimpleNamespace(get_session=lambda _: SimpleNamespace(replay_state={})))
     pending = asyncio.create_task(asyncio.Event().wait())
     monkeypatch.setattr(
@@ -201,12 +200,10 @@ async def test_sdk_stop_uses_requested_run_without_touching_queue_or_observer(mo
         stop=AsyncMock(),
     )
     pause = AsyncMock()
-    board_stop = Mock()
     monkeypatch.setattr(handlers, "get_runner_adapter", lambda: adapter)
     monkeypatch.setattr(handlers, "_is_session_owned_by_current_service", AsyncMock(return_value=(True, None)))
     monkeypatch.setattr(handlers, "_require_session_owner", AsyncMock(return_value=True))
     monkeypatch.setattr(handlers, "get_session_message_queue", lambda: SimpleNamespace(pause_if_active=pause, set_run_starter=Mock()))
-    monkeypatch.setattr(handlers, "request_task_session_stop", board_stop)
     observer = asyncio.create_task(asyncio.Event().wait())
     monkeypatch.setattr(handlers, "get_background_sessions", lambda: {"session01": observer})
     handlers.register_handlers(sio)
@@ -216,7 +213,6 @@ async def test_sdk_stop_uses_requested_run_without_touching_queue_or_observer(mo
         adapter.stop.assert_awaited_once_with(RunTicket("session01", "old"))
         adapter.state.assert_not_awaited()
         pause.assert_not_awaited()
-        board_stop.assert_not_called()
         assert not observer.cancelling()
         sio.emit.assert_not_awaited()
     finally:

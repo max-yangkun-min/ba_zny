@@ -361,7 +361,8 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInp
             raise HTTPException(409, "旧看板启动已中断，请在看板上继续追问")
         is_subagent = True
         subagent_name = board_title
-    replay = (getattr(session, "replay_state", None) or {}).get("status") == "replay"
+    replay = (getattr(session, "replay_state", None) or {}).get("status") == "replay" and input.start_reason != "replay-fallback"
+    tools_only = replay and input.start_reason == "replay"
     can_delegate = not (is_subagent or headless or replay) and any(tool.name == "fork:Agent" for tool in tool_specs)
     can_wait_commands = not replay and any(tool.name == "bash:BgBash" for tool in tool_specs)
     new_tools = [
@@ -389,18 +390,19 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInp
     )
     config = manager.get_session_config(lookup.session_id)
     model = input.model_override or mode.model_override or config.model or runtime_services.config.default_model
-    profile = resolve_user_model_profile(engine, model, lookup.user_id)
     effective_thinking = (input.thinking_override if input.thinking_override is not None
                           else config.enable_thinking)
     if effective_thinking is None:
         effective_thinking = getattr(getattr(engine, "_profile", None), "enable_thinking", None)
-    profile = profile.with_request(LLMRequestConfig(
-        enable_thinking=effective_thinking,
-        reasoning_level=input.reasoning_level_override,
-    ))
-    multimodal = build_multimodal_policy(profile=profile, llm_config=LLMRequestConfig(model=model, api_key=profile.api_key))
-    profile = replace(profile, supports_vision=multimodal.supports_image_input)
-    provider = _runner_provider(profile)
+    provider = None
+    if not tools_only:
+        profile = resolve_user_model_profile(engine, model, lookup.user_id).with_request(LLMRequestConfig(
+            enable_thinking=effective_thinking,
+            reasoning_level=input.reasoning_level_override,
+        ))
+        multimodal = build_multimodal_policy(profile=profile, llm_config=LLMRequestConfig(model=model, api_key=profile.api_key))
+        profile = replace(profile, supports_vision=multimodal.supports_image_input)
+        provider = _runner_provider(profile)
     workspace = runtime_services._workspace_context(lookup.session_id)
     tool_schemas = [
         item for item in tool_registry.to_llm_schema()
@@ -1263,11 +1265,17 @@ async def prepare_run(
                     spec["bg_wrapper_path"] = sandbox_spec["bg_wrapper_path"]
                     spec["bg_container_root"] = provider._background.container_root()
                 value["spec"] = spec
-            if lookup.section in {"all", "credential"}:
+            tools_only = lookup.section == "all" and spec.get("start_reason") == "replay" and spec.get("provider") is None
+            if tools_only:
+                env = deps.compose_blade_cli_env(lookup.user_id, session_id=lookup.session_id)
+                value["credential"] = {"blade_api_token": env.get("BLADE_API_TOKEN")}
+            elif lookup.section in {"all", "credential"}:
                 value["credential"] = _read_get_credential(lookup, engine, resolved_input=resolved_input)
             if lookup.section in {"all", "env"}:
                 value.update(_read_resolve_tool_env(lookup, engine))
-            if lookup.section == "hooks" or (lookup.section == "all" and value["spec"].get("start_reason") != "manual-compaction"):
+            if lookup.section == "hooks" or (
+                lookup.section == "all" and not tools_only and value["spec"].get("start_reason") != "manual-compaction"
+            ):
                 value["configs"] = discover_hook_files(engine._resources.store_for(lookup.session_id))
             if lookup.section == "system":
                 value["system_prompt"] = _read_render_system_sections(lookup, engine)
@@ -1279,7 +1287,10 @@ async def prepare_run(
             value, prompt, resolved_input = await asyncio.to_thread(read)
         except SandboxCapacityUnavailable as exc:
             raise HTTPException(status_code=503, detail={"code": "sandbox_capacity_unavailable"}) from exc
-        if lookup.section == "context" or (lookup.section == "all" and value["spec"].get("start_reason") != "manual-compaction"):
+        if lookup.section == "context" or (
+            lookup.section == "all" and value["spec"].get("start_reason") != "manual-compaction"
+            and not (value["spec"].get("start_reason") == "replay" and value["spec"].get("provider") is None)
+        ):
             if not sync_resources:
                 registry_token = await _registry_token(lookup)
             context_fields = {"registry_token": registry_token}

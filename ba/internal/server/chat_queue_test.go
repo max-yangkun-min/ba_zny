@@ -29,6 +29,9 @@ func TestGoQueueEventsUseOwnerAuthorizationAndCommittedSnapshots(t *testing.T) {
 	c, _ := finalizationFixture(t)
 	ctx := context.Background()
 	createChatQueueTables(t, c.DB)
+	if _, err := c.DB.Exec(`ALTER TABLE sessions ADD COLUMN replay_state TEXT`); err != nil {
+		t.Fatal(err)
+	}
 	store := chatqueue.Store{DB: c.DB}
 	request := "prepared"
 	prepared, e := store.Enqueue(ctx, "s1", "private input", &request, json.RawMessage(`{"model":"private-model"}`))
@@ -193,6 +196,7 @@ func TestQueueReadAndEditThroughPublicSocketNeverCallRetiredOwner(t *testing.T) 
 	c, writes := finalizationFixture(t)
 	ctx := context.Background()
 	for _, query := range []string{
+		`ALTER TABLE sessions ADD COLUMN replay_state TEXT`,
 		`CREATE TABLE session_message_queues(session_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,paused BOOLEAN NOT NULL,pause_reason TEXT,updated_at TEXT NOT NULL)`,
 		`CREATE TABLE queued_chat_messages(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,client_request_id TEXT,position INTEGER NOT NULL,content TEXT NOT NULL,version INTEGER NOT NULL,status TEXT NOT NULL,target_run_id TEXT,execution_id TEXT,error TEXT,input_kind TEXT,received_at TEXT,time_zone TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,UNIQUE(session_id,client_request_id))`,
 		`CREATE TABLE prepared_chat_requests(session_id TEXT NOT NULL,client_request_id TEXT NOT NULL,item_id TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(session_id,client_request_id))`,

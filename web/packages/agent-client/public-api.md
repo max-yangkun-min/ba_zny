@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 227 个公开声明。
+共 231 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -119,10 +119,12 @@ refreshQueue: () => Promise<QueueOperationResult>
 refreshRunningState: () => Promise<void>
 reloadHistory: () => Promise<boolean>
 reorderQueuedMessages: (expectedRevision: number, orderedIds: string[]) => Promise<QueueOperationResult>
+resolveReplayToolFailure: (action: ReplayToolAction) => Promise<void>
 resumeQueue: () => Promise<QueueOperationResult>
 selectModel: (model: string) => Promise<boolean>
 send: (content: MessageContent, options?: SendOptions) => Promise<DeliveryReceipt>
 sessionId: string
+setReplaySettings: (settings: ReplaySettings) => Promise<void>
 setReplaySpeed: (speed: ReplaySpeed) => Promise<void>
 stop: (executionId?: string) => Promise<Record<string, unknown>>
 subscribe: (listener: () => void) => () => void
@@ -1849,10 +1851,32 @@ ok: boolean
 snapshot: SessionQueueSnapshot | null
 ```
 
+## `ReplayMode` (type)
+
+```ts
+export type ReplayMode = "sandbox_files_only" | "live_tools"
+```
+
+## `ReplayPreset` (type)
+
+```ts
+export type ReplayPreset = "formal" | "technical"
+```
+
+## `ReplaySettings` (interface)
+
+```ts
+hide_failed_tools: boolean | undefined
+on_mismatch: "silent" | "ask" | undefined
+show_input_hint: boolean | undefined
+show_next_button: boolean | undefined
+```
+
 ## `ReplaySnapshot` (interface)
 
 ```ts
 isReplay: boolean
+settings: ReplayState | undefined
 sourceSessionId: string | null
 speed: ReplaySpeed
 ```
@@ -1868,10 +1892,24 @@ export type ReplaySpeed = 1 | 2 | 5
 ```ts
 autonomous_reason: string | null | undefined
 ended_at: string | null | undefined
+hide_failed_tools: boolean | undefined
+mode: ReplayMode | undefined
+next_input_hint: string | null | undefined
 next_source_entry_id: string | null | undefined
+on_mismatch: "silent" | "ask" | undefined
+record_workspace_snapshots: boolean | undefined
+show_input_hint: boolean | undefined
+show_next_button: boolean | undefined
 source_session_id: string | undefined
 speed: ReplaySpeed | undefined
 status: "replay" | "autonomous" | undefined
+tool_failure: { id: string; tool: string; } | null | undefined
+```
+
+## `ReplayToolAction` (type)
+
+```ts
+export type ReplayToolAction = { id: string; choice: "retry" | "skip" | "stop" }
 ```
 
 ## `RunOptions` (interface)
@@ -2195,6 +2233,7 @@ getSessionTurnIndex: (sessionId: string) => Promise<SessionTurnIndex>
 getSessionTurns: (sessionId: string) => Promise<TurnProjection[]>
 getSessionTurnsPage: (sessionId: string, options?: SessionTurnsQuery, init?: RequestInit) => Promise<SessionTurnsPage>
 getSharedSession: (token: string) => Promise<TurnProjection[]>
+importReplay: (file: File, options: { mode: ReplayMode; preset?: ReplayPreset; name?: string; }) => Promise<{ session_id: string; }>
 importSession: (file: File, name?: string, solutionOverride?: string | null | ImportSessionOptions) => Promise<{ session_id: string; }>
 listAnonymousSessions: () => Promise<Array<{ id: string; intent: string; created_at: string; status: string; }>>
 listBackgroundTasks: (sessionId: string, init?: RequestInit) => Promise<BackgroundTask[]>
@@ -2220,11 +2259,11 @@ sessionPluginIconUrl: (sessionId: string, name: string) => string
 setSessionEnv: (sessionId: string, env: Record<string, string>) => Promise<SessionDetail>
 setSessionPluginActivation: (sessionId: string, name: string, active: boolean, init?: RequestInit) => Promise<{ plugin: SessionPluginActivation; sync_version: number; }>
 shareFile: (sessionId: string, sourcePath: string, linkName?: string, shareFolder?: string) => Promise<{ path: string; target: string; }>
-startReplaySession: (sourceSessionId: string, speed?: ReplaySpeed) => Promise<{ session_id: string; }>
+startReplaySession: (sourceSessionId: string, speed?: ReplaySpeed, options?: ReplaySettings & { mode: ReplayMode; preset?: ReplayPreset; }) => Promise<{ session_id: string; }>
 stopBackgroundTask: (sessionId: string, taskId: string) => Promise<BackgroundTaskStopResult>
 switchBranch: (sessionId: string, checkpointId: string) => Promise<{ id: string; leaf_id: string; }>
 updateMcpAppContext: (sessionId: string, sourceId: string, body: McpAppContextUpdate, init?: RequestInit) => Promise<{ status: "accepted"; revision: string; }>
-updateReplaySession: (sessionId: string, payload: { speed?: ReplaySpeed; status?: "autonomous"; }) => Promise<{ replay_state: SessionInfo["replay_state"]; }>
+updateReplaySession: (sessionId: string, payload: ReplaySettings & { speed?: ReplaySpeed; status?: "autonomous"; record_workspace_snapshots?: boolean; tool_action?: ReplayToolAction; }) => Promise<{ replay_state: SessionInfo["replay_state"]; }>
 updateSession: (sessionId: string, payload: { intent?: string; chat_group_id?: string | null; }) => Promise<SessionDetail>
 updateSessionConfiguration: (sessionId: string, request: UpdateSessionConfigurationRequest) => Promise<SessionConfiguration>
 updateSessionMemory: (sessionId: string, memoryEnabled: boolean) => Promise<{ memory_enabled: boolean; }>
@@ -2392,6 +2431,7 @@ evidence: ToolEvidence[] | undefined
 id: string
 name: string
 pending_question_ref: PendingQuestionRef | null | undefined
+recorded_result: string | undefined
 result: unknown
 status: "done" | "error" | "cancelled" | "awaiting_answer" | "pending" | undefined
 workflow_steps: WorkflowStepInfo[] | null | undefined

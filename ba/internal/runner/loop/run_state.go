@@ -187,6 +187,7 @@ func (r *runState) compactionConfig() (serverapi.RunSpec, serverapi.Credential, 
 func (r *runState) drainInputs() (int, bool, error) {
 	e := r.e
 
+	previousTip := r.branchTip
 	entries, stopped, err := r.handle.DrainRunCommands(r.ctx, r.claim.Request.RunID, r.branchTip, false)
 	for _, entry := range entries {
 		var commandID string
@@ -203,6 +204,9 @@ func (r *runState) drainInputs() (int, bool, error) {
 		if projected, ok := entryModelMessage(entry); ok {
 			r.messages = append(r.messages, projected)
 		}
+	}
+	if len(entries) > 0 && !stopped {
+		r.captureReplayFiles(false, previousTip)
 	}
 	if err != nil {
 		var networkErr net.Error

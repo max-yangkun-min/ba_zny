@@ -23,13 +23,28 @@ export type ReplaySpeed = 1 | 2 | 5
  */
 export const DEFAULT_REPLAY_SPEED: ReplaySpeed = 5
 
-export interface ReplayState {
+export interface ReplaySettings {
+  hide_failed_tools?: boolean
+  on_mismatch?: "silent" | "ask"
+  show_input_hint?: boolean
+  show_next_button?: boolean
+}
+
+export type ReplayMode = "sandbox_files_only" | "live_tools"
+export type ReplayPreset = "formal" | "technical"
+export type ReplayToolAction = { id: string; choice: "retry" | "skip" | "stop" }
+
+export interface ReplayState extends ReplaySettings {
   source_session_id?: string
   status?: "replay" | "autonomous"
   speed?: ReplaySpeed
   next_source_entry_id?: string | null
   ended_at?: string | null
   autonomous_reason?: string | null
+  mode?: ReplayMode
+  next_input_hint?: string | null
+  record_workspace_snapshots?: boolean
+  tool_failure?: { id: string; tool: string } | null
 }
 
 /** 某个会话能否作为回放来源。 */

@@ -45,6 +45,26 @@ func backgroundNoticeFixture(t *testing.T, workspace, sid string, result string)
 	return task
 }
 
+func TestReplayBackgroundCompletionDoesNotWakeSession(t *testing.T) {
+	d, c := subagentQueueFixture(t, false)
+	ctx := context.Background()
+	task := backgroundNoticeFixture(t, c.Workspace, "parent", `{"run_nonce":"nonce","exit_code":0}`)
+	task.Replay = true
+	if err := runner.RegisterBackgroundTask(c.Workspace, task); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.business.scanBackground(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(task.HostRoot, task.TaskID, "notified")); err != nil {
+		t.Fatal(err)
+	}
+	state, err := d.business.store.Snapshot(ctx, "parent")
+	if err != nil || len(state.Items) != 0 {
+		t.Fatalf("replay background completion entered the queue: %+v %v", state, err)
+	}
+}
+
 func TestBackgroundNoticeRecoversMarkerAndWakesIdleSession(t *testing.T) {
 	d, c := subagentQueueFixture(t, false)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

@@ -210,6 +210,9 @@ var routes = []route{
 			},
 		},
 	},
+	{path: "/api/sessions/{session_id}/replay", methods: []string{http.MethodPost, http.MethodPatch}},
+	{path: "/api/sessions/{session_id}/replay/preview", methods: []string{http.MethodGet}},
+	{path: "/api/sessions/replay/import", methods: []string{http.MethodPost}},
 	{path: "/api/sessions/{session_id}/runs/{run_id}", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/{session_id}/messages", methods: []string{http.MethodGet}},
 	{name: "sessions_turn_index", path: "/api/sessions/{session_id}/turn-index", methods: []string{http.MethodGet}},
@@ -1305,6 +1308,10 @@ func Run(args []string) error {
 			activeRoutes[i].handler = sessionListHandler
 		case sessionDetailPath:
 			activeRoutes[i].handler = sessionHandler
+		case "/api/sessions/{session_id}/replay", "/api/sessions/{session_id}/replay/preview":
+			activeRoutes[i].handler = sessionHandler.replayHandler(database, driver == sessions.PostgreSQL, versionResolver)
+		case "/api/sessions/replay/import":
+			activeRoutes[i].handler = sessionHandler.importReplayHandler(database, driver == sessions.PostgreSQL)
 		case "/api/sessions/{session_id}/ls", "/api/sessions/{session_id}/ls/{workspace_path...}":
 			activeRoutes[i].handler = workspaceRead.ListDirHandler()
 		case "/api/sessions/{session_id}/files/{file_path...}":
@@ -1504,7 +1511,6 @@ func Run(args []string) error {
 		platformRouter, consoleAuth, sessionOwner))
 	runnerMux.HandleFunc("POST /api/internal/runner/plugins/publish", pluginInternal.publish)
 	maintenanceQuery := retainedRunnerMaintenance{Fallback: retainedWorker, Key: serviceKey}
-	RegisterRunnerReplayHandlers(runnerMux, runnerWrites, maintenanceQuery, runnerConsumer)
 	runnerFinalizer := NewRunnerFinalizerWithQuery(runnerConsumer, runnerWrites, runnerQuery)
 	runnerFinalizer.AfterCommit = runnerFinalizationNotifier(runnerConsumer, socketGateway.EmitRoom)
 	maintenanceDriver := RegisterRunnerMaintenanceHandlers(runnerMux, runnerConsumer, runnerWrites, runnerFinalizer)
@@ -1523,7 +1529,6 @@ func Run(args []string) error {
 		return readRunnerControlState(ctx, configuration.Workspace, readRoot, database, driver == sessions.PostgreSQL, runnerStateRequest{SessionID: sid})
 	}
 	queueBusiness := queueBusiness{
-		replay:       maintenanceQuery.SessionMaintenance,
 		readonly:     sessionReader.SubagentReadonly,
 		backendToken: func(token string) bool { return backendToken(serviceKey, token) },
 		store:        chatqueue.Store{DB: database, Postgres: driver == sessions.PostgreSQL, OnPrepared: confirmPreparedOrigin(originHTTP.store)},
@@ -1552,6 +1557,7 @@ func Run(args []string) error {
 	registerBoardDispatch(runnerMux, runtime)
 	registerBoardCleanup(runnerMux, runtime, runnerWrites, runnerConsumer, maintenanceQuery, backgroundHandler)
 	registerSubagentTools(runnerMux, sessionReader, runtime, runnerQuery, backgroundHandler)
+	registerRunnerReplay(runnerMux, database, driver == sessions.PostgreSQL, sessionReader, configuration.Workspace, socketGateway.EmitRoom)
 	registerRunnerModelChoice(runnerMux, database, driver == sessions.PostgreSQL)
 	registerRunnerSessionAccess(runnerMux, database, driver == sessions.PostgreSQL)
 	registerRunnerApplicationContext(runnerMux, pluginStore, appTools)

@@ -15,7 +15,7 @@ from collections.abc import Callable, Sequence
 from typing import Any, Literal, cast
 from urllib.parse import quote, urlparse
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import PlainTextResponse
@@ -38,7 +38,6 @@ from blade_agent.host.sessions.channel_context import ChannelContext
 from blade_agent.host.solutions.constants import (
     BUILTIN_SOLUTION_IDS,
 )
-from blade_agent.host.orchestrator.replay import ReplayModeError, validate_replay_source
 from blade_agent.host.session_asset_store import SessionAssetError
 from blade_agent.host.skills import SessionSkillFile
 from blade_agent.host._async_io import run_sync_cancellation_safe
@@ -366,15 +365,6 @@ def _validate_session_env(env: Any) -> dict[str, str]:
 
 class PinSessionRequest(BaseModel):
     pinned: bool
-
-
-class CreateReplaySessionRequest(BaseModel):
-    speed: Literal[1, 2, 5] = 5
-
-
-class UpdateReplaySessionRequest(BaseModel):
-    speed: Literal[1, 2, 5] | None = None
-    status: Literal["autonomous"] | None = None
 
 
 class SharingRequest(BaseModel):
@@ -2111,101 +2101,6 @@ def put_result_feedback(
     if feedback is None:
         raise HTTPException(409, "只能评价当前最新的可评价结果")
     return _result_feedback_to_dict(feedback)
-
-
-@router.post("/{session_id}/replay")
-def create_replay_session(
-    session_id: str,
-    body: CreateReplaySessionRequest,
-    background_tasks: BackgroundTasks,
-    user_id: str = Depends(get_current_user_id),
-):
-    engine = get_engine()
-    _get_owned_session(engine, session_id, user_id)
-    try:
-        replay_session_id = engine.create_replay_session(
-            session_id,
-            user_id=user_id,
-            speed=body.speed,
-        )
-    except ReplayModeError as exc:
-        raise HTTPException(422, str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(404, str(exc)) from exc
-    background_tasks.add_task(
-        broadcast_user_session_created,
-        user_id,
-        replay_session_id,
-    )
-    return {"session_id": replay_session_id}
-
-
-@router.patch("/{session_id}/replay")
-def update_replay_session(
-    session_id: str,
-    body: UpdateReplaySessionRequest,
-    user_id: str = Depends(get_current_user_id),
-):
-    engine = get_engine()
-    _get_owned_session(engine, session_id, user_id)
-    try:
-        replay_state = engine.update_replay_session(
-            session_id,
-            speed=body.speed,
-            status=body.status,
-        )
-    except ValueError as exc:
-        raise HTTPException(404, str(exc)) from exc
-    if replay_state is None:
-        raise HTTPException(404, "Replay mode is not enabled for this session")
-    return {"replay_state": replay_state}
-
-
-@router.get("/{session_id}/replay/preview")
-def get_replay_preview(session_id: str, user_id: str = Depends(get_current_user_id)):
-    """能不能把这个会话当回放来源。
-
-    这里必须和 ``POST /replay`` 检查同样的条件——它就是给界面提前禁用入口用的，
-    少查一项就会出现"按钮能点、点了报错"。曾经漏过两项：只能回放自己的对话
-    （POST 走 ``_get_owned_session``，项目协作者点了拿 403），以及运行快照
-    是否完整（缺 Skill 快照要到真正创建时才炸）。
-    """
-    engine = get_engine()
-    session = _get_readable_session(engine, session_id, user_id)
-
-    def unsupported(reason: str):
-        return {
-            "session_id": session_id,
-            "intent": session.intent,
-            "supported": False,
-            "reason": reason,
-        }
-
-    if getattr(session, "user_id", None) != user_id:
-        return unsupported("只能回放自己的对话")
-    try:
-        validate_replay_source(engine.session_manager, session_id)
-    except ReplayModeError as exc:
-        return unsupported(str(exc))
-    except Exception:
-        return {
-            "session_id": session_id,
-            "intent": session.intent,
-            "supported": True,
-            "reason": None,
-        }
-    try:
-        engine.get_session_solution_snapshot(session_id)
-    except CorruptedSessionError as exc:
-        return unsupported(str(exc))
-    except Exception:
-        pass
-    return {
-        "session_id": session_id,
-        "intent": session.intent,
-        "supported": True,
-        "reason": None,
-    }
 
 
 @router.get("/{session_id}/context-stats")

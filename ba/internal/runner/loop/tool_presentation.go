@@ -15,6 +15,19 @@ type metaCandidate struct {
 	writeback func()
 }
 
+func toolResultMessage(callID, name string, result ToolResult) map[string]any {
+	var content any = result.Output
+	if len(result.ExtraContent) != 0 {
+		parts := []any{map[string]any{"type": "text", "text": result.Output}}
+		content = append(parts, result.ExtraContent...)
+	}
+	return map[string]any{"role": "tool", "tool_call_id": callID, "name": name, "content": content}
+}
+
+func toolResultPresentation(message map[string]any, result ToolResult) []sessions.Entry {
+	return append(normalizeToolPresentation(message), trustedPluginPresentation(message, result.PluginPresentation)...)
+}
+
 func presentationCandidates(parsed map[string]any) []metaCandidate {
 	bases := []map[string]any{parsed}
 	for _, key := range []string{"result", "data"} {

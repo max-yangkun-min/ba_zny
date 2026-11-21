@@ -2,6 +2,7 @@ package server
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -312,6 +313,108 @@ func (h *ExportShareHandler) export(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer closeHistory()
+	var replayManifest []byte
+	childLogs := make(map[string][]byte)
+	for _, file := range files {
+		if filepath.ToSlash(file.relative) != "history/session.jsonl" || file.snapshot == nil {
+			continue
+		}
+		info, err := file.snapshot.Stat()
+		if err != nil {
+			writeExportError(w, 400, "failed to read replay history")
+			return
+		}
+		entries, err := sessions.ReadFrom(io.NewSectionReader(file.snapshot, 0, info.Size()))
+		if err != nil {
+			writeExportError(w, 400, "failed to read replay history")
+			return
+		}
+		history := sessions.HistoryFromEntries(entries)
+		if _, playable := history.ReplaySlice(""); playable {
+			mcpSources := make(map[string]bool)
+			for _, entry := range history.ActiveBranchEntries() {
+				var message struct {
+					ToolCalls []struct {
+						Function struct{ Name string } `json:"function"`
+					} `json:"tool_calls"`
+				}
+				if json.Unmarshal(entry.Message, &message) != nil {
+					continue
+				}
+				for _, call := range message.ToolCalls {
+					if source, mcp := strings.CutPrefix(call.Function.Name, "mcp_"); mcp {
+						if origin, _, found := strings.Cut(source, ":"); found && origin != "" {
+							mcpSources[origin] = true
+						}
+					}
+				}
+			}
+			dependencies := make([]string, 0, len(mcpSources))
+			for source := range mcpSources {
+				dependencies = append(dependencies, source)
+			}
+			sort.Strings(dependencies)
+			childMaterial := make(map[string]sessions.ReplayChildMaterial)
+			if session.UserID != nil {
+				children, err := h.options.Reader.Subagents(r.Context(), id, *session.UserID)
+				if err != nil {
+					writeExportError(w, 500, "failed to read replay children")
+					return
+				}
+				workspace := filepath.Dir(filepath.Dir(source.Metadata))
+				for _, child := range children {
+					if child.SubagentName == nil || validSessionID(child.ID) == "" {
+						continue
+					}
+					recording, err := sessions.ReadRootHistoryAt(workspace, child.ID)
+					if err != nil {
+						writeExportError(w, 400, "failed to read replay child history")
+						return
+					}
+					var data bytes.Buffer
+					media := make(map[string]bool)
+					encoder := json.NewEncoder(&data)
+					for _, original := range recording.Entries {
+						entry := sessions.Entry{Kind: original.Kind, ID: original.ID, ParentID: original.ParentID,
+							TargetID: original.TargetID, LoopName: original.LoopName, ActivateBranch: original.ActivateBranch,
+							LogSeq: original.LogSeq}
+						switch original.Kind {
+						case "", "message":
+							entry.Message = original.Message
+							for _, asset := range sessions.ReplayMessageImageIDs(child.ID, entry.Message) {
+								media[asset] = true
+							}
+						case "plan_update", "ask_user_answer", "tool_ui":
+							entry.Extra = map[string]json.RawMessage{"data": original.Extra["data"]}
+						case "run_end":
+							entry.Extra = map[string]json.RawMessage{"run_id": original.Extra["run_id"]}
+						case "session_header", "rewind_marker":
+						default:
+							continue
+						}
+						if err := encoder.Encode(entry); err != nil || data.Len() > 32<<20 {
+							writeExportError(w, 400, "replay child history is too large or invalid")
+							return
+						}
+					}
+					for asset := range media {
+						relative := "media/" + asset
+						files = append(files, exportFile{root: filepath.Join(workspace, child.ID, ".blade", "history"),
+							relative: relative, archivePath: id + "/.blade/replay-children/" + child.ID + "/" + relative})
+					}
+					childLogs[child.ID] = data.Bytes()
+					childMaterial[child.ID] = sessions.ReplayChildMaterial{Name: *child.SubagentName,
+						BranchTip: recording.ActiveBranch}
+				}
+			}
+			replayManifest, _ = json.Marshal(map[string]any{
+				"version": 1, "source_session_id": id, "branch_tip": history.ActiveBranch,
+				"workspace_snapshots": "history/replay-files", "children": childMaterial,
+				"external_dependencies": dependencies,
+			})
+		}
+		break
+	}
 	metadata := map[string]any{"archive_layout": "flat", "solution_snapshot_required": source.RequireSkillSnapshot}
 	solutionID, _ := sessionIdentity(*session)
 	metadata["intent"], metadata["solution_id"], metadata["biz_role_id"] = session.Intent, solutionID, session.BizRoleID
@@ -355,6 +458,24 @@ func (h *ExportShareHandler) export(w http.ResponseWriter, r *http.Request) {
 	b, _ := json.MarshalIndent(metadata, "", "  ")
 	if dst, e := zw.CreateHeader(&zip.FileHeader{Name: id + "/session_metadata.json", Method: zip.Deflate}); e == nil {
 		_, _ = dst.Write(b)
+	}
+	if len(replayManifest) > 0 {
+		for childID, data := range childLogs {
+			dst, err := zw.CreateHeader(&zip.FileHeader{Name: id + "/.blade/replay-children/" + childID + ".jsonl", Method: zip.Deflate})
+			if err != nil {
+				return
+			}
+			if _, err := dst.Write(data); err != nil {
+				return
+			}
+		}
+		dst, err := zw.CreateHeader(&zip.FileHeader{Name: id + "/replay_manifest.json", Method: zip.Deflate})
+		if err != nil {
+			return
+		}
+		if _, err := dst.Write(replayManifest); err != nil {
+			return
+		}
 	}
 	_ = zw.Close()
 }
@@ -451,6 +572,16 @@ func walkExportRoot(root, archive string, required, workspace bool, excludedRoot
 		}
 		rel, _ := filepath.Rel(root, path)
 		parts := strings.Split(filepath.ToSlash(rel), "/")
+		if !workspace && parts[0] == "replay-source" {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		recordedFile := !workspace && strings.HasPrefix(filepath.ToSlash(rel), "history/replay-files/")
+		if recordedFile && strings.HasSuffix(entry.Name(), ".tmp") {
+			return nil
+		}
 		if strings.HasPrefix(filepath.ToSlash(rel), "history/run-spec-fields/") &&
 			strings.HasPrefix(entry.Name(), ".image-") && strings.HasSuffix(entry.Name(), ".tmp") {
 			return nil
@@ -461,7 +592,7 @@ func walkExportRoot(root, archive string, required, workspace bool, excludedRoot
 			}
 			return nil
 		}
-		if workspace && parts[0] == "session_metadata.json" {
+		if workspace && (parts[0] == "session_metadata.json" || parts[0] == "replay_manifest.json") {
 			return fmt.Errorf("workspace contains reserved name: %s", path)
 		}
 		if workspace && parts[0] == ".blade" {
@@ -502,7 +633,7 @@ func walkExportRoot(root, archive string, required, workspace bool, excludedRoot
 		if !entry.Type().IsRegular() {
 			return nil
 		}
-		out = append(out, exportFile{path: path, archivePath: archive + "/" + filepath.ToSlash(rel), required: required, root: root, relative: rel})
+		out = append(out, exportFile{path: path, archivePath: archive + "/" + filepath.ToSlash(rel), required: required || recordedFile, root: root, relative: rel})
 		return nil
 	})
 	return out, err

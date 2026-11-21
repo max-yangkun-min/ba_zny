@@ -959,16 +959,6 @@ def test_session_solution_restore_does_not_require_live_imported_skill(
     assert restored is not None
     assert restored.source_dir.name == "session-solution"
 
-    replay_id = engine.create_replay_session(session_id, user_id="user-1")
-    replay_skill = (
-        engine.session_manager.sandbox_skill_root(replay_id)
-        / make_skill_disk_path("partner", "review")
-        / "SKILL.md"
-    )
-    assert replay_skill.read_text(encoding="utf-8") == session_skill.read_text(
-        encoding="utf-8"
-    )
-
     engine._session_local_solutions.pop(session_id, None)
     session_skill.unlink()
     with pytest.raises(CorruptedSessionError, match="技能快照已损坏"):
@@ -1663,10 +1653,6 @@ def test_engine_default_session_uses_general_chat_solution(tmp_path: Path) -> No
     assert "## 行为约束" in system_prompt
     assert DEFAULT_BASE_PROMPT_COMMON in system_prompt
 
-    replay_id = engine.create_replay_session(session_id, user_id="u1")
-    assert not (
-        engine.session_manager.blade_meta_dir(replay_id) / "session-solution"
-    ).exists()
 
 
 def test_engine_default_template_alias_uses_general_chat_solution(

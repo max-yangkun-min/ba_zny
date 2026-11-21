@@ -4,7 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 )
+
+func IsReplayChild(child Session) bool {
+	return child.SubagentReadonly && strings.HasPrefix(child.ID, "replay-child-") && child.SubagentCreateRequestID != nil &&
+		strings.HasPrefix(*child.SubagentCreateRequestID, "replay:")
+}
 
 func (r *Reader) SubagentReadonly(ctx context.Context, id string) (bool, error) {
 	var readonly bool

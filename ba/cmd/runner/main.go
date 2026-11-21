@@ -93,6 +93,7 @@ func run() error {
 	model := llm.New()
 	model.Observe = api.RecordLLMAttempt
 	engine := &loop.Engine{Redis: queue, Server: api, Model: model, Workspace: *workspace,
+		Replay:     api,
 		ServiceKey: key, RunnerID: id, UserLimit: *userLimit, Logger: logger, Tracing: tracing,
 		UserLimitFor: func(userID string) int {
 			// A failed read keeps the start-up limit: configuration must never be

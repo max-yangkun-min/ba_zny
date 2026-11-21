@@ -19,6 +19,74 @@ import (
 var imageAssetID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var imageAssetURL = regexp.MustCompile(`^/api/sessions/([^/]+)/media/([a-f0-9]{64})$`)
 
+func CopyReplayMessageImages(sourceWorkspace, sourceID, workspace, targetID string, message json.RawMessage) error {
+	for _, asset := range ReplayMessageImageIDs(sourceID, message) {
+		if err := copyReplayImage(sourceWorkspace, sourceID, workspace, targetID, asset); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func ReplayMessageImageIDs(sourceID string, message json.RawMessage) []string {
+	if !imageNodeType.Match(message) {
+		return nil
+	}
+	var value any
+	if err := json.Unmarshal(message, &value); err != nil {
+		return nil
+	}
+	var ids []string
+	var collect func(any)
+	collect = func(value any) {
+		switch node := value.(type) {
+		case []any:
+			for _, item := range node {
+				collect(item)
+			}
+		case map[string]any:
+			if node["type"] == "image_url" {
+				part, _ := node["image_url"].(map[string]any)
+				url, _ := part["url"].(string)
+				match := imageAssetURL.FindStringSubmatch(url)
+				if len(match) == 3 && match[1] == sourceID {
+					ids = append(ids, match[2])
+					return
+				}
+			}
+			for _, item := range node {
+				collect(item)
+			}
+		}
+	}
+	collect(value)
+	return ids
+}
+
+func copyReplayImage(sourceWorkspace, sourceID, workspace, targetID, asset string) error {
+	if existing, err := OpenImageAsset(workspace, targetID, asset, ""); err == nil {
+		return existing.Close()
+	}
+	file, err := OpenImageAsset(sourceWorkspace, sourceID, asset, "")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	const maxBytes = 32 << 20
+	data, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > maxBytes || fmt.Sprintf("%x", sha256.Sum256(data)) != asset {
+		return errors.New("invalid replay image asset")
+	}
+	_, err = StoreImageAsset(workspace, targetID, data)
+	return err
+}
+
 // StoreImageAsset writes an immutable original under the same session-scoped
 // media root Python uses. The anchored root rejects traversal and symlinks.
 func StoreImageAsset(workspace, sessionID string, data []byte) (string, error) {

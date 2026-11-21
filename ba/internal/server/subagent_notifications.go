@@ -32,7 +32,7 @@ func subagentParent(ctx context.Context, q interface {
 }, postgres bool, sid string) (parent, name string, err error) {
 	err = q.QueryRowContext(ctx, `SELECT p.id,c.subagent_name FROM sessions c
 		JOIN sessions p ON p.id=c.parent_session_id AND p.user_id=c.user_id
-		WHERE c.id=`+sqlBind(postgres, 1)+` AND c.subagent_readonly`, sid).Scan(&parent, &name)
+		WHERE c.id=`+sqlBind(postgres, 1)+` AND c.subagent_readonly AND c.id NOT LIKE 'replay-child-%'`, sid).Scan(&parent, &name)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}

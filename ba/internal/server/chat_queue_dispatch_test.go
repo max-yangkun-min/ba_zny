@@ -227,7 +227,18 @@ func TestQueueDispatchUnknownPreparationAndReplayOwnership(t *testing.T) {
 				t.Fatal(err)
 			}
 			if kind == "replay" {
-				if _, err := d.business.store.DB.Exec(`UPDATE sessions SET replay_state='{"status":"replay"}'`); err != nil {
+				if _, err := d.business.store.DB.Exec(`INSERT INTO sessions(id,user_id,status) VALUES ('source','u','completed');
+					UPDATE sessions SET replay_state='{"status":"replay","mode":"sandbox_files_only","source_session_id":"source","next_source_entry_id":"line"}' WHERE id='s1'`); err != nil {
+					t.Fatal(err)
+				}
+				root := filepath.Join(d.business.workspace, "source")
+				for _, directory := range []string{"workspace", ".blade/history"} {
+					if err := os.MkdirAll(filepath.Join(root, directory), 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.WriteFile(filepath.Join(root, ".blade/history/session.jsonl"),
+					[]byte("{\"kind\":\"message\",\"id\":\"line\",\"message\":{\"role\":\"user\",\"content\":\"pending\"}}\n"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}

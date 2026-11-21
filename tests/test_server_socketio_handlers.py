@@ -224,17 +224,6 @@ async def _runner_boundary(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
-def _no_agent_board_task_session(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        socketio_handlers,
-        "request_task_session_stop",
-        lambda _session_id: False,
-    )
-
-
-@pytest.fixture(autouse=True)
 def _clean_active_chat_runs() -> Iterator[None]:
     """用例之间清掉进程级的 active chat run 登记（本文件只跑 session01）。"""
 
@@ -1928,8 +1917,6 @@ async def test_chat_stop_ack_targets_ticket_without_waiting_for_observer_cleanup
     monkeypatch.setattr(socketio_handlers, "get_background_sessions", lambda: {"session01": task})
     monkeypatch.setattr(socketio_handlers, "_is_session_owned_by_current_service", _owned_locally)
     monkeypatch.setattr(socketio_handlers, "_require_session_owner", AsyncMock(return_value=True))
-    board_stop = []
-    monkeypatch.setattr(socketio_handlers, "request_task_session_stop", lambda sid: board_stop.append(sid))
     try:
         for _ in range(2):
             result = await asyncio.wait_for(sio.handlers["/"]["chat:stop"]("sid-stop", {"session_id": "session01"}), 1)
@@ -1937,7 +1924,6 @@ async def test_chat_stop_ack_targets_ticket_without_waiting_for_observer_cleanup
         assert engine.runner.client.request.await_count == 2
         assert all(call.args == ("stop", {"session_id":"session01"}) for call in engine.runner.client.request.await_args_list)
         engine.runner.stop.assert_not_awaited()
-        assert board_stop == []
         assert not task.done() and task.cancelling() == 0
     finally:
         task.cancel()

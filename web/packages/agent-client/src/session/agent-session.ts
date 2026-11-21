@@ -10,7 +10,7 @@ import {
 import type { MessageContent, ToolBridgeContent, ToolCallInfo } from "../schemas/message"
 import { type ApprovePlanInput, type PlanDocument, readPlanDocument } from "../schemas/plan"
 import type { ContentBlock, TurnProjection } from "../schemas/projection"
-import type { ReplaySpeed, ReplayState, SessionStatus } from "../schemas/session"
+import type { ReplaySettings, ReplaySpeed, ReplayState, ReplayToolAction, SessionStatus } from "../schemas/session"
 import { CommandRegistry, type CommandHandler } from "../commands/registry"
 import { Emitter, type AgentSessionEvents } from "./events"
 import type {
@@ -91,7 +91,7 @@ export interface SessionRuntime {
   ): Promise<SessionDetailSnapshot>
   updateReplay(
     sessionId: string,
-    payload: { speed?: ReplaySpeed; status?: "autonomous" },
+    payload: ReplaySettings & { speed?: ReplaySpeed; status?: "autonomous"; tool_action?: ReplayToolAction },
   ): Promise<ReplayState | null>
   listDir(sessionId: string, dirPath: string): Promise<FileEntry[]>
   countFiles(sessionId: string, dirPath?: string): Promise<number>
@@ -1240,6 +1240,16 @@ export class AgentSession {
     await this.applyReplayControl({ speed })
   }
 
+  async setReplaySettings(settings: ReplaySettings): Promise<void> {
+    if (!this.state.replay?.isReplay || !this.canControlReplay) return
+    await this.applyReplayControl(settings)
+  }
+
+  async resolveReplayToolFailure(action: ReplayToolAction): Promise<void> {
+    if (!this.state.replay?.isReplay || !this.canControlReplay) return
+    await this.applyReplayControl({ tool_action: action })
+  }
+
   /** 退出回放，之后的对话交给真实模型运行；不是回放会话、或只读身份时什么都不做。 */
   async exitReplay(): Promise<void> {
     if (!this.state.replay?.isReplay || !this.canControlReplay) return
@@ -1247,7 +1257,7 @@ export class AgentSession {
   }
 
   private applyReplayControl(
-    payload: { speed?: ReplaySpeed; status?: "autonomous" },
+    payload: ReplaySettings & { speed?: ReplaySpeed; status?: "autonomous"; tool_action?: ReplayToolAction },
   ): Promise<void> {
     const run = this.replayQueue.then(async () => {
       const result = await this.runtime.updateReplay(this.sessionId, payload)
@@ -1314,6 +1324,7 @@ export class AgentSession {
         }
       }
       if (event.type === "chat:end") this.recordRunResult(event.payload)
+      if (event.type === "workspace:changed") this.emitter.emit("workspaceChanged", {})
       const playbackId = typeof event.payload.playback_id === "string" ? event.payload.playback_id : null
       if (event.type === "chat:start") this.activeReplayPlaybackId = null
       if (event.type === "replay:start" && playbackId) {
@@ -1795,6 +1806,7 @@ export class AgentSession {
         display_name: toolCall.display_name,
         arguments: toolCall.arguments,
         result: toolCall.result ?? undefined,
+        recorded_result: toolCall.recorded_result,
         ...(toolCall.evidence ? { evidence: toolCall.evidence } : {}),
         status:
           toolCall.status === "pending" ||

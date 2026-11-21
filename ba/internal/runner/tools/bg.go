@@ -117,7 +117,8 @@ func (d *Dispatcher) bgBash(ctx context.Context, args map[string]any) loop.ToolR
 	}
 	task := runner.BackgroundTask{SessionID: d.spec.SessionID, UserID: d.spec.UserID, TaskID: taskID,
 		RunNonce: nonce, HostRoot: d.spec.BgHostRoot, ContainerRoot: d.spec.BgContainerRoot,
-		Command: command, Description: description, CWD: cwd, CreatedAt: meta["created_at"].(float64)}
+		Command: command, Description: description, CWD: cwd, CreatedAt: meta["created_at"].(float64),
+		Replay: d.spec.StartReason == "replay"}
 	if d.spec.SandboxServiceSpec != nil {
 		binding, err := execution.CodeModeBinding(ctx, d.execution)
 		if err != nil {

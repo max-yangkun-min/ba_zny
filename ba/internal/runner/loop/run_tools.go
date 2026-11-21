@@ -444,15 +444,7 @@ func (r *runState) recordTool(ctx context.Context, owned *runner.RunHandle, task
 			return err
 		}
 	}
-	var content any = result.Output
-	if len(result.ExtraContent) != 0 {
-		parts := []any{map[string]any{"type": "text", "text": result.Output}}
-		content = append(parts, result.ExtraContent...)
-	}
-	message := map[string]any{
-		"role": "tool", "tool_call_id": call.ID,
-		"name": displayName, "content": content,
-	}
+	message := toolResultMessage(call.ID, displayName, result)
 	if pending {
 		message["_tool_pending"] = true
 	}
@@ -477,8 +469,7 @@ func (r *runState) recordTool(ctx context.Context, owned *runner.RunHandle, task
 	}
 	attachEvidence(ctx, message, result, "root", r.branchTip)
 	applyWorkspaceMetadata(message, result.Metadata)
-	presentation := normalizeToolPresentation(message)
-	presentation = append(presentation, trustedPluginPresentation(message, result.PluginPresentation)...)
+	presentation := toolResultPresentation(message, result)
 	entry, err := appendMessage(ctx, owned, r.branchTip, message)
 	if err != nil {
 		return err

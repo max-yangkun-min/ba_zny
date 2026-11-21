@@ -177,16 +177,17 @@ type RunTiming struct {
 }
 
 type ToolCallProjection struct {
-	Evidence      any            `json:"evidence,omitempty"`
-	ID            string         `json:"id"`
-	ToolName      string         `json:"tool_name"`
-	DisplayName   string         `json:"display_name"`
-	Arguments     string         `json:"arguments"`
-	Status        ToolCallStatus `json:"status"`
-	Result        any            `json:"result"`
-	DurationMS    *int           `json:"duration_ms"`
-	StartedAt     *string        `json:"started_at"`
-	RanInParallel bool           `json:"ran_in_parallel"`
+	Evidence       any            `json:"evidence,omitempty"`
+	ID             string         `json:"id"`
+	ToolName       string         `json:"tool_name"`
+	DisplayName    string         `json:"display_name"`
+	Arguments      string         `json:"arguments"`
+	Status         ToolCallStatus `json:"status"`
+	Result         any            `json:"result"`
+	RecordedResult string         `json:"recorded_result,omitempty"`
+	DurationMS     *int           `json:"duration_ms"`
+	StartedAt      *string        `json:"started_at"`
+	RanInParallel  bool           `json:"ran_in_parallel"`
 	// SubagentRuns are the child runs this call spawned; they are display-only
 	// and never feed model/tool sampling.
 	SubagentRuns       []RunTiming         `json:"subagent_runs"`

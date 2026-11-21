@@ -116,6 +116,9 @@ func (r *runState) finishAndCompact(outcome sessions.RunOutcome) error {
 		return err
 	}
 	r.snapshotCurrent(r.handle)
+	if outcome.Status == "completed" {
+		r.captureReplayFiles(true, "")
+	}
 	outcome = r.afterSnapshotOutcome(outcome)
 	if state := CWDStateFromContext(r.ctx); state != nil {
 		cwd := state.Get()

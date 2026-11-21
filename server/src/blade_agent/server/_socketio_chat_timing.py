@@ -25,15 +25,13 @@ def log_chat_send_run_timing(
     whatif_plan_ms: float,
     switch_mode_ms: float,
     whatif_apply_ms: float,
-    replay_gate_ms: float,
     before_engine_chat_ms: float,
 ) -> None:
     log.info(
-        "chat_send run timing session=%s whatif_plan_ms=%.3f switch_mode_ms=%.3f whatif_apply_ms=%.3f replay_gate_ms=%.3f before_engine_chat_ms=%.3f",
+        "chat_send run timing session=%s whatif_plan_ms=%.3f switch_mode_ms=%.3f whatif_apply_ms=%.3f before_engine_chat_ms=%.3f",
         session_id,
         whatif_plan_ms,
         switch_mode_ms,
         whatif_apply_ms,
-        replay_gate_ms,
         before_engine_chat_ms,
     )

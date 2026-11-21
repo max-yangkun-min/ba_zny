@@ -3,11 +3,11 @@ package server
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -15,6 +15,49 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/userprefs"
 	"github.com/blade-hq/blade-agent/ba/internal/socketiogateway"
 )
+
+func TestReplayFallbackChecksModelBeforeQueueing(t *testing.T) {
+	d, _ := dispatchFixture(t)
+	q := d.business
+	q.access = func(context.Context, string, string) (string, error) { return "owner", nil }
+	q.validateModel = func(context.Context, socketiogateway.Identity, string, *string) error {
+		return &modelcatalog.SelectionError{Model: "missing"}
+	}
+	if _, err := q.store.DB.Exec(`INSERT INTO sessions(id,user_id,status) VALUES ('source','u','completed');
+		UPDATE sessions SET replay_state='{"status":"replay","source_session_id":"source","next_source_entry_id":"line","on_mismatch":"silent"}' WHERE id='s1'`); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(q.workspace, "source", ".blade", "history")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(q.workspace, "source", "workspace"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "session.jsonl"),
+		[]byte("{\"kind\":\"message\",\"id\":\"line\",\"message\":{\"role\":\"user\",\"content\":\"recorded\"}}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	handler := q.handlers()["chat:append"]
+	for _, tc := range []struct{ id, message, decision, want string }{
+		{"mismatch", "new input", "", "rejected"},
+		{"forced-live", "recorded", "continue_replay", "rejected"},
+		{"recorded", "recorded", "", "ok"},
+	} {
+		payload := map[string]any{"session_id": "s1", "client_request_id": tc.id, "message": tc.message, "replay_resolution": tc.decision}
+		value, err := handler(ctx, socketiogateway.Identity{UserID: "u"}, []any{payload})
+		if err != nil || value.(map[string]any)["status"] != tc.want {
+			t.Fatalf("%s: ack=%v error=%v", tc.id, value, err)
+		}
+		if tc.want == "rejected" {
+			receipt, err := q.store.Prepared(ctx, "s1", tc.id)
+			if err != nil || receipt.Status != "not_found" {
+				t.Fatalf("%s persisted despite model rejection: %v %v", tc.id, receipt, err)
+			}
+		}
+	}
+}
 
 func TestInputModelAdmissionRejectsBeforePersistenceAndRecoversAcceptedReceipt(t *testing.T) {
 	d, _ := dispatchFixture(t)
@@ -159,82 +202,6 @@ func TestUnavailableProviderCatalogueIsRetryableRatherThanModelMissing(t *testin
 	err = modelcatalog.ValidateSelection(`{"default":"","models":[],"unavailableProviderIds":["provider-a"]}`, "", false)
 	if err == nil || errors.As(err, &rejected) {
 		t.Fatalf("missing default during provider outage became permanent: %v", err)
-	}
-}
-
-func TestInputModelAdmissionRetainedReplayBoundary(t *testing.T) {
-	for _, tc := range []struct {
-		name, preview, want string
-		previewFails        bool
-		checks              int
-	}{
-		{name: "recorded_playback", preview: `{"replay":true}`, want: "ok"},
-		{name: "mismatch", preview: `{"mismatch":{"expected_message":"recorded"}}`, want: "decision_required"},
-		{name: "continue_live", preview: `{"replay":false}`, want: "rejected", checks: 1},
-		{name: "unknown_preview", preview: `{}`, want: "rejected", checks: 1},
-		{name: "preview_failure", previewFails: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			d, _ := dispatchFixture(t)
-			q := d.business
-			ctx := context.Background()
-			if _, err := q.store.DB.Exec(`UPDATE sessions SET replay_state='{"status":"replay"}'`); err != nil {
-				t.Fatal(err)
-			}
-			q.access = func(context.Context, string, string) (string, error) { return "owner", nil }
-			previews, checks := 0, 0
-			q.replay = func(_ context.Context, _ any, out any) error {
-				previews++
-				if tc.previewFails {
-					return errors.New("preview unavailable")
-				}
-				return json.Unmarshal([]byte(tc.preview), out)
-			}
-			q.validateModel = func(context.Context, socketiogateway.Identity, string, *string) error {
-				checks++
-				return &modelcatalog.SelectionError{Model: "removed"}
-			}
-			payload := map[string]any{"session_id": "s1", "client_request_id": "replay-request", "message": "recorded", "options": map[string]any{"model": "removed"}}
-			call := func() (any, error) {
-				return q.handlers()["chat:append"](ctx, socketiogateway.Identity{UserID: "u"}, []any{payload})
-			}
-			result, err := call()
-			if tc.previewFails {
-				if err == nil {
-					t.Fatal("preview failure bypassed admission")
-				}
-			} else if err != nil || result.(map[string]any)["status"] != tc.want {
-				t.Fatalf("result=%v err=%v", result, err)
-			}
-			receipt, err := q.store.Prepared(ctx, "s1", "replay-request")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if previews != 1 || checks != tc.checks {
-				t.Fatalf("previews=%d checks=%d", previews, checks)
-			}
-			if tc.want != "ok" {
-				snapshot, err := q.store.Snapshot(ctx, "s1")
-				if err != nil || receipt.Status != "not_found" || len(snapshot.Items) != 0 {
-					t.Fatalf("nonaccepted persisted: %+v %+v %v", receipt, snapshot, err)
-				}
-				return
-			}
-			if receipt.Status != "accepted" {
-				t.Fatal(receipt)
-			}
-			q.replay = func(context.Context, any, any) error { t.Fatal("accepted retry re-previewed"); return nil }
-			if value, err := call(); err != nil || value.(map[string]any)["status"] != "ok" {
-				t.Fatalf("retry=%v %v", value, err)
-			}
-			payload["message"] = "changed"
-			if value, err := call(); err != nil || value.(map[string]any)["status"] != "conflict" {
-				t.Fatalf("conflict=%v %v", value, err)
-			}
-			if checks != 0 {
-				t.Fatal("accepted replay retry revalidated model")
-			}
-		})
 	}
 }
 

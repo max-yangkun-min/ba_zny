@@ -348,13 +348,20 @@ function ReplayRouteBridge({
 }) {
   const searchString = useSearch()
   const replaySpeed = useMemo(() => getReplaySpeedFromSearch(searchString), [searchString])
+  const replayOptions = useMemo(() => {
+    const search = new URLSearchParams(searchString)
+    return {
+      mode: search.get("mode") === "live_tools" ? "live_tools" : "sandbox_files_only",
+      preset: search.get("preset") === "technical" ? "technical" : "formal",
+    } as const
+  }, [searchString])
   const replayRequestId = useMemo(
     () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`,
     [],
   )
   const replaySessionQuery = useQuery({
-    queryKey: ["replay-session-from-url", sourceSessionId, replaySpeed, replayRequestId],
-    queryFn: () => sessionsApi.startReplaySession(sourceSessionId, replaySpeed),
+    queryKey: ["replay-session-from-url", sourceSessionId, replaySpeed, replayOptions, replayRequestId],
+    queryFn: () => sessionsApi.startReplaySession(sourceSessionId, replaySpeed, replayOptions),
     retry: false,
     staleTime: Number.POSITIVE_INFINITY,
   })

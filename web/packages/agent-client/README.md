@@ -360,29 +360,35 @@ const saved = await client.sessions.callFileOpener(sessionId, {
 **它不是把现有会话切成回放模式，而是派生一个新会话**，源会话原样不动：
 
 ```ts
-// 1. 能不能拿它当素材（有并行子智能体、运行快照不完整的不行）
+// 1. 检查这个会话能否作为回放素材
 const { supported, reason } = await client.sessions.getReplayPreview(sourceId)
 if (!supported) return show(reason)   // reason 可直接展示给用户
 
 // 2. 派生回放会话——这一步才是"进入回放"，返回的是一个全新的 session_id
-const { session_id: replayId } = await client.sessions.startReplaySession(sourceId)
-const fast = await client.sessions.startReplaySession(sourceId, 2)  // 或显式 1 | 2 | 5
+const { session_id: replayId } = await client.sessions.startReplaySession(sourceId, 2, {
+  mode: "sandbox_files_only",
+  preset: "technical",
+})
 
 // 3. 连上它，一出生就带着 replay 状态
 const session = await client.sessions.connect(replayId)
 session.getState().replay
-// → { isReplay: true, speed: 5, sourceSessionId: sourceId }
+// 回放状态包含倍速、来源、模式和演示设置
 ```
 
 不传倍速时用 `DEFAULT_REPLAY_SPEED`；所有创建入口都该用它，免得同一个源对话
 从不同入口开出来速度不一样。倍速类型是 `ReplaySpeed`，会话详情里的 `replay_state` 是 `ReplayState`。
+
+`ReplayMode` 决定实际执行什么：`sandbox_files_only` 只还原沙盒文件，`live_tools` 在目标环境真实运行工具。
+`ReplayPreset` 只填默认设置；`ReplaySettings` 可以覆盖失败卡片、未命中处理、台词提示和「下一步」按钮。
+`ReplayToolAction` 用于处理现场工具暂停。读取回放状态中的 `tool_failure.id`，调用 `session.resolveReplayToolFailure({ id, choice: "skip" })` 可用录制结果播完这一轮。
 
 **连上之后不会自动播——它跟用户对台词**（下面的 `session` 都是第 3 步连上的**回放会话**）：
 
 ```ts
 // 源会话当初第一句问的是"帮我查下当前目录"
 await session.send("帮我查下当前目录")   // 对得上：按倍速重现当时的回复和工具调用
-await session.send("今天天气怎么样")     // 对不上：抛 replayMismatch 等你决定（见下）
+await session.send("今天天气怎么样")     // 未命中：按 on_mismatch 的设置处理
 ```
 
 **回放中的状态和动作**都挂在会话上，和 `send()` 同级：
@@ -391,6 +397,7 @@ await session.send("今天天气怎么样")     // 对不上：抛 replayMismatc
 session.getState().replay      // { isReplay, speed, sourceSessionId } | null（不是回放会话）
 session.getState().viewerRole  // "viewer" 表示只读，改不动回放
 await session.setReplaySpeed(2)
+await session.setReplaySettings({ hide_failed_tools: true })
 await session.exitReplay()     // 退出回放，之后的对话真的运行
 ```
 
@@ -407,7 +414,7 @@ session.subscribe(() => (state.value = session.getState()))
 
 连接会话时会一并拉好初始回放状态，所以第一帧就知道自己在不在回放。
 
-**输入冲突**：用户说的话和录制内容对不上时，服务端会推 `replayMismatch`，必须在事件里给出决定：
+**输入冲突**：`on_mismatch: "silent"` 在未命中时直接转为真实执行；`"ask"` 在还有录制轮次时发出 `replayMismatch`：
 
 ```ts
 session.on("replayMismatch", ({ expectedMessage, actualMessage, respond }) => {

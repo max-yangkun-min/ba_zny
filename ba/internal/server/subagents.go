@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -320,6 +321,7 @@ func registerSubagentTools(mux *http.ServeMux, reader *sessions.Reader, runtime 
 			writeRunnerError(w, err)
 			return
 		}
+		children = slices.DeleteFunc(children, sessions.IsReplayChild)
 		if operation == "roster" {
 			atom, err := q.subagentRoster(ctx, children)
 			if err != nil {

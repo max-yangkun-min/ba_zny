@@ -8,7 +8,7 @@ Python request must never accidentally revive the removed implementation.
 
 from __future__ import annotations
 
-from typing import Any, NoReturn
+from typing import Any, Literal, NoReturn
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field
@@ -51,6 +51,45 @@ class ShareFileRequest(BaseModel):
 
 class CreateShareRequest(BaseModel):
     ttl_seconds: int | None = Field(default=None, ge=1)
+
+
+ReplayMode = Literal["sandbox_files_only", "live_tools"]
+ReplayPreset = Literal["formal", "technical"]
+
+
+class ReplayOptions(BaseModel):
+    speed: Literal[1, 2, 5] | None = None
+    hide_failed_tools: bool | None = None
+    on_mismatch: Literal["silent", "ask"] | None = None
+    show_input_hint: bool | None = None
+    show_next_button: bool | None = None
+
+
+class CreateReplayRequest(ReplayOptions):
+    mode: ReplayMode = "sandbox_files_only"
+    preset: ReplayPreset = "formal"
+
+
+class ReplayToolAction(BaseModel):
+    id: str
+    choice: Literal["retry", "skip", "stop"]
+
+
+class PatchReplayRequest(ReplayOptions):
+    status: Literal["autonomous"] | None = None
+    record_workspace_snapshots: bool | None = None
+    tool_action: ReplayToolAction | None = None
+
+
+class ReplaySessionCreated(BaseModel):
+    session_id: str
+
+
+class ReplayPreviewResponse(BaseModel):
+    session_id: str
+    intent: str
+    supported: bool
+    reason: str | None
 
 
 class UserPreferenceValue(BaseModel):
@@ -307,6 +346,32 @@ class GlobalSearchResult(BaseModel):
 def _go_owned_route() -> NoReturn:
     """Keep direct-uvicorn fallbacks from executing a removed Python route."""
     raise HTTPException(status_code=404, detail="Not Found")
+
+
+@router.get("/{session_id}/replay/preview", response_model=ReplayPreviewResponse)
+async def preview_replay(session_id: str, user_id: str = Depends(get_current_user_id)):
+    _go_owned_route()
+
+
+@router.post("/{session_id}/replay", response_model=ReplaySessionCreated)
+async def create_replay(session_id: str, body: CreateReplayRequest, user_id: str = Depends(get_current_user_id)):
+    _go_owned_route()
+
+
+@router.patch("/{session_id}/replay")
+async def update_replay(session_id: str, body: PatchReplayRequest, user_id: str = Depends(get_current_user_id)):
+    _go_owned_route()
+
+
+@router.post("/replay/import", response_model=ReplaySessionCreated)
+async def import_replay(
+    file: UploadFile = File(),
+    mode: ReplayMode = Form(),
+    preset: ReplayPreset = Form(default="formal"),
+    name: str | None = Form(default=None),
+    user_id: str = Depends(get_current_user_id),
+):
+    _go_owned_route()
 
 
 @router.get("", response_model=SessionQueryPage)
