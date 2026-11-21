@@ -656,17 +656,29 @@ func (s Store) Deliver(ctx context.Context, sid, item string, version int64, run
 
 // RecoverAttempt fences late compensation by the complete immutable attempt.
 func (s Store) RecoverAttempt(ctx context.Context, i Item, message string, rejected bool) (Snapshot, bool, error) {
+	status := i.Status
+	if rejected {
+		status = Pending
+	}
+	return s.updateAttempt(ctx, i, status, &message)
+}
+
+// CancelAttempt discards an in-flight attempt without making it eligible for another claim.
+func (s Store) CancelAttempt(ctx context.Context, i Item) error {
+	_, _, err := s.updateAttempt(ctx, i, Cancelled, nil)
+	return err
+}
+
+func (s Store) updateAttempt(ctx context.Context, i Item, status string, message *string) (Snapshot, bool, error) {
 	if i.Status != Claimed && i.Status != Delivering {
 		return Snapshot{}, false, errors.New("only an in-flight queue attempt can be recovered")
 	}
+	var execution, run *string
+	if status == i.Status {
+		execution, run = i.ExecutionID, i.RunID
+	}
 	changed := false
 	v, e := s.mutate(ctx, i.SessionID, func(q queryer, at string) error {
-		status, execution, run := i.Status, i.ExecutionID, i.RunID
-		if rejected {
-			status = Pending
-			execution = nil
-			run = nil
-		}
 		r, e := q.ExecContext(ctx, s.query("UPDATE queued_chat_messages SET status=?,execution_id=?,target_run_id=?,error=?,version=version+1,updated_at=? WHERE id=? AND session_id=? AND status=? AND version=? AND COALESCE(execution_id,'')=COALESCE(?,'') AND COALESCE(target_run_id,'')=COALESCE(?,'')"), status, execution, run, message, at, i.ID, i.SessionID, i.Status, i.Version, i.ExecutionID, i.RunID)
 		if e != nil {
 			return e

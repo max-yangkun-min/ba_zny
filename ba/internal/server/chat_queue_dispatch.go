@@ -208,12 +208,27 @@ func (d *queueDispatcher) dispatchSession(ctx context.Context, sid string) error
 						retryBusy = readErr == nil && evidence.Status == "not_found"
 					}
 					message := "消息未能开始，请稍后重试"
+					duplicateApproval := false
 					encodedRunID, _ := json.Marshal(*item.ExecutionID)
 					for _, entry := range history.Entries {
-						if entry.Kind == "run_rejected" && string(entry.Extra["run_id"]) == string(encodedRunID) && string(entry.Extra["reason"]) == `"plan_changed"` {
-							message = "计划已更新，请重新确认"
-							break
+						if entry.Kind != "run_rejected" || string(entry.Extra["run_id"]) != string(encodedRunID) {
+							continue
 						}
+						switch string(entry.Extra["reason"]) {
+						case `"plan_changed"`:
+							message = "计划已更新，请重新确认"
+						case `"plan_already_approved"`:
+							duplicateApproval = true
+						default:
+							continue
+						}
+						break
+					}
+					if duplicateApproval {
+						if err = q.store.CancelAttempt(ctx, item); err != nil {
+							return err
+						}
+						continue
 					}
 					if retryBusy {
 						message = ""

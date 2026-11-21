@@ -42,7 +42,14 @@ func (d *queueDispatcher) pendingPolicies(ctx context.Context, sid string) ([]qu
 		}
 		result = append(result, candidate)
 	}
-	sort.SliceStable(result, func(i, j int) bool { return result[i].options.QueuePriority > result[j].options.QueuePriority })
+	sort.SliceStable(result, func(i, j int) bool {
+		left, right := result[i].options, result[j].options
+		// An ordinary turn would change the branch tip the user just approved.
+		if (left.ApprovePlan != nil) != (right.ApprovePlan != nil) {
+			return left.ApprovePlan != nil
+		}
+		return left.QueuePriority > right.QueuePriority
+	})
 	return result, nil
 }
 

@@ -1,11 +1,12 @@
-import type { PlanDocument, PlanNode } from "@blade-hq/agent-client"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import type { AgentSession, PlanDocument, PlanNode, QueuedMessage, SessionQueueSnapshot } from "@blade-hq/agent-client"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import React from "react"
 import { describe, expect, it, vi } from "vitest"
 import { createPlanGraph, layoutPlan } from "../src/chat/plan/PlanGraph"
-import { PlanHistoryCard } from "../src/chat/plan/PlanSurface"
+import { PlanHistoryCard, SessionPlan } from "../src/chat/plan/PlanSurface"
 import { PlanSummaryCard } from "../src/chat/plan/PlanSummaryCard"
 import { deriveParentStatus, hasRealBranching, selectPlanPresentation } from "../src/chat/plan/presentation"
+import { ChatTestProviders, registerFakeSession } from "./chat/test-harness"
 
 const Graph = createPlanGraph(React)
 const draft: PlanDocument = {
@@ -111,5 +112,116 @@ describe("shared plan presentation", () => {
     expect(screen.queryByRole("button", { name: "确认并开始执行" })).toBeNull()
     expect(screen.getByText("旧账单整理")).toBeTruthy()
     expect(screen.getByText("旧版工作区计划无历史快照")).toBeTruthy()
+  })
+})
+
+const staleApprovalMessage = "计划已更新，请重新确认"
+const approvalItem: QueuedMessage = {
+  id: "approval", content: "确认计划并开始执行。", position: 0, version: 1, status: "pending",
+  created_at: "2026-11-20T00:00:00Z", updated_at: "2026-11-20T00:00:00Z",
+}
+const staleApproval = { ...approvalItem, version: 2, error: staleApprovalMessage }
+const updatedDraft = { ...draft, revision: 2 }
+const queueOK = { ok: true, conflict: false, snapshot: null, message: null }
+
+function renderApproval(initialItems: QueuedMessage[]) {
+  const approvePlan = vi.fn<AgentSession["approvePlan"]>()
+  const cancelQueuedMessage = vi.fn<AgentSession["cancelQueuedMessage"]>()
+  const resumeQueue = vi.fn<AgentSession["resumeQueue"]>().mockResolvedValue(queueOK)
+  const sessionId = "plan-approval"
+  const queue: SessionQueueSnapshot = {
+    session_id: sessionId, revision: 1, items: initialItems,
+    paused: Boolean(initialItems.length), pause_reason: initialItems.length ? "run_failed" : null,
+  }
+  const fake = registerFakeSession(sessionId, {
+    activePlan: initialItems.length ? updatedDraft : draft,
+    queue,
+  }, { approvePlan, cancelQueuedMessage, resumeQueue })
+  const view = render(<SessionPlan sessionId={sessionId} />, { wrapper: ChatTestProviders })
+  const button = () => screen.getByRole<HTMLButtonElement>("button", { name: "确认并开始执行" })
+  return { ...fake, ...view, button, approvePlan, cancelQueuedMessage, resumeQueue }
+}
+
+describe("plan approval retry", () => {
+  it.each(["live", "reloaded"])("cancels the stale approval before retrying the latest draft (%s)", async (scenario) => {
+    const flow = renderApproval(scenario === "live" ? [] : [staleApproval])
+    try {
+      if (scenario === "live") {
+        flow.approvePlan.mockResolvedValueOnce({ requestId: "initial", itemId: approvalItem.id, status: "accepted" })
+        const queue = flow.session.getState().queue
+        await act(async () => {
+          fireEvent.click(flow.button())
+          flow.update({ queue: { ...queue, revision: 2, items: [approvalItem] } })
+        })
+        expect(flow.button().disabled).toBe(true)
+        fireEvent.click(flow.button())
+        expect(flow.approvePlan).toHaveBeenCalledExactlyOnceWith(draft)
+        act(() => flow.update({
+          queue: { ...queue, revision: 3, paused: true, pause_reason: "run_failed", items: [staleApproval] },
+        }))
+        expect(screen.getByRole("alert").textContent).toBe(staleApprovalMessage)
+        expect(flow.button().disabled).toBe(false)
+        act(() => flow.update({ activePlan: updatedDraft }))
+        flow.approvePlan.mockClear()
+      }
+      expect(screen.getByRole("alert").textContent).toBe(staleApprovalMessage)
+      expect(flow.button().disabled).toBe(false)
+      const queue = flow.session.getState().queue
+      flow.cancelQueuedMessage.mockImplementation(async () => {
+        flow.update({ queue: { ...queue, revision: queue.revision + 1, items: [] } })
+        return queueOK
+      })
+      flow.approvePlan.mockImplementation(async () => {
+        flow.update({ queue: { ...queue, revision: queue.revision + 2, items: [{ ...approvalItem, id: "retry" }] } })
+        return { requestId: "retry", itemId: "retry", status: "accepted" }
+      })
+      await act(async () => fireEvent.click(flow.button()))
+
+      expect(flow.cancelQueuedMessage).toHaveBeenCalledExactlyOnceWith(staleApproval.id, staleApproval.version)
+      expect(flow.approvePlan).toHaveBeenCalledExactlyOnceWith(updatedDraft)
+      expect(flow.resumeQueue).toHaveBeenCalledTimes(1)
+      expect(flow.cancelQueuedMessage).toHaveBeenCalledBefore(flow.approvePlan)
+      expect(flow.approvePlan).toHaveBeenCalledBefore(flow.resumeQueue)
+      expect(flow.button().disabled).toBe(true)
+      expect(screen.queryByRole("alert")).toBeNull()
+    } finally {
+      flow.unmount()
+      flow.dispose()
+    }
+  })
+
+  it("stops retrying when cancellation fails and the stale approval is still queued", async () => {
+    const flow = renderApproval([staleApproval])
+    try {
+      flow.cancelQueuedMessage.mockResolvedValue({ ...queueOK, ok: false, conflict: true, message: "队列已更新" })
+      await act(async () => fireEvent.click(flow.button()))
+
+      expect(screen.getByRole("alert").textContent).toBe("队列已更新")
+      expect(flow.approvePlan).not.toHaveBeenCalled()
+      expect(flow.resumeQueue).not.toHaveBeenCalled()
+      expect(flow.button().disabled).toBe(false)
+    } finally {
+      flow.unmount()
+      flow.dispose()
+    }
+  })
+
+  it("keeps the queue paused when another waiting item failed", async () => {
+    const other = { ...approvalItem, id: "other", error: "消息未能开始，请稍后重试" }
+    const flow = renderApproval([staleApproval, other])
+    try {
+      flow.cancelQueuedMessage.mockImplementation(async () => {
+        flow.update({ queue: { ...flow.session.getState().queue, revision: 2, items: [other] } })
+        return queueOK
+      })
+      flow.approvePlan.mockResolvedValue({ requestId: "retry", status: "accepted" })
+      await act(async () => fireEvent.click(flow.button()))
+
+      expect(flow.approvePlan).toHaveBeenCalledExactlyOnceWith(updatedDraft)
+      expect(flow.resumeQueue).not.toHaveBeenCalled()
+    } finally {
+      flow.unmount()
+      flow.dispose()
+    }
   })
 })

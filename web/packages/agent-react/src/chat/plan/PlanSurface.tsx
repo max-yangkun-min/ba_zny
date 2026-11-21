@@ -11,6 +11,8 @@ const PlanGraph = lazy(async () => {
   return { default: await createPlanGraph(React) }
 })
 
+const STALE_APPROVAL_ERROR = "计划已更新，请重新确认"
+
 function PlanCanvas({ plan, historical, agentActions }: {
   plan: PlanDocument
   historical: boolean
@@ -31,21 +33,40 @@ function ActivePlanSurface({ plan, sidebar, session, agentActions }: {
   session?: AgentSession
   agentActions?: PlanAgentActions
 }) {
-  const queuedItems = useSessionState(session?.sessionId, (state) =>
-    plan.phase === "draft" && session ? state.queue.items : undefined)
+  const queue = useSessionState(session?.sessionId, (state) =>
+    plan.phase === "draft" && session ? state.queue : undefined)
   const [submitting, setSubmitting] = useState(false)
   const [receipt, setReceipt] = useState<DeliveryReceipt | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const queued = receipt?.itemId ? queuedItems?.find((item) => item.id === receipt.itemId) : undefined
+  const queued = receipt?.itemId ? queue?.items.find((item) => item.id === receipt.itemId) : undefined
+  const pendingApproval = Boolean(queued && !queued.error)
+  const stale = queued?.error ? queued : queue?.items.find((item) => item.error === STALE_APPROVAL_ERROR)
+  const approvalError = error ?? stale?.error
 
   async function approve() {
     if (!session) return
     setSubmitting(true)
     setError(null)
     try {
+      if (stale) {
+        const cancelled = await session.cancelQueuedMessage(stale.id, stale.version)
+        if (!cancelled.ok && session.getState().queue.items.some((item) => item.id === stale.id)) {
+          setError(cancelled.message ?? "暂时无法取消旧审批，请重试")
+          return
+        }
+        setReceipt(null)
+      }
       const result = await session.approvePlan(plan)
       setReceipt(result)
-      if (result.status !== "accepted") setError(result.message ?? "暂时无法确认计划，请重试")
+      if (result.status !== "accepted") {
+        setError(result.message ?? "暂时无法确认计划，请重试")
+        return
+      }
+      const currentQueue = session.getState().queue
+      if (currentQueue.paused && currentQueue.pause_reason === "run_failed" && !currentQueue.items.some((item) => item.error)) {
+        const resumed = await session.resumeQueue()
+        if (!resumed.ok) setError(resumed.message ?? "暂时无法继续执行队列")
+      }
     } catch {
       setError("暂时无法确认计划，请重试")
     } finally {
@@ -55,11 +76,11 @@ function ActivePlanSurface({ plan, sidebar, session, agentActions }: {
 
   const approval = plan.phase === "draft" && session && (
     <div className="blade-plan-approval">
-      <button type="button" onClick={() => void approve()} disabled={submitting || Boolean(queued)}>
+      <button type="button" onClick={() => void approve()} disabled={submitting || pendingApproval}>
         {submitting ? "正在提交…" : "确认并开始执行"}
       </button>
-      {queued?.error || error ? (
-        <span role="alert">{queued?.error ?? error}</span>
+      {approvalError ? (
+        <span role="alert">{approvalError}</span>
       ) : receipt?.status === "accepted" ? (
         <output>已提交，等待开始执行</output>
       ) : null}

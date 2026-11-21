@@ -24,7 +24,12 @@ import (
 
 func dispatchFixture(t *testing.T) (*queueDispatcher, runner.HistoryWrites) {
 	t.Helper()
-	c, writes := finalizationFixture(t)
+	return dispatchFixtureDB(t, false)
+}
+
+func dispatchFixtureDB(t *testing.T, postgres bool) (*queueDispatcher, runner.HistoryWrites) {
+	t.Helper()
+	c, writes := finalizationFixtureDB(t, postgres)
 	for _, query := range []string{`ALTER TABLE sessions ADD COLUMN replay_state TEXT`, `UPDATE sessions SET user_id='u'`} {
 		if _, err := c.DB.Exec(query); err != nil {
 			t.Fatal(err)
@@ -32,7 +37,7 @@ func dispatchFixture(t *testing.T) (*queueDispatcher, runner.HistoryWrites) {
 	}
 	createChatQueueTables(t, c.DB)
 	c = WithRunnerQueueSettlement(c)
-	q := queueBusiness{store: chatqueue.Store{DB: c.DB}, workspace: writes.Workspace, reconcile: c.Consume, control: func(context.Context, string) (runnerControlState, error) {
+	q := queueBusiness{store: chatqueue.Store{DB: c.DB, Postgres: postgres}, workspace: writes.Workspace, reconcile: c.Consume, control: func(context.Context, string) (runnerControlState, error) {
 		return runnerControlState{Status: "created", Source: "runner"}, nil
 	}, command: func(ctx context.Context, sid string, cmd runner.Command) error {
 		_, err := writes.Queue.SendCommand(ctx, sid, cmd)
@@ -397,6 +402,96 @@ func TestQueueDispatchRejectedAndPausedClaimsNeverStartAnotherRun(t *testing.T) 
 	}
 	if len(pendingQueueRuns(t, d.queue)) != 0 {
 		t.Fatal("rejected queue continued automatically")
+	}
+}
+
+func TestQueueDispatchPlanApprovalRejection(t *testing.T) {
+	testQueueDispatchPlanApprovalRejection(t, false)
+}
+
+func TestPostgresQueueDispatchPlanApprovalRejection(t *testing.T) {
+	testQueueDispatchPlanApprovalRejection(t, true)
+}
+
+func testQueueDispatchPlanApprovalRejection(t *testing.T, postgres bool) {
+	t.Helper()
+	for _, reason := range []string{"plan_changed", "plan_already_approved"} {
+		t.Run(reason, func(t *testing.T) {
+			d, writes := dispatchFixtureDB(t, postgres)
+			ctx := context.Background()
+			store := d.business.store
+			enqueueApproval := func(request string, revision int, tip string) chatqueue.Snapshot {
+				t.Helper()
+				options := fmt.Appendf(nil, `{"mode_override":"executing","next_turn_only":true,"approve_plan":{"plan_id":"p","revision":%d,"expected_branch_tip":%q}}`, revision, tip)
+				snapshot, err := store.EnqueueInput(ctx, "s1", request, json.RawMessage(`"approve plan"`), options, nil, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return snapshot
+			}
+			approval := enqueueApproval("approval", 1, "old-tip").Items[0]
+			next, err := store.Enqueue(ctx, "s1", "ordinary follow-up", nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			followup := next.Items[1]
+			if err = d.dispatch(ctx, "s1"); err != nil {
+				t.Fatal(err)
+			}
+			runs := pendingQueueRuns(t, d.queue)
+			if len(runs) != 1 || runs[0].Input.CommandID != approval.ID {
+				t.Fatalf("approval did not dispatch: %+v", runs)
+			}
+			writer, err := writes.Open(ctx, "s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, appendErr := writer.Append(ctx, sessions.Entry{Kind: "run_rejected", Extra: map[string]json.RawMessage{
+				"run_id": json.RawMessage(fmt.Appendf(nil, "%q", runs[0].RunID)),
+				"reason": json.RawMessage(fmt.Appendf(nil, "%q", reason)),
+			}})
+			if err = errors.Join(appendErr, writer.Close()); err != nil {
+				t.Fatal(err)
+			}
+			if err = d.dispatch(ctx, "s1"); err != nil {
+				t.Fatal(err)
+			}
+			item, err := store.Item(ctx, "s1", approval.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := store.Snapshot(ctx, "s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			runs = pendingQueueRuns(t, d.queue)
+			if reason == "plan_already_approved" {
+				if item.Status != chatqueue.Cancelled || item.Error != nil || snapshot.Paused ||
+					len(runs) != 2 || runs[1].Input.CommandID != followup.ID {
+					t.Fatalf("duplicate approval blocked follow-up: item=%+v queue=%+v runs=%d", item, snapshot, len(runs))
+				}
+				return
+			}
+			if item.Status != chatqueue.Pending || item.Error == nil || *item.Error != "计划已更新，请重新确认" ||
+				!snapshot.Paused || snapshot.PauseReason == nil || *snapshot.PauseReason != "run_failed" || len(runs) != 1 {
+				t.Fatalf("stale approval did not pause dispatch: item=%+v queue=%+v runs=%d", item, snapshot, len(runs))
+			}
+			if _, err = store.Cancel(ctx, "s1", item.ID, &item.Version); err != nil {
+				t.Fatal(err)
+			}
+			enqueueApproval("retry", 2, "current-tip")
+			if _, err = store.Pause(ctx, "s1", false, nil, false); err != nil {
+				t.Fatal(err)
+			}
+			if err = d.dispatch(ctx, "s1"); err != nil {
+				t.Fatal(err)
+			}
+			runs = pendingQueueRuns(t, d.queue)
+			if len(runs) != 2 || runs[1].Input.ClientRequestID != "retry" || runs[1].Input.ApprovePlan == nil ||
+				runs[1].Input.ApprovePlan.Revision != 2 || runs[1].Input.ApprovePlan.ExpectedBranchTip != "current-tip" {
+				t.Fatalf("updated approval did not dispatch ahead of follow-up: %+v", runs)
+			}
+		})
 	}
 }
 
