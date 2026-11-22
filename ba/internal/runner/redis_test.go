@@ -112,7 +112,7 @@ func TestRunClaimRecoveryAndCommandAck(t *testing.T) {
 		t.Fatalf("run records: start=%d end=%d", starts, ends)
 	}
 }
-func TestLeaseExpiresAndRebuilds(t *testing.T) {
+func TestLeaseRenewalKeepsQuotaAndFencesReplacement(t *testing.T) {
 	ctx := context.Background()
 	r, done := redisFixture(t)
 	defer done()
@@ -120,20 +120,129 @@ func TestLeaseExpiresAndRebuilds(t *testing.T) {
 	if err := lease.Acquire(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
+	first := lease.token
+	// Simulate the original quota score aging out while the session is still owned.
+	if err := r.Client.ZAdd(ctx, userLeaseKey("u"), redis.Z{Score: 1, Member: "s1"}).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.renew(ctx); err != nil {
+		t.Fatal(err)
+	}
+	score, err := r.Client.ZScore(ctx, userLeaseKey("u"), "s1").Result()
+	if err != nil || score < float64(time.Now().Add(leaseTTL-time.Second).UnixMilli()) || lease.token != first {
+		t.Fatalf("renewal lost quota or changed token: %v %v", score, err)
+	}
+	other := Lease{Redis: r, SessionID: "s2", RunnerID: "b", UserID: "u"}
+	if err := other.Acquire(ctx, 1); !errors.Is(err, ErrUserLimit) {
+		t.Fatalf("quota: %v", err)
+	}
 	if err := r.Client.Del(ctx, leaseKey("s1")).Err(); err != nil {
 		t.Fatal(err)
 	}
-	if err := lease.Renew(ctx, 1); err != nil {
+	if err := lease.renew(ctx); !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("renew after expiry: %v", err)
+	}
+	sameOwner := Lease{Redis: r, SessionID: "s1", RunnerID: "a", UserID: "u"}
+	if err := sameOwner.Acquire(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
-	if owner, err := r.LeaseOwner(ctx, "s1"); err != nil || owner != "a|u" {
-		t.Fatalf("owner: %q %v", owner, err)
+	if sameOwner.token == first {
+		t.Fatal("claim token reused")
 	}
 	if err := lease.Release(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if owner, err := r.LeaseOwner(ctx, "s1"); err != nil || owner != "" {
-		t.Fatalf("released: %q %v", owner, err)
+	if raw, err := r.leaseValue(ctx, "s1"); err != nil || raw != sameOwner.value() {
+		t.Fatalf("stale release deleted replacement: %q %v", raw, err)
+	}
+}
+
+func TestLeaseLostBeforeDurableStartReturnsClaimOnce(t *testing.T) {
+	ctx := context.Background()
+	r, done := redisFixture(t)
+	defer done()
+	workspace, _ := historyFixture(t)
+	req := RunRequest{SessionID: "s1", UserID: "u", RunID: "r", Kind: "start"}
+	if _, err := r.SubmitRun(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := r.ClaimNew(ctx, "owner", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claim: %v %v", claims, err)
+	}
+	claim := claims[0]
+	handle, err := r.StartClaim(ctx, workspace, "owner", 1, claim, json.RawMessage(`{"session_id":"s1","user_id":"u"}`), func(ctx context.Context, _ []sessions.Entry) error {
+		return r.Client.Del(ctx, leaseKey("s1")).Err()
+	})
+	if handle != nil || !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("start: %v %v", handle, err)
+	}
+	if err := r.ReturnRun(ctx, claim, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := r.Client.XLen(ctx, pendingRuns).Result(); err != nil || n != 1 {
+		t.Fatalf("return retry: %v %v", n, err)
+	}
+	history, err := sessions.ReadRootHistoryAt(workspace, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if started, ended := runState(history.Entries, "r"); started || ended {
+		t.Fatal("lost claim wrote a run")
+	}
+}
+
+func TestLeaseLostAfterAdmissionPersistsOneTerminal(t *testing.T) {
+	ctx := context.Background()
+	r, done := redisFixture(t)
+	defer done()
+	workspace, _ := historyFixture(t)
+	req := RunRequest{SessionID: "s1", UserID: "u", RunID: "r", Kind: "start"}
+	if _, err := r.SubmitRun(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := r.ClaimNew(ctx, "owner", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claim: %v %v", claims, err)
+	}
+	h, err := r.StartClaim(ctx, workspace, "owner", 1, claims[0], json.RawMessage(`{"session_id":"s1","user_id":"u"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Client.Del(ctx, leaseKey("s1")).Err(); err != nil {
+		t.Fatal(err)
+	}
+	other := Lease{Redis: r, SessionID: "s1", RunnerID: "replacement", UserID: "u"}
+	if err := other.Acquire(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.AppendEnd(ctx, sessions.RunOutcome{Status: "completed"}); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(context.Cause(h.Context()), ErrLeaseLost) {
+		t.Fatal("work context was not canceled")
+	}
+	if err := h.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	history, err := sessions.ReadRootHistoryAt(workspace, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ends := 0
+	for _, entry := range history.Entries {
+		if entry.Kind == "run_end" {
+			ends++
+			if string(entry.Extra["finish_reason"]) != `"lease_lost"` {
+				t.Fatalf("wrong terminal: %+v", entry)
+			}
+		}
+	}
+	if ends != 1 {
+		t.Fatalf("terminal count: %d", ends)
+	}
+	if raw, err := r.leaseValue(ctx, "s1"); err != nil || raw != other.value() {
+		t.Fatalf("replacement lease: %q %v", raw, err)
 	}
 }
 
@@ -330,5 +439,256 @@ func TestInputBatchRetainsDurableAndStreamRequestIdentity(t *testing.T) {
 		if i == 1 && (string(persisted.Extra["input_run_id"]) != `"execution"` || string(persisted.Extra["client_request_id"]) != `"request"` || persisted.ParentID != "ctx") {
 			t.Fatal("batch lost input identity", persisted)
 		}
+	}
+}
+
+func TestPreparationBudgetSurvivesReclaimAndIgnoresNormalWait(t *testing.T) {
+	ctx := context.Background()
+	queue, closeRedis := redisFixture(t)
+	defer closeRedis()
+	workspace, _ := historyFixture(t)
+	claim := PendingRun{Request: RunRequest{SessionID: "s1", RunID: "r1", UserID: "u1", Kind: "start"}}
+	key := preparationBudgetKey(claim.Request.RunID)
+	begin := func() {
+		t.Helper()
+		timeout, settled, err := queue.BeginPreparation(ctx, workspace, claim)
+		if timeout != 25*time.Second || settled || err != nil {
+			t.Fatalf("begin preparation = %v, %v, %v", timeout, settled, err)
+		}
+	}
+	begin()
+	if _, exhausted, err := queue.FinishPreparationAttempt(ctx, claim.Request.RunID, true); exhausted || err != nil {
+		t.Fatalf("normal wait: %v, %v", exhausted, err)
+	}
+	if queue.Client.HExists(ctx, key, "deadline_unix_ms").Val() || queue.Client.HGet(ctx, key, "attempts").Val() != "0" {
+		t.Fatal("normal wait was charged")
+	}
+	begin()
+	if ttl := queue.Client.TTL(ctx, key).Val(); ttl != -1 {
+		t.Fatalf("budget expires: %v", ttl)
+	}
+	// Simulate a process exiting before its first failure was recorded, and a
+	// replacement claiming the delivery ten minutes later.
+	if err := queue.Client.HSet(ctx, key, "attempt_started_ms", time.Now().Add(-10*time.Minute).UnixMilli()).Err(); err != nil {
+		t.Fatal(err)
+	}
+	claim.Reclaimed = true
+	if _, _, err := queue.BeginPreparation(ctx, workspace, claim); !errors.Is(err, ErrPreparationBudget) {
+		t.Fatalf("reclaimed attempt reset its budget: %v", err)
+	}
+}
+
+func TestRejectedClaimUsesFailedEndAsEvidenceAndRepairsPartialWrite(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		name := "complete"
+		if partial {
+			name = "partial"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			queue, closeRedis := redisFixture(t)
+			defer closeRedis()
+			workspace, root := historyFixture(t)
+			claim := PendingRun{Request: RunRequest{SessionID: "s1", RunID: "r1", UserID: "u1", Kind: "start",
+				Input: &ChatInput{ClientRequestID: "request-1", StartReason: "user"}}}
+			if _, err := queue.SubmitRun(ctx, claim.Request); err != nil {
+				t.Fatal(err)
+			}
+			claims, err := queue.ClaimNew(ctx, "runner", 1)
+			if err != nil || len(claims) != 1 {
+				t.Fatalf("claim: %+v, %v", claims, err)
+			}
+			claim.ID = claims[0].ID
+			writer, err := sessions.OpenWriter(workspace, "s1", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writer.Append(ctx, sessions.Entry{Kind: "session_header", ID: "s1"}); err != nil {
+				t.Fatal(err)
+			}
+			if partial {
+				start, err := sessions.RunStartEntry("r1", json.RawMessage(`{"session_id":"s1","user_id":"u1"}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				start.Extra["pre_llm_rejected"] = json.RawMessage(`true`)
+				start.Extra["client_request_id"] = quoted("request-1")
+				start.Extra["error_code"] = quoted("context-read-failed")
+				start.Extra["user_message"] = quoted("无法读取指令")
+				if _, err := writer.Append(ctx, start); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			evidence, err := sessions.ReadRequestEvidenceAt(workspace, "s1", "request-1")
+			if err != nil || evidence.Status != "not_found" {
+				t.Fatalf("premature rejection evidence: %+v, %v", evidence, err)
+			}
+			if partial {
+				file, err := os.OpenFile(filepath.Join(root, "session.jsonl"), os.O_APPEND|os.O_WRONLY, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := file.WriteString(`{"kind":"run_end"`); err != nil {
+					t.Fatal(err)
+				}
+				if err := file.Close(); err != nil {
+					t.Fatal(err)
+				}
+				owner, err := queue.StartClaim(ctx, workspace, "runner", 1, claim, json.RawMessage(`{"model":"fixed"}`))
+				if owner != nil || err != nil {
+					t.Fatalf("partial rejection admitted: %v, %v", owner, err)
+				}
+			} else {
+				if _, _, err := queue.BeginPreparation(ctx, workspace, claim); err != nil {
+					t.Fatal(err)
+				}
+				if err := queue.FailClaim(ctx, workspace, claim, "context-read-failed", "无法读取指令"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			evidence, err = sessions.ReadRequestEvidenceAt(workspace, "s1", "request-1")
+			if err != nil || evidence.Status != "consumed" || evidence.ExecutionID != "r1" || !evidence.PreLLMRejected {
+				t.Fatalf("missing durable rejection evidence: %+v, %v", evidence, err)
+			}
+			if _, settled, err := queue.BeginPreparation(ctx, workspace, claim); !settled || err != nil {
+				t.Fatalf("old delivery was not discarded: %v, %v", settled, err)
+			}
+			if queue.Client.Exists(ctx, preparationBudgetKey("r1")).Val() != 0 {
+				t.Fatal("terminal run retained a preparation budget")
+			}
+			result, err := sessions.ReadRunResultAt(workspace, "s1", "r1")
+			if err != nil || result == nil || string(result.Extra["error_code"]) != string(quoted("context-read-failed")) {
+				t.Fatalf("rejection reason was lost: %+v, %v", result, err)
+			}
+		})
+	}
+}
+
+type ackFault struct {
+	r         Redis
+	committed bool
+	triggered bool
+}
+
+func (f *ackFault) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (f *ackFault) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+func (f *ackFault) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		args := cmd.Args()
+		if cmd.Name() != "evalsha" || args[1] != ackIfOwner.Hash() || f.triggered {
+			return next(ctx, cmd)
+		}
+		f.triggered = true
+		if f.committed {
+			if err := next(ctx, cmd); err != nil {
+				return err
+			}
+		}
+		if err := f.r.Client.Del(ctx, leaseKey("s1")).Err(); err != nil {
+			return err
+		}
+		if f.committed {
+			return errors.New("injected ACK reply loss")
+		}
+		return next(ctx, cmd)
+	}
+}
+
+func TestLeaseLossAtAdmissionAck(t *testing.T) {
+	for _, committed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "pending", true: "ack-committed"}[committed], func(t *testing.T) {
+			ctx := context.Background()
+			r, done := redisFixture(t)
+			defer done()
+			workspace, _ := historyFixture(t)
+			if err := ackIfOwner.Load(ctx, r.Client).Err(); err != nil {
+				t.Fatal(err)
+			}
+			fault := &ackFault{r: r, committed: committed}
+			r.Client.AddHook(fault)
+			req := RunRequest{SessionID: "s1", UserID: "u", RunID: "r", Kind: "start"}
+			if _, err := r.SubmitRun(ctx, req); err != nil {
+				t.Fatal(err)
+			}
+			claims, err := r.ClaimNew(ctx, "owner", 1)
+			if err != nil || len(claims) != 1 {
+				t.Fatalf("claim: %v %v", claims, err)
+			}
+			h, err := r.StartClaim(ctx, workspace, "owner", 1, claims[0], json.RawMessage(`{"session_id":"s1","user_id":"u"}`))
+			if h != nil || !errors.Is(err, ErrLeaseLost) || !fault.triggered {
+				t.Fatalf("start: %v %v", h, err)
+			}
+			if n, err := r.Client.XLen(ctx, pendingRuns).Result(); err != nil || n != 0 {
+				t.Fatalf("original delivery: %v %v", n, err)
+			}
+			history, err := sessions.ReadRootHistoryAt(workspace, "s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if committed {
+				recovery, err := RecoveryRequest(history)
+				if err != nil || recovery.RunID != req.RunID {
+					t.Fatalf("lost ACK recovery: %+v %v", recovery, err)
+				}
+			} else {
+				state := sessions.ActiveBusinessRun(history)
+				if state == nil || state.Kind != "run_end" || string(state.Extra["finish_reason"]) != `"lease_lost"` {
+					t.Fatalf("missing lost lease terminal: %+v", state)
+				}
+			}
+		})
+	}
+}
+
+func TestRealRedisAdmissionRenewsAcrossOriginalTTL(t *testing.T) {
+	endpoint := os.Getenv("BLADE_TEST_REDIS_URL")
+	if endpoint == "" {
+		t.Skip("requires isolated Redis via BLADE_TEST_REDIS_URL")
+	}
+	options, err := redis.ParseURL(endpoint)
+	if err != nil {
+		t.Fatal("invalid isolated test Redis URL")
+	}
+	r := NewRedisClient(*options)
+	t.Cleanup(func() { r.Client.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 38*time.Second)
+	defer cancel()
+	if err := r.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	workspace, _ := historyFixture(t)
+	if _, err := r.SubmitRun(ctx, RunRequest{SessionID: "s1", UserID: "u", RunID: "r", Kind: "start"}); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := r.ClaimNew(ctx, "owner", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claim: %v %v", claims, err)
+	}
+	h, err := r.StartClaim(ctx, workspace, "owner", 1, claims[0], json.RawMessage(`{"session_id":"s1","user_id":"u"}`), func(ctx context.Context, _ []sessions.Entry) error {
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-time.After(leaseTTL + time.Second):
+		}
+		concurrent := Lease{Redis: r, SessionID: "s2", UserID: "u", RunnerID: "other"}
+		if err := concurrent.Acquire(ctx, 1); !errors.Is(err, ErrUserLimit) {
+			t.Fatalf("quota expired during preparation: %v", err)
+		}
+		ttl, err := r.Client.PTTL(ctx, leaseKey("s1")).Result()
+		if err != nil || ttl < 20*time.Second {
+			t.Fatalf("lease TTL was not renewed: %v %v", ttl, err)
+		}
+		return nil
+	})
+	if err != nil || h == nil {
+		t.Fatalf("start: %v %v", h, err)
+	}
+	if err := h.End(ctx, "completed", "completed"); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -4,47 +4,6 @@ from __future__ import annotations
 
 import re
 
-AUTO_SKILL_SEARCH_RESULT_LIMIT = 5
-_AUTO_SKILL_SEARCH_MIN_LENGTH = 18
-_AUTO_SKILL_SEARCH_SKIP_SHORT_LENGTH = 8
-_AUTO_SKILL_SEARCH_KEYWORDS = (
-    "如何",
-    "怎么",
-    "为什么",
-    "帮我",
-    "请帮",
-    "修复",
-    "排查",
-    "实现",
-    "设计",
-    "分析",
-    "搜索",
-    "查找",
-    "技能",
-    "skill",
-    "报错",
-    "错误",
-    "问题",
-    "安装",
-    "配置",
-    "代码",
-    "review",
-    "评审",
-    "重构",
-    "优化",
-)
-_AUTO_SKILL_SEARCH_SKIP_RE = re.compile(
-    r"^\s*(?:"
-    r"你好|您好|嗨|哈喽|在吗|"
-    r"hi|hello|hey|"
-    r"好的|好|ok|okay|收到|明白|嗯|哦|行|可以|"
-    r"继续|继续吧|接着|继续一下|"
-    r"谢谢|多谢|thanks?|thx"
-    r")[\s!！?？~。,.，、]*$",
-    re.IGNORECASE,
-)
-
-
 def extract_message_text(message: object) -> str:
     if isinstance(message, str):
         return message.strip()
@@ -82,24 +41,3 @@ def matches_query(query: str, *texts: str) -> bool:
         return True
     fragments = query_fragments(query)
     return any(fragment in text for fragment in fragments for text in lowered_texts)
-
-
-def should_auto_search(message: object) -> bool:
-    text = extract_message_text(message)
-    if not text:
-        return False
-
-    normalized = re.sub(r"\s+", " ", text).strip()
-    if not normalized or normalized.startswith("/"):
-        return False
-    if _AUTO_SKILL_SEARCH_SKIP_RE.fullmatch(normalized):
-        return False
-    if len(normalized) < _AUTO_SKILL_SEARCH_SKIP_SHORT_LENGTH:
-        return False
-
-    lowered = normalized.lower()
-    if any(keyword in lowered for keyword in _AUTO_SKILL_SEARCH_KEYWORDS):
-        return True
-    if ("?" in normalized or "？" in normalized) and len(normalized) >= 6:
-        return True
-    return len(normalized) >= _AUTO_SKILL_SEARCH_MIN_LENGTH

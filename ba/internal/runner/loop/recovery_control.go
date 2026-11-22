@@ -76,7 +76,8 @@ func (r *runState) finishControlRecovery() (finished bool, resultErr error) {
 		return true, nil
 	}
 	r.claim, r.handle, r.recovering = claim, owned, true
-	r.stopRenew = func() {}
+	r.ctx = owned.Context()
+	r.stopWatchers = func() {}
 	defer func() {
 		if r.handle != nil {
 			closeCtx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), 10*time.Second)

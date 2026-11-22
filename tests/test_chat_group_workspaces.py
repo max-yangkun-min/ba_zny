@@ -197,7 +197,7 @@ async def test_answer_after_group_move_reloads_directory_context():
     builder = SimpleNamespace(assemble_contexts=AsyncMock(return_value=assembly))
     queries = object.__new__(RuntimeQueryServices)
     queries._prompt_builder = builder
-    prompt = SimpleNamespace(assemble_context=object(), assembly=assembly)
+    prompt = SimpleNamespace(assemble_context=object(), assembly=assembly, load_context_inputs=None)
     await queries._complete_prompt_assembly(prompt, ctx)
     builder.assemble_contexts.assert_not_awaited()
     current = "已从 A 移到 B；工作目录 /root/Groups/B，原文件未迁移"
@@ -364,3 +364,74 @@ def test_move_rechecks_running_state_at_database_write(tmp_path, monkeypatch):
     assert response.status_code == 409, response.text
     assert manager.index.get(sid).chat_group_id is None
     assert manager.index.get(sid).workspace_path == path
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rollback", [False, True])
+async def test_group_delete_holds_resource_lock_through_index_and_cleanup(tmp_path, rollback):
+    import subprocess
+    import sys
+    from threading import Event
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from blade_agent.host._engine_session_state import EngineSessionStateMixin
+
+    sid = "s1"
+    path = tmp_path / ".resource-locks" / f"{sid}.lock"
+    entered, release = Event(), Event()
+    index_deleted = False
+
+    def index_delete(session_id, *, expected_chat_group_id):
+        nonlocal index_deleted
+        assert (session_id, expected_chat_group_id) == (sid, "group")
+        entered.set()
+        assert release.wait(4), "test did not release index delete"
+        if rollback:
+            raise ValueError("rollback")
+        index_deleted = True
+
+    def probe():
+        return subprocess.run(
+            [sys.executable, "-c", """
+import fcntl, sys
+with open(sys.argv[1], "a") as lock:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit(19)
+""", str(path)],
+            check=False, timeout=2,
+        ).returncode
+
+    engine = EngineSessionStateMixin()
+    engine._session_manager = SimpleNamespace(
+        workspace=tmp_path, runtime_state_dir=lambda _sid: tmp_path / "runtime",
+        index=SimpleNamespace(delete=index_delete, get=lambda _sid: None),
+    )
+    engine._execution_runtime = SimpleNamespace(drop_session_async=AsyncMock())
+    engine._payload_log_store = SimpleNamespace(close_session=AsyncMock())
+    engine._cleanup_session_state = lambda _sid: None
+
+    def purge(_sid, _path):
+        assert probe() == 19
+
+    engine._purge_deleted_session_files = purge
+    task = asyncio.create_task(engine._delete_session_owned(sid, expected_chat_group_id="group"))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        before = path.stat()
+        assert await asyncio.to_thread(probe) == 19
+        if not rollback:
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        release.set()
+        with pytest.raises(ValueError if rollback else asyncio.CancelledError):
+            await task
+        assert index_deleted is not rollback
+        assert await asyncio.to_thread(probe) == 0
+        assert path.stat().st_ino == before.st_ino
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)

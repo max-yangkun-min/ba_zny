@@ -12,29 +12,32 @@ func ReplaceContextSnapshots(entries []Entry) []Entry {
 		if entry.Kind != "context" {
 			continue
 		}
-		var source struct {
-			Kind string `json:"kind"`
-			Key  string `json:"key"`
-			Data struct {
-				Replace bool `json:"replace_previous"`
-			} `json:"data"`
-		}
-		if json.Unmarshal(entry.Extra["source"], &source) != nil || !source.Data.Replace {
+		var source map[string]any
+		if json.Unmarshal(entry.Extra["source"], &source) != nil {
 			continue
 		}
 		loop := entry.LoopName
 		if loop == "" {
 			loop = "root"
 		}
-		key := loop + "\x00" + source.Kind + "\x00" + source.Key
+		_, _, identity := contextIdentityFromSource(source, entry.ID)
+		key := loop + "\x00" + identity
 		keys[i] = key
-		latest[key] = i
+		if ReplacesPreviousContext(source) {
+			latest[key] = i
+		}
 	}
 	result := make([]Entry, 0, len(entries))
 	for i, entry := range entries {
-		if keys[i] == "" || latest[keys[i]] == i {
+		if position, replaced := latest[keys[i]]; !replaced || i >= position {
 			result = append(result, entry)
 		}
 	}
 	return result
+}
+
+// ReplacesPreviousContext identifies complete replacements, including removals.
+func ReplacesPreviousContext(source map[string]any) bool {
+	data, _ := source["data"].(map[string]any)
+	return data["replace_previous"] == true
 }

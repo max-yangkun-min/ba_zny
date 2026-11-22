@@ -30,10 +30,11 @@ from blade_agent.host.orchestrator.prompt import subagent_responsibility
 from ._runner_subagents import SUBAGENT_BLOCKED_TOOLS, SUBAGENT_TOOLS, SpawnIntent, prepare_subagent, subagent_tool_specs
 from blade_agent.host.orchestrator.headless_setup import build_headless_tool_filter, inject_submit_result_tool
 from blade_agent.host.tool_host.headless import build_submit_result_spec, _validate_arguments
-from blade_agent.host.resources.hooks import discover_hook_files
 from blade_agent.host._engine_compaction import resolve_compaction_ratio
 from blade_agent.host.topic_assets import TopicAssetSelection, normalize_topic_asset_refs, resolve_topic_asset_refs
 from blade_agent.host.memory import MemoryInjectionCoordinator
+from blade_agent.host.prompting.assembler import RequiredContextLoadError
+from blade_agent.host.skills.registry_query import extract_message_text
 from blade_agent.host.prompting.context_projector import ContextProjector, PriorContextState
 from blade_agent.host.prompting.query import user_query
 from blade_agent.host.prompting.types import Absent, ContextLoadContext, ContextServices, Present, Unavailable
@@ -226,6 +227,11 @@ _RUN_INPUT_FIELDS = {
 def _prepare_history_conflict():
     try:
         yield
+    except RequiredContextLoadError as exc:
+        raise HTTPException(
+            status_code=503 if exc.retryable else 422,
+            detail={"code": exc.code, "source": exc.source, "user_message": exc.user_message},
+        ) from exc
     except HistoryChangedDuringPreparationError as exc:
         raise HTTPException(
             status_code=409,
@@ -455,9 +461,11 @@ def _run_spec_and_prompt(
         if (input.topic_asset_refs):
             try:
                 topic_asset_note = resolve_topic_asset_refs(manager.workspace, lookup.session_id, lookup.user_id, input.topic_asset_refs).to_dict()
-            except Exception:
-                refs = normalize_topic_asset_refs(input.topic_asset_refs)
-                topic_asset_note = TopicAssetSelection(refs, "该资产已不可访问" if refs else "").to_dict()
+            except Exception as exc:
+                raise RequiredContextLoadError(
+                    "topic-asset-references", not isinstance(exc, (PermissionError, ValueError)),
+                    "topic-asset-references-read-failed",
+                ) from exc
         else:
             topic_asset_note = TopicAssetSelection().to_dict()
     branch_tip = (input.branch_tip if input.branch_tip is not None
@@ -681,9 +689,10 @@ async def load_context_atoms(
         frozen_input = (lookup.input or ChatInput()).model_copy(update={"topic_asset_note": spec["topic_asset_note"]})
         lookup = lookup.model_copy(update={"input": frozen_input})
         memory_state: dict[str, Any] = {}
+        recommendation: dict[str, Any] = {}
         assembly, _ = await _assemble_context(
             engine, lookup, prompt, spec["message"], "root", spec["branch_tip"], spec["start_reason"],
-            memory_state=memory_state, registry_token=registry_token,
+            memory_state=memory_state, registry_token=registry_token, recommendation=recommendation,
             resolved_input=resolved_input.model_copy(update={"topic_asset_note": spec["topic_asset_note"]})
             if resolved_input is not None else None,
         )
@@ -693,7 +702,10 @@ async def load_context_atoms(
         for atom in atoms:
             if atom["name"] == "memory" and atom["status"] == "present":
                 atom["memory_hit_ids"] = hit_ids
-        return {"atoms": atoms, "contexts_frozen": getattr(assembly, "contexts_frozen", False)}
+        result: dict[str, Any] = {"atoms": atoms, "contexts_frozen": getattr(assembly, "contexts_frozen", False)}
+        if recommendation:
+            result["skill_recommendation_input"] = recommendation
+        return result
 
 
 def _serialize_atom(item: Any) -> dict[str, Any]:
@@ -719,6 +731,7 @@ async def _assemble_context(
     loop_name: str, branch_tip: str | None, start_reason: str,
     *, registry_token: str | None, memory_state: dict[str, Any] | None = None,
     resolved_input: ChatInput | None = None,
+    recommendation: dict[str, Any] | None = None,
 ) -> tuple[Any, ContextBuilder | None]:
     snapshot = getattr(prompt, "assemble_context", None)
     runtime_services = await asyncio.to_thread(lambda: engine.runtime_services)
@@ -777,7 +790,6 @@ async def _assemble_context(
         memory_enabled=bool(getattr(session, "memory_enabled", True)),
         memory_state=memory_state,
         biz_role_owner=biz_role_owner,
-        registry_token=registry_token,
         registry_allowed=solution.skill_tools_enabled if solution else True,
         app_runtime_note=input.app_runtime_note if input else None,
         topic_asset_refs=input.topic_asset_refs if input else None,
@@ -830,6 +842,19 @@ async def _assemble_context(
     )
     with scoped_run_registry_token(lookup.session_id, registry_token):
         assembly = await runtime_services._complete_prompt_assembly(prompt, load)
+    if recommendation is not None:
+        previous = prior.values.get("skill-recommendations")
+        recommendation.update(
+            is_root=loop_name == "root",
+            frozen=getattr(assembly, "contexts_frozen", False),
+            registry_allowed=snapshot.registry_allowed,
+            bash_disabled=snapshot.is_tool_disabled("bash:Bash", "Bash"),
+            input_kind=load.input_kind,
+            start_reason=start_reason,
+            search_query=extract_message_text(message) if load.user_query else "",
+            display_query=load.user_query or "",
+            prior_value=asdict(previous.value) if previous and previous.value else None,
+        )
     return assembly, builder
 
 
@@ -1168,12 +1193,6 @@ async def validate_submit_result(
     )}
 
 
-async def get_hook_configs(lookup: RunLookup, _service: None = None, engine: Any = Depends(deps.get_engine)) -> dict[str, Any]:
-    request = PrepareLookup.model_validate(lookup.model_dump(exclude_unset=True))
-    value = await prepare_run(request.model_copy(update={"section": "hooks"}), engine=engine)
-    return {"configs": value["configs"]}
-
-
 @router.post("/commit-workspace-change")
 async def commit_workspace_change(
     payload: WorkspaceCommit,
@@ -1285,9 +1304,10 @@ class PrefixConfiguration(BaseModel):
 
 
 class PrepareLookup(ToolEnvLookup):
-    section: Literal["all", "spec", "credential", "env", "hooks", "context"] = "all"
+    section: Literal["all", "spec", "credential", "env", "context"] = "all"
     prefix_config: PrefixConfiguration | None = None
     cached_prefix_key: str = ""
+    recovering: bool = False
 
 
 @router.post("/prepare")
@@ -1296,13 +1316,6 @@ async def prepare_run(
     _service: None = Depends(service_auth.require_service_auth),
     engine: Any = Depends(deps.get_engine),
 ) -> dict[str, Any]:
-    sync_resources = lookup.section in {"all", "spec"} and not lookup.resume
-    registry_token = None
-    if sync_resources:
-        await asyncio.to_thread(_owned_session, engine, lookup)
-        registry_token = await _registry_token(lookup)
-        with scoped_run_registry_token(lookup.session_id, registry_token):
-            await engine._pre_chat_resource_sync(lookup.session_id)
     with _prepare_history_conflict(), runner_read_scope():
         manager: SessionManager | None = getattr(engine, "session_manager", None)
         history_reader = (manager.prepare_history_store
@@ -1349,10 +1362,6 @@ async def prepare_run(
                 value["credential"] = _read_get_credential(lookup, engine, resolved_input=resolved_input)
             if lookup.section in {"all", "env"}:
                 value.update(_read_resolve_tool_env(lookup, engine))
-            if lookup.section == "hooks" or (
-                lookup.section == "all" and not tools_only and value["spec"].get("start_reason") != "manual-compaction"
-            ):
-                value["configs"] = discover_hook_files(engine._resources.store_for(lookup.session_id))
             return value, prompt, resolved_input
 
         from blade_agent.host.sandbox.cluster_route import SandboxCapacityUnavailable
@@ -1361,12 +1370,20 @@ async def prepare_run(
             value, prompt, resolved_input = await asyncio.to_thread(read)
         except SandboxCapacityUnavailable as exc:
             raise HTTPException(status_code=503, detail={"code": "sandbox_capacity_unavailable"}) from exc
-        if lookup.section == "context" or (
+        sync_plugins = (
+            lookup.section in {"all", "spec"} and not (lookup.resume or lookup.recovering)
+            and value["spec"].get("start_reason") not in {"manual-compaction", "replay", "recovery", "recover"}
+            and getattr(engine, "_resources", None) is not None
+        )
+        load_context = lookup.section == "context" or (
             lookup.section == "all" and value["spec"].get("start_reason") != "manual-compaction"
             and not (value["spec"].get("start_reason") == "replay" and value["spec"].get("provider") is None)
-        ):
-            if not sync_resources:
-                registry_token = await _registry_token(lookup)
+        )
+        registry_token = await _registry_token(lookup) if sync_plugins or load_context else None
+        if sync_plugins:
+            with scoped_run_registry_token(lookup.session_id, registry_token):
+                engine._resources.sync.ensure(lookup.session_id)
+        if load_context:
             context_fields = {"registry_token": registry_token}
             if "env" in value:
                 context_fields["environment_keys"] = sorted(value["env"])

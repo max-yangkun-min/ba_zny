@@ -2,12 +2,14 @@ package runner
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
+	"log/slog"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -17,6 +19,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -279,19 +282,28 @@ func (r Redis) ClaimStale(ctx context.Context, runnerID string, minIdle time.Dur
 	return decodeRuns([]redis.XStream{{Messages: msgs}}, true)
 }
 
-var replaceRun = redis.NewScript(`
-local id=redis.call('XADD',KEYS[1],'*','payload',ARGV[3])
-local n=redis.call('XACK',KEYS[1],ARGV[1],ARGV[2])
-if n>0 then redis.call('XDEL',KEYS[1],ARGV[2]) end
-return id`)
+const pendingForConsumer = `
+local pending=redis.call('XPENDING',KEYS[1],ARGV[1],ARGV[2],ARGV[2],1)
+if #pending==0 or pending[1][2]~=ARGV[3] then return 0 end
+`
 
-// ReturnRun puts an unstarted delivery back as a fresh entry for any runner.
-func (r Redis) ReturnRun(ctx context.Context, claim PendingRun) error {
+var returnRunIfPending = redis.NewScript(pendingForConsumer + `
+redis.call('XADD',KEYS[1],'*','payload',ARGV[4])
+redis.call('XACK',KEYS[1],ARGV[1],ARGV[2])
+redis.call('XDEL',KEYS[1],ARGV[2])
+return 1`)
+
+var ackPendingForConsumer = redis.NewScript(pendingForConsumer + `
+redis.call('XACK',KEYS[1],ARGV[1],ARGV[2])
+redis.call('XDEL',KEYS[1],ARGV[2])
+return 1`)
+
+func (r Redis) ReturnRun(ctx context.Context, claim PendingRun, runnerID string) error {
 	data, err := json.Marshal(claim.Request)
 	if err != nil {
 		return err
 	}
-	return replaceRun.Run(ctx, r.Client, []string{pendingRuns}, runnerGroup, claim.ID, string(data)).Err()
+	return returnRunIfPending.Run(ctx, r.Client, []string{pendingRuns}, runnerGroup, claim.ID, runnerID, string(data)).Err()
 }
 
 var ackRun = redis.NewScript(`
@@ -435,19 +447,40 @@ var releaseLease = redis.NewScript(`
 if redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end
 redis.call('DEL',KEYS[1]); redis.call('ZREM',KEYS[2],ARGV[2]); return 1`)
 
+var ErrLeaseLost = errors.New("session lease lost")
+
+var renewLease = redis.NewScript(`
+if redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end
+redis.call('PEXPIRE',KEYS[1],ARGV[2])
+redis.call('ZADD',KEYS[2],ARGV[3],ARGV[4])
+return 1`)
+
+var ackIfOwner = redis.NewScript(`
+if redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end
+local n=redis.call('XACK',KEYS[2],ARGV[2],ARGV[3])
+if n>0 then redis.call('XDEL',KEYS[2],ARGV[3]) end
+return 1`)
+
 type Lease struct {
 	Redis     Redis
 	SessionID string
 	RunnerID  string
 	UserID    string
+	token     string
 }
 
-func (l Lease) value() string { return l.RunnerID + "|" + l.UserID }
-func (l Lease) Acquire(ctx context.Context, limit int) error {
+func (l Lease) value() string { return l.RunnerID + "|" + l.UserID + "|" + l.token }
+func (l *Lease) Acquire(ctx context.Context, limit int) error {
 	if limit < 1 {
 		return ErrUserLimit
 	}
-	n, err := acquireLease.Run(ctx, l.Redis.Client, []string{leaseKey(l.SessionID), userLeaseKey(l.UserID)}, l.value(), time.Now().UnixMilli(), leaseTTL.Milliseconds(), limit, l.SessionID).Int()
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return err
+	}
+	candidate := *l
+	candidate.token = hex.EncodeToString(raw[:])
+	n, err := acquireLease.Run(ctx, l.Redis.Client, []string{leaseKey(l.SessionID), userLeaseKey(l.UserID)}, candidate.value(), time.Now().UnixMilli(), leaseTTL.Milliseconds(), limit, l.SessionID).Int()
 	if err != nil {
 		return err
 	}
@@ -457,13 +490,72 @@ func (l Lease) Acquire(ctx context.Context, limit int) error {
 	if n < 0 {
 		return ErrUserLimit
 	}
+	l.token = candidate.token
 	return nil
 }
-func (l Lease) Renew(ctx context.Context, limit int) error {
+func (l Lease) renew(ctx context.Context) error {
 	callCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 	defer cancel()
-	return l.Acquire(callCtx, limit)
+	n, err := renewLease.Run(callCtx, l.Redis.Client, []string{leaseKey(l.SessionID), userLeaseKey(l.UserID)},
+		l.value(), leaseTTL.Milliseconds(), time.Now().Add(leaseTTL).UnixMilli(), l.SessionID).Int()
+	if err == nil && n == 0 {
+		return ErrLeaseLost
+	}
+	return err
 }
+
+func (l Lease) ack(ctx context.Context, id string) error {
+	if id == "" {
+		return nil
+	}
+	n, err := ackIfOwner.Run(ctx, l.Redis.Client, []string{leaseKey(l.SessionID), pendingRuns}, l.value(), runnerGroup, id).Int()
+	if err == nil && n == 0 {
+		return ErrLeaseLost
+	}
+	return err
+}
+
+func (l Lease) keep(parent context.Context, acquired time.Time) (context.Context, context.CancelCauseFunc, func()) {
+	owner, cancel := context.WithCancelCause(parent)
+	lifetime, stop := context.WithCancel(context.WithoutCancel(parent))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		expires, delay := acquired.Add(leaseTTL), leaseTTL/3
+		for {
+			select {
+			case <-lifetime.Done():
+				return
+			case <-time.After(min(delay, max(0, time.Until(expires)))):
+			}
+			now := time.Now()
+			if !now.Before(expires) {
+				cancel(ErrLeaseLost)
+				return
+			}
+			attempt, stopAttempt := context.WithDeadline(lifetime, expires)
+			err := l.renew(attempt)
+			stopAttempt()
+			if errors.Is(err, ErrLeaseLost) {
+				cancel(ErrLeaseLost)
+				return
+			}
+			if err != nil {
+				if delay != time.Second {
+					slog.Warn("runner lease renewal failed", "session_id", l.SessionID)
+				}
+				delay = time.Second
+				continue
+			}
+			expires, delay = now.Add(leaseTTL), leaseTTL/3
+			heartbeat, stopHeartbeat := context.WithTimeout(lifetime, 250*time.Millisecond)
+			_ = l.Redis.Heartbeat(heartbeat, l.RunnerID)
+			stopHeartbeat()
+		}
+	}()
+	return owner, cancel, func() { stop(); <-done; cancel(nil) }
+}
+
 func (l Lease) Release(ctx context.Context) error {
 	callCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 	defer cancel()
@@ -477,11 +569,31 @@ func (r Redis) RunnerAlive(ctx context.Context, id string) (bool, error) {
 	return n != 0, err
 }
 func (r Redis) LeaseOwner(ctx context.Context, sid string) (string, error) {
+	value, err := r.leaseValue(ctx, sid)
+	if err != nil || value == "" {
+		return value, err
+	}
+	return leaseOwnerPair(value), nil
+}
+
+func (r Redis) leaseValue(ctx context.Context, sid string) (string, error) {
 	value, err := r.Client.Get(ctx, leaseKey(sid)).Result()
 	if errors.Is(err, redis.Nil) {
 		return "", nil
 	}
 	return value, err
+}
+
+func leaseOwnerPair(value string) string {
+	runnerID, rest, ok := strings.Cut(value, "|")
+	if !ok {
+		return value
+	}
+	userID, _, hasToken := strings.Cut(rest, "|")
+	if hasToken {
+		return runnerID + "|" + userID
+	}
+	return value
 }
 
 // ActiveSessions observes the current owner and its heartbeat without renewing either.
@@ -504,7 +616,7 @@ func (r Redis) ActiveSessions(ctx context.Context, ids []string) (map[string]boo
 		if !ok {
 			continue
 		}
-		owner, user, ok := strings.Cut(raw, "|")
+		owner, user, ok := strings.Cut(leaseOwnerPair(raw), "|")
 		if ok && owner != "" && user != "" {
 			owners[owner] = append(owners[owner], ids[i])
 		}
@@ -543,6 +655,9 @@ type RunHandle struct {
 	RunSpec              json.RawMessage
 	writer               *sessions.Writer
 	lease                Lease
+	ownerCtx             context.Context
+	cancelOwner          context.CancelCauseFunc
+	stopLease            func()
 	runID                string
 	claimID              string
 	economicalCompaction bool
@@ -601,6 +716,9 @@ func (h *RunHandle) AppendBatch(ctx context.Context, entries []sessions.Entry) (
 	if h == nil || h.writer == nil {
 		return nil, errors.New("session is not owned")
 	}
+	if h.leaseLost() {
+		return nil, ErrLeaseLost
+	}
 	normalized := make([]sessions.Entry, len(entries))
 	for i, entry := range entries {
 		var err error
@@ -612,40 +730,38 @@ func (h *RunHandle) AppendBatch(ctx context.Context, entries []sessions.Entry) (
 	return h.writer.AppendImagesBatch(ctx, normalized)
 }
 
-func (h *RunHandle) Renew(ctx context.Context, limit int) error {
-	if h == nil {
-		return errors.New("run handle is nil")
-	}
-	return h.lease.Renew(ctx, limit)
+func (h *RunHandle) Context() context.Context { return h.ownerCtx }
+
+func (h *RunHandle) leaseLost() bool {
+	return h.ownerCtx != nil && errors.Is(context.Cause(h.ownerCtx), ErrLeaseLost)
 }
 
 func (h *RunHandle) Close(ctx context.Context) error {
 	if h == nil {
 		return nil
 	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	var terminalErr error
+	if h.leaseLost() {
+		terminalErr = h.finishLeaseLost(cleanup, false)
+	}
 	var ackErr error
-	if h.claimID != "" {
-		acknowledge := true
-		if h.economicalCompaction {
-			// Cleanup after a failed terminal write may still call Close.
-			// Releasing the file lock is not proof that this claim ended.
-			entries, err := h.writer.Entries()
-			if err != nil {
-				acknowledge = false
-				ackErr = err
-			} else {
-				_, acknowledge = runState(entries, h.runID)
-			}
-		}
-		if acknowledge {
-			ackErr = h.lease.Redis.AckRun(ctx, h.claimID)
-			if ackErr == nil {
-				h.claimID = ""
+	if h.claimID != "" && !h.leaseLost() {
+		_, ended, err := h.readRunState()
+		ackErr = err
+		if err == nil && ended {
+			ackErr = h.lease.ack(cleanup, h.claimID)
+			if errors.Is(ackErr, ErrLeaseLost) {
+				ackErr = h.finishLeaseLost(cleanup, false)
 			}
 		}
 	}
-	err := h.writer.Close()
-	return errors.Join(ackErr, err, h.lease.Release(ctx))
+	if h.stopLease != nil {
+		h.stopLease()
+	}
+	releaseErr := h.lease.Release(cleanup)
+	return errors.Join(terminalErr, ackErr, releaseErr, h.writer.Close())
 }
 func HistoryRoot(workspace, sid string) (string, error) {
 	if sid == "" || sid == "." || sid == ".." || filepath.Base(sid) != sid || strings.ContainsAny(sid, `/\`) {
@@ -657,11 +773,11 @@ func HistoryRoot(workspace, sid string) (string, error) {
 // PruneDeadLease is used only while holding the session file lock. A live
 // runner may be between releasing the file lock and deleting its lease.
 func (r Redis) PruneDeadLease(ctx context.Context, sid string) error {
-	value, err := r.LeaseOwner(ctx, sid)
+	value, err := r.leaseValue(ctx, sid)
 	if err != nil || value == "" {
 		return err
 	}
-	parts := strings.SplitN(value, "|", 2)
+	parts := strings.SplitN(leaseOwnerPair(value), "|", 2)
 	if len(parts) != 2 {
 		return fmt.Errorf("invalid session lease")
 	}
@@ -684,4 +800,116 @@ func nextStreamID(id string) string {
 // UnregisterRunner runs only after all owners and the instance heartbeat exit.
 func (r Redis) UnregisterRunner(ctx context.Context, id string) error {
 	return r.Client.Del(ctx, runnerKey(id)).Err()
+}
+
+const preparationAttemptLimit = 6
+const preparationAttemptTimeout = 25 * time.Second
+
+var ErrPreparationBudget = errors.New("runner preparation budget exhausted")
+var ErrPreparationHistory = errors.New("runner preparation history unreadable")
+
+func preparationBudgetKey(runID string) string { return "runner:prep_budget:" + runID }
+
+var reservePreparation = redis.NewScript(`
+local key = KEYS[1]
+local now = tonumber(ARGV[1])
+local attempts = tonumber(redis.call('HGET', key, 'attempts') or '0')
+local deadline = tonumber(redis.call('HGET', key, 'deadline_unix_ms') or '0')
+if attempts > 0 and deadline == 0 then
+  -- The previous process exited before recording the outcome. Use its
+  -- latest possible failure time so a long outage cannot reset the budget.
+  local started = tonumber(redis.call('HGET', key, 'attempt_started_ms'))
+  deadline = math.min(now, started + tonumber(ARGV[3])) + 60000
+  redis.call('HSET', key, 'deadline_unix_ms', deadline)
+end
+if attempts >= tonumber(ARGV[2]) or (deadline ~= 0 and now >= deadline) then
+  return 0
+end
+redis.call('HINCRBY', key, 'attempts', 1)
+redis.call('HSET', key, 'attempt_started_ms', now)
+if deadline == 0 then return tonumber(ARGV[3]) end
+return math.min(tonumber(ARGV[3]), deadline - now)
+`)
+
+// BeginPreparation checks terminal history under the same lock that guards
+// admission and rejection, so stale deliveries cannot recreate their budget.
+func (r Redis) BeginPreparation(ctx context.Context, workspace string, claim PendingRun) (time.Duration, bool, error) {
+	guard, err := sessions.TryHistoryGuard(workspace, claim.Request.SessionID)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, true, r.ackPreparedClaim(ctx, claim)
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	defer func() {
+		if guard != nil {
+			_ = guard.Close()
+		}
+	}()
+	history, err := sessions.ReadRootMetadataAt(workspace, claim.Request.SessionID)
+	if err != nil {
+		return 0, false, errors.Join(ErrPreparationHistory, err)
+	}
+	started, ended := runState(history.Entries, claim.Request.RunID)
+	if _, partial := preLLMRejectedStart(history.Entries, claim.Request.RunID); partial && !ended {
+		err := guard.Close()
+		guard = nil
+		if err != nil {
+			return 0, false, err
+		}
+		return 0, true, r.FailClaim(ctx, workspace, claim, "")
+	}
+	kind, seq := lastControl(history.Entries, claim.Request.RunID)
+	atHandoff := claim.Request.Kind == "resume" && kind == "step_end" && seq == claim.Request.HandoffLogSeq
+	if (ended && !atHandoff) || (started && claim.Request.Kind == "start" && !claim.Reclaimed) {
+		return 0, true, r.ackPreparedClaim(ctx, claim)
+	}
+	millis, err := reservePreparation.Run(ctx, r.Client, []string{preparationBudgetKey(claim.Request.RunID)},
+		time.Now().UnixMilli(), preparationAttemptLimit, preparationAttemptTimeout.Milliseconds()).Int64()
+	if err != nil {
+		return 0, false, err
+	}
+	if millis == 0 {
+		return 0, false, ErrPreparationBudget
+	}
+	return time.Duration(millis) * time.Millisecond, false, nil
+}
+
+var resolvePreparation = redis.NewScript(`
+local key = KEYS[1]
+if redis.call('EXISTS', key) == 0 then return 0 end
+if ARGV[1] == '1' then
+  redis.call('HINCRBY', key, 'attempts', -1)
+  return 0
+end
+redis.call('HSETNX', key, 'deadline_unix_ms', ARGV[2])
+local attempts = tonumber(redis.call('HGET', key, 'attempts'))
+local deadline = tonumber(redis.call('HGET', key, 'deadline_unix_ms'))
+if attempts >= tonumber(ARGV[3]) or deadline <= tonumber(ARGV[4]) then return -1 end
+return deadline
+`)
+
+func (r Redis) FinishPreparationAttempt(ctx context.Context, runID string, normalWait bool) (time.Time, bool, error) {
+	wait := 0
+	if normalWait {
+		wait = 1
+	}
+	now := time.Now()
+	deadline, err := resolvePreparation.Run(ctx, r.Client, []string{preparationBudgetKey(runID)},
+		wait, now.Add(time.Minute).UnixMilli(), preparationAttemptLimit, now.UnixMilli()).Int64()
+	if deadline <= 0 || err != nil {
+		return time.Time{}, deadline == -1, err
+	}
+	return time.UnixMilli(deadline), false, nil
+}
+
+func (r Redis) clearPreparationBudget(ctx context.Context, runID string) error {
+	return r.Client.Del(ctx, preparationBudgetKey(runID)).Err()
+}
+
+func (r Redis) ackPreparedClaim(ctx context.Context, claim PendingRun) error {
+	if err := r.clearPreparationBudget(ctx, claim.Request.RunID); err != nil {
+		return err
+	}
+	return r.AckRun(ctx, claim.ID)
 }

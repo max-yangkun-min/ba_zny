@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { BladeClient } from '@blade-hq/agent-client';
+import { BladeApiError, type BladeClient } from '@blade-hq/agent-client';
 import Fastify from 'fastify';
 import { Engine } from '../server/engine.js';
 import type { CommandRow } from '../server/store.js';
 import { Store } from '../server/store.js';
 import { convertPersonalMessage } from '../server/feishu-message-provider.js';
-import {planPushes,pushEventData,pushProjectionFits} from '../server/push-delivery.js';
+import {planPushes,pushContextAttachments,pushEventData,pushProjectionFits} from '../server/push-delivery.js';
 import { registerPush } from '../server/push.js';
 import { testConfig } from './support.js';
 const scope = { connection_id: 'office', app_id: 'cli_office' };
@@ -23,7 +23,7 @@ function fixture() {
   let mode = 'ok';
   const response = (data: unknown) => ({ok:true,outcome:'success',reference_scope:scope,data:{code:0,data}});
   engine.blade.client = (() => ({connectors:{authorization:async()=>({...scope,enabled:true,connected:true,delivery_bound:true,subscription_state:'enabled',reference_scope:scope,push_identity:{platform:'feishu',...scope}})},feishuBots:{
-    getUserInfo:async()=>{if(mode==='denied') throw new Error('APP_PERMISSION_MISSING'); if(mode==='timeout') return new Promise(()=>{});return response({user:{name:'同事'}})},
+    getUserInfo:async()=>{if(mode.startsWith('http_')) throw new BladeApiError(new Response('',{status:Number(mode.slice(5))})); if(mode==='denied') throw new Error('APP_PERMISSION_MISSING'); if(mode==='timeout') return new Promise(()=>{});return response({user:{name:'同事'}})},
     getMessage:async(_id: string, request: {identity:string})=>{assert.equal(request.identity,'user'); return response({items:[raw('parent','引用正文')]})},
     getForwardedMessages:async()=>response({items:mode==='expanded' ? Array.from({length:10},(_,i)=>raw(`child-${i}`,'x'.repeat(30000))) : [raw('child','合并正文')]}),
     getDocumentMetadata:async()=>response({metas:[{doc_token:'ABC',title:'文档标题'}]}),
@@ -171,4 +171,61 @@ for(const mode of ['omitted','denied'])test(`500 字摘要不裁剪 item 正文�
   assert.equal(events[0].content,expected);assert.ok(events[0].content.endsWith('必须在今天确认合同'));
   assert.equal(pushProjectionFits(pending.source,[pushEventData(pending.source,pending.event)]),true);
  }finally{await app.close();await s.close()}
+});
+
+test('旧待推送单条裁剪 Unicode 正文，贴线元数据改短说明，超限原样报错', () => {
+  const base = {platform:'feishu', type:'message.personal', content:'', messageId:'om_legacy',
+    connectionId:scope.connection_id, appId:scope.app_id, conversionErrors:['RAW_MESSAGE_TOO_LARGE'],
+    eventUid:'legacy', deliveryId:null, accountId:'office', chatId:'oc_chat', chatType:'p2p' as const,
+    senderId:'ou_sender', origin:'live' as const, occurredAtMs:1, observedAtMs:1, mentionsMe:false, raw:{} };
+  const plan = (event: typeof base) => planPushes('alice','main',[{id:17,source:'sw',receivedAtMs:1,event}],3000);
+  const body = '𠮷'.repeat(65900);
+  const [turn] = plan({...base,content:body});
+  assert.deepEqual(turn.eventIds,[17]);
+  const event = (turn.contextAttachments[0].data as {events: Array<ReturnType<typeof pushEventData>>}).events[0];
+  assert.ok(event.content.length < body.length && body.startsWith(event.content));
+  assert.ok(event.content.length > 0 && event.content.length % 2 === 0);
+  assert.ok(pushProjectionFits('sw',[event]));
+  assert.ok(!pushProjectionFits('sw',[{...event,content:event.content+'𠮷'}]));
+  assert.match(turn.contextAttachments[0].content,/^部分飞书消息原文转换未完成.*消息 ID/);
+
+  let low = 0, high = 256 * 1024;
+  const withPadding = (size: number) => ({...base,conversionErrors:['x'.repeat(size)]});
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (pushProjectionFits('sw',[pushEventData('sw',withPadding(middle))],true)) low = middle;
+    else high = middle - 1;
+  }
+  const compact = withPadding(low);
+  assert.ok(!pushProjectionFits('sw',[pushEventData('sw',compact)]));
+  const [short] = plan(compact);
+  assert.deepEqual(short.eventIds,[17]);
+  assert.equal(short.contextAttachments[0].content,pushContextAttachments('sw',[pushEventData('sw',compact)],true)[0].content);
+  assert.deepEqual(short.contextAttachments[0].data?.events,[pushEventData('sw',compact)]);
+  assert.throws(()=>plan(withPadding(low+1)),/PERSONAL_CONTEXT_METADATA_TOO_LARGE/);
+
+  const clean = {...base, conversionErrors:[]};
+  const source = 'x'.repeat(64_000 - Array.from(pushContextAttachments('',[pushEventData('',clean)])[0].content).length);
+  assert.ok(pushProjectionFits(source,[pushEventData(source,clean)]));
+  assert.ok(!pushProjectionFits(source,[pushEventData(source,base)]));
+  assert.ok(pushProjectionFits(source,[pushEventData(source,base)],true));
+
+  const mixed = [{...event, content:'first'}, {...event,messageId:'om_ok',content:'second',conversionErrors:[]}];
+  assert.equal(pushContextAttachments('sw',mixed)[0].content.match(/部分飞书消息原文转换未完成/g)?.length,1);
+  assert.equal(pushContextAttachments('sw',[mixed[1]])[0].content.includes('部分飞书消息原文转换未完成'),false);
+});
+
+test('个人转换仅用固定分类记录 HTTP、超时和超大错误', async t => {
+  const s = fixture();
+  const warning = t.mock.method(console,'warn',()=>{});
+  try {
+    const item = {message_id:'m',chat_id:'oc_chat',chat_type:'p2p',raw:raw('m','正文'),content:'SW 原文',reference_scope:scope};
+    for (const mode of ['http_403','http_404','http_429','http_503','timeout','denied']) {
+      s.mode(mode);
+      assert.ok((await convertPersonalMessage(s.engine,'alice',item,20)).conversionErrors.length);
+    }
+    await convertPersonalMessage(s.engine,'alice',{raw_omitted:'too_large'});
+    assert.deepEqual(warning.mock.calls.map(call=>(call.arguments[1] as {reason:string}).reason),
+      ['http_403','http_404','http_429','http_503','timeout','other','oversized']);
+  } finally { warning.mock.restore(); await s.close(); }
 });

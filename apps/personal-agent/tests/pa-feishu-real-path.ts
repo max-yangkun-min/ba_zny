@@ -24,6 +24,7 @@ const authorization: FeishuBotConnection = {
   ...scope, provider: 'feishu', purpose: 'bot', reference_scope: scope, phase: 'ready',
   user_authorized: false, delivery_bound: true, subscription_state: 'enabled',
 };
+let officeUnavailable = false;
 const sent: Array<{ messageId: string; text: string; key: string }> = [];
 function connectEngine() {
   const engine = new Engine(store, config);
@@ -33,7 +34,8 @@ function connectEngine() {
   engine.modelSettings.sendOptions = async () => ({});
   const client = engine.blade.client('u');
   client.connectors.guide = async () => ({name:'connector.builtin.feishu',description:'飞书',content:'说明',questionnaire:JSON.parse(readFileSync('../../builtin/connectors/feishu/guide.json','utf8'))});
-  client.connectors.authorization = async () => ({...scope,enabled:true,connected:true,owner_open_id:'ou_owner',user_authorized:true,delivery_bound:true,phase:'ready'});
+  client.connectors.authorization = async () => ({...scope,enabled:true,connected:true,owner_open_id:'ou_owner',user_authorized:true,delivery_bound:true,phase:'ready',
+    ...(officeUnavailable ? {error:{code:'UPSTREAM_FAILURE',message:'fixture failure',retryable:true,trace_id:'fixture'}} : {})});
   client.connectors.rules = async () => ({groups:[]});
   const sdk = client.feishuBots;
   sdk.sendMessage = async (_connectionId, input) => {
@@ -71,9 +73,18 @@ try {
   const binding = engine.feishuBots.binding('u', assistant.id) as BotBinding;
   assert.equal(binding.status, 'active');
   const token = store.decrypt(binding.token_secret);
-  const first = event('oc_a', 'om_first', 'first-bot-input');
+  const original = event('oc_a', 'om_first', 'first-bot-input');
+  const first = {...original, chat_type:'p2p', sender_id:'ou_owner', raw:{...original.raw,chat_type:'p2p'}};
+  officeUnavailable = true;
   assert.equal((await engine.feishuBots.receive(token, first)).stored, 1);
   assert.equal((await engine.feishuBots.receive(token, first)).duplicates, 1);
+  await engine.feishuBots.tick();
+  const pending = store.get<BotInput>("SELECT * FROM feishu_bot_inputs WHERE message_id='om_first'")!;
+  assert.equal(pending.attempts,1);
+  assert.equal(pending.status,'pending');
+  assert.equal(pending.command_id,null);
+  officeUnavailable = false;
+  store.run('UPDATE feishu_bot_inputs SET next_attempt=0 WHERE id=?',pending.id);
   await engine.feishuBots.receive(token, event('oc_b', 'om_second', 'second-bot-input'));
   const runs: Array<{ requestId: string; executionId: string }> = [];
   for (const remoteId of ['om_first', 'om_second']) {
@@ -83,6 +94,11 @@ try {
     const session = await engine.blade.connect(assistant.id);
     await (engine as unknown as { process(c: typeof assistant): Promise<void> }).process(store.conversation(assistant.id)!);
     const payload = JSON.parse(store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', input.command_id)!.payload);
+    assert.equal(payload.messageId,input.id);
+    if (remoteId === first.message_id) {
+      assert.equal(input.id,pending.id);
+      assert.equal(payload.ownerInput,true);
+    }
     const requestId = payload.prepared.requestId;
     await until(() => !!store.get('SELECT p.message_id FROM activity_publications p WHERE p.command_id=?', input.command_id!), 'runner publishes for exact Feishu input');
     await until(async () => (await session.getDelivery(requestId)).queueStatus === 'consumed' && session.getState().lastRun?.status === 'completed', 'exact request consumed and execution ends');
@@ -94,10 +110,8 @@ try {
   }
   await engine.feishuBots.tick();
   assert.equal(sent.length, 2);
-  assert.equal(sent[0].messageId, 'om_first');
-  assert.ok(sent[0].text.includes('first-bot-input'));
-  assert.equal(sent[1].messageId, 'om_second');
-  assert.ok(sent[1].text.includes('second-bot-input'));
+  assert.ok(sent.find(item => item.messageId === 'om_first')?.text.includes('first-bot-input'));
+  assert.ok(sent.find(item => item.messageId === 'om_second')?.text.includes('second-bot-input'));
   assert.equal(new Set(sent.map(item => item.key)).size, 2);
   await engine.feishuBots.tick();
   assert.equal(sent.length, 2);
@@ -106,6 +120,32 @@ try {
   for (const run of runs) assert.ok(facts.entries.some((entry: { kind: string; input_request_id?: string }) => entry.kind === 'message' && entry.input_request_id === run.requestId));
   assert.equal(store.get<{ count: number }>("SELECT count(*) AS count FROM feishu_bot_outputs WHERE status='sent'")!.count, 2);
   assert.ok(store.all<{ source: string }>("SELECT source FROM messages WHERE role='assistant'").every(message => message.source === assistant.id));
+  const botSession = await engine.blade.connect(assistant.id);
+  officeUnavailable = true;
+  await engine.feishuBots.receive(token, event('oc_a', 'om_ask', 'ask'));
+  await engine.feishuBots.tick();
+  const processBot = () => (engine as unknown as {process(c:typeof assistant):Promise<void>}).process(store.conversation(assistant.id)!);
+  await processBot();
+  await until(() => botSession.getState().status === 'waiting_for_input', 'bot question reaches native wait');
+  engine.questions.sync(store.conversation(assistant.id)!,botSession);
+  const botQuestion = store.messages('u',undefined,100,assistant.id).find(message=>message.askUserQuestion)!;
+  assert.ok(botQuestion);
+  await engine.feishuBots.tick();
+  const botQuestionOutput = store.get<{remote_message_id:string}>('SELECT remote_message_id FROM feishu_bot_outputs WHERE publication_id=?',botQuestion.id)!;
+  await engine.feishuBots.receive(token, {...event('oc_a','om_answer','Yes'),reply_to_message_id:botQuestionOutput.remote_message_id});
+  await engine.feishuBots.tick();
+  const botAnswer = store.get<BotInput>("SELECT * FROM feishu_bot_inputs WHERE message_id='om_answer'")!;
+  assert.equal(botAnswer.status,'queued');
+  const answerCommand = store.get<{kind:string;payload:string}>('SELECT kind,payload FROM commands WHERE id=?',botAnswer.command_id!)!;
+  assert.equal(answerCommand.kind,'answer');
+  assert.equal(JSON.parse(answerCommand.payload).messageId,botAnswer.id);
+  await until(async()=>{await processBot();return store.question('u',botQuestion.id)?.status==='answered' && botSession.getState().lastRun?.status==='completed';},'bot answer continues the original run while office authorization fails');
+  const botCaller = createRouter(engine).createCaller({owner:'u',actor:'u',sourceVerified:true,engine});
+  const botTimeline = await botCaller.history({before:Number.MAX_SAFE_INTEGER,conversationId:assistant.id});
+  assert.deepEqual(botTimeline,engine.snapshot('u',assistant.id).messages);
+  assert.ok(botTimeline.some(message=>message.id===botAnswer.id && message.replyTo===botQuestion.id));
+  officeUnavailable = false;
+
   // Owner-facing forwarding crosses the same real SDK/queue/runner/app RPC path.
   engine.close(); engine=connectEngine();
   store.run('UPDATE conversations SET archived=1 WHERE id=?', assistant.id);
@@ -117,7 +157,7 @@ try {
   await caller.send({requestId:crypto.randomUUID(),content:'ask',attachments:[]});await processMain();
   await until(()=>session.getState().status==='waiting_for_input','owner question reaches native wait');
   engine.questions.sync(store.conversation(main.id)!,session);
-  const question=store.messages('u').find(m=>m.askUserQuestion)!;assert.ok(question);
+  const question=store.messages('u').find(m=>m.askUserQuestion?.status==='waiting')!;assert.ok(question);
   await engine.feishuForwarding.tick();assert.ok(sent.some(item=>item.messageId===question.id));
   const office=await engine.blade.client('u').connectors.authorization('connector.builtin.feishu');
   assert.equal(await engine.feishuForwarding.receive('u',office,{type:'card.action.trigger',platform:'feishu',...scope,chat_id:'oc_owner',sender_id:'ou_owner',message_id:'card-action:real-click',content:'Yes',reply_to_message_id:`forward-${question.id}`,action:{event_id:'real-click',question_id:question.id,message_id:`forward-${question.id}`,option_id:'0',label:'Yes'}}),true);

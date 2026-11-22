@@ -251,6 +251,8 @@ func (d *queueDispatcher) dispatchSession(ctx context.Context, sid string) error
 						if evidenceErr != nil {
 							return evidenceErr
 						}
+						// A durable pre-LLM rejection is consumed evidence for this
+						// attempt, even though no user message entered model history.
 						if evidence.Status != "consumed" || evidence.ExecutionID != *item.ExecutionID {
 							if evidence.Status != "not_found" {
 								return fmt.Errorf("queue request consumption identity is unresolved: %s", item.ID)

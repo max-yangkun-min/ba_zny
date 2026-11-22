@@ -2,7 +2,10 @@ package hooks
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -23,7 +26,11 @@ type Event struct {
 	Message    string         `json:"message"`
 }
 
+var ErrNotApplicable = errors.New("hook is not applicable")
+
 type Result struct {
+	Err        error
+	Canceled   bool
 	Decision   string
 	Reason     string
 	ToolInput  map[string]any
@@ -52,9 +59,6 @@ type Runner struct {
 
 func New(configs []json.RawMessage, exec Executor) *Runner {
 	r := &Runner{rules: make(map[string][]rule), exec: exec}
-	if exec == nil {
-		return r
-	}
 	for _, raw := range configs {
 		var value config
 		if json.Unmarshal(raw, &value) != nil {
@@ -67,16 +71,45 @@ func New(configs []json.RawMessage, exec Executor) *Runner {
 	return r
 }
 
+// ChatStartDigest fingerprints the commands in execution order.
+func (r *Runner) ChatStartDigest() string {
+	var rules []rule
+	for _, rule := range r.rules["ChatStart"] {
+		if !matches(rule.Matcher, "") {
+			continue
+		}
+		effective := rule
+		effective.Hooks = nil
+		for _, command := range rule.Hooks {
+			if command.Type == "" || command.Type == "command" {
+				command.Type = "command"
+				effective.Hooks = append(effective.Hooks, command)
+			}
+		}
+		if len(effective.Hooks) > 0 {
+			rules = append(rules, effective)
+		}
+	}
+	if len(rules) == 0 {
+		return ""
+	}
+	raw, _ := json.Marshal(rules)
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
+}
+
 func (r *Runner) Run(ctx context.Context, event Event) Result {
+	return r.run(ctx, event, time.Now().Add(300*time.Second))
+}
+
+func (r *Runner) run(ctx context.Context, event Event, deadline time.Time) Result {
 	merged := Result{Decision: "allow"}
-	if r == nil || r.exec == nil {
+	if r == nil {
 		return merged
 	}
 	target := ""
 	if event.Name == "PreToolUse" || event.Name == "PostToolUse" || event.Name == "SkillStart" || event.Name == "SkillEnd" {
 		target = event.ToolName
 	}
-	deadline := time.Now().Add(300 * time.Second)
 	for _, rule := range r.rules[event.Name] {
 		if !matches(rule.Matcher, target) {
 			continue
@@ -85,23 +118,52 @@ func (r *Runner) Run(ctx context.Context, event Event) Result {
 			if item.Type != "" && item.Type != "command" {
 				continue
 			}
+			if ctx.Err() != nil {
+				merged.Canceled = true
+				return merged
+			}
 			remaining := time.Until(deadline)
 			if remaining <= 0 {
+				if merged.Decision != "deny" {
+					merged.Err = errors.New("钩子执行超过本轮时间上限")
+				}
 				return merged
 			}
 			timeout := time.Duration(item.Timeout * float64(time.Second))
-			if timeout <= 0 || timeout > 300*time.Second {
+			if item.Timeout > 300 {
+				timeout = 300 * time.Second
+			} else if timeout <= 0 {
 				timeout = 60 * time.Second
 			}
 			if timeout > remaining {
 				timeout = remaining
 			}
+			if r.exec == nil {
+				if merged.Decision != "deny" {
+					merged.Err = errors.New("会话没有可执行钩子的沙盒运行时")
+				}
+				return merged
+			}
 			payload := boundedPayload(event)
 			callCtx, cancel := context.WithTimeout(ctx, timeout)
 			code, output, err := r.exec.ExecuteHook(callCtx, item.Command, payload, timeout)
+			expired := callCtx.Err()
 			cancel()
-			if err != nil {
+			if ctx.Err() != nil {
+				merged.Canceled = true
+				return merged
+			}
+			if errors.Is(err, ErrNotApplicable) {
 				continue
+			}
+			if err != nil || expired != nil || (code != 0 && code != 2) {
+				if merged.Decision != "deny" {
+					merged.Err = fmt.Errorf("钩子执行失败（退出码 %d）", code)
+					if errors.Is(err, context.DeadlineExceeded) || errors.Is(expired, context.DeadlineExceeded) {
+						merged.Err = errors.New("钩子执行超时")
+					}
+				}
+				return merged
 			}
 			output = strings.TrimSpace(output)
 			if code == 2 {
@@ -110,12 +172,13 @@ func (r *Runner) Run(ctx context.Context, event Event) Result {
 				if merged.Reason == "" {
 					merged.Reason = "Denied by hook"
 				}
+				continue
 			}
 			var change struct {
 				ToolInput  map[string]any `json:"tool_input"`
 				ToolResult *string        `json:"tool_result"`
 			}
-			if code != 2 && json.Unmarshal([]byte(output), &change) == nil {
+			if json.Unmarshal([]byte(output), &change) == nil {
 				if change.ToolInput != nil {
 					merged.ToolInput = change.ToolInput
 					event.ToolInput = change.ToolInput

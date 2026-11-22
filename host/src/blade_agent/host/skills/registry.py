@@ -49,10 +49,7 @@ from .registry_files import (
     skill_id_parts as _skill_id_parts,
 )
 from .registry_query import (
-    AUTO_SKILL_SEARCH_RESULT_LIMIT as _AUTO_SKILL_SEARCH_RESULT_LIMIT,
-    extract_message_text as _extract_message_text,
     matches_query as _matches_query,
-    should_auto_search,
 )
 from .registry_update import update_session_skill_impl
 
@@ -640,22 +637,6 @@ class SkillRegistry:
             verify=get_ssl_verify(),
         )
         response.raise_for_status()
-
-    def auto_search(
-        self,
-        message: object,
-        *,
-        session_dir: Path | None = None,
-        registry_token: str | None = None,
-        top_k: int = _AUTO_SKILL_SEARCH_RESULT_LIMIT,
-    ) -> list[SkillMeta]:
-        if not should_auto_search(message):
-            return []
-        return self.search_hub(
-            _extract_message_text(message),
-            top_k=top_k,
-            registry_token=registry_token,
-        )
 
     def fetch_remote_content(
         self,

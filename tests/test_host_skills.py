@@ -191,7 +191,7 @@ def test_skill_registry_resolve_skill_checks_session_then_remote(
     assert (dest_dir / canonical_to_disk("remote/ops") / "SKILL.md").exists()
 
 
-def test_skill_registry_auto_search_and_session_skill_listing(tmp_path: Path) -> None:
+def test_skill_registry_session_skill_listing(tmp_path: Path) -> None:
     builtin_dir = tmp_path / "builtin"
     session_dir = tmp_path / "session"
     _write_skill_doc(
@@ -209,14 +209,7 @@ def test_skill_registry_auto_search_and_session_skill_listing(tmp_path: Path) ->
     registry = SkillRegistry(registry_url="")
 
     session_skills = registry.get_session_skills(session_dir)
-    auto_results = registry.auto_search(
-        "请帮我修复代码里的问题", session_dir=session_dir
-    )
-    skipped = registry.auto_search("你好", session_dir=session_dir)
-
     assert [item.skill_id for item in session_skills] == ["session/skill-b"]
-    assert auto_results == []
-    assert skipped == []
 
 
 def test_skill_registry_hub_search_is_not_limited_by_scenario_candidates(

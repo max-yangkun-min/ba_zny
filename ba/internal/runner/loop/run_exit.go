@@ -129,7 +129,7 @@ func (r *runState) finishAndCompact(outcome sessions.RunOutcome) error {
 	}
 	r.runStatus = outcome.Status
 	var idleRequest *runner.RunRequest
-	if !r.compactedThisRun && !r.handle.Rewound() {
+	if !r.compactedThisRun && !r.handle.Rewound() && !errors.Is(context.Cause(r.ctx), runner.ErrLeaseLost) {
 		var err error
 		idleRequest, err = r.finishCompaction()
 		if err != nil && !errors.Is(err, compaction.ErrSkipped) && e.Logger != nil {
@@ -139,12 +139,14 @@ func (r *runState) finishAndCompact(outcome sessions.RunOutcome) error {
 	if r.workCtx.Err() != nil {
 		_, _, _ = r.handle.DrainRunCommands(r.ctx, r.claim.Request.RunID, r.branchTip, true)
 	}
-	r.stopRenew()
+	r.stopWatchers()
 	finished := r.handle
 	r.handle = nil
 	closeErr := finished.Close(r.ctx)
 	if idleRequest != nil && closeErr == nil {
-		if _, err := e.Redis.SubmitRun(r.ctx, *idleRequest); err != nil && e.Logger != nil {
+		submitCtx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), 5*time.Second)
+		defer cancel()
+		if _, err := e.Redis.SubmitRun(submitCtx, *idleRequest); err != nil && e.Logger != nil {
 			e.Logger.Warn("idle compaction submission failed", "session_id", r.lookup.SessionID, "error_type", fmt.Sprintf("%T", err))
 		}
 	}
@@ -186,7 +188,7 @@ func (r *runState) handoff(index int) error {
 		}
 	}
 	observability.Handoff()
-	r.stopRenew()
+	r.stopWatchers()
 	finished := r.handle
 	r.handle = nil
 	r.runStatus = "handoff"

@@ -6,11 +6,25 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
+	"github.com/redis/go-redis/v9"
 )
+
+type claimSetupKey struct{}
+type claimSetup struct {
+	lifetime        context.Context
+	chatStartDigest string
+}
+
+func WithClaimSetup(ctx, lifetime context.Context, chatStartDigest string) context.Context {
+	return context.WithValue(ctx, claimSetupKey{}, claimSetup{lifetime, chatStartDigest})
+}
+
+var ErrAdmissionAck = errors.New("durable runner admission acknowledgment uncertain")
 
 // StartClaim locks the history before claiming the Redis lease. A reclaimed
 // delivery belongs to a lost runner, while a new resume is a planned handoff.
@@ -29,11 +43,20 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		return nil, err
 	}
 	started, ended := runState(entries, claim.Request.RunID)
+	if !ended {
+		if start, ok := preLLMRejectedStart(entries, claim.Request.RunID); ok {
+			if err := CompletePreLLMRejection(ctx, writer, start); err != nil {
+				_ = writer.Close()
+				return nil, err
+			}
+			ended = true
+		}
+	}
 	if ended && !started {
 		if err := writer.Close(); err != nil {
 			return nil, err
 		}
-		return nil, r.AckRun(ctx, claim.ID)
+		return nil, r.ackPreparedClaim(ctx, claim)
 	}
 	step := lastStepEnd(entries, claim.Request.RunID)
 	if err = r.PruneDeadLease(ctx, claim.Request.SessionID); err != nil {
@@ -89,7 +112,7 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		if closeErr != nil {
 			return nil, closeErr
 		}
-		return nil, r.AckRun(ctx, claim.ID)
+		return nil, r.ackPreparedClaim(ctx, claim)
 	}
 	var approval []sessions.Entry
 	if claim.Request.Kind == "start" && !started {
@@ -111,7 +134,7 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 			if err := writer.Close(); err != nil {
 				return nil, err
 			}
-			return nil, r.AckRun(ctx, claim.ID)
+			return nil, r.ackPreparedClaim(ctx, claim)
 		}
 	}
 	if expected := claim.Request.ExpectedAdmissionLogSeq; expected != nil && *expected != sessions.AdmissionLogSeq(sessions.HistoryFromEntries(entries)) {
@@ -123,7 +146,7 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		if err := writer.Close(); err != nil {
 			return nil, err
 		}
-		return nil, r.AckRun(ctx, claim.ID)
+		return nil, r.ackPreparedClaim(ctx, claim)
 	}
 	if claim.Request.Kind == "resume" && !started {
 		writer.Close()
@@ -178,49 +201,109 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		writer.Close()
 		return nil, err
 	}
+	setup, _ := ctx.Value(claimSetupKey{}).(claimSetup)
+	if setup.lifetime == nil {
+		setup.lifetime = ctx
+	}
 	lease := Lease{Redis: r, SessionID: claim.Request.SessionID, RunnerID: runnerID, UserID: claim.Request.UserID}
+	acquired := time.Now()
 	if err = lease.Acquire(ctx, limit); err != nil {
 		writer.Close()
 		return nil, err
 	}
-	transferred := false
+	ownerCtx, cancelOwner, stopLease := lease.keep(setup.lifetime, acquired)
+	prepareCtx, cancelPrepare := context.WithCancelCause(ctx)
+	stopForward := context.AfterFunc(ownerCtx, func() { cancelPrepare(context.Cause(ownerCtx)) })
+	defer func() { stopForward(); cancelPrepare(nil) }()
+	handle := &RunHandle{writer: writer, lease: lease, ownerCtx: ownerCtx, cancelOwner: cancelOwner, stopLease: stopLease,
+		RunSpec: frozen, ResumeFrom: step, runID: claim.Request.RunID, claimID: claim.ID,
+		Recovering: claim.Request.Kind == "recover", economicalCompaction: claim.Request.EconomicalCompaction}
+	transferred, durable := false, false
 	defer func() {
-		if !transferred {
-			_ = writer.Close()
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			defer cancel()
-			_ = lease.Release(cleanupCtx)
+		if transferred {
+			return
 		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if handle.leaseLost() {
+			if durable {
+				_ = handle.finishLeaseLost(cleanup, true)
+			} else {
+				_ = r.ReturnRun(cleanup, claim, runnerID)
+			}
+		}
+		stopLease()
+		_ = lease.Release(cleanup)
+		_ = writer.Close()
 	}()
 	for _, ready := range prepare {
-		if err = ready(ctx, entries); err != nil {
+		if err = ready(prepareCtx, entries); err != nil {
+			if handle.leaseLost() {
+				return nil, ErrLeaseLost
+			}
 			return nil, err
 		}
 	}
+	if err := context.Cause(prepareCtx); err != nil {
+		return nil, err
+	}
+	// Verify again after the ready callbacks, before the first durable write.
+	if err := lease.renew(prepareCtx); err != nil {
+		if errors.Is(err, ErrLeaseLost) {
+			cancelOwner(ErrLeaseLost)
+		}
+		return nil, err
+	}
+	if err := context.Cause(prepareCtx); err != nil {
+		return nil, err
+	}
 	if claim.Request.Kind == "start" {
 		record.Extra["recovery_request"], _ = json.Marshal(claim.Request)
+		if setup.chatStartDigest != "" {
+			// An outstanding child question takes the child-continuation path.
+			childContinuation := slices.ContainsFunc(sessions.PendingQuestions(sessions.HistoryFromEntries(entries)),
+				func(question sessions.PendingQuestion) bool { return question.LoopName != "root" && !question.Legacy })
+			if !childContinuation {
+				record.Extra["chat_start_rules_digest"] = quoted(setup.chatStartDigest)
+			}
+		}
 		if len(approval) > 0 {
 			record.Extra["approved_request_id"] = quoted(claim.Request.Input.ClientRequestID)
 		}
 		if claim.Request.ModelRecoveryFrom != "" {
 			record.Extra["model_recovery_from"] = quoted(claim.Request.ModelRecoveryFrom)
 		}
-		if _, err = writer.AppendImagesBatch(ctx, append([]sessions.Entry{record}, approval...)); err != nil {
+		if _, err = writer.AppendImagesBatch(prepareCtx, append([]sessions.Entry{record}, approval...)); err != nil {
 			return nil, err
 		}
 	}
 	if claim.Request.Kind == "recover" {
-		if _, err := writer.Append(ctx, sessions.Entry{Kind: "run_recovered", Extra: map[string]json.RawMessage{"run_id": quoted(claim.Request.RunID)}}); err != nil {
+		if _, err := writer.Append(prepareCtx, sessions.Entry{Kind: "run_recovered", Extra: map[string]json.RawMessage{"run_id": quoted(claim.Request.RunID)}}); err != nil {
 			return nil, err
 		}
 	}
-	// Economic maintenance does not change the business running row. Retain
-	// its original pending claim so a dead owner is reclaimed, never replayed.
+	durable = true
+	_ = r.clearPreparationBudget(ownerCtx, claim.Request.RunID)
+	// Economic maintenance keeps its delivery pending until the durable end.
 	if !claim.Request.EconomicalCompaction {
-		_ = r.AckRun(ctx, claim.ID)
+		ackCtx, cancelAck := context.WithTimeout(ownerCtx, time.Second)
+		err = lease.ack(ackCtx, claim.ID)
+		cancelAck()
+		if err != nil && !errors.Is(err, ErrLeaseLost) && ownerCtx.Err() == nil {
+			ackCtx, cancelAck = context.WithTimeout(ownerCtx, time.Second)
+			err = lease.ack(ackCtx, claim.ID)
+			cancelAck()
+		}
+		if errors.Is(err, ErrLeaseLost) || handle.leaseLost() {
+			cancelOwner(ErrLeaseLost)
+			return nil, ErrLeaseLost
+		}
+		if err != nil {
+			return nil, errors.Join(ErrAdmissionAck, err)
+		}
+		handle.claimID = ""
 	}
 	transferred = true
-	handle := &RunHandle{writer: writer, lease: lease, RunSpec: frozen, ResumeFrom: step, runID: claim.Request.RunID, claimID: claim.ID, Recovering: claim.Request.Kind == "recover", economicalCompaction: claim.Request.EconomicalCompaction}
 	if input := claim.Request.Input; input != nil && input.StartReason == "pack-event" {
 		handle.packEvent, handle.requestID = input.PackEvent, input.ClientRequestID
 	}
@@ -296,11 +379,11 @@ func quoted(s string) json.RawMessage { raw, _ := json.Marshal(s); return raw }
 
 // FailClaim records a rejected delivery under the same history lock as normal
 // runs, then acknowledges it. A transient write failure leaves it recoverable.
-func (r Redis) FailClaim(ctx context.Context, workspace string, claim PendingRun, reason string) error {
+func (r Redis) FailClaim(ctx context.Context, workspace string, claim PendingRun, reason string, messages ...string) error {
 	writer, err := (HistoryWrites{Workspace: workspace, Queue: r}).Open(ctx, claim.Request.SessionID)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return r.AckRun(ctx, claim.ID)
+			return r.ackPreparedClaim(ctx, claim)
 		}
 		return err
 	}
@@ -310,39 +393,88 @@ func (r Redis) FailClaim(ctx context.Context, workspace string, claim PendingRun
 		return err
 	}
 	started, ended := runState(entries, claim.Request.RunID)
-	manualRequest := claim.Request.Input != nil && claim.Request.Input.StartReason == "manual-compaction"
-	if !ended && !started && manualRequest {
-		if _, err := writer.Append(ctx, rejectedRunEntry(claim.Request, reason)); err != nil {
-			return err
-		}
-	} else if !ended {
-		if !started {
+	if !ended {
+		switch start, partial := preLLMRejectedStart(entries, claim.Request.RunID); {
+		case partial:
+			err = CompletePreLLMRejection(ctx, writer, start)
+		case !started && claim.Request.Input != nil && claim.Request.Input.StartReason == "manual-compaction":
+			_, err = writer.Append(ctx, rejectedRunEntry(claim.Request, reason))
+		case !started:
+			message := "消息准备失败，请稍后重试。"
+			if len(messages) > 0 && messages[0] != "" {
+				message = messages[0]
+			}
 			spec, _ := json.Marshal(map[string]string{"session_id": claim.Request.SessionID, "user_id": claim.Request.UserID})
-			start, err := sessions.RunStartEntry(claim.Request.RunID, spec)
-			if err != nil {
-				return err
+			start, startErr := sessions.RunStartEntry(claim.Request.RunID, spec)
+			if startErr != nil {
+				return startErr
 			}
-			if _, err = writer.Append(ctx, start); err != nil {
-				return err
+			start.Extra["pre_llm_rejected"] = json.RawMessage(`true`)
+			start.Extra["error_code"] = quoted(reason)
+			start.Extra["user_message"] = quoted(message)
+			if input := claim.Request.Input; input != nil {
+				start.Extra["client_request_id"] = quoted(input.ClientRequestID)
+				start.Extra["start_reason"] = quoted(input.StartReason)
 			}
+			end, endErr := preLLMRejectedEnd(start)
+			if endErr != nil {
+				return endErr
+			}
+			_, err = writer.AppendBatch(ctx, []sessions.Entry{start, end})
+		default:
+			end, endErr := sessions.RunEndEntry(claim.Request.RunID, sessions.RunOutcome{
+				Status: "failed", FinishReason: reason, CompactionRun: manualRunStarted(entries, claim.Request.RunID),
+			})
+			if endErr != nil {
+				return endErr
+			}
+			if claim.Request.EconomicalCompaction {
+				end.Extra["economical_compaction"] = json.RawMessage(`true`)
+			}
+			_, err = writer.Append(ctx, end)
 		}
-		end, err := sessions.RunEndEntry(claim.Request.RunID, sessions.RunOutcome{
-			Status: "failed", FinishReason: reason, CompactionRun: manualRunStarted(entries, claim.Request.RunID),
-		})
 		if err != nil {
 			return err
 		}
-		if claim.Request.EconomicalCompaction {
-			end.Extra["economical_compaction"] = json.RawMessage(`true`)
-		}
-		if _, err = writer.Append(ctx, end); err != nil {
-			return err
+	}
+	return r.ackPreparedClaim(ctx, claim)
+}
+
+func preLLMRejectedStart(entries []sessions.Entry, runID string) (sessions.Entry, bool) {
+	for _, entry := range sessions.EntriesAfterImport(entries) {
+		if entry.Kind == "run_start" && string(entry.Extra["pre_llm_rejected"]) == "true" &&
+			string(entry.Extra["run_id"]) == string(quoted(runID)) {
+			return entry, true
 		}
 	}
-	if err := writer.Close(); err != nil {
+	return sessions.Entry{}, false
+}
+
+func preLLMRejectedEnd(start sessions.Entry) (sessions.Entry, error) {
+	var runID, code, message string
+	_ = json.Unmarshal(start.Extra["run_id"], &runID)
+	_ = json.Unmarshal(start.Extra["error_code"], &code)
+	_ = json.Unmarshal(start.Extra["user_message"], &message)
+	end, err := sessions.RunEndEntry(runID, sessions.RunOutcome{Status: "failed", FinishReason: code, Error: message})
+	if err != nil {
+		return end, err
+	}
+	for _, key := range []string{"pre_llm_rejected", "error_code", "user_message", "client_request_id"} {
+		if field, ok := start.Extra[key]; ok {
+			end.Extra[key] = field
+		}
+	}
+	return end, nil
+}
+
+// CompletePreLLMRejection repairs the durable prefix while holding the history lock.
+func CompletePreLLMRejection(ctx context.Context, writer *sessions.Writer, start sessions.Entry) error {
+	end, err := preLLMRejectedEnd(start)
+	if err != nil {
 		return err
 	}
-	return r.AckRun(ctx, claim.ID)
+	_, err = writer.Append(ctx, end)
+	return err
 }
 
 func manualRunStarted(entries []sessions.Entry, id string) bool {
@@ -450,10 +582,72 @@ func (h *RunHandle) EndWithOutcome(ctx context.Context, outcome sessions.RunOutc
 
 // AppendEnd persists run_end while retaining the session lock, allowing the
 // caller to finish automatic compaction before another run can start.
+func (h *RunHandle) readRunState() (bool, bool, error) {
+	entries, err := h.Entries()
+	if err != nil {
+		return false, false, err
+	}
+	started, ended := runState(entries, h.runID)
+	kind, _ := lastControl(entries, h.runID)
+	return started, ended && (kind == "run_end" || !started), nil
+}
+
+func (h *RunHandle) finishLeaseLost(ctx context.Context, requirePending bool) error {
+	if requirePending {
+		if h.claimID == "" {
+			return nil
+		}
+		pending, err := h.lease.Redis.Client.XPendingExt(ctx, &redis.XPendingExtArgs{
+			Stream: pendingRuns, Group: runnerGroup, Start: h.claimID, End: h.claimID,
+			Count: 1, Consumer: h.lease.RunnerID,
+		}).Result()
+		if err != nil || len(pending) == 0 {
+			return err
+		}
+	}
+	_, ended, err := h.readRunState()
+	if err != nil {
+		return err
+	}
+	if !ended {
+		entries, err := h.Entries()
+		if err != nil {
+			return err
+		}
+		if err := h.appendEnd(ctx, sessions.RunOutcome{Status: "interrupted", FinishReason: "lease_lost",
+			CompactionRun: manualRunStarted(entries, h.runID)}); err != nil {
+			return err
+		}
+	}
+	if h.claimID != "" {
+		err = ackPendingForConsumer.Run(ctx, h.lease.Redis.Client, []string{pendingRuns}, runnerGroup, h.claimID, h.lease.RunnerID).Err()
+		if err == nil {
+			h.claimID = ""
+		}
+	}
+	return err
+}
+
 func (h *RunHandle) AppendEnd(ctx context.Context, outcome sessions.RunOutcome) error {
 	if h == nil {
 		return errors.New("run handle is nil")
 	}
+	lost := h.leaseLost()
+	if !lost && h.cancelOwner != nil {
+		lost = errors.Is(h.lease.renew(context.WithoutCancel(ctx)), ErrLeaseLost)
+		if lost {
+			h.cancelOwner(ErrLeaseLost)
+		}
+	}
+	if lost {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		return h.finishLeaseLost(cleanup, false)
+	}
+	return h.appendEnd(ctx, outcome)
+}
+
+func (h *RunHandle) appendEnd(ctx context.Context, outcome sessions.RunOutcome) error {
 	if outcome.Status == "" {
 		return fmt.Errorf("run status is required")
 	}
@@ -485,6 +679,6 @@ func (h *RunHandle) AppendEnd(ctx context.Context, outcome sessions.RunOutcome) 
 	if h.economicalCompaction {
 		record.Extra["economical_compaction"] = json.RawMessage(`true`)
 	}
-	_, err = h.Append(ctx, record)
+	_, err = h.writer.Append(ctx, record)
 	return err
 }

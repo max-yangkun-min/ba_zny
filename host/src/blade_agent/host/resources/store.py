@@ -35,7 +35,7 @@ from ..session_skill_mutation import SessionSkillMutationCoordinator
 
 logger = logging.getLogger(__name__)
 
-KINDS = ("plugins", "hooks")
+KINDS = ("plugins",)
 
 _SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
@@ -603,33 +603,7 @@ class ResourceStore:
 
     def install(self, kind: str, name: str, digest: str, package: Path, *, source: str = "account") -> Installed:
         """Install a resource; plugins use create-only two-state publication."""
-        if kind == "plugins":
-            return self._install_plugin(name, digest, package, source=source)
-        target = self.dir(kind, name)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.parent / f".{name}.{uuid.uuid4().hex}.tmp"
-        placeholder = self._meta_path(kind, name)
-        fresh_meta = not placeholder.exists()
-        if fresh_meta:
-            placeholder.parent.mkdir(parents=True, exist_ok=True)
-            placeholder.write_text(
-                json.dumps({"kind": kind, "name": name, "digest": "", "source": source}), "utf-8"
-            )
-        try:
-            shutil.copytree(package, tmp, symlinks=False)
-            self._swap_in(tmp, target)
-        except BaseException:
-            shutil.rmtree(tmp, ignore_errors=True)
-            if fresh_meta and not target.exists():
-                self._meta_path(kind, name).unlink(missing_ok=True)
-            raise
-        record: dict = {"kind": kind, "name": name, "digest": digest, "source": source}
-        if kind == "hooks":
-            hook_file = target / "hook.json"
-            if hook_file.is_file():
-                record["sha256"] = hashlib.sha256(hook_file.read_bytes()).hexdigest()
-        self._write_json_atomically(self._meta_path(kind, name), record)
-        return Installed(kind, name, digest, source, target)
+        return self._install_plugin(name, digest, package, source=source)
 
     def uninstall(self, kind: str, name: str) -> None:
         name = self.validate_resource_name(kind, name)
@@ -694,28 +668,6 @@ class ResourceStore:
             if legacy.is_dir():
                 shutil.rmtree(legacy, ignore_errors=True)
                 n += 1
-        for base in (self.root / "hooks",):
-            if not base.is_dir():
-                continue
-            for path in base.iterdir():
-                if not (path.is_dir() and path.name.startswith(".")):
-                    continue
-                if path.name.endswith(".tmp"):
-                    shutil.rmtree(path, ignore_errors=True)
-                    n += 1
-                elif path.name.endswith(".old"):
-                    stem = path.name[1 : -len(".old")]
-                    name, _, hexpart = stem.rpartition(".")
-                    if len(hexpart) != 32 or not all(c in "0123456789abcdef" for c in hexpart) or not name:
-                        shutil.rmtree(path, ignore_errors=True)
-                        n += 1
-                        continue
-                    target = path.parent / name
-                    if target.exists():
-                        shutil.rmtree(path, ignore_errors=True)
-                    else:
-                        path.replace(target)
-                    n += 1
         return n
 
 

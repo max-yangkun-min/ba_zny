@@ -35,7 +35,7 @@ def test_run_spec_rejects_unsupported_reasoning_without_masking_server_errors(
         thinking_request_format="qwen_enable_thinking", thinking_off_mode="unsupported",
         reasoning_effort_map={"low": "low", "high": "high"},
     )], default_model="mandatory-thinking")
-    monkeypatch.setattr(engine, "_pre_chat_resource_sync", AsyncMock())
+    monkeypatch.setattr(engine._resources.sync, "ensure", lambda _sid: None)
     monkeypatch.setattr(internal_runner, "_registry_token", AsyncMock(return_value=None))
     service_auth.configure(manager.workspace)
     app = FastAPI()

@@ -45,13 +45,15 @@ func resolveSubagent(children []sessions.Session, name string) (sessions.Session
 	return sessions.Session{}, errors.New("找不到当前会话的直属子智能体")
 }
 
+var errSubagentUnsubmitted = errors.New("找不到子智能体的执行请求")
+
 func (q queueBusiness) bindSubagentWait(ctx context.Context, child sessions.Session) (subagentQueueRef, error) {
 	ref := subagentQueueRef{child: child}
 	query := "SELECT client_request_id FROM queued_chat_messages WHERE session_id=" + sqlBind(q.store.Postgres, 1) +
 		" AND client_request_id IS NOT NULL ORDER BY created_at DESC,id DESC LIMIT 1"
 	err := q.store.DB.QueryRowContext(ctx, query, child.ID).Scan(&ref.requestID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ref, errors.New("找不到子智能体的执行请求")
+		return ref, errSubagentUnsubmitted
 	}
 	if err != nil {
 		return ref, err
@@ -461,19 +463,20 @@ func safeSubagentSummaryLine(line string) bool {
 }
 
 func (q queueBusiness) subagentRoster(ctx context.Context, children []sessions.Session) (serverapi.Atom, error) {
-	const source = "subagents:roster"
-	atom := serverapi.Atom{Name: source, Order: 58, Status: "absent", UpdateFormat: "diff", InjectionPolicy: "refresh"}
 	var lines []string
 	for _, child := range children {
 		label := *child.SubagentName
 		ref, err := q.bindSubagentWait(ctx, child)
-		if err != nil {
+		if errors.Is(err, errSubagentUnsubmitted) {
 			lines = append(lines, label+" · 已结束 · 未提交任务")
 			continue
 		}
+		if err != nil {
+			return serverapi.Atom{}, err
+		}
 		result, err := q.subagentResult(ctx, ref)
 		if err != nil {
-			return atom, err
+			return serverapi.Atom{}, err
 		}
 		if result.State == "running" {
 			lines = append(lines, label+" · 运行中")
@@ -481,13 +484,5 @@ func (q queueBusiness) subagentRoster(ctx context.Context, children []sessions.S
 			lines = append(lines, label+" · 已结束 · "+result.EndReason+" "+result.Summary)
 		}
 	}
-	if len(lines) != 0 {
-		atom.Status = "present"
-		atom.Value = &serverapi.ContextValue{
-			Content: strings.Join(lines, "\n"),
-			Source:  map[string]any{"kind": "runtime-context", "key": source, "form": "diff"},
-			Display: map[string]any{"title": "子智能体"},
-		}
-	}
-	return atom, nil
+	return serverapi.SubagentRosterAtom(strings.Join(lines, "\n")), nil
 }

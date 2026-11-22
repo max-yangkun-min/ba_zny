@@ -141,13 +141,22 @@ func callWithHooks(ctx context.Context, hookRunner *hooks.Runner, sessionID, nam
 	if before.Decision == "deny" {
 		return ToolResult{Output: before.Reason, IsError: true}, args
 	}
+	if before.Canceled || ctx.Err() != nil {
+		return ToolResult{Canceled: true, IsError: true, Output: "已停止"}, args
+	}
+	if before.Err != nil {
+		return ToolResult{IsError: true, Output: before.Err.Error()}, args
+	}
 	result = run(args)
 	if ctx.Err() != nil && !result.Interrupted && !result.Canceled {
 		return ToolResult{Output: "已停止", IsError: true, CompletedEvidence: result.CompletedEvidence}, args
 	}
 	if ctx.Err() == nil {
 		after := hookRunner.Run(ctx, hooks.Event{Name: "PostToolUse", SessionID: sessionID, ToolName: name, ToolInput: args, ToolResult: result.Output})
-		if after.Decision == "deny" {
+		if after.Err != nil {
+			result.ExtraContent = append(result.ExtraContent, map[string]any{"type": "text", "text": after.Err.Error()})
+			result.IsError = true
+		} else if after.Decision == "deny" {
 			result = ToolResult{Output: after.Reason, IsError: true, Interrupted: result.Interrupted, CompletedEvidence: result.CompletedEvidence}
 		} else if after.ToolResult != nil {
 			result.Output = *after.ToolResult
@@ -243,9 +252,25 @@ func (e *Engine) sessionLimit(userID string) int {
 
 // PreclaimError leaves the Redis delivery pending without taking ownership.
 // The same consumer may retry once its server or capacity is available.
-type PreclaimError struct{ Err error }
+type PreclaimError struct {
+	Err        error
+	RetryUntil time.Time
+}
 
 var errDraining = errors.New("runner is draining")
+var errPreparationConfigChanged = errors.New("session configuration changed during preparation")
+
+func normalPreparationWait(err error) bool {
+	return errors.Is(err, runner.ErrLeaseLost) || errors.Is(err, runner.ErrAdmissionAck) || errors.Is(err, sessions.ErrHistoryBusy) || errors.Is(err, runner.ErrLeaseHeld) ||
+		errors.Is(err, runner.ErrUserLimit) || errors.Is(err, sessions.ErrHistoryChanged) ||
+		errors.Is(err, errPreparationConfigChanged) || errors.Is(err, errDraining) ||
+		serverapi.IsHistoryChangedError(err)
+}
+
+func permanentPreparationStatus(err error) bool {
+	var status *serverapi.StatusError
+	return errors.As(err, &status) && status.Code >= 400 && status.Code < 500
+}
 
 type PermanentError struct{ Err error }
 
@@ -278,6 +303,47 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	if err := r.prepareRuntime(); err != nil {
 		return err
 	}
+	runCtx := r.ctx
+	if e.Redis.Client != nil && claim.ID != "" {
+		timeout, settled, err := e.Redis.BeginPreparation(runCtx, e.Workspace, r.claim)
+		if errors.Is(err, runner.ErrPreparationBudget) || errors.Is(err, runner.ErrPreparationHistory) {
+			return &PermanentError{Err: err}
+		}
+		if err != nil {
+			return &PreclaimError{Err: err}
+		}
+		if settled {
+			return nil
+		}
+		prepareCtx, cancel := context.WithTimeout(runCtx, timeout)
+		r.ctx = prepareCtx
+		defer cancel()
+		defer func() {
+			if r.started || runErr == nil {
+				return
+			}
+			wait := normalPreparationWait(runErr) || runCtx.Err() != nil
+			var permanent *PermanentError
+			if !wait && (errors.As(runErr, &permanent) || permanentPreparationStatus(runErr)) {
+				runErr = &PermanentError{Err: runErr}
+				return
+			}
+			accountCtx, stop := context.WithTimeout(context.WithoutCancel(runCtx), 5*time.Second)
+			defer stop()
+			deadline, exhausted, err := e.Redis.FinishPreparationAttempt(accountCtx, claim.Request.RunID, wait)
+			if err != nil {
+				runErr = &PreclaimError{Err: errors.Join(runErr, err)}
+				return
+			}
+			if !wait && exhausted {
+				runErr = &PermanentError{Err: errors.Join(runner.ErrPreparationBudget, runErr)}
+			} else if !deadline.IsZero() {
+				runErr = &PreclaimError{Err: runErr, RetryUntil: deadline}
+			} else if runCtx.Err() != nil {
+				runErr = runCtx.Err()
+			}
+		}()
+	}
 	// Register resource cleanup before the finalizer so owned tool results are persisted first.
 	defer func() {
 		if r.cancelWork != nil {
@@ -287,7 +353,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		r.closeEnvironment()
 	}()
 	defer func() {
-		defer func() { r.stopRenew() }()
+		defer func() { r.stopWatchers() }()
 		if recovered := recover(); recovered != nil {
 			runErr = fmt.Errorf("run panic: %v", recovered)
 		}
@@ -330,7 +396,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		}
 		return err
 	}
-	if err := r.admit(); err != nil || r.handle == nil {
+	if err := r.admit(runCtx); err != nil || r.handle == nil {
 		return err
 	}
 	if e.Replay != nil && r.claim.Request.Input != nil && r.claim.Request.Input.StartReason == "replay-fallback" {
@@ -348,7 +414,6 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		}
 		observability.RunEnd(status, time.Since(runStarted))
 	}()
-	r.startRenewal()
 	if finished, err := r.runManualCompaction(); finished || err != nil {
 		return err
 	}
@@ -435,7 +500,7 @@ func retryablePreclaim(err error) bool {
 	}
 	var network net.Error
 	var request *url.Error
-	return errors.Is(err, errDraining) || errors.Is(err, runner.ErrUserLimit) || errors.Is(err, runner.ErrLeaseHeld) || errors.Is(err, context.DeadlineExceeded) ||
+	return errors.Is(err, runner.ErrLeaseLost) || errors.Is(err, runner.ErrAdmissionAck) || errors.Is(err, errPreparationConfigChanged) || errors.Is(err, errDraining) || errors.Is(err, runner.ErrUserLimit) || errors.Is(err, runner.ErrLeaseHeld) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, sessions.ErrHistoryBusy) || errors.Is(err, sessions.ErrHistoryChanged) ||
 		errors.As(err, &network) || errors.As(err, &request)
 }

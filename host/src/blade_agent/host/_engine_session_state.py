@@ -759,6 +759,53 @@ class EngineSessionStateMixin:
         return bool(result.get("deleted"))
 
     async def _delete_session_owned(self, session_id: str, *, expected_chat_group_id: str | None = None) -> bool:
+        import fcntl
+        import os
+        from ._async_io import run_async_cancellation_safe
+
+        if not session_id or session_id in {".", ".."} or "/" in session_id or "\\" in session_id:
+            raise ValueError("invalid session id")
+        lock_path = self._session_manager.workspace / ".resource-locks" / f"{session_id}.lock"
+
+        def try_lock():
+            lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                os.close(fd)
+                return None
+            except BaseException:
+                os.close(fd)
+                raise
+            return fd
+
+        from .resources.runtime import _drain
+
+        while True:
+            pending = asyncio.create_task(asyncio.to_thread(try_lock))
+            try:
+                fd = await asyncio.shield(pending)
+            except asyncio.CancelledError:
+                await _drain(pending)
+                if not pending.cancelled() and pending.exception() is None:
+                    acquired = pending.result()
+                    if acquired is not None:
+                        os.close(acquired)
+                raise
+            if fd is None:
+                await asyncio.sleep(0.05)
+                continue
+            try:
+                return await run_async_cancellation_safe(
+                    self._delete_session_under_resource_lock(
+                        session_id, expected_chat_group_id=expected_chat_group_id
+                    )
+                )
+            finally:
+                os.close(fd)
+
+    async def _delete_session_under_resource_lock(self, session_id: str, *, expected_chat_group_id: str | None = None) -> bool:
         runtime_state = await asyncio.to_thread(self._session_manager.runtime_state_dir, session_id)
         group_runtime_state = None
         if expected_chat_group_id is not None:
@@ -832,6 +879,9 @@ class EngineSessionStateMixin:
                         manager._remove_path_best_effort(child, label="session 状态")
         if runtime_state is not None:
             manager._remove_path_best_effort(runtime_state, label="session runtime 状态")
+        if runtime_state == root / ".runtime":
+            hook_runtime = manager.workspace / "sessions" / session_id / ".runtime"
+            manager._remove_path_best_effort(hook_runtime, label="session hook 状态")
         from .sessions.mcp_sources import private_file_lock
         meta_dir = manager.resource_meta_dir(session_id)
         with private_file_lock(meta_dir.parent, "mcp-lifecycle.lock"):

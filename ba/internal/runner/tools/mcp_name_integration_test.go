@@ -115,6 +115,10 @@ func TestMCPNameRootRunReachesPAHTTPExactlyOnce(t *testing.T) {
 			defer domain.Close()
 			var gatewayCalls atomic.Int32
 			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/internal/runner/hooks" {
+					_, _ = w.Write([]byte(`{"configs":[]}`))
+					return
+				}
 				gatewayCalls.Add(1)
 				if r.URL.Path != "/api/internal/runner/plugins/run" {
 					t.Error("unexpected path", r.URL.Path)

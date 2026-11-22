@@ -240,10 +240,7 @@ async def load_group_workspace(context: ContextLoadContext) -> ContextResult:
     fetcher = context.services.group_workspace
     if fetcher is None:
         return Absent()
-    try:
-        content = await fetcher(context)
-    except Exception:
-        return Unavailable(error_code="chat-group-workspace-read-failed")
+    content = await fetcher(context)
     if not content:
         return Absent()
     return _context(
@@ -257,7 +254,8 @@ async def load_group_workspace(context: ContextLoadContext) -> ContextResult:
 
 def register_prompt_sections(registry: PromptRegistry) -> None:
     registry.context(name="date-info", order=140, render=render_retired_reminder)
-    registry.context(name="chat-group-workspace", order=345, load=load_group_workspace, update_format="diff")
+    registry.context(name="chat-group-workspace", order=345, load=load_group_workspace, update_format="diff",
+                     failure_policy="fail", timeout_seconds=None)
     registry.context(
         name="runtime-web-capabilities",
         order=320,
@@ -270,6 +268,8 @@ def register_prompt_sections(registry: PromptRegistry) -> None:
     )
     registry.context(
         name="runtime-working-directory",
+        failure_policy="fail",
+        timeout_seconds=None,
         order=340,
         render=render_working_directory,
     )

@@ -39,14 +39,17 @@ func ReadRequestEvidenceAt(workspace, sessionID, requestID string) (RequestEvide
 		// Validate the entire record, but do not allocate frozen run specs or
 		// unrelated tool metadata merely to recover one input's identity.
 		var fields struct {
-			LogSeq    json.RawMessage `json:"log_seq"`
-			Kind      json.RawMessage `json:"kind"`
-			Boundary  bool            `json:"import_boundary"`
-			ID        json.RawMessage `json:"id"`
-			Message   json.RawMessage `json:"message"`
-			RequestID json.RawMessage `json:"client_request_id"`
-			RunID     json.RawMessage `json:"input_run_id"`
-			Approval  string          `json:"approved_request_id"`
+			LogSeq         json.RawMessage `json:"log_seq"`
+			Kind           json.RawMessage `json:"kind"`
+			Boundary       bool            `json:"import_boundary"`
+			ID             json.RawMessage `json:"id"`
+			Message        json.RawMessage `json:"message"`
+			RequestID      json.RawMessage `json:"client_request_id"`
+			RunID          json.RawMessage `json:"input_run_id"`
+			PreLLMRejected bool            `json:"pre_llm_rejected"`
+			Outcome        string          `json:"status"`
+			Execution      json.RawMessage `json:"run_id"`
+			Approval       string          `json:"approved_request_id"`
 		}
 		if err := json.Unmarshal(line, &fields); err != nil {
 			return result, err
@@ -70,7 +73,8 @@ func ReadRequestEvidenceAt(workspace, sessionID, requestID string) (RequestEvide
 			result = RequestEvidence{RequestID: requestID, Status: "not_found"}
 		}
 		isApproval := e.Kind == "plan_update" && fields.Approval != "" && fields.Approval == requestID
-		if e.Kind != "message" && !isApproval {
+		isRejection := e.Kind == "run_end" && fields.PreLLMRejected && fields.Outcome == "failed"
+		if e.Kind != "message" && !isApproval && !isRejection {
 			continue
 		}
 		var message struct {
@@ -100,14 +104,20 @@ func ReadRequestEvidenceAt(workspace, sessionID, requestID string) (RequestEvide
 			continue
 		}
 		var run string
-		_ = json.Unmarshal(fields.RunID, &run)
-		if run == "" || e.ID == "" || result.Status == "unknown" || result.ExecutionID != "" && result.ExecutionID != run {
+		if isRejection {
+			_ = json.Unmarshal(fields.Execution, &run)
+		} else {
+			_ = json.Unmarshal(fields.RunID, &run)
+		}
+		if run == "" || (!isRejection && e.ID == "") || result.Status == "unknown" || result.ExecutionID != "" && result.ExecutionID != run {
 			result.Status = "unknown"
 			result.Reason = "request_identity_incomplete_or_conflicting"
 			result.ExecutionID = ""
+			result.PreLLMRejected = false
 		} else {
 			result.Status = "consumed"
 			result.ExecutionID = run
+			result.PreLLMRejected = result.PreLLMRejected || isRejection
 		}
 	}
 	if !readRecord {
@@ -117,8 +127,9 @@ func ReadRequestEvidenceAt(workspace, sessionID, requestID string) (RequestEvide
 }
 
 type RequestEvidence struct {
-	RequestID   string `json:"requestId"`
-	Status      string `json:"status"`
-	ExecutionID string `json:"executionId,omitempty"`
-	Reason      string `json:"reason,omitempty"`
+	PreLLMRejected bool   `json:"pre_llm_rejected,omitempty"`
+	RequestID      string `json:"requestId"`
+	Status         string `json:"status"`
+	ExecutionID    string `json:"executionId,omitempty"`
+	Reason         string `json:"reason,omitempty"`
 }

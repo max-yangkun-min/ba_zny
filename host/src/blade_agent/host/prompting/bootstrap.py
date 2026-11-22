@@ -29,9 +29,6 @@ def build_prompt_registry(
     from blade_agent.host.prompting.builtin.memory import (
         register_prompt_sections as register_memory_sections,
     )
-    from blade_agent.host.prompting.builtin.skill_recommendations import (
-        register_prompt_sections as register_skill_recommendations_sections,
-    )
     from blade_agent.host.prompting.builtin.connected_computers import (
         register_prompt_sections as register_connected_computers_sections,
     )
@@ -98,6 +95,5 @@ def build_prompt_registry(
     register_scheduled_task(registry)
     register_mcp_app_context_sections(registry)
     register_memory_sections(registry)
-    register_skill_recommendations_sections(registry)
     register_headless_sections(registry)
     return registry.freeze()

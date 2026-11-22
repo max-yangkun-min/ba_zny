@@ -69,6 +69,7 @@ type Lookup struct {
 	Section         string                       `json:"section,omitempty"`
 	EffectiveMode   string                       `json:"effective_mode,omitempty"`
 	Resume          bool                         `json:"resume,omitempty"`
+	Recovering      bool                         `json:"recovering,omitempty"`
 	RegistryToken   string                       `json:"registry_token,omitempty"`
 	EnvironmentKeys *[]string                    `json:"environment_keys,omitempty"`
 	SessionID       string                       `json:"session_id"`
@@ -417,16 +418,16 @@ func (c *Client) PrepareRun(ctx context.Context, lookup Lookup) (PreparedRun, er
 		}
 	}
 	var response struct {
-		HistoryVersion string              `json:"history_version"`
-		Spec           json.RawMessage     `json:"spec"`
-		Credential     Credential          `json:"credential"`
-		Env            map[string]string   `json:"env"`
-		Configs        []json.RawMessage   `json:"configs"`
-		Atoms          []Atom              `json:"atoms"`
-		ContextsFrozen bool                `json:"contexts_frozen"`
-		Capabilities   *CapabilitySnapshot `json:"capabilities"`
-		PrefixKey      string              `json:"prefix_key"`
-		PrefixReused   bool                `json:"prefix_reused"`
+		SkillRecommendationInput *SkillRecommendationInput `json:"skill_recommendation_input"`
+		HistoryVersion           string                    `json:"history_version"`
+		Spec                     json.RawMessage           `json:"spec"`
+		Credential               Credential                `json:"credential"`
+		Env                      map[string]string         `json:"env"`
+		Atoms                    []Atom                    `json:"atoms"`
+		ContextsFrozen           bool                      `json:"contexts_frozen"`
+		Capabilities             *CapabilitySnapshot       `json:"capabilities"`
+		PrefixKey                string                    `json:"prefix_key"`
+		PrefixReused             bool                      `json:"prefix_reused"`
 	}
 	prepareCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
@@ -450,7 +451,6 @@ func (c *Client) PrepareRun(ctx context.Context, lookup Lookup) (PreparedRun, er
 	}
 	value.HistoryVersion = response.HistoryVersion
 	value.Credential, value.Env = response.Credential, response.Env
-	value.Configs = response.Configs
 	if err == nil {
 		var input map[string]json.RawMessage
 		if len(lookup.Input) > 0 {
@@ -468,7 +468,7 @@ func (c *Client) PrepareRun(ctx context.Context, lookup Lookup) (PreparedRun, er
 			lookup.Input, err = json.Marshal(input)
 		}
 		if err == nil && value.Spec.StartReason != "manual-compaction" {
-			value.Atoms, err = c.completeAtoms(ctx, lookup, response.Atoms, response.ContextsFrozen, value.Spec.DisableTools, response.Capabilities)
+			value.Atoms, err = c.completeAtoms(ctx, lookup, response.Atoms, response.ContextsFrozen, value.Spec.DisableTools, response.Capabilities, response.SkillRecommendationInput)
 		}
 	}
 	if err == nil && lookup.PrefixConfig != nil && response.PrefixKey != "" {
@@ -583,7 +583,11 @@ func (c *Client) GetChildSpec(ctx context.Context, lookup Lookup, loopName, prom
 		}
 		installLazyDefinitions(lookup.EffectiveMode, &spec.Tools, &spec.ToolNames)
 		filterDisabledTools(spec.DisableTools, &spec.Tools, spec.ToolNames)
-		spec.ContextAtoms = append(spec.ContextAtoms, entityAtom(lookup.Input), c.connectorAtom(ctx, lookup, spec.DisableTools...))
+		connector, connectorErr := c.connectorAtom(ctx, lookup, spec.DisableTools...)
+		if connectorErr != nil {
+			return spec, connectorErr
+		}
+		spec.ContextAtoms = append(spec.ContextAtoms, entityAtom(lookup.Input), connector)
 		atom, atomErr := c.lazyAtom(ctx, lookup, spec.DisableTools)
 		if atomErr != nil {
 			return spec, atomErr
@@ -607,32 +611,45 @@ func (c *Client) PrepareFlow(ctx context.Context, lookup Lookup, skillID, flow s
 	return plan, err
 }
 
-func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom, frozen bool, disabled []string, capabilities *CapabilitySnapshot) ([]Atom, error) {
+func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom, frozen bool, disabled []string, capabilities *CapabilitySnapshot, recommendations *SkillRecommendationInput) ([]Atom, error) {
 	if c.pluginURL != "" {
 		ctx = withCapabilitySnapshot(ctx, capabilities)
 		group, ctx := errgroup.WithContext(ctx)
-		var lazy, capability, connector, roster Atom
+		var lazy, capability, connector, roster, recommended Atom
+		group.Go(func() error {
+			var err error
+			recommended, err = c.skillRecommendations(ctx, lookup, recommendations)
+			return err
+		})
 		group.Go(func() error { var err error; lazy, err = c.lazyAtom(ctx, lookup, disabled); return err })
 		group.Go(func() error { capability = c.capabilityAtom(ctx, lookup, disabled...); return nil })
 		if !frozen {
-			group.Go(func() error { connector = c.connectorAtom(ctx, lookup, disabled...); return nil })
+			group.Go(func() error { var err error; connector, err = c.connectorAtom(ctx, lookup, disabled...); return err })
 		}
 		if lookup.IncludeSubagentRoster {
 			group.Go(func() error {
-				if atom, err := c.SubagentRoster(ctx, lookup); err == nil {
-					roster = atom
-				}
-				return nil
+				var err error
+				roster, err = c.SubagentRoster(ctx, lookup)
+				return err
 			})
+		} else {
+			observeReplacement("subagents:roster", "not_applicable")
+			if !frozen {
+				roster = SubagentRosterAtom("")
+			}
 		}
 		if err := group.Wait(); err != nil {
 			return nil, err
 		}
 		atoms = append(atoms, lazy, capability)
+		if recommended.Name != "" {
+			atoms = append(atoms, recommended)
+		}
 		if !frozen {
 			atoms = append(atoms, connector)
 		}
 		if roster.Name != "" {
+			atoms = slices.DeleteFunc(atoms, func(atom Atom) bool { return atom.Name == roster.Name })
 			atoms = append(atoms, roster)
 		}
 	}
@@ -845,4 +862,21 @@ func hasPrepareErrorCode(err error, statusCode int, detailCode string) bool {
 		} `json:"detail"`
 	}
 	return json.Unmarshal([]byte(status.Body), &body) == nil && body.Detail.Code == detailCode
+}
+
+func (c *Client) PrepareHooks(ctx context.Context, lookup Lookup) ([]json.RawMessage, error) {
+	if c == nil || c.pluginURL == "" {
+		return nil, nil
+	}
+	gateway := *c
+	gateway.baseURL = c.pluginURL
+	var value struct {
+		Configs []json.RawMessage `json:"configs"`
+	}
+	err := gateway.post(ctx, "/api/internal/runner/hooks", map[string]string{
+		"session_id":     lookup.SessionID,
+		"user_id":        lookup.UserID,
+		"registry_token": lookup.RegistryToken,
+	}, &value)
+	return value.Configs, err
 }

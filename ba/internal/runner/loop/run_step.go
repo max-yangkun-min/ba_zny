@@ -232,7 +232,19 @@ func (r *runState) runStep(index int) (bool, error) {
 		return true, err
 	}
 	if len(answer.ToolCalls) == 0 {
-		stopHook := r.hookRunner.Run(r.ctx, hooks.Event{Name: "Stop", SessionID: r.lookup.SessionID, LastText: answer.Content})
+		stopHook := r.hookRunner.Run(r.workCtx, hooks.Event{Name: "Stop", SessionID: r.lookup.SessionID, LastText: answer.Content})
+		if stopHook.Canceled || r.runCancelled() {
+			return true, context.Canceled
+		}
+		if stopHook.Err != nil {
+			outcome := sessions.RunOutcome{
+				Status: "failed", FinishReason: "stop_hook_failed", Error: stopHook.Err.Error(), Output: answer.Content,
+			}
+			if r.headless {
+				outcome.StructuredResult = headlessEndResult(outcome.Error, r.outputSchema, answer.Content)
+			}
+			return true, r.endRun(outcome)
+		}
 		if stopHook.Decision == "deny" {
 
 			reminder := map[string]any{"role": "user", "content": stopHook.Reason}

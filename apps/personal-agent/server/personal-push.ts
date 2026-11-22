@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import type {Engine} from './engine.js';
 import type {PushPayload} from './push.js';
 import {toInboundEvent, type InboundEvent, type PersonalMessageSource} from './event-payload.js';
-import {convertPersonalMessage} from './feishu-message-provider.js';
+import {convertPersonalMessage,recordPersonalConversionFailure} from './feishu-message-provider.js';
 import {pushEventData,pushProjectionFits} from './push-delivery.js';
 
 interface Block { content:string; source?:PersonalMessageSource }
@@ -45,8 +45,13 @@ export async function personalPushEvents(engine:Engine,owner:string,item:PushPay
   converted={...fallback,...result};
  }
  if(fits(item.source,converted))return [converted];
+ recordPersonalConversionFailure(['oversized']);
  const plain=errors({...fallback,conversionErrors:converted.conversionErrors},'CONVERTED_CONTEXT_TOO_LARGE');
  if(fits(item.source,plain))return [plain];
+ if (!plain.content && !blocks.some(block => block.content)) {
+  if (pushProjectionFits(item.source,[pushEventData(item.source,plain)],true)) return [plain];
+  throw new Error('PERSONAL_CONTEXT_METADATA_TOO_LARGE');
+ }
  // SW text can itself exceed the final request budget. Split at Unicode
  // boundaries; each piece keeps its message sources and the original identity.
  // Keep the unparsed summary as text and each structured item as its own

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Sequence
 from dataclasses import replace
 from inspect import iscoroutinefunction
 
@@ -18,6 +18,7 @@ from blade_agent.host.prompting.types import (
     AssembledContext,
     AssembledPrompt,
     AssemblyTrace,
+    DEFAULT_LOAD_TIMEOUT_SECONDS,
     ContextContribution,
     ContextLoadContext,
     ContextResult,
@@ -31,7 +32,31 @@ from blade_agent.host.prompting.types import (
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_LOAD_TIMEOUT_SECONDS = 5.0
+
+class RequiredContextLoadError(RuntimeError):
+    def __init__(
+        self, source: str, retryable: bool, code: str,
+        user_message: str = "无法读取本次请求所需的上下文，请检查访问权限或稍后重试。",
+    ):
+        super().__init__(f"{source}: {code}")
+        self.source = source
+        self.retryable = retryable
+        self.code = code
+        self.user_message = user_message
+
+
+async def load_required_context(source: str, load: Awaitable[ContextResult]) -> ContextResult:
+    try:
+        result = await load
+    except RequiredContextLoadError:
+        raise
+    except Exception as exc:
+        raise RequiredContextLoadError(
+            source, not isinstance(exc, (PermissionError, ValueError)), "context-load-failed"
+        ) from exc
+    if isinstance(result, Unavailable):
+        raise RequiredContextLoadError(source, True, result.error_code or "context-load-failed")
+    return result
 
 
 def load_context_for_snapshot(
@@ -107,8 +132,7 @@ class PromptAssembler:
         """Load every Context concurrently, then emit in fixed ``(order, name)`` order.
 
         Results are ordered by the registry, never by network completion order.
-        One failing or slow source degrades to ``Unavailable`` and never cancels
-        its siblings.
+        Required source failures cancel the remaining loaders.
         """
         contributions = tuple(
             sorted(
@@ -116,9 +140,16 @@ class PromptAssembler:
                 key=lambda item: (item.order, item.name),
             )
         )
-        loaded = await asyncio.gather(
-            *(self._load_one(contribution, load_context) for contribution in contributions)
-        )
+        tasks = [
+            asyncio.create_task(self._load_one(contribution, load_context))
+            for contribution in contributions
+        ]
+        try:
+            loaded = await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
         contexts: list[AssembledContext] = []
         traces: list[ContextTrace] = []
         for contribution, result in loaded:
@@ -176,27 +207,31 @@ class PromptAssembler:
             previous_value=prior.value,
             previous_content=prior.content,
         )
-        try:
+        async def load() -> ContextResult:
             if contribution.load is not None:
-                return contribution, await asyncio.wait_for(
-                    contribution.load(context), self._load_timeout
-                )
+                return await contribution.load(context)
             render = contribution.render
             assert render is not None
             if iscoroutinefunction(render):
-                return contribution, await asyncio.wait_for(
-                    render(load_context.snapshot), self._load_timeout
-                )
-            return contribution, await asyncio.wait_for(
-                asyncio.to_thread(render, load_context.snapshot), self._load_timeout
+                return await render(load_context.snapshot)
+            return await asyncio.to_thread(render, load_context.snapshot)
+
+        timeout = contribution.timeout_seconds
+        if timeout == DEFAULT_LOAD_TIMEOUT_SECONDS:
+            timeout = self._load_timeout
+        if contribution.failure_policy == "fail":
+            return contribution, await load_required_context(
+                contribution.name, asyncio.wait_for(load(), timeout)
             )
+        try:
+            return contribution, await asyncio.wait_for(load(), timeout)
         except asyncio.CancelledError:
             raise
         except TimeoutError:
             logger.warning(
-                "context source %s timed out after %.1fs (session=%s loop=%s)",
+                "context source %s timed out (limit=%s) (session=%s loop=%s)",
                 contribution.name,
-                self._load_timeout,
+                timeout,
                 load_context.session_id,
                 load_context.loop_name,
             )

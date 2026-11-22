@@ -417,3 +417,23 @@ func (s *Store) TouchLastUsed(ctx context.Context, updates map[string]time.Time)
 	}
 	return nil
 }
+
+func (s *Store) FirstActiveV3Plaintext(ctx context.Context, userID string) (string, error) {
+	const prefix = "sk-blade-v3-"
+	var plaintext string
+	err := s.DB.QueryRowContext(ctx, s.query(`
+		SELECT plaintext FROM user_api_keys
+		WHERE user_id = ? AND revoked_at IS NULL AND plaintext IS NOT NULL AND key_prefix = 'sk-blade-v3-'
+		ORDER BY CASE WHEN managed IS TRUE THEN 0 ELSE 1 END, created_at DESC LIMIT 1
+	`), userID).Scan(&plaintext)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(plaintext, prefix) {
+		return "", nil
+	}
+	return plaintext, nil
+}

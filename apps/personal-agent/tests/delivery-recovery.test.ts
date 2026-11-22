@@ -38,6 +38,7 @@ function setup(t: TestContext, structuredResult?: LedgerEntry['structured_result
   let pending = false;
   let drop = false;
   let resultStatus: 'completed' | 'failed' | null = 'completed';
+  const rejected = new Map<string, string>();
   const state = { status: 'completed', connection: 'connected', isStreaming: false, messages: [], askAnswers: {}, queue: { items: [], paused: false } } as unknown as SessionState;
   const client = new BladeClient({ baseUrl: config.baUrl, token: 'fixture', tokenStorage: 'memory', fetchImpl: async (url, init) => {
     assert.ok(init?.signal, 'PA durable reads must have an abort deadline');
@@ -45,6 +46,8 @@ function setup(t: TestContext, structuredResult?: LedgerEntry['structured_result
       requestReads += 1;
       if (historyError) return Response.json({ detail: '历史不可用' }, { status: 503 });
       const requestId = new URL(String(url)).searchParams.get('request_id')!;
+      const rejectedRun = rejected.get(requestId);
+      if (rejectedRun) return Response.json({ requestId, status: 'consumed', executionId: rejectedRun, pre_llm_rejected: true });
       const matches = history.filter(entry => entry.kind === 'message' && entry.message?.role === 'user' && entry.client_request_id === requestId);
       const executionId = matches[0]?.input_run_id;
       return Response.json({ requestId, status: matches.length ? executionId ? 'consumed' : 'unknown' : 'not_found', ...(executionId ? { executionId } : matches.length ? { reason: 'request_identity_incomplete_or_conflicting' } : {}) });
@@ -57,6 +60,9 @@ function setup(t: TestContext, structuredResult?: LedgerEntry['structured_result
       return Response.json(inputRunId ? history.filter(entry => entry.input_run_id === inputRunId || entry.run_id === inputRunId) : history);
     }
     const executionId = decodeURIComponent(String(url).split('/').at(-1)!);
+    if ([...rejected.values()].includes(executionId)) {
+      return Response.json({ kind: 'run_end', run_id: executionId, status: 'failed', error: '无法读取本轮指令', pre_llm_rejected: true });
+    }
     return Response.json(resultStatus ? { kind: 'run_end', run_id: executionId, status: resultStatus, ...(structuredResult ? { output: '后续输入最终输出', structured_result: structuredResult } : {}), ...(resultStatus === 'failed' ? { error: 'runner明确失败' } : {}) } : null);
   } });
   const session = {
@@ -96,7 +102,7 @@ function setup(t: TestContext, structuredResult?: LedgerEntry['structured_result
   let engine = open();
   t.after(() => { engine.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
   return {
-    get store() { return store; }, get engine() { return engine; }, main, state, history, receipts, sent, cancelled, session, get requestReads() { return requestReads; },
+    get store() { return store; }, get engine() { return engine; }, main, state, history, receipts, sent, cancelled, session, rejected, get requestReads() { return requestReads; },
     advance(ms: number) { at += ms; },
     controls(values: { inactiveBranch?: boolean; historyError?: boolean; accept?: boolean; ackLost?: boolean; unknown?: boolean; pending?: boolean; drop?: boolean; resultStatus?: typeof resultStatus }) {
       if (values.inactiveBranch !== undefined) inactiveBranch = values.inactiveBranch;
@@ -127,6 +133,31 @@ function setup(t: TestContext, structuredResult?: LedgerEntry['structured_result
     },
   };
 }
+
+test('准备失败通过持久证据按原执行结案，重启后下一条输入继续', async t => {
+  const s = setup(t);
+  s.controls({ pending: true, resultStatus: null });
+  const first = s.input('user');
+  await s.process();
+  const [submitted] = s.sent;
+  assert.equal(s.command(first).status, 'sent');
+  assert.equal(s.history.length, 0);
+  s.state.queue.items = [];
+  s.rejected.set(submitted.requestId, 'original-run');
+  s.restart();
+  await s.process();
+  assert.equal(s.command(first).status, 'failed');
+  assert.equal(s.command(first).error, '无法读取本轮指令');
+  assert.equal(s.store.ledger.run(first)?.execution_id, 'original-run');
+  assert.equal(s.store.ledger.run(first)?.status, 'failed');
+  assert.equal(s.sent.length, 1);
+
+  s.controls({ pending: false, resultStatus: 'completed' });
+  const next = s.input('instruction');
+  await s.process();
+  assert.equal(s.store.ledger.run(next)?.status, 'completed');
+  assert.equal(s.sent.length, 2);
+});
 
 for (const failure of ['rejected', 'runner-failed'] as const) test(`首条${failure}独立报错，重启后后续instruction/result继续`, async t => {
   const s = setup(t);
@@ -551,4 +582,41 @@ test('入队拒绝的具体原因随原消息持久展示，刷新后可用新�
   await s.process();
   assert.equal(s.store.ledger.run(next)?.status, 'completed');
   assert.equal(s.sent.filter(request => request.requestId === command.id).length, 1, '拒绝后不能把旧请求伪装成成功或重复发送');
+});
+
+for (const mode of ['native', 'quoted'] as const) test(`pre_llm_rejected 回答在结果读失败重试后仍恢复问题并可重新提交：${mode}`, async t => {
+  const s = setup(t);
+  const questionMsgId = s.store.insertMessage('alice', 'assistant', '请选择方案', []);
+  s.store.run('INSERT INTO ask_user_questions(message_id,conversation_id,tool_call_id,definition,status) VALUES(?,?,?,?,?)',
+    questionMsgId, s.main.id, 'call-q1', JSON.stringify({ questions: [{ question: '请选择', options: [{ label: '方案A' }] }] }), 'waiting');
+  const replyId = crypto.randomUUID();
+  const answer = { selections: { 0: ['方案A'] }, custom: {} };
+  s.store.insertMessage('alice', 'user', '方案A', [], { messageId: replyId, replyTo: questionMsgId });
+  const commandId = s.store.command('alice', s.main.id, mode === 'native' ? 'answer' : 'user', {
+    messageId: replyId, content: '方案A', answer,
+    ...(mode === 'native' ? { replyTo: questionMsgId, toolCallId: 'call-q1' } : { questionReply: questionMsgId }),
+  });
+  s.store.run("UPDATE ask_user_questions SET status='submitting',answer=?,reply_message_id=? WHERE message_id=?", JSON.stringify(answer), replyId, questionMsgId);
+  s.store.ledger.prepare(commandId, commandId);
+  s.store.run("UPDATE commands SET status='sent' WHERE id=?", commandId);
+  s.rejected.set(commandId, 'run-prellm-q1');
+
+  const client = s.engine.blade.client('alice');
+  const realGetRunResult = client.sessions.getRunResult.bind(client.sessions);
+  let failOnce = true;
+  client.sessions.getRunResult = (async (...args: Parameters<typeof realGetRunResult>) => {
+    if (failOnce) { failOnce = false; throw new Error('temporary run result timeout'); }
+    return realGetRunResult(...args);
+  }) as typeof client.sessions.getRunResult;
+
+  const settle = () => (s.engine as unknown as { settleLedger(c: ConversationRow): Promise<void> }).settleLedger(s.store.conversation(s.main.id)!);
+  await settle();
+  assert.equal(s.store.question('alice', questionMsgId)?.status, 'submitting', '结果未确认前绝不能误标为已回答');
+  assert.equal(s.store.ledger.run(commandId)?.execution_id, null, '拒绝结果未落盘前不提前固化无标记的 execution_id');
+
+  await settle();
+  assert.equal(s.command(commandId).status, 'failed');
+  assert.equal(s.store.ledger.run(commandId)?.execution_id, 'run-prellm-q1');
+  assert.equal(s.store.ledger.run(commandId)?.status, 'failed');
+  assert.equal(s.store.question('alice', questionMsgId)?.status, 'waiting', '原生与引用回答拒绝后都必须恢复问题为 waiting 以便重试');
 });

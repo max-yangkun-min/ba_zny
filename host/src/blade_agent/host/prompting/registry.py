@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from blade_agent.host.prompting.types import (
     INJECTION_POLICIES,
     UPDATE_FORMATS,
     ContextContribution,
+    DEFAULT_LOAD_TIMEOUT_SECONDS,
     ContextLoader,
     ContextRenderer,
     InjectionPolicy,
@@ -59,6 +62,8 @@ class PromptRegistry:
         load: ContextLoader | None = None,
         update_format: UpdateFormat = "snapshot",
         injection_policy: InjectionPolicy = "refresh",
+        failure_policy: Literal["fail", "degrade"] = "degrade",
+        timeout_seconds: float | None = DEFAULT_LOAD_TIMEOUT_SECONDS,
     ) -> ContextContribution:
         self._ensure_mutable()
         _validate_order(order)
@@ -77,6 +82,8 @@ class PromptRegistry:
             load=load,
             update_format=update_format,
             injection_policy=injection_policy,
+            failure_policy=failure_policy,
+            timeout_seconds=timeout_seconds,
         )
         self._contexts[name] = contribution
         return contribution

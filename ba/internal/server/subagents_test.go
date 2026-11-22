@@ -3,12 +3,14 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
@@ -161,5 +163,34 @@ func TestSubagentExternalWritesAndVisibility(t *testing.T) {
 		if err != nil || ack.(map[string]any)["message"] != "Access denied" {
 			t.Errorf("%s accepted a write from the owner: %+v %v", name, ack, err)
 		}
+	}
+}
+
+func TestSubagentRosterDistinguishesUnsubmittedFromReadFailure(t *testing.T) {
+	ctx := context.Background()
+	db := sessionHandlerDB(t)
+	createChatQueueTables(t, db)
+	business := queueBusiness{store: chatqueue.Store{DB: db}}
+	name := "/root/child"
+	children := []sessions.Session{{ID: "child", SubagentName: &name}}
+	atom, err := business.subagentRoster(ctx, children)
+	if err != nil || atom.Value == nil || !strings.Contains(atom.Value.Content.(string), "未提交任务") {
+		t.Fatalf("confirmed empty queue: %+v %v", atom, err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := business.subagentRoster(canceled, children); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation hidden: %v", err)
+	}
+	expired, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer cancel()
+	if _, err := business.subagentRoster(expired, children); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timeout hidden: %v", err)
+	}
+	if _, err := db.Exec("DROP TABLE queued_chat_messages"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := business.subagentRoster(ctx, children); err == nil || errors.Is(err, errSubagentUnsubmitted) {
+		t.Fatalf("read failure hidden: %v", err)
 	}
 }

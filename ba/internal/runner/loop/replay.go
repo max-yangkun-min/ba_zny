@@ -51,29 +51,11 @@ func (e *Engine) runReplay(ctx context.Context, claim runner.PendingRun) error {
 	if err != nil || owned == nil {
 		return err
 	}
-	work, cancel := context.WithCancel(ctx)
+	work, cancel := context.WithCancel(owned.Context())
 	defer cancel()
 	watchCtx, stopWatch := context.WithCancel(context.WithoutCancel(ctx))
 	watchDone := make(chan *runner.PendingCommand, 1)
 	go func() { watchDone <- owned.WatchStop(watchCtx, claim.Request.RunID, nil, cancel) }()
-	renewDone := make(chan struct{})
-	go func() {
-		defer close(renewDone)
-		tick := time.NewTicker(10 * time.Second)
-		defer tick.Stop()
-		for {
-			select {
-			case <-watchCtx.Done():
-				return
-			case <-tick.C:
-				_ = e.Redis.Heartbeat(watchCtx, e.RunnerID)
-				if owned.Renew(watchCtx, limit) != nil {
-					cancel()
-					return
-				}
-			}
-		}
-	}()
 	input := claim.Request.Input
 	replayErr := func() (err error) {
 		defer func() {
@@ -85,7 +67,6 @@ func (e *Engine) runReplay(ctx context.Context, claim runner.PendingRun) error {
 	}()
 	stopWatch()
 	observed := <-watchDone
-	<-renewDone
 	endCtx := context.WithoutCancel(ctx)
 	if observed != nil {
 		replayErr = errors.Join(replayErr, owned.RecordObservedStop(endCtx, *observed))

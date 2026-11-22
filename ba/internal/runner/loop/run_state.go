@@ -59,7 +59,7 @@ type runState struct {
 	observedStop                                                                   *runner.PendingCommand
 	stopRequested, compacting                                                      atomic.Bool
 	watchDone                                                                      chan struct{}
-	stopRenew                                                                      func()
+	stopWatchers                                                                   func()
 	history                                                                        sessions.History
 	branchTip                                                                      string
 	messages                                                                       []any
@@ -77,14 +77,14 @@ type runState struct {
 func (r *runState) snapshotFiles(tip string) {
 	e := r.e
 
-	if !r.checkpointsEnabled {
+	if !r.checkpointsEnabled || errors.Is(context.Cause(r.ctx), runner.ErrLeaseLost) {
 		return
 	}
 	var key *string
 	if tip != "" {
 		key = &tip
 	}
-	if err := e.Server.SnapshotSkillFiles(context.WithoutCancel(r.ctx), r.lookup, key); err != nil && e.Logger != nil {
+	if err := e.Server.SnapshotSkillFiles(r.ctx, r.lookup, key); err != nil && e.Logger != nil {
 		e.Logger.Warn("skill file snapshot failed", "session_id", r.lookup.SessionID, "error_type", fmt.Sprintf("%T", err))
 	}
 }
@@ -106,9 +106,15 @@ func (r *runState) runCancelled() bool {
 
 func (r *runState) afterSnapshotOutcome(outcome sessions.RunOutcome) sessions.RunOutcome {
 
-	if r.runCancelled() && !outcome.CompactionRun {
-		outcome.Status, outcome.FinishReason = "interrupted", "user_stop"
+	if errors.Is(context.Cause(r.ctx), runner.ErrLeaseLost) {
+		outcome.Status, outcome.FinishReason, outcome.Error = "interrupted", "lease_lost", ""
 		outcome.StructuredResult, outcome.PauseToolData = nil, nil
+	} else if r.runCancelled() && !outcome.CompactionRun {
+		outcome.Status, outcome.FinishReason, outcome.Error = "interrupted", "user_stop", ""
+		outcome.StructuredResult, outcome.PauseToolData = nil, nil
+	}
+	if outcome.Status != "failed" {
+		outcome.PreLLMRejected = false
 	}
 	return outcome
 }
@@ -124,7 +130,7 @@ func (r *runState) endOwned(endCtx context.Context, owned *runner.RunHandle, out
 		cwd := state.Get()
 		outcome.WorkspaceCWD = &cwd
 	}
-	r.stopRenew()
+	r.stopWatchers()
 	outcome = r.afterSnapshotOutcome(outcome)
 	var stopErr error
 	if r.observedStop != nil {
@@ -292,7 +298,10 @@ func (r *runState) refreshSubagentRoster() *serverapi.Atom {
 	}
 	atom, err := source.SubagentRoster(r.workCtx, r.lookup)
 	if err != nil {
-		return nil
+		if r.workCtx.Err() != nil {
+			return nil
+		}
+		atom = serverapi.UnavailableSubagentRoster()
 	}
 	for i := range r.atoms {
 		if r.atoms[i].Name == atom.Name {

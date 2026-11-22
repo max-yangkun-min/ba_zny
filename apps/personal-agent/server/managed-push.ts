@@ -7,12 +7,16 @@ export class PushFrequencyUnavailable extends Error {}
 export type ManagedPushState = 'enabled'|'paused'|'not_bound'|'disconnected'|'unverified';
 
 // One bounded read, no retry. Ordinary push addresses never use this dependency.
-export async function currentManagedAuthorization(engine: Engine, owner: string, connectorName: string): Promise<ConnectorAuthorization|undefined> {
+export function currentManagedAuthorization(engine: Engine, owner: string, connectorName: string) {
+  return readAuthorization(signal => engine.blade.client(owner).connectors.authorization(connectorName,{signal}));
+}
+
+export async function readAuthorization<T>(read: (signal: AbortSignal) => Promise<T>): Promise<T | undefined> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      engine.blade.client(owner).connectors.authorization(connectorName,{signal:controller.signal}),
+      read(controller.signal),
       new Promise<undefined>(resolve => { timer=setTimeout(()=>{controller.abort();resolve(undefined)},1500) }),
     ]);
   } catch { return undefined; }
@@ -127,4 +131,19 @@ export async function setPushFrequency(engine: Engine, owner: string, input: {co
   if (settings.connection_id !== endpoint.connection_id) throw new Error('连接已变化，请刷新后核对推送频率');
   engine.store.event(owner,'push');
   return {push_settings:settings, managed_state:managedPushState(authorization,endpoint.connection_id,endpoint.bound), notice:input.item===undefined ? '已保存机器人先回表情偏好；ack_reaction_available=false 表示机器人当前不具备添加表情的能力，不能承诺已发送表情。通过 send_user_message 告知用户。' : input.value==='realtime' ? '实时档说明“收到即推送”，不报告汇总截止时间；已暂停或未接入时说明实际状态。通过 send_user_message 告知用户。' : '请用“预计下一次汇总时间”说明窗口截止时间；已暂停或时间已过时说明实际状态，不承诺送达。通过 send_user_message 告知用户。'};
+}
+
+export type OfficeAuthorization =
+  | { state: 'verified'; view: ConnectorAuthorization }
+  | { state: 'disconnected' }
+  | { state: 'unverified' };
+
+export async function currentFeishuOffice(engine: Engine, owner: string): Promise<OfficeAuthorization> {
+  const view = await currentManagedAuthorization(engine, owner, 'connector.builtin.feishu');
+  if (!view) return { state: 'unverified' };
+  if (view.phase === 'disconnected' && !view.connection_id && (!view.error || view.error.code === 'CONNECTION_NOT_FOUND')) return { state: 'disconnected' };
+  if (view.error) return { state: 'unverified' };
+  if (view.enabled === false || view.connected === false) return { state: 'disconnected' };
+  return view.connection_id && view.phase !== 'disconnected'
+    ? { state: 'verified', view } : { state: 'unverified' };
 }

@@ -27,9 +27,7 @@ async def main(history_path=None):
             "Fixture shared-HOME instructions", encoding="utf-8"
         )
         # Skip external registry work only: it is not part of history/Context preparation.
-        from unittest.mock import AsyncMock
-
-        engine._pre_chat_resource_sync = AsyncMock()
+        engine._resources.sync.ensure = lambda _sid: None
         path = engine.session_manager.history_dir("s1") / "session.jsonl"
         header = path.read_bytes()
         if history_path is not None:

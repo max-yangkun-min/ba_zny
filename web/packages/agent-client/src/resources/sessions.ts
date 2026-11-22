@@ -1059,6 +1059,7 @@ export class SessionsResource {
     const value = await this.client.jsonFromInit<SessionRequestEvidence>(`/api/sessions/${encodeURIComponent(sessionId)}/history?request_id=${encodeURIComponent(requestId)}`, init)
     if (!value || value.requestId !== requestId || !["consumed", "not_found", "unknown"].includes(value.status) ||
         (value.status === "consumed" ? typeof value.executionId !== "string" || !value.executionId.trim() : value.executionId !== undefined) ||
+        ("pre_llm_rejected" in value && (value.status !== "consumed" || value.pre_llm_rejected !== true)) ||
         (value.status === "unknown" && value.reason !== "request_identity_incomplete_or_conflicting")) {
       throw new Error("Invalid request history evidence")
     }
@@ -1462,9 +1463,10 @@ export interface SessionRunResult<T = unknown> {
   output?: string
   error?: string
   structured_result?: T
+  pre_llm_rejected?: true
 }
 
 export type SessionRequestEvidence =
-  | { requestId: string; status: "consumed"; executionId: string }
+  | { requestId: string; status: "consumed"; executionId: string; pre_llm_rejected?: true }
   | { requestId: string; status: "not_found"; executionId?: never }
   | { requestId: string; status: "unknown"; reason: "request_identity_incomplete_or_conflicting"; executionId?: never }

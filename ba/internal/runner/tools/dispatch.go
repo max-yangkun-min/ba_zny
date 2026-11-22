@@ -23,6 +23,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/lazytools"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/execution"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/hooks"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/loop"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
@@ -105,7 +106,7 @@ func (d *Dispatcher) Close() error {
 
 func (d *Dispatcher) ExecuteHook(ctx context.Context, command, payload string, timeout time.Duration) (int, string, error) {
 	if d.spec.Mode == "planning" {
-		return 0, "", errors.New("规划模式下不执行钩子")
+		return 0, "", hooks.ErrNotApplicable
 	}
 	env := make(map[string]string, len(d.env)+1)
 	for key, value := range d.env {
@@ -117,6 +118,9 @@ func (d *Dispatcher) ExecuteHook(ctx context.Context, command, payload string, t
 	result, err := d.execution.Execute(ctx, execution.Command{Text: text, CWD: d.cwd(), Env: env, Timeout: timeout}, func(data []byte) {
 		output.Write(data)
 	})
+	if result.TimedOut {
+		return 0, "", context.DeadlineExceeded
+	}
 	if err != nil {
 		return 0, "", err
 	}

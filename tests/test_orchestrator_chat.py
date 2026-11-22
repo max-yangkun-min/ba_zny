@@ -269,14 +269,6 @@ async def test_chat_orchestrator_headless_forces_executing_mode(chat_query):
 
 
 @pytest.mark.asyncio
-async def test_chat_orchestrator_skips_auto_search_when_registry_disabled(chat_query):
-    f = chat_query
-    services = f.engine.runtime_services._build_context_services(session_id=f.sid, user_workspace=f.manager.user_workspace(f.sid),
-                                                                  message="hello", registry_allowed=False)
-    assert services.skill_recommendations is None
-
-
-@pytest.mark.asyncio
 @pytest.mark.process
 async def test_runner_history_retains_complete_interaction(chat_query, monkeypatch, go_replay_baseline_binary):
     f = chat_query

@@ -561,7 +561,6 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
         "skill-references",
         "workspace-directory-tree",
         "memory",
-        "skill-recommendations",
         "user-profile",
     ]
     bands = [

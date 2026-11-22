@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"sync"
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
@@ -44,6 +43,11 @@ func (r *runState) startWatchers() {
 	r.workCtx, r.cancelWork = context.WithCancel(r.ctx)
 	r.watchCtx, r.cancelWatch = context.WithCancel(r.ctx)
 	r.watchDone = make(chan struct{})
+	r.stopWatchers = func() {
+		r.cancelWatch()
+		r.cancelWork()
+		<-r.watchDone
+	}
 	r.activeHandle = r.handle
 	modelDone := make(chan struct{})
 	go func() { defer close(modelDone); r.model.watch(r.watchCtx) }()
@@ -56,31 +60,6 @@ func (r *runState) startWatchers() {
 			case <-r.watchCtx.Done():
 			}
 		})
-	}()
-}
-
-func (r *runState) startRenewal() {
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	var stopOnce sync.Once
-	r.stopRenew = func() {
-		stopOnce.Do(func() { close(stop); r.cancelWatch(); r.cancelWork() })
-		<-done
-		<-r.watchDone
-	}
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(10 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-ticker.C:
-				_ = r.e.Redis.Heartbeat(r.ctx, r.e.RunnerID)
-				_ = r.activeHandle.Renew(r.ctx, r.sessionLimit)
-			}
-		}
 	}()
 }
 
@@ -146,6 +125,10 @@ func (r *runState) resumeOrPause() (bool, error) {
 	r.chatInput = r.claim.Request.Input
 	if r.resuming {
 		r.chatInput = nil
+	}
+	if r.recovering && r.recoveredChatStart().pending() {
+		r.branchTip = r.history.ActiveBranch
+		return false, nil
 	}
 	r.childContinuation = false
 	if tip, result, resumed, resumeErr := func() (string, ToolResult, bool, error) {
@@ -250,9 +233,25 @@ func (r *runState) writeTurnInput() (bool, error) {
 	started := time.Now()
 	defer func() { observability.Stage("write_turn_input", time.Since(started)) }()
 	var err error
+	startHookEnabled := !r.childContinuation && r.chatStartDigest() != ""
+	deferContext := startHookEnabled
+	if r.recovering {
+		gate := r.recoveredChatStart()
+		if gate.interrupted() {
+			return true, r.failChatStart("chat_start_interrupted", "上次 ChatStart 钩子执行中断")
+		}
+		if gate.pending() && !gate.passed {
+			_, executable := r.tool.(hooks.Executor)
+			if !executable || r.hookRunner.ChatStartDigest() != gate.digest {
+				return true, r.failChatStart("chat_start_rules_unavailable", "原 ChatStart 钩子规则无法执行")
+			}
+			startHookEnabled = true
+		}
+		deferContext = gate.pending()
+	}
 	whatif := !r.resuming && r.claim.Request.Input != nil &&
 		len(r.claim.Request.Input.WhatIf) > 0 && string(r.claim.Request.Input.WhatIf) != "null"
-	if r.childContinuation || whatif {
+	if r.childContinuation || (whatif && !deferContext) {
 		if err := r.refreshTurnContext(); err != nil {
 			return true, err
 		}
@@ -276,9 +275,6 @@ func (r *runState) writeTurnInput() (bool, error) {
 			r.adoptInputIdentity(entry)
 		}
 	}
-	startHookEnabled := r.spec.Mode != "planning" && !r.resuming && !r.recovering && !r.childContinuation &&
-		len(r.spec.Message) != 0 && string(r.spec.Message) != "null"
-	deferContext := startHookEnabled && len(r.prepared.Configs) > 0
 	var turnRecords []sessions.Entry
 	if !deferContext {
 		turnRecords, err = contextprojection.Project(r.atomsWithPlan(r.history), r.history)
@@ -451,6 +447,12 @@ func (r *runState) writeTurnInput() (bool, error) {
 			if entry.Kind != "message" || entry.LoopName != "root" {
 				continue
 			}
+			var inputRun, requestID string
+			_ = json.Unmarshal(entry.Extra["input_run_id"], &inputRun)
+			_ = json.Unmarshal(entry.Extra["client_request_id"], &requestID)
+			if inputRun != r.claim.Request.RunID && (r.chatInput == nil || requestID == "" || requestID != r.chatInput.ClientRequestID) {
+				continue
+			}
 			var message map[string]any
 			if json.Unmarshal(entry.Message, &message) == nil && message["role"] == "user" {
 				content = message["content"]
@@ -463,7 +465,16 @@ func (r *runState) writeTurnInput() (bool, error) {
 		if content == nil && len(r.spec.Message) != 0 {
 			_ = json.Unmarshal(r.spec.Message, &content)
 		}
-		startHook := r.hookRunner.Run(r.ctx, hooks.Event{Name: "ChatStart", SessionID: r.lookup.SessionID, Message: messageText(content)})
+		if err := r.markChatStart("chat_start_started"); err != nil {
+			return true, err
+		}
+		startHook := r.hookRunner.Run(r.workCtx, hooks.Event{Name: "ChatStart", SessionID: r.lookup.SessionID, Message: messageText(content)})
+		if startHook.Canceled || r.runCancelled() {
+			return true, context.Canceled
+		}
+		if startHook.Err != nil {
+			return true, r.failChatStart("chat_start_hook_failed", startHook.Err.Error())
+		}
 		if startHook.Decision == "deny" {
 			reason := startHook.Reason
 			if reason == "" {
@@ -485,15 +496,24 @@ func (r *runState) writeTurnInput() (bool, error) {
 			}
 			return true, err
 		}
-		if deferContext {
-			if err := r.refreshTurnContext(); err != nil {
-				return true, err
-			}
-			if err := r.projectTurnContext(); err != nil {
-				return true, err
-			}
-			r.messages = modelHistory(r.history.ActiveBranchEntries())
+		if err := r.markChatStart("chat_start_passed"); err != nil {
+			return true, err
 		}
+	}
+	if deferContext {
+		if err := r.refreshTurnContext(); err != nil {
+			if r.runCancelled() {
+				return true, err
+			}
+			return true, errors.Join(err, r.failChatStart("chat_start_context_failed", "ChatStart 钩子执行后的上下文刷新失败"))
+		}
+		if err := r.projectTurnContext(); err != nil {
+			return true, err
+		}
+		if err := r.markChatStart("chat_start_ready"); err != nil {
+			return true, err
+		}
+		r.messages = modelHistory(r.history.ActiveBranchEntries())
 	}
 	r.prompt = r.spec.SystemPrompt
 	r.maxTurns = r.spec.MaxTurns

@@ -1,7 +1,7 @@
 import { cardActionEvent, questionMessage, selectedCardAnswer, textParts } from './feishu-rendering.js';
 import type { CardActionEvent } from './feishu-rendering.js';
-import { currentManagedAuthorization } from './managed-push.js';
-import { isOwnerFeishuInput } from './owner-input.js';
+import { currentFeishuOffice, readAuthorization } from './managed-push.js';
+import { feishuBotOwner } from './owner-input.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { BladeApiError } from '@blade-hq/agent-client';
 import type { ConnectorAuthorizationOptions, FeishuBotConnection, FeishuBotAuthorizationAction } from '@blade-hq/agent-client';
@@ -30,7 +30,18 @@ export interface BotInput {
   id: string; owner: string; binding_id: string; assistant_id: string; connection_id: string;
   app_id: string; chat_id: string; message_id: string; payload: string; received_at: string; time_zone: string;
   converted: string | null; command_id: string | null; status: string;
+  attempts?: number;
 }
+interface PendingBotInput extends BotInput {
+  existing_command: string | null;
+  question_id: string | null;
+  question_payload: string | null;
+  source_sender: string | null;
+  source_owner_input: number | null;
+  needs_identity: number;
+}
+const identityRetryMs = [5000, 10000, 20000, 40000, 60000];
+const identityError = '暂时无法核验飞书消息的发送者身份，请稍后重试。';
 interface BotOutput {
   id: string; owner: string; input_id: string; publication_id: string; part: number;
   payload: string; status: string; operation_id: string | null; remote_message_id: string | null;
@@ -59,14 +70,19 @@ export class FeishuBots {
         id TEXT PRIMARY KEY,owner TEXT NOT NULL,binding_id TEXT NOT NULL,assistant_id TEXT NOT NULL,
         connection_id TEXT NOT NULL,app_id TEXT NOT NULL,chat_id TEXT NOT NULL,message_id TEXT NOT NULL,
         payload TEXT NOT NULL,received_at TEXT NOT NULL,time_zone TEXT NOT NULL DEFAULT 'UTC',converted TEXT,command_id TEXT,
-        status TEXT NOT NULL DEFAULT 'pending',error TEXT,next_attempt INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'pending',error TEXT,next_attempt INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,
         UNIQUE(connection_id,message_id));
       CREATE TABLE IF NOT EXISTS feishu_bot_outputs(
         id TEXT PRIMARY KEY,owner TEXT NOT NULL,input_id TEXT NOT NULL,publication_id TEXT NOT NULL,
         part INTEGER NOT NULL,payload TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',
         remote_message_id TEXT,operation_id TEXT,error TEXT,next_attempt INTEGER NOT NULL DEFAULT 0,
         UNIQUE(publication_id,part));
+      CREATE INDEX IF NOT EXISTS feishu_bot_outputs_remote ON feishu_bot_outputs(remote_message_id) WHERE remote_message_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS feishu_bot_inputs_due ON feishu_bot_inputs(next_attempt) WHERE status='pending';
       CREATE TABLE IF NOT EXISTS feishu_bot_resources(resource_key TEXT PRIMARY KEY,owner TEXT NOT NULL,file_id TEXT NOT NULL);`);
+    if (!engine.store.all<{name:string}>('PRAGMA table_info(feishu_bot_inputs)').some(column => column.name === 'attempts')) {
+      engine.store.db.exec('ALTER TABLE feishu_bot_inputs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0');
+    }
   }
   private get store() { return this.engine.store; }
   projectMessages(owner: string, messages: UserMessage[]): UserMessage[] {
@@ -110,7 +126,7 @@ export class FeishuBots {
       assistantId: binding.assistant_id, connection_id: binding.connection_id,
       ...(binding.app_id ? { app_id: binding.app_id } : {}), status: binding.status,
       error: binding.error
-        ?? this.store.get<{error:string}>("SELECT error FROM feishu_bot_inputs WHERE binding_id=? AND status='pending' AND error IS NOT NULL ORDER BY rowid LIMIT 1", binding.id)?.error
+        ?? this.store.get<{error:string}>("SELECT error FROM feishu_bot_inputs WHERE binding_id=? AND status IN ('pending','failed_unverified','rejected') AND error IS NOT NULL ORDER BY rowid DESC LIMIT 1", binding.id)?.error
         ?? this.store.get<{error:string}>("SELECT o.error FROM feishu_bot_outputs o JOIN feishu_bot_inputs i ON i.id=o.input_id WHERE i.binding_id=? AND o.status<>'sent' AND o.error IS NOT NULL ORDER BY o.rowid LIMIT 1", binding.id)?.error
         ?? null,
       pendingInputs: this.store.get<{count:number}>("SELECT count(*) AS count FROM feishu_bot_inputs WHERE binding_id=? AND status='pending'", binding.id)!.count,
@@ -271,7 +287,7 @@ export class FeishuBots {
   private active(input: BotInput) {
     const binding = this.store.get<BotBinding>('SELECT * FROM feishu_bot_bindings WHERE id=? AND owner=?', input.binding_id, input.owner);
     const conversation = this.store.conversation(input.assistant_id);
-    return binding?.status === 'active' && binding.assistant_id === input.assistant_id && conversation?.owner === input.owner && conversation.role === 'assistant' && !this.engine.isResetting(input.owner);
+    return binding?.status === 'active' && binding.connection_id === input.connection_id && binding.app_id === input.app_id && !conversation?.archived && binding.assistant_id === input.assistant_id && conversation?.owner === input.owner && conversation.role === 'assistant' && !this.engine.isResetting(input.owner);
   }
   tick(): Promise<void> {
     if (this.processing) return this.processing;
@@ -279,6 +295,10 @@ export class FeishuBots {
     return this.processing;
   }
   private async process() {
+    const results = await Promise.allSettled([this.processInputs(), this.processOutputs(), this.processBindings()]);
+    for (const result of results) if (result.status === 'rejected') throw result.reason;
+  }
+  private async processBindings() {
     for (const binding of this.store.all<BotBinding>('SELECT * FROM feishu_bot_bindings WHERE pending_action IS NOT NULL AND next_attempt<=?', Date.now())) {
       if (!binding.connection_id || this.operations.has(binding.assistant_id)) continue;
       try {
@@ -295,53 +315,146 @@ export class FeishuBots {
         });
       } catch (error) { this.store.run('UPDATE feishu_bot_bindings SET error=?,next_attempt=? WHERE id=?', this.engine.safeError(error), Date.now() + 5000, binding.id); }
     }
-    const officeViews = new Map<string, ReturnType<typeof currentManagedAuthorization>>();
-    for (const input of this.store.all<BotInput>(`SELECT i.* FROM feishu_bot_inputs i
+  }
+  private async processInputs() {
+    const inputs = this.store.all<PendingBotInput>(`WITH due AS (
+      SELECT i.*, i.rowid AS arrival, existing.id AS existing_command, q.message_id AS question_id,
+        o.payload AS question_payload, json_extract(source.payload,'$.sender_id') AS source_sender,
+        json_extract(origin.payload,'$.ownerInput') AS source_owner_input,
+        CASE WHEN existing.id IS NOT NULL OR q.status <> 'waiting'
+          OR (q.message_id IS NOT NULL AND json_extract(origin.payload,'$.ownerInput')=0
+            AND json_extract(source.payload,'$.sender_id')=json_extract(i.payload,'$.sender_id'))
+          OR (o.id IS NULL AND (json_extract(i.payload,'$.type')='card.action.trigger' OR json_extract(i.payload,'$.chat_type')='group'))
+          THEN 0 ELSE 1 END AS needs_identity
+      FROM feishu_bot_inputs i
       JOIN feishu_bot_bindings b ON b.id=i.binding_id AND b.owner=i.owner AND b.assistant_id=i.assistant_id
       JOIN conversations c ON c.id=i.assistant_id AND c.owner=i.owner
+      LEFT JOIN commands existing ON existing.id=(SELECT id FROM commands WHERE owner=i.owner AND conversation_id=i.assistant_id
+        AND kind IN ('user','answer') AND json_extract(payload,'$.messageId')=i.id LIMIT 1)
+      LEFT JOIN feishu_bot_outputs o ON o.id=(SELECT output.id FROM feishu_bot_outputs output
+        JOIN feishu_bot_inputs original ON original.id=output.input_id
+        JOIN ask_user_questions question ON question.message_id=output.publication_id AND question.conversation_id=i.assistant_id
+        WHERE original.owner=i.owner AND original.connection_id=i.connection_id AND original.app_id=i.app_id
+          AND original.chat_id=i.chat_id AND output.remote_message_id=coalesce(json_extract(i.payload,'$.reply_to_message_id'),json_extract(i.payload,'$.raw.parent_id'))
+          AND (json_extract(i.payload,'$.type') IS NOT 'card.action.trigger' OR question.message_id=json_extract(i.payload,'$.action.question_id'))
+        ORDER BY output.rowid LIMIT 1)
+      LEFT JOIN ask_user_questions q ON q.message_id=o.publication_id
+      LEFT JOIN feishu_bot_inputs source ON source.id=o.input_id
+      LEFT JOIN commands origin ON origin.id=source.command_id AND origin.owner=i.owner
       WHERE i.status='pending' AND i.next_attempt<=? AND b.status='active' AND c.role='assistant' AND c.archived=0
-      ORDER BY i.rowid LIMIT 20`, Date.now())) {
-      if (!this.active(input)) continue;
-      try {
-        const existing = this.store.get<{id:string}>("SELECT id FROM commands WHERE owner=? AND conversation_id=? AND kind IN ('user','answer') AND json_extract(payload,'$.messageId')=?", input.owner, input.assistant_id, input.id);
-        if (existing) {
-          this.store.run("UPDATE feishu_bot_inputs SET command_id=?,status='queued',error=NULL WHERE id=?", existing.id, input.id);
-          this.engine.wake();
-          continue;
+    ), ranked AS (
+      SELECT due.*, row_number() OVER (PARTITION BY needs_identity,owner ORDER BY arrival) AS turn FROM due
+    ), batch AS (
+      SELECT ranked.*, row_number() OVER (PARTITION BY needs_identity ORDER BY turn,arrival) AS position FROM ranked
+    )
+    SELECT * FROM batch WHERE position<=20 ORDER BY needs_identity,position`, Date.now());
+    const owners = new Map<string, PendingBotInput[]>();
+    for (const input of inputs) {
+      if (input.existing_command && this.active(input)) this.markQueued(input.id, input.existing_command);
+      if (input.needs_identity) {
+        const rows = owners.get(input.owner) ?? [];
+        rows.push(input);
+        owners.set(input.owner, rows);
+      }
+    }
+    const batches = owners.values();
+    await Promise.all([
+      (async () => { for (const input of inputs) if (!input.needs_identity && !input.existing_command) await this.processInput(input); })(),
+      ...Array.from({ length: Math.min(4, owners.size) }, async () => {
+        for (const rows of batches) {
+          let office: ReturnType<typeof currentFeishuOffice> | undefined;
+          const bots = new Map<string, Promise<FeishuBotConnection | undefined>>();
+          for (const input of rows) await this.processInput(input, async event => {
+            let view = bots.get(input.connection_id);
+            if (!view) {
+              view = readAuthorization(signal => this.engine.blade.client(input.owner).feishuBots.get(input.connection_id, { signal }));
+              bots.set(input.connection_id, view);
+            }
+            const bot = await view;
+            if (bot?.owner_open_id) return feishuBotOwner(bot, event);
+            office ??= currentFeishuOffice(this.engine, input.owner);
+            return feishuBotOwner(bot, event, await office);
+          });
         }
-        const incomingEvent = JSON.parse(input.payload);
-        const converted = incomingEvent.type === 'card.action.trigger' ? { content: String(incomingEvent.content), attachments: [], metadata: {} } : input.converted ? JSON.parse(input.converted) as Awaited<ReturnType<typeof convertBotInput>> : await convertBotInput(this.engine, input);
-        this.store.run('UPDATE feishu_bot_inputs SET converted=? WHERE id=?', JSON.stringify(converted), input.id);
-        if (!this.active(input)) continue;
-        const event = JSON.parse(input.payload);
-        if ((event.chat_type === 'p2p' || event.type === 'card.action.trigger') && !officeViews.has(input.owner)) officeViews.set(input.owner, currentManagedAuthorization(this.engine, input.owner, 'connector.builtin.feishu'));
-        const office = event.chat_type === 'p2p' || event.type === 'card.action.trigger' ? await officeViews.get(input.owner) : undefined;
-        const ownerInput = isOwnerFeishuInput(office, {...event, type:'message.received', connection_id:office?.connection_id});
-        const replyTo = event.reply_to_message_id ?? event.raw?.parent_id;
-        const question = typeof replyTo === 'string' ? this.store.get<{publication_id:string;payload:string;source_payload:string}>(`SELECT o.publication_id,o.payload,i.payload AS source_payload FROM feishu_bot_outputs o
-          JOIN feishu_bot_inputs i ON i.id=o.input_id JOIN ask_user_questions q ON q.message_id=o.publication_id
-          WHERE i.owner=? AND i.connection_id=? AND i.chat_id=? AND o.remote_message_id=? AND q.status='waiting'`, input.owner, input.connection_id, input.chat_id, replyTo) : undefined;
-        const context = feishuSourceContext(input, converted);
-        const frozenTime = freezeInputTime(input.time_zone, input.received_at);
-        if (event.type === 'card.action.trigger' && !question) throw new Error('原提问不存在或已回答');
-        if (question) {
-          const source = JSON.parse(question.source_payload);
-          const ownerMatches = !!office?.owner_open_id && office.app_id === input.app_id && office.owner_open_id === event.sender_id;
-          if (!ownerMatches && source.sender_id !== event.sender_id) throw new Error('只有原会话提问的收件人可以回答');
-          const answer = event.type === 'card.action.trigger' ? selectedCardAnswer(event as CardActionEvent, JSON.parse(question.payload).question) : { selections: {}, custom: { 0: converted.content } };
-          await this.engine.questions.queueAnswer(input.owner, question.publication_id, answer,
-            { ownerInput, requestId: input.id, content: converted.content, attachments: converted.attachments, context, receivedAt: frozenTime.receivedAt, timeZone: frozenTime.timeZone });
-          const command = this.store.get<{id:string}>("SELECT id FROM commands WHERE owner=? AND kind='answer' AND json_extract(payload,'$.messageId')=?", input.owner, input.id);
-          if (!command) throw new Error('原生问题回答尚未持久保存');
-          this.store.run("UPDATE feishu_bot_inputs SET command_id=?,status='queued',error=NULL WHERE id=?", command.id, input.id);
-        } else this.store.transaction(() => {
+      }),
+    ]);
+  }
+  private rejectInput(input: BotInput, message: string) {
+    this.store.run("UPDATE feishu_bot_inputs SET status='rejected',error=?,next_attempt=0 WHERE id=? AND status='pending'", message, input.id);
+    this.store.event(input.owner, 'feishu-bot');
+  }
+  private async processInput(input: PendingBotInput, identify?: (event: {connection_id:string;app_id:string;sender_id:string}) => Promise<boolean | 'unverified'>) {
+    if (!this.active(input)) return;
+    try {
+      const event = JSON.parse(input.payload);
+      const questionWaiting = () => !input.question_id || this.store.question(input.owner, input.question_id)?.status === 'waiting';
+      if (!questionWaiting() || (event.type === 'card.action.trigger' && !input.question_id)) {
+        this.rejectInput(input, '原提问不存在或已回答');
+        return;
+      }
+      const identity = identify ? await identify(event) : false;
+      if (!this.active(input)) return;
+      if (!questionWaiting()) {
+        this.rejectInput(input, '原提问已回答');
+        return;
+      }
+      if (identity === 'unverified') {
+        const attempts = (input.attempts ?? 0) + 1;
+        const failed = attempts > identityRetryMs.length;
+        this.store.run("UPDATE feishu_bot_inputs SET attempts=?,status=?,error=?,next_attempt=? WHERE id=? AND status='pending'",
+          attempts, failed ? 'failed_unverified' : 'pending',
+          failed ? '多次核验飞书发送者身份失败，这条消息未交给助理。请重新发送。' : identityError,
+          failed ? 0 : Date.now() + identityRetryMs[attempts - 1], input.id);
+        if (failed) this.store.event(input.owner, 'feishu-bot');
+        return;
+      }
+      if (input.question_id && !identity && (input.source_sender !== event.sender_id || input.source_owner_input !== 0)) {
+        this.rejectInput(input, '只有原提问的授权收件人可以回答');
+        return;
+      }
+      const converted = event.type === 'card.action.trigger' ? { content: String(event.content), attachments: [], metadata: {} }
+        : input.converted ? JSON.parse(input.converted) as Awaited<ReturnType<typeof convertBotInput>> : await convertBotInput(this.engine, input);
+      if (!this.active(input)) return;
+      this.store.run('UPDATE feishu_bot_inputs SET converted=? WHERE id=?', JSON.stringify(converted), input.id);
+      const context = feishuSourceContext(input, converted);
+      const frozenTime = freezeInputTime(input.time_zone, input.received_at);
+      if (input.question_id) {
+        if (!questionWaiting()) {
+          this.rejectInput(input, '原提问已回答');
+          return;
+        }
+        const answer = event.type === 'card.action.trigger' ? selectedCardAnswer(event as CardActionEvent, JSON.parse(input.question_payload!).question)
+          : { selections: {}, custom: { 0: converted.content } };
+        const result = await this.engine.questions.queueAnswer(input.owner, input.question_id, answer,
+          { ownerInput: identity, requestId: input.id, content: converted.content, attachments: converted.attachments, context, receivedAt: frozenTime.receivedAt, timeZone: frozenTime.timeZone });
+        if (result.messageId !== input.id) {
+          this.rejectInput(input, '原提问已回答');
+          return;
+        }
+        const command = this.store.get<{id:string}>("SELECT id FROM commands WHERE owner=? AND conversation_id=? AND kind='answer' AND json_extract(payload,'$.messageId')=?", input.owner, input.assistant_id, input.id);
+        if (!command) throw new Error('原生问题回答尚未持久保存');
+        this.markQueued(input.id, command.id);
+      } else {
+        this.store.transaction(() => {
           const conversation = this.assistant(input.owner, input.assistant_id);
-          const commandId = queueUserInput(this.store, conversation, { ownerInput, messageId: input.id, content: converted.content, attachments: converted.attachments, receivedAt: frozenTime.receivedAt, timeZone: frozenTime.timeZone, contextAttachments: [context] });
+          const commandId = queueUserInput(this.store, conversation, { ownerInput: identity && event.chat_type === 'p2p', messageId: input.id, content: converted.content, attachments: converted.attachments, receivedAt: frozenTime.receivedAt, timeZone: frozenTime.timeZone, contextAttachments: [context] });
           this.store.run("UPDATE feishu_bot_inputs SET command_id=?,status='queued',error=NULL WHERE id=?", commandId, input.id);
         });
         this.engine.wake();
-      } catch (error) { this.fail('feishu_bot_inputs', input.id, error); }
+      }
+    } catch (error) {
+      const submitted = input.question_id && this.store.get(
+        "SELECT id FROM commands WHERE owner=? AND conversation_id=? AND kind='answer' AND json_extract(payload,'$.messageId')=?",
+        input.owner, input.assistant_id, input.id);
+      if (input.question_id && !submitted && this.store.question(input.owner, input.question_id)?.status !== 'waiting') this.rejectInput(input, '原提问已回答');
+      else this.fail('feishu_bot_inputs', input.id, error);
     }
+  }
+  private markQueued(id: string, commandId: string) {
+    this.store.run("UPDATE feishu_bot_inputs SET command_id=?,status='queued',error=NULL WHERE id=?", commandId, id);
+    this.engine.wake();
+  }
+  private async processOutputs() {
     await this.queuePublications();
     for (const output of this.store.all<BotOutput>(`SELECT o.* FROM feishu_bot_outputs o
       JOIN feishu_bot_inputs i ON i.id=o.input_id AND i.owner=o.owner

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path, PureWindowsPath
 import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
+from blade_agent.host.prompting.assembler import RequiredContextLoadError
 from .discovery import (
     INSTRUCTION_CANDIDATE_NAMES,
     PROJECT_ROOT_MARKERS,
@@ -43,7 +44,6 @@ if TYPE_CHECKING:
         AssembleContext,
         ContextLoadContext,
         Present,
-        Unavailable,
     )
 
 _SCOPE_ORDER = {
@@ -232,8 +232,6 @@ class _LoadedInstructions:
 
     blocks: tuple[InstructionBlock, ...] = ()
     diagnostics: tuple[Any, ...] = ()
-    shared_error: str | None = None
-    scope_errors: dict[str, str] = field(default_factory=dict)
 
 
 async def _load_instructions(context: AssembleContext) -> _LoadedInstructions:
@@ -243,7 +241,6 @@ async def _load_instructions(context: AssembleContext) -> _LoadedInstructions:
 
     inline_sources = list(context.instruction_inline_sources)
 
-    discovery_failures: dict[str, str] = {}
     if context.instruction_config is None:
         read_result = InstructionReadResult(documents=(), diagnostics=())
     else:
@@ -253,12 +250,17 @@ async def _load_instructions(context: AssembleContext) -> _LoadedInstructions:
             home_file_system=None, workspace_file_system=config.host_file_system,
         )
         external_config = replace(config, solution_root=None, role_root=None)
-        host_result, external_result = await asyncio.gather(
-            _read_instruction_source(host_config, context, ("solution", "solution-role")),
-            _read_instruction_source(external_config, context, ("home", "workspace")),
+        tasks = (
+            asyncio.create_task(_read_instruction_source(host_config, "agent-instructions-solution")),
+            asyncio.create_task(_read_instruction_source(external_config, "agent-instructions-workspace-files")),
         )
-        read_result = _merge_read_results(external_result[0], host_result[0])
-        discovery_failures = {**host_result[1], **external_result[1]}
+        try:
+            host_result, external_result = await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        read_result = _merge_read_results(external_result, host_result)
 
     read_result = _without_empty_documents(
         _render_templates_once(_without_empty_documents(read_result))
@@ -280,7 +282,6 @@ async def _load_instructions(context: AssembleContext) -> _LoadedInstructions:
         and role.compiled_template.name != solution.compiled_template.name
     )
 
-    role_render_errors: dict[str, str] = {}
     if (
         "solution-role" not in primary_scopes
         and not any(item.scope == "solution-role" for item in inline_sources)
@@ -288,9 +289,10 @@ async def _load_instructions(context: AssembleContext) -> _LoadedInstructions:
     ):
         try:
             solution_body = render_solution_instruction_body(context)
-        except Exception:
-            role_render_errors["solution-role"] = "agent-instructions-render-failed"
-            solution_body = ""
+        except Exception as exc:
+            raise RequiredContextLoadError(
+                "agent-instructions-solution", False, "agent-instructions-render-failed"
+            ) from exc
         if solution_body.strip():
             inline_sources.append(
                 InlineInstructionSource(
@@ -315,38 +317,25 @@ async def _load_instructions(context: AssembleContext) -> _LoadedInstructions:
         for item in combined.diagnostics[fallback_diagnostic_start:]
         if item.adopted
     }
-    scope_errors = {
-        **discovery_failures,
-        **role_render_errors,
-        **_transient_failures_by_scope(
-            combined.diagnostics,
-            fallback_diagnostic_start=fallback_diagnostic_start,
-            fallback_scopes=fallback_scopes,
-        ),
-    }
+    _check_instruction_reads(
+        combined.diagnostics,
+        fallback_diagnostic_start=fallback_diagnostic_start,
+        fallback_scopes=fallback_scopes,
+    )
     if not combined.documents:
-        return _LoadedInstructions(
-            diagnostics=combined.diagnostics,
-            scope_errors=scope_errors,
-        )
-
+        return _LoadedInstructions(diagnostics=combined.diagnostics)
     try:
         blocks, diagnostics = render_instruction_blocks(combined)
-    except Exception:
-        return _LoadedInstructions(shared_error="agent-instructions-render-failed")
-    return _LoadedInstructions(
-        blocks=blocks,
-        diagnostics=diagnostics,
-        scope_errors=scope_errors,
-    )
+    except Exception as exc:
+        raise RequiredContextLoadError(
+            "agent-instructions-solution", False, "agent-instructions-render-failed"
+        ) from exc
+    return _LoadedInstructions(blocks=blocks, diagnostics=diagnostics)
 
 
 async def _read_instruction_source(
-    config: InstructionDiscoveryConfig,
-    context: AssembleContext,
-    scopes: tuple[str, ...],
-) -> tuple[InstructionReadResult, dict[str, str]]:
-    """Keep external discovery errors from discarding host-owned role files."""
+    config: InstructionDiscoveryConfig, source: str,
+) -> InstructionReadResult:
     runtime_fs = config.workspace_file_system
     runtime_batch = isinstance(runtime_fs, RuntimeInstructionFileSystem) and (
         config.home_file_system is runtime_fs or config.home_root is None
@@ -370,20 +359,15 @@ async def _read_instruction_source(
                 return read_instruction_files(discovered.candidates), discovered.errors
 
             result, errors = await asyncio.to_thread(read_files)
-    except Exception:
-        logger.exception(
-            "instruction source read failed (session=%s loop=%s scopes=%s)",
-            context.session_id, context.loop_name, scopes,
-        )
-        code = "agent-instructions-discovery-failed" if runtime_batch else "agent-instructions-read-failed"
-        return InstructionReadResult((), ()), {scope: code for scope in scopes}
+    except Exception as exc:
+        raise RequiredContextLoadError(
+            source, not isinstance(exc, (PermissionError, ValueError)),
+            "agent-instructions-discovery-failed" if runtime_batch else "agent-instructions-read-failed",
+        ) from exc
     if errors:
-        logger.warning(
-            "instruction discovery errors (session=%s loop=%s scopes=%s): %s",
-            context.session_id, context.loop_name, scopes, errors,
-        )
-        return result, {scope: "agent-instructions-read-failed" for scope in scopes}
-    return result, {}
+        logger.warning("instruction discovery failed (%s): %s", source, errors)
+        raise RequiredContextLoadError(source, True, "agent-instructions-read-failed")
+    return result
 
 
 async def _shared_instructions(context: AssembleContext) -> _LoadedInstructions:
@@ -392,39 +376,22 @@ async def _shared_instructions(context: AssembleContext) -> _LoadedInstructions:
     if task is None:
         task = asyncio.ensure_future(_load_instructions(context))
         context.shared[_SHARED_BLOCKS_KEY] = task
-    # A contribution timeout must not cancel the source shared by its siblings.
-    return await asyncio.shield(task)
+    return await task
 
 
 async def _render_instruction_group(
     context: AssembleContext,
     group: str,
-) -> Present | Absent | Unavailable:
+) -> Present | Absent:
     from blade_agent.host.prompting.types import (
         Absent,
         ContextSource,
         ContextValue,
         Present,
-        Unavailable,
     )
 
     loaded = await _shared_instructions(context)
-    if loaded.shared_error is not None:
-        logger.warning(
-            "instruction group failed (session=%s loop=%s group=%s error=%s)",
-            context.session_id, context.loop_name, group, loaded.shared_error,
-        )
-        return Unavailable(error_code=loaded.shared_error)
     scopes = _SCOPE_GROUPS[group]
-    for scope in scopes:
-        error_code = loaded.scope_errors.get(scope)
-        if error_code is not None:
-            logger.warning(
-                "instruction source failed (session=%s loop=%s scope=%s error=%s)",
-                context.session_id, context.loop_name, scope, error_code,
-            )
-            return Unavailable(error_code=error_code)
-
     blocks = [block for block in loaded.blocks if block.scope in scopes]
     sources = [
         _display_source(item) for item in loaded.diagnostics if item.scope in scopes
@@ -450,47 +417,39 @@ async def _render_instruction_group(
 
 async def render_solution_instructions_context(
     context: AssembleContext,
-) -> Present | Absent | Unavailable:
+) -> Present | Absent:
     return await _render_instruction_group(context, "solution")
 
 
 async def render_home_instructions_context(
     context: AssembleContext,
-) -> Present | Absent | Unavailable:
+) -> Present | Absent:
     return await _render_instruction_group(context, "home")
 
 
 async def render_workspace_instructions_context(
     context: AssembleContext,
-) -> Present | Absent | Unavailable:
+) -> Present | Absent:
     return await _render_instruction_group(context, "workspace")
 
 
 async def render_legacy_workspace_instructions_context(
     context: AssembleContext,
-) -> Absent | Unavailable:
+) -> Absent:
     """Retire the old mixed snapshot only after workspace discovery succeeds."""
-    from blade_agent.host.prompting.types import Absent, Unavailable
+    from blade_agent.host.prompting.types import Absent
 
-    loaded = await _shared_instructions(context)
-    error_code = loaded.shared_error or loaded.scope_errors.get("workspace")
-    if error_code is not None:
-        return Unavailable(error_code=error_code)
+    await _shared_instructions(context)
     return Absent()
 
 
 async def load_chat_group_instructions_context(
     context: ContextLoadContext,
-) -> Present | Absent | Unavailable:
+) -> Present | Absent:
     fetcher = context.services.group_instruction
     if fetcher is None:
         return _chat_group_instructions_result(None)
-    try:
-        group_instruction = await fetcher(context)
-    except Exception:
-        from blade_agent.host.prompting.types import Unavailable
-
-        return Unavailable(error_code="chat-group-instructions-read-failed")
+    group_instruction = await fetcher(context)
     return _chat_group_instructions_result(group_instruction)
 
 
@@ -568,31 +527,27 @@ def _render_templates_once(
     return InstructionReadResult(tuple(documents), tuple(diagnostics))
 
 
-def _transient_failures_by_scope(
+def _check_instruction_reads(
     diagnostics: tuple[InstructionDiagnostic, ...],
     *,
     fallback_diagnostic_start: int,
     fallback_scopes: set[str],
-) -> dict[str, str]:
-    """Map each scope with an uncovered transient failure to its error code.
-
-    Attribution is per scope so one unreadable file only takes down the atom it
-    belongs to; before the split any of these failed the whole block.
-    """
-    failures: dict[str, str] = {}
+) -> None:
     for index, diagnostic in enumerate(diagnostics):
         category = rejection_category(diagnostic.rejection_reason)
         if category not in TRANSIENT_FAILURE_CATEGORIES:
             continue
         if index < fallback_diagnostic_start and diagnostic.scope in fallback_scopes:
             continue
-        failures.setdefault(
-            diagnostic.scope,
-            "agent-instructions-render-failed"
-            if category == "template-render-failed"
-            else "agent-instructions-read-failed",
+        suffix = {"solution-role": "solution", "workspace": "workspace-files"}.get(
+            diagnostic.scope, diagnostic.scope
         )
-    return failures
+        render_failed = category == "template-render-failed"
+        raise RequiredContextLoadError(
+            f"agent-instructions-{suffix}",
+            category not in {"permission-denied", "template-render-failed"},
+            "agent-instructions-render-failed" if render_failed else "agent-instructions-read-failed",
+        )
 
 
 def _display_source(diagnostic: InstructionDiagnostic) -> dict[str, object]:
@@ -675,26 +630,36 @@ def _without_empty_documents(
 def register_prompt_sections(registry: PromptRegistry) -> None:
     registry.context(
         name="agent-instructions-solution",
+        failure_policy="fail",
+        timeout_seconds=None,
         order=350,
         render=render_solution_instructions_context,
     )
     registry.context(
         name="agent-instructions-home",
+        failure_policy="fail",
+        timeout_seconds=None,
         order=510,
         render=render_home_instructions_context,
     )
     registry.context(
         name="agent-instructions-workspace",
+        failure_policy="fail",
+        timeout_seconds=None,
         order=519,
         render=render_legacy_workspace_instructions_context,
     )
     registry.context(
         name="agent-instructions-workspace-files",
+        failure_policy="fail",
+        timeout_seconds=None,
         order=520,
         render=render_workspace_instructions_context,
     )
     registry.context(
         name="agent-instructions-chat-group",
+        failure_policy="fail",
+        timeout_seconds=None,
         order=525,
         load=load_chat_group_instructions_context,
     )

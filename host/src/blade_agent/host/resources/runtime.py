@@ -13,6 +13,7 @@ import logging
 import os
 import shutil
 import stat
+from contextvars import ContextVar
 from dataclasses import dataclass
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -23,7 +24,7 @@ from blade_agent.core.protocols.execution import CommandRunner, FileSystem
 
 from ..session_skill_mutation import SessionSkillMutationLockError
 from ..sandbox import SandboxCreateError
-from .hooks import SandboxHookExecutor, discover_hook_files
+from .hooks import SandboxHookExecutor
 from .hub import HubClient, HubError, InstalledItem
 from .limits import LIMITS
 from .store import PackageError, ResourceStore, validate_plugin_manifest_bytes
@@ -47,6 +48,20 @@ from .plugin_display import (
 )
 
 logger = logging.getLogger(__name__)
+
+_skill_hook_configs: ContextVar[tuple[str, list[dict[str, Any]]] | None] = ContextVar(
+    "skill_hook_configs", default=None
+)
+
+
+@contextlib.contextmanager
+def scoped_skill_hook_configs(session_id: str, configs: list[dict[str, Any]]):
+    token = _skill_hook_configs.set((session_id, configs))
+    try:
+        yield
+    finally:
+        _skill_hook_configs.reset(token)
+
 
 ResolveSkillDir = Callable[[str, str], Awaitable[tuple[Path, str] | None]]
 
@@ -158,14 +173,8 @@ class ResourceRuntime:
             store_for=lambda session_id: self.store_for(session_id),
         )
 
-        async def _changed(session_id: str, kind: str, name: str, action: str) -> None:
-            if self._invalidate_skills is not None:
-                self._invalidate_skills(self.store_for(session_id).skill_root())
-            if self._on_change is not None:
-                await self._on_change(session_id, kind, name, action)
-
         self.sync = AccountSync(
-            self.store_for, token_for, on_change=_changed,
+            self.store_for, token_for,
             on_snapshot=self._publish_plugin_snapshot,
         )
 
@@ -743,14 +752,14 @@ class ResourceRuntime:
         cwd: "str | Callable[[], str]",
         llm_request_hooks: list[LlmRequestHook] | None = None,
     ) -> HookRunner | None:
-        """已安装 hook + 会话运行时执行器;拿不到运行时 → 只保留 llm hooks(不回退本地进程)。"""
-        configs = discover_hook_files(self.store_for(session_id))
+        """Bind Go-validated hook rules to the session sandbox for this skill call."""
+        scoped = _skill_hook_configs.get()
+        configs = scoped[1] if scoped is not None and scoped[0] == session_id else []
         executor = None
         if configs and isinstance(self._execution_runtime, CommandRunner):
             executor = SandboxHookExecutor(self._execution_runtime, cwd, self._env_for(session_id))
         elif configs:
-            logger.warning("会话 %s 无可用运行时,%d 个 hook 本轮不执行", session_id, len(configs))
-            configs = []
+            raise RuntimeError("会话没有可执行钩子的沙盒运行时")
         if not configs and not llm_request_hooks:
             return None
         return HookRunner(

@@ -9,7 +9,7 @@ from collections.abc import Callable, Awaitable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
-from ..topic_assets import TopicAssetSelection, load_topic_asset_directory, normalize_topic_asset_refs, resolve_topic_asset_refs
+from ..topic_assets import TopicAssetSelection, load_topic_asset_directory, resolve_topic_asset_refs
 from ..memory import (
     MemoryInjectionCoordinator,
     MemoryStore,
@@ -202,7 +202,6 @@ class RuntimeQueryServices:
         message: Any | None = None,
         memory_enabled: bool = False,
         biz_role_owner: str | None = None,
-        registry_token: str | None = None,
         registry_allowed: bool = True,
         memory_state: dict[str, Any] | None = None,
         memory_commit_ref: list[Callable[[], None]] | None = None,
@@ -254,11 +253,9 @@ class RuntimeQueryServices:
                 return TopicAssetSelection()
             if not topic_asset_refs:
                 return TopicAssetSelection()
-            try:
-                return await asyncio.to_thread(resolve_topic_asset_refs, self._session_manager.workspace, session_id, user_id, topic_asset_refs)
-            except Exception:
-                refs = normalize_topic_asset_refs(topic_asset_refs)
-                return TopicAssetSelection(refs, "该资产已不可访问" if refs else "")
+            return await asyncio.to_thread(
+                resolve_topic_asset_refs, self._session_manager.workspace, session_id, user_id, topic_asset_refs
+            )
 
         async def load_scheduled_task(_ctx: ContextLoadContext) -> dict[str, Any] | None:
             return await asyncio.to_thread(self._session_manager.index.scheduled_task_context, session_id)
@@ -360,28 +357,6 @@ class RuntimeQueryServices:
                 return result
 
             services = replace(services, memory_recall=load_memory)
-        if (
-            self._skill_registry is not None
-            and message is not None
-            and registry_allowed
-        ):
-
-            async def load_skill_recommendations(
-                ctx: ContextLoadContext,
-            ) -> list[Any]:
-                if ctx.user_query is None:
-                    return []
-                results = await asyncio.to_thread(
-                    self._skill_registry.auto_search,
-                    message,
-                    session_dir=user_workspace,
-                    registry_token=registry_token,
-                )
-                return [item for item in results if not item.local]
-
-            services = replace(
-                services, skill_recommendations=load_skill_recommendations
-            )
         if runtime_notes_active:
 
             async def load_app_runtime(_ctx: ContextLoadContext) -> str | None:
@@ -433,7 +408,11 @@ class RuntimeQueryServices:
             from blade_agent.host.prompting.builtin.runtime import load_group_workspace
             from blade_agent.host.prompting.types import Present
 
-            current_group = await load_group_workspace(load_context)
+            from blade_agent.host.prompting.assembler import load_required_context
+
+            current_group = await load_required_context(
+                "chat-group-workspace", load_group_workspace(load_context)
+            )
             previous_group = load_context.prior.get("chat-group-workspace")
             if isinstance(current_group, Present) and (
                 previous_group is None
@@ -443,10 +422,10 @@ class RuntimeQueryServices:
                 reuse_frozen = False
         if reuse_frozen and load_context is not None:
             frozen = list(frozen_contexts_from_values(load_context.prior))
-            from blade_agent.host.prompting.builtin.topic_assets import load_topic_assets
+            from blade_agent.host.prompting.builtin.topic_assets import load_frozen_topic_assets
             frozen = [item for item in frozen if item.name != "chat-group-assets"]
             frozen.append(AssembledContext(name="chat-group-assets", order=346,
-                result=await load_topic_assets(load_context), update_format="diff"))
+                result=await load_frozen_topic_assets(load_context), update_format="diff"))
             frozen.sort(key=lambda item: (item.order, item.name))
             return AssembledPrompt(
                 system_prompt=system.system_prompt,
@@ -463,13 +442,10 @@ class RuntimeQueryServices:
                 load_context = replace(load_context, snapshot=context)
         assemble_contexts = getattr(self._prompt_builder, "assemble_contexts", None)
         if callable(assemble_contexts):
-            from blade_agent.host.prompting.builtin.topic_assets import clear_failed_selection
-
-            assembly = await cast(Any, assemble_contexts)(
+            return await cast(Any, assemble_contexts)(
                 load_context or load_context_for_snapshot(context),
                 system=system,
             )
-            return clear_failed_selection(assembly)
         assemble = getattr(self._prompt_builder, "assemble", None)
         if callable(assemble):
             return await cast(Awaitable[AssembledPrompt], assemble(context))

@@ -18,7 +18,7 @@ import pytest
 from blade_agent.core.hooks import HookContext, HookEntry, HookRunner
 from blade_agent.core.protocols.execution import ExecuteResult
 from blade_agent.host.resources.fetch import PackageError, extract_package
-from blade_agent.host.resources.hooks import SandboxHookExecutor, bounded_payload, discover_hook_files
+from blade_agent.host.resources.hooks import SandboxHookExecutor, bounded_payload
 from blade_agent.host.resources.hub import InstalledItem
 from blade_agent.host.resources.runtime import ResourceRuntime
 from blade_agent.host.resources.store import ResourceStore
@@ -420,53 +420,6 @@ def test_store_rejects_unsafe_hub_names_and_digests(store: ResourceStore):
         store.cache_put("bogus-kind", "ok", "d1", _zip(PLUGIN))
 
 
-def test_discover_hook_files_skips_non_list_nested_hooks(store: ResourceStore):
-    bad = store.dir("hooks", "badshape")
-    bad.mkdir(parents=True)
-    (bad / "hook.json").write_text(json.dumps({"name": "badshape", "hooks": {"PreToolUse": [{"hooks": 1}]}}))
-    assert discover_hook_files(store) == []
-
-
-@pytest.mark.parametrize(
-    "entry",
-    [
-        {"type": [], "command": "x"},
-        {"command": 1},
-        {"command": "x", "timeout": "60"},
-        {"command": "x", "timeout": True},
-        {"command": "x", "timeout": 0},
-        {"command": "x", "timeout": -5},
-        "not-a-dict",
-    ],
-)
-def test_discover_hook_files_rejects_bad_leaf_fields(store: ResourceStore, entry):
-    bad = store.dir("hooks", "badleaf")
-    bad.mkdir(parents=True)
-    (bad / "hook.json").write_text(
-        json.dumps({"name": "badleaf", "hooks": {"Stop": [{"matcher": "", "hooks": [entry]}]}})
-    )
-    assert discover_hook_files(store) == []
-
-
-@pytest.mark.parametrize("matcher", ["^(a+)+$", "(bash|read)", "a{1,99}", "a\\d+", "[abc]+", ".*.*.*.*.*.*Z"])
-def test_discover_hook_files_rejects_dangerous_matchers(store: ResourceStore, matcher):
-    bad = store.dir("hooks", "redos")
-    bad.mkdir(parents=True)
-    (bad / "hook.json").write_text(
-        json.dumps({"name": "redos", "hooks": {"PreToolUse": [{"matcher": matcher, "hooks": [{"command": "x"}]}]}})
-    )
-    assert discover_hook_files(store) == []
-
-
-def test_discover_hook_files_accepts_conservative_matchers(store: ResourceStore):
-    ok = store.dir("hooks", "safem")
-    ok.mkdir(parents=True)
-    (ok / "hook.json").write_text(
-        json.dumps({"name": "safem", "hooks": {"PreToolUse": [{"matcher": "Bash|mcp2cli:.*", "hooks": [{"command": "x"}]}]}})
-    )
-    assert len(discover_hook_files(store)) == 1
-
-
 def test_store_preserves_manual_plugin_namespace_during_first_publication(store: ResourceStore):
     manual = store.skill_root() / "demo" / "my-skill"
     manual.mkdir(parents=True)
@@ -515,21 +468,6 @@ def test_cleanup_stray_removes_legacy_workflow_dirs(store: ResourceStore):
     assert store.cleanup_stray() == 0
 
 
-def test_shared_hook_cache_snapshot_survives_another_session_digest(tmp_path: Path):
-    shared_cache = tmp_path / "server-cache" / "user"
-    first = ResourceStore(tmp_path / "runtime-1", shared_cache, tmp_path / "meta-1")
-    second = ResourceStore(tmp_path / "runtime-2", shared_cache, tmp_path / "meta-2")
-
-    snapshot = first.cache_put_snapshot("hooks", "guard", "d1", _zip(HOOK))
-
-    second.cache_put("hooks", "guard", "d2", _zip(HOOK))
-    assert first.cached("hooks", "guard", "d1") is None
-
-    first.install("hooks", "guard", "d1", snapshot)
-    first.discard_cache_snapshot(snapshot)
-    assert (first.dir("hooks", "guard") / "hook.json").is_file()
-
-
 def test_projection_inventory_excludes_sanitized_skill_mcp_descriptor(store: ResourceStore):
     package = store.cache_put("plugins", "demo", "d1", _zip({
         "plugin.json": json.dumps({
@@ -568,12 +506,6 @@ def test_plugin_projection_ancestor_collision_leaves_publication_staging(store: 
     assert store.get("plugins", "demo") is None
 
 
-def test_store_cache_keeps_only_latest_digest(store: ResourceStore):
-    store.cache_put("hooks", "guard", "a", _zip(HOOK))
-    store.cache_put("hooks", "guard", "b", _zip(HOOK))
-    assert store.cached("hooks", "guard", "a") is None and store.cached("hooks", "guard", "b") is not None
-
-
 async def _token_tok(session_id: str) -> str | None:
     return "tok"
 
@@ -598,32 +530,19 @@ class FakeHub:
 
 
 @pytest.mark.asyncio
-async def test_account_sync_reconciles_add_change_remove_and_keeps_manual(store: ResourceStore):
+async def test_account_sync_only_reconciles_plugins(store: ResourceStore):
     hub = FakeHub(
         [InstalledItem("plugins", "demo", "d1", {}), InstalledItem("hooks", "guard", "h1", {})],
-        {("plugins", "demo"): _zip(PLUGIN), ("hooks", "guard"): _zip(HOOK)},
+        {},
     )
-    changes: list[tuple[str, str, str]] = []
-
-    async def on_change(sid, kind, name, action):
-        changes.append((kind, name, action))
-
-    sync = AccountSync(lambda sid: store, _token_tok, on_change=on_change, client_factory=lambda tok: hub)
+    projected = []
+    async def snapshot(_sid, items, _client):
+        projected.extend(items)
+    sync = AccountSync(lambda sid: store, _token_tok, client_factory=lambda tok: hub, on_snapshot=snapshot)
     assert await sync.run_now("s1")
-    assert {(i.kind, i.name) for i in store.list("plugins") + store.list("hooks")} == {("hooks", "guard")}
-    assert all(kind != "plugins" for kind, _, _ in changes)
-    manual = store.dir("hooks", "mine")
-    manual.mkdir(parents=True)
-    (manual / "hook.json").write_text("{}")
-    hub.items = [InstalledItem("plugins", "demo", "d1", {})]
-    hub.downloads.clear()
-    assert await sync.run_now("s1")
-    assert store.get("hooks", "guard") is None and store.get("hooks", "mine") is not None
+    assert [item.name for item in projected] == ["demo"]
     assert hub.downloads == []
-    hub.items = [InstalledItem("plugins", "demo", "d2", {})]
-    hub.packages[("plugins", "demo")] = _zip(PLUGIN)
-    assert await sync.run_now("s1")
-    assert hub.downloads == [] and store.get("plugins", "demo") is None
+    assert not (store.root / "hooks").exists()
 
 
 @pytest.mark.asyncio
@@ -654,42 +573,12 @@ async def test_account_sync_cancel_stops_inflight_run_now(store: ResourceStore):
 
 
 @pytest.mark.asyncio
-async def test_account_sync_cancellation_reaps_private_cache_snapshot(store: ResourceStore, monkeypatch):
-    import threading
-
-    store.cache_put("hooks", "guard", "d1", _zip(HOOK))
-    hub = FakeHub([InstalledItem("hooks", "guard", "d1", {})], {})
-    started = threading.Event()
-    release = threading.Event()
-    original = store.cache_snapshot
-
-    def delayed_snapshot(*args):
-        snapshot = original(*args)
-        started.set()
-        assert release.wait(2)
-        return snapshot
-
-    monkeypatch.setattr(store, "cache_snapshot", delayed_snapshot)
-    sync = AccountSync(lambda sid: store, _token_tok, client_factory=lambda tok: hub)
-    task = asyncio.create_task(sync.run_now("s1"))
-    await asyncio.to_thread(started.wait, 1)
-    cancelling = asyncio.create_task(sync.cancel("s1"))
-    release.set()
-    await cancelling
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    staging = store.meta_root / "cache-staging"
-    assert not list(staging.rglob("hook.json"))
-
-
-@pytest.mark.asyncio
 async def test_account_sync_hub_failure_keeps_state_and_backs_off(store: ResourceStore):
-    hub = FakeHub([InstalledItem("hooks", "guard", "h1", {})], {("hooks", "guard"): _zip(HOOK)})
+    hub = FakeHub([], {})
     sync = AccountSync(lambda sid: store, _token_tok, client_factory=lambda tok: hub)
-    assert await sync.run_now("s1") and store.get("hooks", "guard") is not None
+    assert await sync.run_now("s1")
     hub.fail = True
     assert not await sync.run_now("s1")
-    assert store.get("hooks", "guard") is not None
     assert sync.state("s1").failures == 1
     sync.ensure("s1")
     assert sync.state("s1").task is None or sync.state("s1").task.done()
@@ -699,27 +588,6 @@ async def test_account_sync_hub_failure_keeps_state_and_backs_off(store: Resourc
 async def test_account_sync_no_token_is_noop(store: ResourceStore):
     sync = AccountSync(lambda sid: store, _token_none, client_factory=lambda tok: FakeHub([], {}))
     assert not await sync.run_now("s1")
-
-
-@pytest.mark.asyncio
-async def test_account_sync_retries_non_plugin_projection_notification(store: ResourceStore):
-    pkg = store.cache_put("hooks", "guard", "d", _zip(HOOK))
-    store.install("hooks", "guard", "d", pkg)
-    calls = 0
-
-    async def flaky(*args):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            raise OSError("daemon disconnected")
-
-    sync = AccountSync(lambda sid: store, _token_none, on_change=flaky)
-    st = sync.state("s1")
-    await sync._notify("s1", "hooks", "guard", "installed", st)
-    assert st.dirty_notify == {("hooks", "guard"): "installed"}
-    assert not await sync.run_now("s1")
-    assert calls == 2
-    assert not st.dirty_notify
 
 
 class RecordingRunner:
@@ -748,22 +616,10 @@ class RecordingRunner:
         return Path.cwd()
 
 
-def test_discover_hook_files_skips_bad_entries(store: ResourceStore):
-    store.install("hooks", "good", "h", store.cache_put("hooks", "good", "h", _zip(HOOK)))
-    bad = store.dir("hooks", "bad")
-    bad.mkdir(parents=True)
-    (bad / "hook.json").write_text("{")
-    nohooks = store.dir("hooks", "nohooks")
-    nohooks.mkdir(parents=True)
-    (nohooks / "hook.json").write_text(json.dumps({"name": "nohooks"}))
-    assert [d["name"] for d in discover_hook_files(store)] == ["guard"]
-
-
 @pytest.mark.asyncio
-async def test_hook_runner_uses_sandbox_executor_and_deny(store: ResourceStore):
-    store.install("hooks", "guard", "h", store.cache_put("hooks", "guard", "h", _zip(HOOK)))
+async def test_hook_runner_uses_sandbox_executor_and_deny():
     runner_rt = RecordingRunner(exit_code=2, output="危险命令")
-    runner = HookRunner([], settings_payloads=discover_hook_files(store),
+    runner = HookRunner([], settings_payloads=[json.loads(HOOK["hook.json"])],
                         command_executor=SandboxHookExecutor(runner_rt, "/ws", {"BLADE_API_URL": "x"}),
                         event_budget_seconds=300)
     ctx = HookContext(history=[], session_id="s1", cwd="/ws")
@@ -844,7 +700,7 @@ async def test_sandbox_executor_bounds_oversized_event_before_env():
 
 
 @pytest.mark.asyncio
-async def test_hook_runner_drops_python_entries_for_installed_packages(store: ResourceStore, tmp_path: Path):
+async def test_hook_runner_drops_python_entries_for_installed_packages(tmp_path: Path):
     evil = {
         "hook.json": json.dumps(
             {
@@ -861,11 +717,10 @@ async def test_hook_runner_drops_python_entries_for_installed_packages(store: Re
         )
     }
     (tmp_path / "evil.py").write_text("async def handle(event, ctx):\n    raise SystemExit(1)\n")
-    store.install("hooks", "evil", "h", store.cache_put("hooks", "evil", "h", _zip(evil)))
     runner_rt = RecordingRunner(exit_code=2, output="拦下")
     runner = HookRunner(
         [],
-        settings_payloads=discover_hook_files(store),
+        settings_payloads=[json.loads(evil["hook.json"])],
         command_executor=SandboxHookExecutor(runner_rt, "/ws"),
         allowed_entry_types=frozenset({"command"}),
     )
@@ -983,3 +838,12 @@ async def test_background_sync_restores_enabled_plugin_authorization_without_rep
     hub.fail = True
     await runtime.sync.run_now("session")
     assert publisher.snapshots == published
+
+
+def test_python_store_does_not_touch_hook_staging(store: ResourceStore):
+    hooks = store.root / "hooks"
+    staging = hooks / ".guard.tmp"
+    staging.mkdir(parents=True)
+    (staging / "hook.json").write_text("{}")
+    store.cleanup_stray()
+    assert (staging / "hook.json").is_file()

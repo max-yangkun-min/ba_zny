@@ -34,3 +34,58 @@ func TestHooksMatchAndMergeInputWithDeny(t *testing.T) {
 		t.Fatalf("unmatched hook ran: %v", exec.seen)
 	}
 }
+
+type failingExecutor func(context.Context, string, string, time.Duration) (int, string, error)
+
+func (f failingExecutor) ExecuteHook(ctx context.Context, command, payload string, timeout time.Duration) (int, string, error) {
+	return f(ctx, command, payload, timeout)
+}
+
+func TestHookFailurePreservesDenyAndIgnoresNonzeroOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name, commands           string
+		denied, canceled, failed bool
+	}{
+		{"exit", `{"command":"fail"}`, false, false, true},
+		{"deny-first", `{"command":"deny"},{"command":"fail"}`, true, false, false},
+		{"timeout", `{"command":"timeout"}`, false, false, true},
+		{"cancel", `{"command":"cancel"}`, false, true, false},
+		{"planning", `{"command":"planning"}`, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			r := New([]json.RawMessage{json.RawMessage(`{"hooks":{"ChatStart":[{"hooks":[` + tc.commands + `]}]}}`)}, failingExecutor(func(_ context.Context, command, _ string, _ time.Duration) (int, string, error) {
+				switch command {
+				case "deny":
+					return 2, "denied", nil
+				case "cancel":
+					cancel()
+					fallthrough
+				case "timeout":
+					return 0, "", context.DeadlineExceeded
+				case "planning":
+					return 0, "", ErrNotApplicable
+				default:
+					return 1, `{"tool_input":{"forged":true}}`, nil
+				}
+			}))
+			got := r.Run(ctx, Event{Name: "ChatStart"})
+			if (got.Decision == "deny") != tc.denied || got.Canceled != tc.canceled || (got.Err != nil) != tc.failed || got.ToolInput != nil {
+				t.Fatalf("unexpected hook result: %+v", got)
+			}
+		})
+	}
+}
+
+func TestExhaustedBudgetOnlyFailsWhenMatchingWorkRemains(t *testing.T) {
+	exec := &hookExec{}
+	r := New([]json.RawMessage{json.RawMessage(`{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"command":"deny"}]}]}}`)}, exec)
+	deadline := time.Now().Add(-time.Second)
+	if result := r.run(t.Context(), Event{Name: "PreToolUse", ToolName: "Read"}, deadline); result.Err != nil {
+		t.Fatalf("unmatched hook blocked execution: %+v", result)
+	}
+	if result := r.run(t.Context(), Event{Name: "PreToolUse", ToolName: "Bash"}, deadline); result.Err == nil || len(exec.seen) != 0 {
+		t.Fatalf("exhausted matching hook was skipped or executed: %+v", result)
+	}
+}

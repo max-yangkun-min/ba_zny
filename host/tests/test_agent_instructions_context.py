@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 
 from dataclasses import replace
 from pathlib import Path
@@ -22,13 +21,13 @@ from blade_agent.host.instructions.types import (
     SafeFileRead,
 )
 from blade_agent.host.orchestrator.prompt import PromptBuilder
+from blade_agent.host.prompting.assembler import RequiredContextLoadError
 from blade_agent.host.prompting.types import (
     Absent,
     AssembledContext,
     ContextLoadContext,
     ContextServices,
     Present,
-    Unavailable,
 )
 from blade_agent.host.sessions import JsonlHistoryStore, MODES, ModeId
 from blade_agent.host.solutions import Solution, SolutionRegistry, compile_template
@@ -85,17 +84,8 @@ def _constant_fetcher(value: Any) -> Any:
 
 @pytest.mark.asyncio
 async def test_group_instructions_and_skills_are_independent_contexts(
-    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    async def fail_instruction_discovery(_context: Any) -> Any:
-        return contribution_module._LoadedInstructions(
-            shared_error="agent-instructions-discovery-failed"
-        )
-
-    monkeypatch.setattr(
-        contribution_module, "_load_instructions", fail_instruction_discovery
-    )
     builder = PromptBuilder()
     result = builder.build_prompt(
         mode=MODES[ModeId.EXECUTING],
@@ -131,8 +121,8 @@ async def test_group_instructions_and_skills_are_independent_contexts(
         "所有交付物使用中文。"
         in contexts["agent-instructions-chat-group"].value.content
     )
-    assert isinstance(contexts["agent-instructions-workspace"], Unavailable)
-    assert isinstance(contexts["agent-instructions-workspace-files"], Unavailable)
+    assert isinstance(contexts["agent-instructions-workspace"], Absent)
+    assert isinstance(contexts["agent-instructions-workspace-files"], Absent)
 
 
 def _merged_instructions(assembly: Any) -> Any:
@@ -448,16 +438,13 @@ async def test_home_read_failure_is_not_masked_by_sandbox_description(
     )
     assert prompt.assemble_context is not None
 
-    assembly = await builder.assemble(
-        prompt.assemble_context,
-        services=ContextServices(
-            sandbox_agents_md=_constant_fetcher("BAKED SANDBOX BODY"),
-        ),
-    )
-    by_name = {item.name: item.result for item in assembly.contexts}
-
-    assert isinstance(by_name["agent-instructions-home"], Unavailable)
-    assert isinstance(by_name["sandbox-description"], Present)
+    with pytest.raises(RequiredContextLoadError) as failure:
+        await builder.assemble(
+            prompt.assemble_context,
+            services=ContextServices(sandbox_agents_md=_constant_fetcher("BAKED SANDBOX BODY")),
+        )
+    assert failure.value.source == "agent-instructions-home"
+    assert not failure.value.retryable
 
 
 @pytest.mark.asyncio
@@ -872,20 +859,18 @@ async def test_workspace_failure_is_not_covered_by_sandbox_description(
     )
     assert prompt.assemble_context is not None
 
-    assembly = await builder.assemble(
-        prompt.assemble_context,
-        services=ContextServices(
-            sandbox_agents_md=_constant_fetcher("UNRELATED SANDBOX BODY"),
-        ),
-    )
-    context = _merged_instructions(assembly)
-
-    assert isinstance(context.result, Unavailable)
-    assert context.result.error_code == "agent-instructions-read-failed"
+    with pytest.raises(RequiredContextLoadError) as failure:
+        await builder.assemble(
+            prompt.assemble_context,
+            services=ContextServices(sandbox_agents_md=_constant_fetcher("UNRELATED SANDBOX BODY")),
+        )
+    assert failure.value.source == "agent-instructions-workspace-files"
+    assert failure.value.code == "agent-instructions-read-failed"
+    assert not failure.value.retryable
 
 
 @pytest.mark.asyncio
-async def test_template_render_failure_only_source_is_unavailable(
+async def test_template_render_failure_is_permanent(
     tmp_path: Path,
 ) -> None:
     workspace = tmp_path / "workspace"
@@ -904,15 +889,15 @@ async def test_template_render_failure_only_source_is_unavailable(
     )
     assert prompt.assemble_context is not None
 
-    assembly = await builder.assemble(prompt.assemble_context)
-    context = _merged_instructions(assembly)
-
-    assert isinstance(context.result, Unavailable)
-    assert context.result.error_code == "agent-instructions-render-failed"
+    with pytest.raises(RequiredContextLoadError) as failure:
+        await builder.assemble(prompt.assemble_context)
+    assert failure.value.source == "agent-instructions-solution"
+    assert failure.value.code == "agent-instructions-render-failed"
+    assert failure.value.retryable is False
 
 
 @pytest.mark.asyncio
-async def test_transient_failure_with_normal_source_is_unavailable_without_partial_snapshot(
+async def test_transient_failure_prevents_partial_snapshot(
     tmp_path: Path,
 ) -> None:
     workspace = tmp_path / "workspace"
@@ -936,11 +921,11 @@ async def test_transient_failure_with_normal_source_is_unavailable_without_parti
     )
     assert prompt.assemble_context is not None
 
-    assembly = await builder.assemble(prompt.assemble_context)
-    context = _merged_instructions(assembly)
-
-    assert isinstance(context.result, Unavailable)
-    assert context.result.error_code == "agent-instructions-read-failed"
+    with pytest.raises(RequiredContextLoadError) as failure:
+        await builder.assemble(prompt.assemble_context)
+    assert failure.value.source == "agent-instructions-workspace-files"
+    assert failure.value.code == "agent-instructions-read-failed"
+    assert failure.value.retryable is True
 
 
 @pytest.mark.asyncio
@@ -965,7 +950,7 @@ async def test_all_structurally_rejected_sources_are_absent(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
-async def test_solution_instruction_render_failure_is_unavailable(
+async def test_solution_instruction_render_failure_is_permanent(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -987,11 +972,11 @@ async def test_solution_instruction_render_failure_is_unavailable(
     )
     assert prompt.assemble_context is not None
 
-    assembly = await builder.assemble(prompt.assemble_context)
-    context = _merged_instructions(assembly)
-
-    assert isinstance(context.result, Unavailable)
-    assert context.result.error_code == "agent-instructions-render-failed"
+    with pytest.raises(RequiredContextLoadError) as failure:
+        await builder.assemble(prompt.assemble_context)
+    assert failure.value.source == "agent-instructions-solution"
+    assert failure.value.code == "agent-instructions-render-failed"
+    assert failure.value.retryable is False
 
 
 @pytest.mark.asyncio
@@ -1080,15 +1065,10 @@ async def test_audited_solution_safety_rules_remain_system_enforced(
 
 
 @pytest.mark.asyncio
-async def test_unreadable_workspace_file_only_fails_its_own_atom(
+async def test_unreadable_workspace_file_fails_assembly(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """一份文件读不了，只让它所属的那个原子 Unavailable。
-
-    拆分前任何一个 scope 读失败都会让整块说明 Unavailable，把还能读的
-    home 和 Solution 说明一起拖下水。
-    """
     home = tmp_path / "home"
     (home / ".agents").mkdir(parents=True)
     (home / ".agents" / "AGENTS.md").write_text("READABLE HOME", encoding="utf-8")
@@ -1114,28 +1094,18 @@ async def test_unreadable_workspace_file_only_fails_its_own_atom(
         instruction_config=config,
     )
     assert prompt.assemble_context is not None
-    assembly = await builder.assemble(prompt.assemble_context)
-    by_name = {item.name: item.result for item in assembly.contexts}
-
-    workspace_result = by_name["agent-instructions-workspace-files"]
-    assert isinstance(workspace_result, Unavailable)
-    assert workspace_result.error_code == "agent-instructions-read-failed"
-
-    home_result = by_name["agent-instructions-home"]
-    assert isinstance(home_result, Present)
-    assert "READABLE HOME" in str(home_result.value.content)
+    with pytest.raises(RequiredContextLoadError) as failure:
+        await builder.assemble(prompt.assemble_context)
+    assert failure.value.source == "agent-instructions-workspace-files"
+    assert failure.value.code == "agent-instructions-read-failed"
+    assert failure.value.retryable is False
 
 
 @pytest.mark.asyncio
-async def test_role_render_failure_keeps_other_scopes_available(
+async def test_role_render_failure_blocks_assembly(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """角色模板渲染失败不能连累已经读好的 home 与 workspace 说明。
-
-    早期实现在这里直接 return，导致另外两个原子看到空内容返回 Absent，
-    于是用户的全局说明和项目说明被投影成 removed——比不修更糟。
-    """
     home = tmp_path / "home"
     (home / ".agents").mkdir(parents=True)
     (home / ".agents" / "AGENTS.md").write_text("HOME SURVIVES", encoding="utf-8")
@@ -1168,19 +1138,11 @@ async def test_role_render_failure_keeps_other_scopes_available(
         instruction_config=config,
     )
     assert prompt.assemble_context is not None
-    assembly = await builder.assemble(prompt.assemble_context)
-    by_name = {item.name: item.result for item in assembly.contexts}
-
-    assert isinstance(by_name["agent-instructions-solution"], Unavailable)
-
-    home_result = by_name["agent-instructions-home"]
-    assert isinstance(home_result, Present)
-    assert "HOME SURVIVES" in str(home_result.value.content)
-
-    workspace_result = by_name["agent-instructions-workspace-files"]
-    assert isinstance(workspace_result, Present)
-    assert "WORKSPACE SURVIVES" in str(workspace_result.value.content)
-    assert isinstance(by_name["agent-instructions-workspace"], Absent)
+    with pytest.raises(RequiredContextLoadError) as failure:
+        await builder.assemble(prompt.assemble_context)
+    assert failure.value.source == "agent-instructions-solution"
+    assert failure.value.code == "agent-instructions-render-failed"
+    assert failure.value.retryable is False
 
 
 @pytest.mark.parametrize("temporary", [False, True], ids=["user-home", "batch"])
@@ -1220,7 +1182,7 @@ def test_shared_sandbox_instructions_use_safe_host_reader(tmp_path: Path, tempor
 @pytest.mark.asyncio
 @pytest.mark.parametrize("role_id", ["main", "worker"])
 @pytest.mark.parametrize("failure", ["cwd-mismatch", "runtime-error"])
-async def test_role_snapshot_survives_external_discovery_failure(
+async def test_external_discovery_failure_blocks_assembly_with_valid_role(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role_id: str, failure: str,
 ) -> None:
     solution_root = tmp_path / "session-solution"
@@ -1250,26 +1212,19 @@ async def test_role_snapshot_survives_external_discovery_failure(
         workspace_cwd=tmp_path / "wrong-group" if failure == "cwd-mismatch" else workspace,
     )
     builder = PromptBuilder()
-    prior = {}
-    for _turn in range(2):
-        prompt = builder.build_prompt(
-            mode=MODES[ModeId.EXECUTING], instruction_config=config, biz_role_id=role_id,
-        )
-        assert prompt.assemble_context is not None
-        assembly = await builder.assemble(prompt.assemble_context, prior=prior)
-        atoms = {item.name: item for item in assembly.contexts}
-        role = atoms["agent-instructions-solution"]
-        assert isinstance(role.result, Present)
-        assert marker in role.result.value.content
-        workspace_result = atoms["agent-instructions-workspace-files"].result
-        assert isinstance(workspace_result, Unavailable)
-        assert workspace_result.error_code == {
-            "cwd-mismatch": "agent-instructions-read-failed",
-            "runtime-error": "agent-instructions-discovery-failed",
-        }[failure]
-        from blade_agent.host.prompting.types import PriorContext
-        prior = {role.name: PriorContext(value=role.result.value, content=role.result.value.content, model_visible=True)}
-    assert calls == (0 if failure == "cwd-mismatch" else 2)
+    prompt = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING], instruction_config=config, biz_role_id=role_id,
+    )
+    assert prompt.assemble_context is not None
+    with pytest.raises(RequiredContextLoadError) as failure_info:
+        await builder.assemble(prompt.assemble_context)
+    assert failure_info.value.source == "agent-instructions-workspace-files"
+    assert failure_info.value.retryable
+    assert failure_info.value.code == {
+        "cwd-mismatch": "agent-instructions-read-failed",
+        "runtime-error": "agent-instructions-discovery-failed",
+    }[failure]
+    assert calls == (0 if failure == "cwd-mismatch" else 1)
 
 
 @pytest.mark.asyncio
@@ -1296,32 +1251,3 @@ async def test_role_and_external_sources_keep_one_rendering_budget(tmp_path: Pat
     assert [block.scope for block in loaded.blocks] == ["home", "solution", "solution-role"]
     assert loaded.diagnostics[loaded.blocks[-1].diagnostic_index].truncated
     assert any(d.scope == "workspace" and not d.adopted and d.truncated for d in loaded.diagnostics)
-
-
-@pytest.mark.asyncio
-async def test_local_timeout_does_not_cancel_other_instruction_consumers(monkeypatch):
-    entered, release = asyncio.Event(), asyncio.Event()
-    loaded = contribution_module._LoadedInstructions()
-    calls = 0
-
-    async def load(context):
-        nonlocal calls
-        calls += 1
-        entered.set()
-        await release.wait()
-        return loaded
-
-    monkeypatch.setattr(contribution_module, "_load_instructions", load)
-    context = SimpleNamespace(shared={})
-    first = asyncio.create_task(contribution_module._shared_instructions(context))
-    await entered.wait()
-    second = asyncio.create_task(contribution_module._shared_instructions(context))
-    try:
-        with pytest.raises(TimeoutError):
-            await asyncio.wait_for(first, 0)
-        release.set()
-        assert await second is loaded
-        assert calls == 1
-    finally:
-        release.set()
-        await asyncio.gather(first, second, return_exceptions=True)

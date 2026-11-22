@@ -8,6 +8,11 @@ describe('request consumption evidence', () => {
       await expect(client.sessions.getRequestEvidence('s1', 'request')).rejects.toThrow('Invalid request history evidence')
     })
   }
+  it('passes through failed pre-LLM evidence with its original execution', async () => {
+    const evidence = { requestId: 'request', status: 'consumed', executionId: 'run', pre_llm_rejected: true }
+    const client = new BladeClient({ baseUrl: 'https://ba.test', tokenStorage: 'memory', fetchImpl: async () => Response.json(evidence) })
+    await expect(client.sessions.getRequestEvidence('s1', 'request')).resolves.toEqual(evidence)
+  })
   it('uses original session/request identity and passes cancellation to the authenticated client', async () => {
     const signal = new AbortController().signal
     const client = new BladeClient({ baseUrl: 'https://ba.test', token: 'token', tokenStorage: 'memory', fetchImpl: async (url, init) => {

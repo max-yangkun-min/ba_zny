@@ -1,19 +1,8 @@
-"""Hook 资源:发现(纯函数)+ 沙盒执行器(设计 §3.5)。
-
-- 发现:会话资源仓 ``hooks/<name>/hook.json``,坏条目跳过并 warning,永不整体丢配置;
-  hook.json 的 ``hooks`` 段与 core.hooks 的 settings 格式相同,直接喂 HookRunner。
-- 执行:一律在沙盒运行时里跑 ``/bin/sh -c``,事件 JSON 经环境变量
-  ``BLADE_HOOK_EVENT`` 用 printf 送进 stdin;整包 ≤ 96 KB(超出从大字段截尾)。
-  拿不到运行时 → 不执行任何 hook(整体禁用,不回退本地进程)。
-- 每事件累计 300s 预算由 HookRunner 侧控制(见 core.hooks)。
-"""
+"""Sandbox execution adapter for Go-validated SkillStart/SkillEnd hooks."""
 
 from __future__ import annotations
 
-import hashlib
 import json
-import logging
-import re
 import shlex
 from typing import Any
 
@@ -21,94 +10,7 @@ from blade_agent.core.hooks import HookEntry
 from blade_agent.core.protocols.execution import CommandRunner
 
 from .limits import LIMITS
-from .fetch import read_manifest_bytes
-from .store import ResourceStore
 
-logger = logging.getLogger(__name__)
-
-
-_SAFE_MATCHER_RE = re.compile(r"^[A-Za-z0-9_.:\-|*^$ ]*$")
-
-
-def _compilable(pattern: str) -> bool:
-    try:
-        re.compile(pattern)
-        return True
-    except re.error:
-        return False
-
-
-def discover_hook_files(store: ResourceStore) -> list[dict[str, Any]]:
-    """已安装 hook 资源的**已解析快照**(尺寸/嵌套/matcher/叶子字段全部在此验过)。
-
-    必须返回解析结果而不是路径:hook.json 在沙盒可写树里,返回路径让 HookRunner
-    二次读文件,沙盒代码可以在两次读之间把内容换成巨型/深嵌套文档或灾难 matcher
-    (TOCTOU)。快照一次读定,后续构造只消费内存里这份已验证数据。"""
-    out: list[dict[str, Any]] = []
-    for item in store.list("hooks"):
-        path = item.path / "hook.json"
-        try:
-            raw = read_manifest_bytes(path, LIMITS.hook_manifest_bytes)
-            if raw is None:
-                logger.warning("hook %s 的 hook.json 缺失/超限/非普通文件,跳过", item.name)
-                continue
-            expected = str(store.meta("hooks", item.name).get("sha256") or "")
-            if expected and hashlib.sha256(raw).hexdigest() != expected:
-                logger.warning("hook %s 的 hook.json 与安装记录不符(疑似被篡改),隔离并待重装", item.name)
-                store.quarantine("hooks", item.name)
-                continue
-            data = json.loads(raw.decode("utf-8"))
-        except (OSError, ValueError, RecursionError) as exc:
-            logger.warning("hook %s 的 hook.json 不可读,跳过: %s", item.name, exc)
-            continue
-        hooks = data.get("hooks") if isinstance(data, dict) else None
-        if not isinstance(hooks, dict):
-            logger.warning("hook %s 缺少 hooks 段,跳过", item.name)
-            continue
-        entries = 0
-        malformed = False
-        for rules in hooks.values():
-            if not isinstance(rules, list):
-                malformed = True
-                break
-            for g in rules:
-                nested = g.get("hooks") if isinstance(g, dict) else None
-                matcher = g.get("matcher", "") if isinstance(g, dict) else None
-                if (
-                    not isinstance(nested, list)
-                    or not isinstance(matcher, str)
-                    or not _SAFE_MATCHER_RE.fullmatch(matcher)
-                    or matcher.count("*") > 2
-                    or not _compilable(matcher)
-                ):
-                    malformed = True
-                    break
-                for e in nested:
-                    timeout = e.get("timeout", 60) if isinstance(e, dict) else None
-                    if (
-                        not isinstance(e, dict)
-                        or not isinstance(e.get("type", "command"), str)
-                        or not isinstance(e.get("command", ""), str)
-                        or not isinstance(e.get("module", ""), str)
-                        or not isinstance(timeout, (int, float))
-                        or isinstance(timeout, bool)
-                        or not timeout > 0
-                    ):
-                        malformed = True
-                        break
-                if malformed:
-                    break
-                entries += len(nested)
-            if malformed:
-                break
-        if malformed:
-            logger.warning("hook %s 的 hooks 结构非法,跳过", item.name)
-            continue
-        if entries > LIMITS.hook_entries_per_package:
-            logger.warning("hook %s 条目超过 %d,跳过", item.name, LIMITS.hook_entries_per_package)
-            continue
-        out.append(data)
-    return out
 
 
 _BIG_FIELDS = ("tool_result", "last_text", "tool_input", "message")

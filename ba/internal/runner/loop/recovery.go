@@ -89,6 +89,10 @@ func (r *runState) recoverRun() (bool, error) {
 	if finished, err := r.finishRecoveredControl(action); finished || err != nil {
 		return finished, err
 	}
+	if r.recoveredChatStart().pending() {
+		r.spec.BranchTip = r.history.ActiveBranch
+		return false, nil
+	}
 	r.restoreRecoveredTerminal()
 	if err := r.recoverChildren(r.pendingTerminal == nil); err != nil {
 		return true, err

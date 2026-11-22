@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import httpx
+
 import asyncio
 
 from typing import Any
@@ -30,6 +32,7 @@ from blade_agent.server.deps import (
     get_current_auth,
     get_current_user_id,
     get_engine,
+    get_runner_internal_client,
     get_registry_pat_for_user,
     get_registry_pat_for_user_async,
 )
@@ -352,14 +355,24 @@ async def run_session_skill_tool(
 ):
     _get_owned_session_for_skills(engine, session_id, auth.user_id)
     service = _service_or_503(engine)
-    with engine._scoped_registry_token(
-        session_id,
-        await _registry_token_async(auth),
+    from blade_agent.host.resources.runtime import scoped_skill_hook_configs
+
+    token = await _registry_token_async(auth)
+    try:
+        response = await get_runner_internal_client().request("hooks", {
+            "session_id": session_id, "user_id": auth.user_id, "registry_token": token or "",
+        })
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(
+            status_code=exc.response.status_code, detail="无法准备会话钩子。",
+        ) from exc
+    except httpx.RequestError as exc:
+        raise HTTPException(status_code=503, detail="暂时无法准备会话钩子。") from exc
+    with engine._scoped_registry_token(session_id, token), scoped_skill_hook_configs(
+        session_id, response["configs"]
     ):
         try:
-            return await service.run_skill_tool(
-                session_id, body.skill, body.tool, body.args
-            )
+            return await service.run_skill_tool(session_id, body.skill, body.tool, body.args)
         except SkillAmbiguousError as exc:
             return {"candidates": exc.candidates}
         except Exception as exc:

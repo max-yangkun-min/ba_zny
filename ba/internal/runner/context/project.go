@@ -217,13 +217,20 @@ func Project(atoms []serverapi.Atom, history sessions.History) ([]sessions.Entry
 				}
 			}
 		}
+		replaces := value != nil && sessions.ReplacesPreviousContext(value.Source)
 		if atom.Status == "absent" {
-			if !hasPrior || prior.data["action"] == "removed" {
+			if replaces && !hasPrior {
+				prior, hasPrior = rawLatestByName[atom.Name]
+				if !hasPrior {
+					prior, hasPrior = rawLatestByIdentity[identity(value.Source)]
+				}
+			}
+			if !hasPrior || (prior.data["action"] == "removed" && (!replaces || sessions.ReplacesPreviousContext(prior.source))) {
 				continue
 			}
 			source := prior.source
 			display := prior.data["display"]
-			if application && atom.Value != nil {
+			if (application || replaces) && atom.Value != nil {
 				source = atom.Value.Source
 				if len(atom.Value.Display) > 0 {
 					display = atom.Value.Display
@@ -255,7 +262,7 @@ func Project(atoms []serverapi.Atom, history sessions.History) ([]sessions.Entry
 		}
 		sameIdentity := hasPrior && identity(prior.source) == sourceKey
 		if hasPrior && prior.data["action"] != "removed" && sameIdentity {
-			if (prior.data["revision"] == revision && usable[sourceKey] == revision) || atom.InjectionPolicy == "once" {
+			if (prior.data["revision"] == revision && usable[sourceKey] == revision && (!replaces || sessions.ReplacesPreviousContext(prior.source))) || atom.InjectionPolicy == "once" {
 				continue
 			}
 		}

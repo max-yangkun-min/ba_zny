@@ -41,6 +41,7 @@ class CustomizationSource:
             expires, previous = self._cache.get(runtime, (0, {}))
             if not force and now < expires:
                 return copy.deepcopy(previous)
+            ttl = self._ttl
             try:
                 base = service_url("oauth").rstrip("/")
                 headers = {}
@@ -66,13 +67,14 @@ class CustomizationSource:
                     values["onboarding"] = Questionnaire.model_validate(raw_questionnaire).model_dump()
                 previous = values
             except Exception:
+                ttl = 5.0
                 logger.warning(
                     "Auth %s configuration unavailable; retaining last successful values",
                     "runtime" if runtime else "public",
                 )
                 if force:
                     raise CustomizationUnavailable() from None
-            self._cache[runtime] = (self._clock() + self._ttl, previous)
+            self._cache[runtime] = (self._clock() + ttl, previous)
             return copy.deepcopy(previous)
 
     def questionnaire(self, *, force: bool = False) -> Questionnaire | None:

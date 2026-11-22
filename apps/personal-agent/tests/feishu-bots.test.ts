@@ -33,6 +33,8 @@ function fixture() {
   const uploads: string[] = [];
   let forwardFailure = false, resourceMode: 'ready' | 'network' | 'large' | 'denied' = 'ready';
   let officeConnected = true;
+  let readOffice: ((owner: string, signal?: AbortSignal) => unknown) | undefined;
+  const officeReads: string[] = [];
   const documents: {owner:string;connection:string;scope:FeishuBotReferenceScope;type:string}[] = [];
   let history: unknown[] = [];
   const reads: { connection: string; chatId: string; scope: FeishuBotReferenceScope; pageToken?: string }[] = [];
@@ -44,7 +46,10 @@ function fixture() {
     engine.blade.retire = async () => {};
     engine.blade.client = ((owner: string) => ({
       json: async () => history,
-      connectors: { async authorization() { return officeConnected ? {connection_id:`office-${owner}`,reference_scope:{connection_id:`office-${owner}`,app_id:`office-app-${owner}`},enabled:true} : {}; } },
+      connectors: { async authorization(_name: string, options?: {signal?: AbortSignal}) {
+        officeReads.push(owner);
+        if (readOffice) return readOffice(owner, options?.signal);
+        return officeConnected ? {connection_id:`office-${owner}`,reference_scope:{connection_id:`office-${owner}`,app_id:`office-app-${owner}`},enabled:true} : {}; } },
       feishuBots: {
         async getChatInfo(_connection: string, request: {reference_scope:FeishuBotReferenceScope;chat_id:string}) {
           if (nameFailure) throw new Error('群名读取无权限');
@@ -173,9 +178,10 @@ function fixture() {
   store.saveUser({id:'child',name:'Child',avatar:null},'child-token');
   const api = (owner = 'alice') => createRouter(engine).createCaller({ owner, engine });
   return {
-    get store() { return store; }, get engine() { return engine; }, api, remote, creates, sends, files, receipts, uploads, documents, reads,
+    get store() { return store; }, get engine() { return engine; }, api, remote, creates, sends, files, receipts, uploads, documents, reads, officeReads,
     failRead(value: boolean, recovery: typeof readRecovery = 'user') { readFailure = value; readRecovery = recovery; },
     failNames(value: boolean) { nameFailure = value; },
+    setOffice(read: typeof readOffice) { readOffice = read; },
     setOfficeConnected(value: boolean) { officeConnected = value; },
     rejectReply(code?: string) { replyRejection = code; }, rejectUpload(code?: string) { uploadRejection = code; },
     loseReply(value: 'before' | 'after') { lostReply = value; }, setLookup(value: typeof lookup) { lookup = value; },
@@ -976,4 +982,172 @@ test('卡片点击绑定原回执、会话和收件人，重复投递不重复�
   const answer=f.store.get<{payload:string}>("SELECT payload FROM commands WHERE kind='answer'")!;
   assert.deepEqual(JSON.parse(answer.payload).answer,{selections:{0:[0]},custom:{}});
  }finally{f.close()}
+});
+
+const disconnectedOffice = { phase: 'disconnected', error: { code: 'CONNECTION_NOT_FOUND' } };
+const failedOffice = { phase: 'ready', connection_id: 'office', error: { code: 'UPSTREAM_FAILURE' } };
+function privateEvent(connection: string, id: string, sender = 'ou_sender') {
+  const input = event(connection,id,'oc_private');
+  return {...input, chat_type:'p2p', sender_id:sender,
+    raw:{...input.raw,chat_type:'p2p'},
+    raw_event:{...input.raw_event,event:{...input.raw_event.event,sender:{sender_type:'user',sender_id:{open_id:sender}}}}};
+}
+
+test('仅绑机器人继续接收，机器人本人优先于同应用办公授权', async () => {
+  const f = fixture();
+  try {
+    const bot = await f.bot();
+    const connection = bot.binding.connection_id!;
+    const view = f.remote.get(connection)!;
+    for (const [id, office, botOwner, expected] of [
+      ['disconnected', disconnectedOffice, undefined, false],
+      ['other-app', {phase:'ready',connection_id:'office',app_id:'other',owner_open_id:'ou_sender'}, undefined,false],
+      ['no-owner', {phase:'ready',connection_id:'office',app_id:view.app_id}, undefined,false],
+      ['bot-owner', failedOffice, 'ou_sender',true],
+      ['bot-external', {phase:'ready',connection_id:'office',app_id:view.app_id,owner_open_id:'ou_sender'}, 'ou_other',false],
+      ['office-owner', {phase:'ready',connection_id:'office',app_id:view.app_id,owner_open_id:'ou_sender'}, undefined,true],
+    ] as const) {
+      f.setOffice(() => office);
+      f.remote.set(connection,{...view,owner_open_id:botOwner});
+      f.officeReads.length = 0;
+      await f.engine.feishuBots.receive(bot.token,privateEvent(connection,id));
+      await f.engine.feishuBots.tick();
+      const row = f.store.get<BotInput>('SELECT * FROM feishu_bot_inputs WHERE message_id=?',id)!;
+      assert.equal(row.status,'queued',id);
+      const payload = JSON.parse(f.store.get<{payload:string}>('SELECT payload FROM commands WHERE id=?',row.command_id!)!.payload);
+      assert.equal(payload.ownerInput,expected,id);
+      assert.equal(payload.messageId,row.id);
+      assert.equal(f.officeReads.length,botOwner ? 0 : 1);
+    }
+  } finally { f.close(); }
+});
+
+test('办公授权失败六次持久结案，并让暂态恢复的原输入和后续输入继续', async () => {
+  const f = fixture();
+  try {
+    const bot = await f.bot();
+    const connection = bot.binding.connection_id!;
+    const original = privateEvent(connection,'fail-six');
+    f.store.db.exec('ALTER TABLE feishu_bot_inputs DROP COLUMN attempts');
+    f.restart();
+    const row = () => f.store.get<BotInput & { next_attempt:number; error:string }>('SELECT * FROM feishu_bot_inputs WHERE message_id=?',original.message_id)!;
+    await f.engine.feishuBots.receive(bot.token,original);
+    const originalId = row().id;
+    for (let n = 1; n <= 6; n++) {
+      f.setOffice(() => {
+        if (n === 1) throw new BladeApiError(new Response('',{status:503}));
+        return failedOffice;
+      });
+      f.store.run('UPDATE feishu_bot_inputs SET next_attempt=0 WHERE id=?',originalId);
+      const before = Date.now();
+      await f.engine.feishuBots.tick();
+      const current = row();
+      assert.equal(current.id,originalId);
+      assert.equal(current.command_id,null);
+      assert.equal(current.attempts,n);
+      if (n < 6) {
+        assert.equal(current.status,'pending');
+        assert.ok(current.next_attempt >= before + [5000,10000,20000,40000,60000][n-1]);
+      } else {
+        assert.equal(current.status,'failed_unverified');
+        assert.match(current.error,/未交给助理/);
+        assert.ok(f.store.get("SELECT sequence FROM events WHERE owner='alice' AND kind='feishu-bot'"));
+      }
+    }
+    f.restart();
+    assert.equal(row().status,'failed_unverified');
+    const calls = f.officeReads.length;
+    await f.engine.feishuBots.tick();
+    assert.equal(f.officeReads.length,calls);
+    const binding = await f.engine.feishuBots.read('alice',bot.assistant.id);
+    assert.match(binding.binding?.error ?? '',/未交给助理/);
+
+    await f.engine.feishuBots.receive(bot.token,privateEvent(connection,'recovers'));
+    let abort: AbortSignal | undefined;
+    f.setOffice((_owner,signal) => { abort=signal; return new Promise(() => {}); });
+    await f.engine.feishuBots.tick();
+    assert.equal(abort?.aborted,true);
+    const pending = f.store.get<BotInput>("SELECT * FROM feishu_bot_inputs WHERE message_id='recovers'")!;
+    assert.equal(pending.status,'pending');
+    f.setOffice(() => ({phase:'ready',connection_id:'office',app_id:bot.binding.app_id,owner_open_id:'ou_sender'}));
+    f.store.run('UPDATE feishu_bot_inputs SET next_attempt=0 WHERE id=?',pending.id);
+    await f.engine.feishuBots.tick();
+    const recovered = f.store.get<BotInput>('SELECT * FROM feishu_bot_inputs WHERE id=?',pending.id)!;
+    const command = JSON.parse(f.store.get<{payload:string}>('SELECT payload FROM commands WHERE id=?',recovered.command_id!)!.payload);
+    assert.equal(command.messageId,pending.id);
+    assert.equal(command.ownerInput,true);
+    assert.equal(f.store.messages('alice',undefined,100,bot.assistant.id).filter(message=>message.id===pending.id).length,1);
+  } finally { f.close(); }
+});
+
+test('积压用户授权挂起时，其他用户、群聊、原收件人回答和待发布消息继续', async () => {
+  const f = fixture();
+  try {
+    const bot = await f.bot();
+    f.store.saveUser({id:'bob',name:'Bob',avatar:null},'token-bob');
+    const other = await f.bot('bob');
+    const connection = bot.binding.connection_id!;
+    const source = await input(f,bot,'question-origin');
+    f.store.run("UPDATE conversations SET ba_id='ba-assistant' WHERE id=?",bot.assistant.id);
+    f.store.ledger.prepare(source.command_id!,'question-request');
+    f.setHistory([{input_request_id:'question-request',input_run_id:'run',message:{tool_calls:[{id:'input-question'},{id:'publish-question'}]}}]);
+    const makeQuestion = (toolCallId: string) => f.store.insertMessage('alice','assistant','是否继续？',[],{source:bot.assistant.id,askUserQuestion:{toolCallId,questions:[{question:'是否继续？',multiSelect:false,options:[{label:'继续',description:''}]}],status:'waiting',answer:null}});
+    const question = makeQuestion('input-question');
+    await f.engine.feishuBots.tick();
+    const remote = f.store.get<{remote_message_id:string}>('SELECT remote_message_id FROM feishu_bot_outputs WHERE publication_id=?',question)!.remote_message_id;
+    const publication = makeQuestion('publish-question');
+    const external = event(connection,'group-continues');
+    const answer = {...event(connection,'answer-continues'),reply_to_message_id:remote};
+    await f.engine.feishuBots.receive(bot.token,{events:[...Array.from({length:25},(_,i)=>privateEvent(connection,`private-${i}`)),external,answer]});
+    await f.engine.feishuBots.receive(other.token,privateEvent(other.binding.connection_id!,'other-continues'));
+    f.store.run('UPDATE feishu_bot_inputs SET converted=? WHERE message_id=?',JSON.stringify({content:'继续',attachments:[],metadata:{}}),answer.message_id);
+    let release!: () => void;
+    const blocked = new Promise(resolve => { release = () => resolve(failedOffice); });
+    f.setOffice(owner => owner === 'alice' ? blocked : disconnectedOffice);
+    f.officeReads.length = 0;
+    const ticking = f.engine.feishuBots.tick();
+    try {
+      const deadline = Date.now() + 1000;
+      const queued = (id: string) => f.store.get<BotInput>('SELECT * FROM feishu_bot_inputs WHERE message_id=?',id)?.status === 'queued';
+      while (Date.now() < deadline && !(queued(external.message_id) && queued(answer.message_id) && queued('other-continues')
+        && f.store.get("SELECT id FROM feishu_bot_outputs WHERE publication_id=? AND status='sent'",publication))) {
+        await new Promise(resolve => setTimeout(resolve,5));
+      }
+      assert.ok(queued(external.message_id));
+      assert.ok(queued(answer.message_id));
+      assert.ok(queued('other-continues'));
+      assert.ok(f.store.get("SELECT id FROM feishu_bot_outputs WHERE publication_id=? AND status='sent'",publication));
+      assert.equal(f.store.question('alice',question)?.status,'submitting');
+      assert.deepEqual([...f.officeReads].sort(),['alice','bob']);
+    } finally { release(); await ticking; }
+  } finally { f.close(); }
+});
+
+test('办公授权重试期间网页结案后，原飞书回复不会变成普通消息', async () => {
+  const f = fixture();
+  try {
+    const bot = await f.bot();
+    const connection = bot.binding.connection_id!;
+    const source = await input(f,bot,'privileged-question-origin');
+    f.store.run("UPDATE commands SET payload=json_set(payload,'$.ownerInput',json('true')) WHERE id=?",source.command_id!);
+    f.store.run("UPDATE conversations SET ba_id='ba-assistant' WHERE id=?",bot.assistant.id);
+    f.store.ledger.prepare(source.command_id!,'question-request');
+    f.setHistory([{input_request_id:'question-request',input_run_id:'run',message:{tool_calls:[{id:'question-tool'}]}}]);
+    const question = f.store.insertMessage('alice','assistant','是否继续？',[],{source:bot.assistant.id,askUserQuestion:{toolCallId:'question-tool',questions:[{question:'是否继续？',multiSelect:false,options:[{label:'继续',description:''}]}],status:'waiting',answer:null}});
+    await f.engine.feishuBots.tick();
+    const remote = f.store.get<{remote_message_id:string}>('SELECT remote_message_id FROM feishu_bot_outputs WHERE publication_id=?',question)!.remote_message_id;
+    await f.engine.feishuBots.receive(bot.token,{...event(connection,'late-answer'),reply_to_message_id:remote});
+    f.setOffice(() => failedOffice);
+    await f.engine.feishuBots.tick();
+    const row = () => f.store.get<BotInput>("SELECT * FROM feishu_bot_inputs WHERE message_id='late-answer'")!;
+    assert.equal(row().attempts,1);
+    await f.engine.questions.queueAnswer('alice',question,{selections:{},custom:{0:'网页回答'}});
+    f.store.run('UPDATE feishu_bot_inputs SET next_attempt=0 WHERE id=?', row().id);
+    const calls = f.officeReads.length;
+    await f.engine.feishuBots.tick();
+    assert.equal(f.officeReads.length,calls);
+    assert.equal(row().status,'rejected');
+    assert.equal(row().command_id,null);
+    assert.ok(!f.store.messages('alice',undefined,100,bot.assistant.id).some(message=>message.id===row().id));
+  } finally { f.close(); }
 });

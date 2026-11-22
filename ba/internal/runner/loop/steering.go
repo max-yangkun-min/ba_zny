@@ -30,6 +30,9 @@ func (r *runState) sample(ctx context.Context, request llm.Request, delta func(l
 	go func() {
 		out := response{}
 		defer func() { out.panicValue = recover(); done <- out }()
+		if out.err = ctx.Err(); out.err != nil {
+			return
+		}
 		out.message, out.err = modelForContext(ctx, r.e.Model).Complete(ctx, request, delta)
 	}()
 	for {

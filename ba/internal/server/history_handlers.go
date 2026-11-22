@@ -749,7 +749,7 @@ func projectRunResult(entry sessions.Entry) (map[string]any, error) {
 	}
 	// Do not expose frozen inputs, workspace paths or internal control fields.
 	result := map[string]any{}
-	for _, key := range []string{"kind", "run_id", "status", "output", "error", "structured_result"} {
+	for _, key := range []string{"kind", "run_id", "status", "output", "error", "structured_result", "pre_llm_rejected"} {
 		if field, exists := value[key]; exists {
 			result[key] = field
 		}

@@ -760,22 +760,38 @@ export class Engine {
   private async settleLedger(conversation: ConversationRow, _session?: AgentSession) {
     if (!['main', 'worker', 'assistant'].includes(conversation.role) || !conversation.ba_id) return;
     const commands = this.store.all<CommandRow & { execution_id: string | null; run_status: string }>(`SELECT c.*,r.execution_id,r.status AS run_status FROM commands c JOIN activity_runs r ON r.command_id=c.id WHERE c.conversation_id=? AND c.status='sent' AND r.status IN ('pending','running','waiting_for_input','steered')`, conversation.id);
-    const consumed: { command: CommandRow & {run_status:string}; executionId: string }[] = [];
+    const consumed: { command: CommandRow & {run_status:string}; executionId: string; rejected?: boolean }[] = [];
     for (const command of commands) {
       try {
         const evidence = command.execution_id ? { status: 'consumed' as const, executionId: command.execution_id } : await this.readRequestEvidence(command.owner, conversation.ba_id, JSON.parse(command.payload).prepared?.requestId ?? command.id);
         if (evidence.status !== 'consumed') continue;
-        this.store.ledger.consume(command.id, evidence.executionId);
-        this.questions.consumed(command);
-        consumed.push({ command, executionId: evidence.executionId });
+        const rejected = 'pre_llm_rejected' in evidence && evidence.pre_llm_rejected === true;
+        if (!rejected) {
+          this.store.ledger.consume(command.id, evidence.executionId);
+          this.questions.consumed(command);
+        }
+        consumed.push({ command, executionId: evidence.executionId, rejected });
       } catch (error) { this.store.debug(command.owner, conversation.id, 'execution_lookup', { commandId: command.id, message: this.safeError(error) }); }
     }
     // Bind every actual input before assigning a shared execution's result.
     const histories = new Map<string, LedgerEntry[]>();
-    for (const { command, executionId } of consumed) try {
+    for (const { command, executionId, rejected } of consumed) try {
       if (this.store.ledger.run(command.id)?.status === 'resumed') continue;
       const result = await this.blade.client(conversation.owner).sessions.getRunResult<LedgerEntry['structured_result']>(conversation.ba_id, executionId, { signal: AbortSignal.timeout(DELIVERY_READ_TIMEOUT_MS) });
       if (!result || result.status === 'waiting_for_input' && command.run_status === 'waiting_for_input') continue;
+      if (result.status === 'failed' && result.pre_llm_rejected === true) {
+        this.store.transaction(() => {
+          this.store.ledger.consume(command.id, executionId);
+          this.store.ledger.finish(command.id, executionId, [result]);
+          this.finishInput(command, result.error || '消息准备失败，请稍后重试。', 'failed');
+        });
+        this.observations.get(conversation.id)?.flush();
+        continue;
+      }
+      if (rejected) {
+        this.store.ledger.consume(command.id, executionId);
+        this.questions.consumed(command);
+      }
       let entries = histories.get(executionId);
       if (!entries) { entries = await this.readDeliveryHistory(conversation.owner, conversation.ba_id, DELIVERY_READ_TIMEOUT_MS, executionId); histories.set(executionId, entries); }
       this.store.ledger.finish(command.id, executionId, [...entries, result]);
@@ -784,14 +800,17 @@ export class Engine {
   }
   private finishInput(command: CommandRow, message: string, status: 'failed' | 'cancelled') {
     const payload = JSON.parse(command.payload);
-    this.store.transaction(() => {
+    const finish = () => {
       this.store.run('UPDATE commands SET status=?,error=? WHERE id=?', status, message, command.id);
       this.store.run("UPDATE activity_runs SET status=?,output=?,result=? WHERE command_id=? AND execution_id IS NULL", status === 'failed' ? 'failed' : 'interrupted', message, JSON.stringify({ runtime_error: message }), command.id);
       this.store.run('UPDATE activity_threads SET listed=1 WHERE id=(SELECT activity_id FROM activity_runs WHERE command_id=?)', command.id);
       if (payload.messageId) this.store.run("UPDATE messages SET delivery='failed' WHERE id=?", payload.messageId);
-      if (payload.questionReply) this.store.run("UPDATE ask_user_questions SET status='waiting' WHERE message_id=? AND status='submitting'", payload.questionReply);
+      const questionId = payload.questionReply ?? (command.kind === 'answer' ? payload.replyTo : undefined);
+      if (questionId) this.store.run("UPDATE ask_user_questions SET status='waiting' WHERE message_id=? AND status='submitting'", questionId);
       this.store.event(command.owner);
-    });
+    };
+    if (this.store.inTransaction) finish();
+    else this.store.transaction(finish);
   }
   private readDeliveryHistory(owner: string, sessionId: string, timeoutMs = DELIVERY_READ_TIMEOUT_MS, executionId?: string) {
     const query = executionId ? `?input_run_id=${encodeURIComponent(executionId)}` : '';
@@ -814,8 +833,11 @@ export class Engine {
     const receipt = await session.getDelivery((request.requestId ?? command.id));
     const consumed = await this.readRequestEvidence(conversation.owner, conversation.ba_id, request.requestId ?? command.id);
     if (consumed.status === 'consumed') {
-      this.store.ledger.consume(command.id, consumed.executionId);
-      this.questions.consumed(command); this.markSent(command);
+      if (!('pre_llm_rejected' in consumed && consumed.pre_llm_rejected === true)) {
+        this.store.ledger.consume(command.id, consumed.executionId);
+        this.questions.consumed(command);
+      }
+      this.markSent(command);
       this.store.run("UPDATE commands SET payload=json_remove(payload,'$.deliveryCancelRequested'),error=NULL WHERE id=?", command.id);
       this.store.debug(command.owner, conversation.id, 'cancel_already_started', {commandId:command.id, requestId:request.requestId ?? command.id, executionId:consumed.executionId});
       return false;

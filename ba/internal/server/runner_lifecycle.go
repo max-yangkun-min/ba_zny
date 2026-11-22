@@ -132,6 +132,14 @@ func (m *RunnerMaintenance) DetectOrphans(ctx context.Context, now time.Time) (i
 				delete(m.absent, sid)
 				return nil
 			}
+			if string(latest.Extra["pre_llm_rejected"]) == "true" {
+				if err := runner.CompletePreLLMRejection(ctx, w, *latest); err != nil {
+					return err
+				}
+				count++
+				delete(m.absent, sid)
+				return m.Consumer.Consume(ctx, sid)
+			}
 			observed, ok := m.absent[sid]
 			if request, err := runner.RecoveryRequest(history); err == nil {
 				// The file lock proves no execution owns this history. Queue the

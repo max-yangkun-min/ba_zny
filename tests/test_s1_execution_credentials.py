@@ -137,7 +137,7 @@ async def test_run_spec_returns_cold_sandbox_inputs(monkeypatch):
         "sandbox_service": {"user_id": "oauth-alice"},
         "bg_wrapper_path": "/root/.blade/runtime/s1/supervisor/bg_wrapper.sh",
     })
-    engine = SimpleNamespace(get_session=lambda _: SimpleNamespace(user_id="alice"), _pre_chat_resource_sync=AsyncMock(), _execution_runtime=SimpleNamespace(runtime_for_session=lambda _: SimpleNamespace(sandbox=SimpleNamespace(provider=provider))))
+    engine = SimpleNamespace(get_session=lambda _: SimpleNamespace(user_id="alice"), _execution_runtime=SimpleNamespace(runtime_for_session=lambda _: SimpleNamespace(sandbox=SimpleNamespace(provider=provider))))
     monkeypatch.setattr(internal_runner, "_run_spec", lambda *_: {
         "bg_host_root": "/host/bg",
     })

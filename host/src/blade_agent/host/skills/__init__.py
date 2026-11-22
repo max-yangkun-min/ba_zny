@@ -30,7 +30,6 @@ from .registry import (
     canonical_to_disk,
     disk_to_canonical,
     read_host_skill_md,
-    should_auto_search,
 )
 
 __all__ = [
@@ -52,7 +51,6 @@ __all__ = [
     "SKILL_ID_FILENAME",
     "SkillMeta",
     "SkillRegistry",
-    "should_auto_search",
     "ToolDef",
     "ToolLoader",
     "install_partner_skill",

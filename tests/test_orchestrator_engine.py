@@ -240,6 +240,13 @@ async def test_root_and_fork_share_direct_instruction_runtime_resolver(monkeypat
     seen = []
     original = engine._instruction_runtime_for_session
     monkeypatch.setattr(engine, "_instruction_runtime_for_session", lambda sid: seen.append(original(sid)) or original(sid))
+    from blade_agent.host.instructions.reader import RuntimeInstructionFileSystem
+    from blade_agent.host.instructions.types import InstructionReadResult
+
+    async def no_files(_self, **_kwargs):
+        return InstructionReadResult((), ()), ()
+
+    monkeypatch.setattr(RuntimeInstructionFileSystem, "batch_discover_and_read", no_files)
     await _child_spec(engine, sid, monkeypatch)
     assert seen and all(item is runtime for item in seen)
 
@@ -704,21 +711,6 @@ async def test_engine_preserves_runner_chat_start_denial(tmp_path):
     _attach_runner(engine, result=denied)
     result = await engine.chat(sid, "hello")
     assert result is denied and "禁止闲聊" in result.output and result.turns_used == 0
-
-
-@pytest.mark.asyncio
-async def test_runner_hook_query_uses_session_hook_authority(monkeypatch, tmp_path):
-    from blade_agent.server.routes import internal_runner
-    engine = _new_engine(tmp_path, runtime=_FileOnlyRuntime())
-    sid = engine.create_session("intent")
-    expected = engine.resources.store_for(sid)
-    configs = [{"hooks": {"PreToolUse": [{"matcher": ".*", "hooks": [{"command": "deny"}]}]}}]
-    def discover(store):
-        assert store.meta_root == expected.meta_root
-        return configs
-    monkeypatch.setattr(internal_runner, "discover_hook_files", discover)
-    result = await internal_runner.get_hook_configs(internal_runner.RunLookup(session_id=sid, user_id=engine.get_session(sid).user_id), engine=engine)
-    assert result == {"configs": configs}
 
 
 @pytest.mark.asyncio

@@ -12,6 +12,7 @@ from html import escape
 from pathlib import Path, PurePosixPath
 
 from blade_agent.host.paths import to_display_cwd
+from blade_agent.host.prompting.assembler import RequiredContextLoadError
 from blade_agent.host.prompting.registry import PromptRegistry
 from blade_agent.host.prompting.types import (
     Absent,
@@ -196,14 +197,7 @@ async def load_skill_references(context: ContextLoadContext) -> Present | Absent
             selected.append(skill)
     catalog = ""
     if selected:
-        try:
-            catalog = await asyncio.wait_for(
-                asyncio.to_thread(_render_catalog_text, replace(snapshot, skills=tuple(selected))),
-                timeout=4,
-            )
-        except Exception:
-            logger.warning("Referenced skill catalog could not be rendered", exc_info=True)
-            catalog = "本轮引用的技能描述和路径暂时无法读取；不要使用先前引用的技能信息代替。"
+        catalog = await asyncio.to_thread(_render_catalog_text, replace(snapshot, skills=tuple(selected)))
     lines = ["用户消息中的以下 @引用对应技能，描述和路径来自本轮技能目录。"]
     for ref in context.skill_refs:
         lines.append(f"- @{ref['label']} → Skill ID: {ref['id']}")
@@ -267,13 +261,13 @@ def skill_prefill_contributions(
 
     state: dict[
         str,
-        asyncio.Task[tuple[dict[str, str | ContextValue], dict[str, str]]] | None,
+        asyncio.Task[dict[str, str | ContextValue]] | None,
     ] = {"task": None}
 
     async def load_all(
         load_context: ContextLoadContext,
-    ) -> tuple[dict[str, str | ContextValue], dict[str, str]]:
-        def read() -> tuple[dict[str, str | ContextValue], dict[str, str]]:
+    ) -> dict[str, str | ContextValue]:
+        def read() -> dict[str, str | ContextValue]:
             by_id: dict[str, SkillMeta] = {}
             pending_ids = set(requested)
             for skill in context.skills:
@@ -281,7 +275,6 @@ def skill_prefill_contributions(
                 for alias in aliases:
                     by_id[alias] = skill
             contents: dict[str, str | ContextValue] = {}
-            errors: dict[str, str] = {}
             total = 0
             for skill_id in requested:
                 prior = load_context.prior.get(f"skill-prefill/{skill_id}")
@@ -314,24 +307,25 @@ def skill_prefill_contributions(
                 path = snapshot_paths.get(skill_id)
                 if path is None and skill is not None and skill.source_kind == "host" and skill.md_path:
                     path = Path(skill.md_path)
+                source = f"{prefix}{skill_id}"
                 if path is None:
-                    errors[skill_id] = "skill-prefill-unavailable"
-                    continue
+                    raise RequiredContextLoadError(source, False, "skill-prefill-unavailable")
                 try:
                     with path.open(encoding="utf-8") as skill_file:
                         content = skill_file.read(MAX_PREFILL_SKILL_CHARS + 1)
-                except (OSError, UnicodeError):
-                    errors[skill_id] = "skill-prefill-read-failed"
-                    continue
+                except (OSError, UnicodeError) as exc:
+                    raise RequiredContextLoadError(
+                        source,
+                        not isinstance(exc, (FileNotFoundError, PermissionError, UnicodeError)),
+                        "skill-prefill-read-failed",
+                    ) from exc
                 if len(content) > MAX_PREFILL_SKILL_CHARS:
-                    errors[skill_id] = "skill-prefill-too-large"
-                    continue
+                    raise RequiredContextLoadError(source, False, "skill-prefill-too-large")
                 if total + len(content) > MAX_PREFILL_TOTAL_CHARS:
-                    errors[skill_id] = "skill-prefill-total-too-large"
-                    continue
+                    raise RequiredContextLoadError(source, False, "skill-prefill-total-too-large")
                 total += len(content)
                 contents[skill_id] = content
-            return contents, errors
+            return contents
 
         return await asyncio.to_thread(read)
 
@@ -343,16 +337,8 @@ def skill_prefill_contributions(
             if task is None:
                 task = asyncio.create_task(load_all(_load_context))
                 state["task"] = task
-            try:
-                contents, errors = await asyncio.shield(task)
-            except Exception:
-                logger.exception("failed to prefill Solution Skills")
-                return Unavailable(error_code="skill-prefill-read-failed")
-            loaded = contents.get(skill_id)
-            if loaded is None:
-                return Unavailable(
-                    error_code=errors.get(skill_id, "skill-prefill-unavailable")
-                )
+            contents = await task
+            loaded = contents[skill_id]
             if isinstance(loaded, ContextValue):
                 return Present(loaded)
             content = loaded
@@ -379,6 +365,8 @@ def skill_prefill_contributions(
             order=535,
             load=load,
             injection_policy="once",
+            failure_policy="fail",
+            timeout_seconds=None,
             unavailable_retention="visible",
         )
 
@@ -386,7 +374,8 @@ def skill_prefill_contributions(
 
 
 def register_prompt_sections(registry: PromptRegistry) -> None:
-    registry.context(name="skill-references", order=531, load=load_skill_references)
+    registry.context(name="skill-references", order=531, load=load_skill_references,
+                     failure_policy="fail", timeout_seconds=None)
     registry.section(
         name="child-agent:skill-layer",
         order=1700,

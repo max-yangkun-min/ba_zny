@@ -42,7 +42,7 @@ func (r *runState) prepareRuntime() error {
 		}
 	}
 	r.recovering = r.claim.Request.Kind == "recover"
-	r.lookup = serverapi.Lookup{SessionID: r.claim.Request.SessionID, UserID: r.claim.Request.UserID, Resume: r.claim.Request.Kind == "resume"}
+	r.lookup = serverapi.Lookup{SessionID: r.claim.Request.SessionID, UserID: r.claim.Request.UserID, Resume: r.claim.Request.Kind == "resume", Recovering: r.recovering}
 	if r.claim.Request.RuntimeEnv != "" {
 		var err error
 		r.secrets, err = serviceauth.DecryptRuntimeSecrets(e.ServiceKey, r.lookup.SessionID, r.claim.Request.RunID, r.claim.Request.RuntimeEnv)
@@ -68,19 +68,7 @@ func (r *runState) prepareRuntime() error {
 		}
 		r.lookup.Input = encoded
 	}
-	if r.recovering {
-		if source, ok := e.Server.(modelSource); ok {
-			choice, err := source.ModelChoice(r.ctx, r.lookup)
-			if err != nil {
-				return &PreclaimError{Err: err}
-			}
-			var input runner.ChatInput
-			_ = json.Unmarshal(r.lookup.Input, &input)
-			input.ModelOverride = choice
-			r.lookup.Input, _ = json.Marshal(input)
-		}
-	}
-	r.stopRenew = func() {}
+	r.stopWatchers = func() {}
 	r.started = false
 
 	return nil
@@ -100,6 +88,18 @@ func (r *runState) prepareSpec() (bool, error) {
 	}
 	r.sessionLimit = e.sessionLimit(r.claim.Request.UserID)
 	r.resuming = r.claim.Request.Kind == "resume"
+	if r.recovering {
+		if source, ok := e.Server.(modelSource); ok {
+			choice, err := source.ModelChoice(r.ctx, r.lookup)
+			if err != nil {
+				return true, &PreclaimError{Err: err}
+			}
+			var input runner.ChatInput
+			_ = json.Unmarshal(r.lookup.Input, &input)
+			input.ModelOverride = choice
+			r.lookup.Input, _ = json.Marshal(input)
+		}
+	}
 	if r.resuming {
 		frozen, boundary, readErr := runner.ReadResume(e.Workspace, r.claim)
 		if readErr != nil {
@@ -175,6 +175,16 @@ func (r *runState) prepareSpec() (bool, error) {
 	if r.spec.SessionID != r.lookup.SessionID || r.spec.UserID != r.lookup.UserID || len(r.spec.Raw) == 0 {
 		return true, errors.New("server returned a mismatched or empty run spec")
 	}
+	if r.prepared.Configs == nil && r.spec.StartReason != "manual-compaction" && r.spec.StartReason != "replay" {
+		if source, ok := e.Server.(interface {
+			PrepareHooks(context.Context, serverapi.Lookup) ([]json.RawMessage, error)
+		}); ok {
+			r.prepared.Configs, err = source.PrepareHooks(r.ctx, r.lookup)
+			if err != nil {
+				return true, err
+			}
+		}
+	}
 	if r.spec.ModelTools == nil {
 		// Older snapshots installed the native plan tools after freezing.
 		if !r.resuming || r.spec.ToolNames["plan_set"] != plan.SetTool && r.spec.ToolNames["plan_mark"] != plan.MarkTool {
@@ -220,12 +230,12 @@ func (r *runState) prepareSpec() (bool, error) {
 	return false, nil
 }
 
-func (r *runState) admit() error {
+func (r *runState) admit(runCtx context.Context) error {
 	started := time.Now()
 	defer func() { observability.Stage("admit", time.Since(started)) }()
 	e := r.e
 	var err error
-	r.handle, err = e.Redis.StartClaim(r.ctx, e.Workspace, e.RunnerID, r.sessionLimit, r.claim, r.spec.Raw, func(prepareCtx context.Context, lockedEntries []sessions.Entry) error {
+	r.handle, err = e.Redis.StartClaim(runner.WithClaimSetup(r.ctx, runCtx, r.chatStartDigest()), e.Workspace, e.RunnerID, r.sessionLimit, r.claim, r.spec.Raw, func(prepareCtx context.Context, lockedEntries []sessions.Entry) error {
 		if err := sessions.ValidatePrepareVersion(e.Workspace, r.lookup.SessionID, r.prepared.HistoryVersion); err != nil {
 			return &PreclaimError{Err: err}
 		}
@@ -235,7 +245,7 @@ func (r *runState) admit() error {
 				return &PreclaimError{Err: readErr}
 			}
 			if stamp != r.configurationStamp {
-				return &PreclaimError{Err: errors.New("session configuration changed during preparation")}
+				return &PreclaimError{Err: errPreparationConfigChanged}
 			}
 		}
 		if r.claim.Request.Input != nil && r.claim.Request.Input.BranchTip != "" && !slices.ContainsFunc(lockedEntries, func(entry sessions.Entry) bool { return entry.ID == r.claim.Request.Input.BranchTip }) {
@@ -271,6 +281,8 @@ func (r *runState) admit() error {
 		return err
 	}
 	r.started = true
+	// Keep the same mutable CWD used by NewTools, but release the preparation deadline.
+	r.ctx = context.WithValue(r.handle.Context(), cwdStateKey{}, CWDStateFromContext(r.ctx))
 	r.handle.PrepareInput = r.prepareInput
 	r.handle.InputContext = r.applicationContext
 	r.history, err = r.handle.History()

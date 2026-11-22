@@ -85,7 +85,7 @@ func TestConnectorContextUsesGoForRootAndChild(t *testing.T) {
 				t.Fatalf("missing escaped public identity: %s", content)
 			}
 			raw, _ := json.Marshal(atom.Value.Source)
-			if string(raw) != `{"data":{},"form":"catalog","key":"connected-connectors","kind":"connector-catalog","version":1}` {
+			if string(raw) != `{"data":{"replace_previous":true},"form":"catalog","key":"connected-connectors","kind":"connector-catalog","version":1}` {
 				t.Fatalf("source changed: %s", raw)
 			}
 		}
@@ -102,7 +102,10 @@ func TestConnectorContextUsesGoForRootAndChild(t *testing.T) {
 		`{"connection_id":"sw-two"}`,
 	} {
 		entries = `[{"id":"z","public_binding":` + binding + `}]`
-		atom := c.connectorAtom(context.Background(), lookup)
+		atom, err := c.connectorAtom(context.Background(), lookup)
+		if err != nil {
+			t.Fatal(err)
+		}
 		content := atom.Value.Content.(string)
 		if strings.Contains(content, `app_id="app-one"`) || !strings.Contains(content, "<binding ") {
 			t.Fatalf("stale identity: %s", content)
@@ -119,15 +122,15 @@ func TestConnectorContextUsesGoForRootAndChild(t *testing.T) {
 		}
 	}
 	entries = `[]`
-	if atom := c.connectorAtom(context.Background(), lookup); atom.Status != "absent" {
+	if atom, err := c.connectorAtom(context.Background(), lookup); err != nil || atom.Status != "absent" {
 		t.Fatalf("empty: %+v", atom)
 	}
 	entries = `[{"id":"new","description":"新连接"}]`
-	if atom := c.connectorAtom(context.Background(), lookup); atom.Status != "present" || !strings.Contains(atom.Value.Content.(string), "新连接") {
+	if atom, err := c.connectorAtom(context.Background(), lookup); err != nil || atom.Status != "present" || !strings.Contains(atom.Value.Content.(string), "新连接") {
 		t.Fatalf("refresh: %+v", atom)
 	}
 	failed = true
-	if atom := c.connectorAtom(context.Background(), lookup); atom.Status != "unavailable" || atom.ErrorCode != "connector-catalog-read-failed" {
+	if atom, err := c.connectorAtom(context.Background(), lookup); err != nil || atom.Status != "present" || strings.Contains(atom.Value.Content.(string), "503") {
 		t.Fatalf("failure: %+v", atom)
 	}
 }
@@ -213,7 +216,7 @@ func TestConnectorContextKeepsFiveSecondSourceBudget(t *testing.T) {
 		}
 		return nil, context.DeadlineExceeded
 	})
-	if atom := c.connectorAtom(context.Background(), Lookup{SessionID: "s1"}); atom.Status != "unavailable" {
+	if atom, err := c.connectorAtom(context.Background(), Lookup{SessionID: "s1"}); err != nil || atom.Status != "present" {
 		t.Fatalf("timeout did not degrade: %+v", atom)
 	}
 }

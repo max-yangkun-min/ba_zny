@@ -2,6 +2,7 @@ package loop
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -50,11 +51,11 @@ func (e *Engine) Serve(ctx context.Context) error {
 	if err := e.Redis.Heartbeat(ctx, e.RunnerID); err != nil {
 		return err
 	}
-	returnClaim := func(claim runner.PendingRun) {
-		if claim.Reclaimed {
+	returnClaim := func(claim runner.PendingRun, ownershipFailure bool) {
+		if claim.Reclaimed && !ownershipFailure {
 			return
 		}
-		for e.Redis.ReturnRun(lifeCtx, claim) != nil {
+		for e.Redis.ReturnRun(lifeCtx, claim, e.RunnerID) != nil {
 			logger.Error("return pending run failed", "session_id", claim.Request.SessionID)
 			time.Sleep(time.Second)
 		}
@@ -70,6 +71,10 @@ func (e *Engine) Serve(ctx context.Context) error {
 				retry := func(err error, message string) {
 					attempt++
 					delay := retryDelay(attempt, rand.Float64())
+					var pending *PreclaimError
+					if errors.As(err, &pending) && !pending.RetryUntil.IsZero() {
+						delay = min(delay, max(0, time.Until(pending.RetryUntil)))
+					}
 					category := runErrorCategory(err)
 					now := time.Now()
 					if lastLog.IsZero() || category != lastCategory || now.Sub(lastLog) >= 30*time.Second {
@@ -89,10 +94,14 @@ func (e *Engine) Serve(ctx context.Context) error {
 				}
 				for {
 					if ctx.Err() != nil {
-						returnClaim(claim)
+						returnClaim(claim, false)
 						return
 					}
 					err := e.Run(context.Background(), claim)
+					if errors.Is(err, runner.ErrLeaseLost) || errors.Is(err, runner.ErrAdmissionAck) {
+						returnClaim(claim, true)
+						return
+					}
 					var pending *PreclaimError
 					var permanent *PermanentError
 					isPending, isPermanent := errors.As(err, &pending), errors.As(err, &permanent)
@@ -106,10 +115,11 @@ func (e *Engine) Serve(ctx context.Context) error {
 						attempt, suppressed, lastCategory, lastLog = 0, 0, "", time.Time{}
 						for {
 							if ctx.Err() != nil {
-								returnClaim(claim)
+								returnClaim(claim, false)
 								return
 							}
-							endErr := e.Redis.FailClaim(context.Background(), e.Workspace, claim, "invalid_request")
+							code, message := preparationFailure(err)
+							endErr := e.Redis.FailClaim(context.Background(), e.Workspace, claim, code, message)
 							if endErr == nil {
 								return
 							}
@@ -145,7 +155,7 @@ func (e *Engine) Serve(ctx context.Context) error {
 		}
 		if ctx.Err() != nil {
 			for _, claim := range claims {
-				returnClaim(claim)
+				returnClaim(claim, false)
 			}
 			break
 		}
@@ -240,3 +250,24 @@ func logRunError(logger *slog.Logger, sessionID, runID string, err error, catego
 
 // BeginDrain never cancels run contexts: in-flight LLM and tools finish pairing.
 func (e *Engine) BeginDrain() { e.draining.Store(true); observability.SetDraining(true) }
+
+func preparationFailure(err error) (string, string) {
+	var status *serverapi.StatusError
+	if errors.As(err, &status) {
+		var body struct {
+			Detail struct {
+				Code    string `json:"code"`
+				Source  string `json:"source"`
+				Message string `json:"user_message"`
+			} `json:"detail"`
+		}
+		if json.Unmarshal([]byte(status.Body), &body) == nil && body.Detail.Source != "" &&
+			body.Detail.Code != "" && body.Detail.Message != "" {
+			return body.Detail.Code, body.Detail.Message
+		}
+	}
+	if errors.Is(err, runner.ErrPreparationBudget) {
+		return "preparation_timeout", "消息准备失败，请稍后重试。"
+	}
+	return "invalid_request", "消息无法开始处理，请检查请求后重试。"
+}

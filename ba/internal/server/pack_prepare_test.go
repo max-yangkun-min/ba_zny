@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/host/users"
 	"github.com/blade-hq/blade-agent/ba/internal/pack"
 	runnercontext "github.com/blade-hq/blade-agent/ba/internal/runner/context"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/hooks"
@@ -49,18 +50,29 @@ func TestPackHooksInRunPreparation(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	t.Setenv("BLADE_SERVICE_HUB_URL", "")
+	db := sessionHandlerDB(t)
+	if _, err := db.Exec(`UPDATE sessions SET user_id='alice' WHERE id='owned'`); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	workspace, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerRunnerHooks(mux, workspace, sessions.NewReader(db, sessions.SQLite), &users.Store{DB: db}, nil, s)
 	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Accept-Encoding") != "identity" {
 			t.Error("pack composition must request uncompressed JSON from Python")
 		}
-		writeSearchJSON(w, 200, map[string]any{"configs": []any{}, "atoms": []any{}})
+		writeSearchJSON(w, 200, map[string]any{"atoms": []any{}})
 	})
 	h := packPrepareHandler(upstream, s)
 	var lastAtoms []serverapi.Atom
 	read := func(user string) []json.RawMessage {
 		t.Helper()
 		w := httptest.NewRecorder()
-		request := httptest.NewRequest("POST", "/internal/runner/prepare", strings.NewReader(`{"user_id":"`+user+`","section":"hooks"}`))
+		request := httptest.NewRequest("POST", "/internal/runner/prepare", strings.NewReader(`{"user_id":"`+user+`","section":"all"}`))
 		request.Header.Set("Accept-Encoding", "gzip")
 		h.ServeHTTP(w, request)
 		if w.Code != 200 {
@@ -74,6 +86,18 @@ func TestPackHooksInRunPreparation(t *testing.T) {
 			t.Fatal(e)
 		}
 		lastAtoms = v.Atoms
+		w = httptest.NewRecorder()
+		request = httptest.NewRequest("POST", "/api/internal/runner/hooks", strings.NewReader(`{"user_id":"`+user+`","session_id":"owned"}`))
+		mux.ServeHTTP(w, request)
+		if user != "alice" && w.Code == http.StatusForbidden {
+			return nil
+		}
+		if w.Code != http.StatusOK {
+			t.Fatal(w.Body)
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+			t.Fatal(err)
+		}
 		return v.Configs
 	}
 	exec := &packHookExecutor{}
@@ -204,8 +228,19 @@ func TestStyleHooksFollowSelectionInRunnerPreparation(t *testing.T) {
 	s := newPackPreparationStore(t)
 	ctx := context.Background()
 	s.Styles["business"] = pack.Package{Enabled: true, Source: "builtin", Manifest: pack.Manifest{Name: "business", Title: "业务台", Kind: "style", Version: "1", Persona: "role.md", Hooks: map[string][]pack.HookRule{"ChatStart": {{Hooks: []pack.HookEntry{{Command: "printf guard"}}}}}}, Files: map[string]string{"role.md": "Use clear business language"}}
+	t.Setenv("BLADE_SERVICE_HUB_URL", "")
+	db := sessionHandlerDB(t)
+	if _, err := db.Exec(`UPDATE sessions SET user_id=CASE id WHEN 'owned' THEN 'alice' ELSE 'bob' END WHERE id IN ('owned','shared')`); err != nil {
+		t.Fatal(err)
+	}
+	hookMux := http.NewServeMux()
+	workspace, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerRunnerHooks(hookMux, workspace, sessions.NewReader(db, sessions.SQLite), &users.Store{DB: db}, nil, s)
 	handler := packPrepareHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeSearchJSON(w, 200, map[string]any{"configs": []any{}, "atoms": []any{}})
+		writeSearchJSON(w, 200, map[string]any{"atoms": []any{}})
 	}), s)
 	for _, name := range []string{"business", "full", "business"} {
 		if _, err := s.SelectStyle(ctx, "alice", name); err != nil {
@@ -219,6 +254,16 @@ func TestStyleHooksFollowSelectionInRunnerPreparation(t *testing.T) {
 				Atoms   []serverapi.Atom  `json:"atoms"`
 			}
 			if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &preparation) != nil {
+				t.Fatal(response.Code, response.Body)
+			}
+			sessionID := "owned"
+			if user == "bob" {
+				sessionID = "shared"
+			}
+			response = httptest.NewRecorder()
+			hookMux.ServeHTTP(response, httptest.NewRequest("POST", "/api/internal/runner/hooks",
+				strings.NewReader(`{"user_id":"`+user+`","session_id":"`+sessionID+`"}`)))
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &preparation) != nil {
 				t.Fatal(response.Code, response.Body)
 			}
 			executor := &packHookExecutor{}

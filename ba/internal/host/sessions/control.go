@@ -35,6 +35,8 @@ type LoopBoundary struct {
 }
 
 type RunOutcome struct {
+	ClientRequestID  string          `json:"client_request_id,omitempty"`
+	PreLLMRejected   bool            `json:"pre_llm_rejected,omitempty"`
 	WorkspaceCWD     *string         `json:"workspace_cwd,omitempty"`
 	Output           string          `json:"output"`
 	DurationMS       *int64          `json:"duration_ms,omitempty"`

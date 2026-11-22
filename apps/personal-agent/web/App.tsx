@@ -415,13 +415,14 @@ function WorkspaceContent({ user, assistantId, onSelectAssistant }: WorkspacePro
     const subscription = api.changes.subscribe({ lastEventId: String(data.cursor) }, {
       onData: event => {
         if (event.data.kind === 'reset') {
-          invalidate('snapshot'); return;
+          invalidate('snapshot'); invalidate('feishuBot'); return;
         }
         if (event.data.kind === 'organizations') { invalidate('organizations'); invalidate('organizationMembers'); invalidate('modPublications'); invalidate('organizationDatasets'); invalidate('modData'); }
         if (event.data.kind === 'mod-data') invalidate('modData');
         if (event.data.kind === 'mods') { invalidate('mods'); invalidate('modDrafts'); }
         if (event.data.kind === 'preferences') invalidate('uiPreferences');
         if (event.data.kind === 'rules') { invalidate('rules'); invalidate('connectorQuestionnaire'); invalidate('feishuForwarding'); }
+        if (event.data.kind === 'feishu-bot') invalidate('feishuBot');
         if (event.data.kind === 'push') invalidate('pushTokens');
         if (event.data.kind === 'channel') invalidate('channelEvents');
         if (event.data.kind === 'state') { invalidate('assistants'); invalidate('snapshot'); invalidate('question'); invalidate('artifacts'); invalidate('workDetail'); invalidate('workDebugEntries'); invalidate('workToolDetail'); invalidate('scheduleExecution'); }

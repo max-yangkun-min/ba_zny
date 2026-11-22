@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
-	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/runner"
+	"github.com/redis/go-redis/v9"
 )
 
 func TestRunnerOrphanGapAndCleanupGuard(t *testing.T) {
@@ -140,16 +142,38 @@ func TestRunnerMaintenanceSkipsHistoriesWithoutPendingCommands(t *testing.T) {
 func TestRunnerOrphanSubmitsDurableRecoveryWithoutInterruptingTask(t *testing.T) {
 	c, writes := finalizationFixture(t)
 	ctx := context.Background()
-	writer, err := writes.Open(ctx, "s1")
+	if endpoint := os.Getenv("BLADE_TEST_REDIS_URL"); endpoint != "" {
+		options, err := redis.ParseURL(endpoint)
+		if err != nil {
+			t.Fatal("invalid isolated test Redis URL")
+		}
+		client := redis.NewClient(options)
+		t.Cleanup(func() { client.Close() })
+		writes.Queue = runner.Redis{Client: client}
+	}
+	if err := writes.Queue.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	request := runner.RunRequest{SessionID: "s1", UserID: "u", RunID: "recoverable", Kind: "start"}
+	if _, err := writes.Queue.SubmitRun(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := writes.Queue.ClaimNew(ctx, "lost-runner", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claim: %v %v", claims, err)
+	}
+	owned, err := writes.Queue.StartClaim(runner.WithClaimSetup(ctx, ctx, "original-rules"),
+		c.Workspace, "lost-runner", 1, claims[0], json.RawMessage(`{"branch_tip":""}`))
+	if err != nil || owned == nil {
+		t.Fatalf("start: %v %v", owned, err)
+	}
+	marker, err := owned.Append(ctx, sessions.Entry{Kind: "chat_start_started",
+		Extra: map[string]json.RawMessage{"run_id": json.RawMessage(`"recoverable"`)}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	start, _ := sessions.RunStartEntry("recoverable", json.RawMessage(`{"branch_tip":""}`))
-	start.Extra["recovery_request"], _ = json.Marshal(runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "recoverable", Kind: "start"})
-	if _, err = writer.Append(ctx, start); err != nil {
-		t.Fatal(err)
-	}
-	if err = writer.Close(); err != nil {
+	// Admission ACKed and deleted the original delivery before the owner exited.
+	if err = owned.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err = c.Consume(ctx, "s1"); err != nil {
@@ -164,7 +188,7 @@ func TestRunnerOrphanSubmitsDurableRecoveryWithoutInterruptingTask(t *testing.T)
 		t.Fatalf("recovery scan: %d %v", count, err)
 	}
 	pending := pendingQueueRuns(t, writes.Queue)
-	if len(pending) != 1 || pending[0].Kind != "recover" || pending[0].RunID != "recoverable" {
+	if len(pending) != 1 || pending[0].Kind != "recover" || pending[0].RunID != "recoverable" || pending[0].HandoffLogSeq != marker.LogSeq {
 		t.Fatalf("recovery not queued: %+v", pending)
 	}
 	history, err := sessions.ReadRootHistoryAt(c.Workspace, "s1")
@@ -175,5 +199,42 @@ func TestRunnerOrphanSubmitsDurableRecoveryWithoutInterruptingTask(t *testing.T)
 		if entry.Kind == "run_end" {
 			t.Fatal("recovery prematurely interrupted business waiter")
 		}
+	}
+}
+
+func TestRunnerOrphanCompletesPreparationRejectionBeforeRecovery(t *testing.T) {
+	consumer, writes := finalizationFixture(t)
+	ctx := context.Background()
+	writer, err := writes.Open(ctx, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, err := sessions.RunStartEntry("r1", json.RawMessage(`{"session_id":"s1","user_id":"u1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start.Extra["pre_llm_rejected"] = json.RawMessage(`true`)
+	start.Extra["error_code"] = json.RawMessage(`"context-read-failed"`)
+	start.Extra["user_message"] = json.RawMessage(`"无法读取本轮指令"`)
+	start.Extra["client_request_id"] = json.RawMessage(`"request-1"`)
+	if _, err := writer.Append(ctx, sessions.Entry{Kind: "session_header", ID: "s1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Append(ctx, start); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := consumer.Consume(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	maintenance := RunnerMaintenance{Consumer: consumer, Writes: writes}
+	if count, err := maintenance.DetectOrphans(ctx, time.Now()); count != 1 || err != nil {
+		t.Fatalf("orphan not completed: %d, %v", count, err)
+	}
+	evidence, err := sessions.ReadRequestEvidenceAt(writes.Workspace, "s1", "request-1")
+	if err != nil || evidence.ExecutionID != "r1" || !evidence.PreLLMRejected || len(pendingQueueRuns(t, writes.Queue)) != 0 {
+		t.Fatalf("orphan entered recovery: %+v, %v", evidence, err)
 	}
 }

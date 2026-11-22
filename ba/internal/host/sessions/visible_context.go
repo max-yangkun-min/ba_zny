@@ -210,6 +210,13 @@ func SynthesizeCompactionBaselines(entries []Entry, startIndex, endIndex int, co
 			continue
 		}
 		if state.data != nil && state.data["action"] == "removed" {
+			// The tombstone also masks records before the summary range.
+			if ReplacesPreviousContext(state.source) {
+				removal := state.latest
+				removal.ID = fmt.Sprintf("ctx:baseline:%s:%s/%s", compactionID, state.kind, state.key)
+				removal.ParentID = compactionID
+				legacy = append(legacy, removal)
+			}
 			continue
 		}
 		if state.data != nil && state.data["full_content"] != nil && state.source != nil {

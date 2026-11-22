@@ -10,9 +10,6 @@ from blade_agent.host.prompting.builtin.application_runtime import (
     load_application_runtime,
 )
 from blade_agent.host.prompting.builtin.memory import load_memory_context
-from blade_agent.host.prompting.builtin.skill_recommendations import (
-    load_skill_recommendations,
-)
 from blade_agent.host.prompting.query import user_query
 from blade_agent.host.prompting.types import (
     Absent,
@@ -50,15 +47,6 @@ def _previous(content: str, kind: str, key: str) -> ContextValue:
         source=ContextSource(kind=kind, form="snapshot", key=key),
         display={},
     )
-
-
-class _Skill:
-    local = False
-
-    def __init__(self, skill_id: str) -> None:
-        self.skill_id = skill_id
-        self.description = f"{skill_id} description"
-        self.installed = True
 
 
 @pytest.mark.asyncio
@@ -125,68 +113,6 @@ async def test_memory_failure_is_unavailable_not_empty() -> None:
 
     assert isinstance(result, Unavailable)
     assert result.error_code == "memory-recall-failed"
-
-
-@pytest.mark.asyncio
-async def test_skill_recommendations_render_query_and_source() -> None:
-    async def recommend(_ctx: ContextLoadContext) -> list[_Skill]:
-        return [_Skill("blade/ppt")]
-
-    result = await load_skill_recommendations(
-        _ctx(query="做一份 PPT", services=ContextServices(skill_recommendations=recommend))
-    )
-
-    assert isinstance(result, Present)
-    assert "「做一份 PPT」" in result.value.content
-    assert "来源：技能推荐" in result.value.content
-    assert 'id="blade/ppt"' in result.value.content
-    assert result.value.source.kind == "skill-recommendations"
-
-
-@pytest.mark.asyncio
-async def test_skill_recommendations_without_query_keep_previous() -> None:
-    async def recommend(_ctx: ContextLoadContext) -> list[_Skill]:
-        raise AssertionError("must not search without a query")
-
-    previous = _previous("old skills", "skill-recommendations", "recall")
-    result = await load_skill_recommendations(
-        _ctx(
-            query=None,
-            services=ContextServices(skill_recommendations=recommend),
-            previous=previous,
-        )
-    )
-
-    assert result == Present(previous)
-
-
-@pytest.mark.asyncio
-async def test_skill_recommendations_skip_external_event_and_empty_recall() -> None:
-    async def must_not_run(_ctx: ContextLoadContext) -> list[_Skill]:
-        raise AssertionError("external_event must not trigger skill recall")
-
-    previous = _previous("old skills", "skill-recommendations", "recall")
-    ext_ctx = ContextLoadContext(
-        snapshot=None,
-        session_id="session-1",
-        user_id="user-1",
-        loop_name="root",
-        start_reason="user",
-        input_kind="external_event",
-        user_message="外部飞书群消息",
-        user_query="外部飞书群消息",
-        previous_value=previous,
-        services=ContextServices(skill_recommendations=must_not_run),
-    )
-    assert await load_skill_recommendations(ext_ctx) == Present(previous)
-
-    async def empty_recall(_ctx: ContextLoadContext) -> list[_Skill]:
-        return []
-
-    empty_res = await load_skill_recommendations(
-        _ctx(query="随便聊聊", services=ContextServices(skill_recommendations=empty_recall))
-    )
-    assert isinstance(empty_res, Absent)
 
 
 @pytest.mark.asyncio
@@ -284,9 +210,6 @@ async def test_gated_builtin_contributors_emit_absent_when_tools_disabled() -> N
     async def browser_cap(_ctx: ContextLoadContext) -> dict[str, Any]:
         return {"enabled": True, "source": "platform"}
 
-    async def skill_rec(_ctx: ContextLoadContext) -> list[_Skill]:
-        return [_Skill("blade/ppt")]
-
     assembled = await builder.assemble(
         prompt.assemble_context,
         user_message="帮我整理今天的目标",
@@ -294,7 +217,6 @@ async def test_gated_builtin_contributors_emit_absent_when_tools_disabled() -> N
             environment_keys=env_keys,
             sandbox_agents_md=sandbox_desc,
             browser_capability=browser_cap,
-            skill_recommendations=skill_rec,
         ),
     )
     by_name = {item.name: item.result for item in assembled.contexts}
@@ -304,7 +226,6 @@ async def test_gated_builtin_contributors_emit_absent_when_tools_disabled() -> N
         "runtime-environment-variables",
         "sandbox-description",
         "runtime-browser-capability",
-        "skill-recommendations",
     ):
         assert isinstance(by_name[gated], Absent), f"{gated} should be Absent, got {by_name[gated]}"
     cwd_res = by_name["runtime-working-directory"]

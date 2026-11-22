@@ -304,3 +304,54 @@ func TestUnavailableRetainedValueNeverResurrectsRemovedTombstone(t *testing.T) {
 		t.Fatalf("Unavailable RetainedValue resurrected removed tombstone: %+v err=%v", next, err)
 	}
 }
+
+func TestReplacementSourcesKeepLatestStateAcrossCompaction(t *testing.T) {
+	for _, source := range []struct{ name, kind, key, form string }{
+		{"connector-catalog", "connector-catalog", "connected-connectors", "catalog"},
+		{"subagents:roster", "runtime-context", "subagents:roster", "snapshot"},
+	} {
+		t.Run(source.name, func(t *testing.T) {
+			atom := serverapi.Atom{Name: source.name, Status: "present", UpdateFormat: "snapshot", InjectionPolicy: "refresh",
+				Value: &serverapi.ContextValue{Content: "OLD_RULES", Source: map[string]any{"kind": source.kind, "key": source.key, "form": source.form},
+					Display: map[string]any{"title": "Stable title"}}}
+			projectOne := func(history sessions.History) sessions.Entry {
+				t.Helper()
+				entries, err := Project([]serverapi.Atom{atom}, history)
+				if err != nil || len(entries) != 1 {
+					t.Fatalf("project: %v %v", entries, err)
+				}
+				entries[0].ParentID = history.ActiveBranch
+				return entries[0]
+			}
+			old := projectOne(sessions.History{})
+			atom.Value.Source["data"] = map[string]any{"replace_previous": true}
+			for _, status := range []string{"absent", "present"} {
+				atom.Status, atom.Value.Content = status, "暂不可用"
+				current := projectOne(sessions.HistoryFromEntries([]sessions.Entry{old}))
+				if !strings.Contains(string(current.Extra["source"]), `"replace_previous":true`) {
+					t.Fatalf("missing replacement marker: %+v", current)
+				}
+				if visible := sessions.ReplaceContextSnapshots([]sessions.Entry{old, current}); len(visible) != 1 || visible[0].ID != current.ID {
+					t.Fatalf("legacy snapshot retained: %+v", visible)
+				}
+				rangeData, _ := json.Marshal(map[string]any{"summary_range": map[string]string{"start_entry_id": current.ID, "end_entry_id": current.ID}})
+				compaction := sessions.Entry{Kind: "compaction", ID: "summary", ParentID: current.ID, Extra: map[string]json.RawMessage{"data": rangeData}}
+				compacted := sessions.HistoryFromEntries([]sessions.Entry{old, current, compaction})
+				folded := sessions.ReplaceContextSnapshots(sessions.FoldCompactionEntries(compacted.ActiveBranchEntries()))
+				view, _ := json.Marshal(folded)
+				if strings.Contains(string(view), "OLD_RULES") || !strings.Contains(string(view), `"replace_previous":true`) {
+					t.Fatalf("compaction resurrected old state: %s", view)
+				}
+				if duplicate, err := Project([]serverapi.Atom{atom}, compacted); err != nil || len(duplicate) != 0 {
+					t.Fatalf("same frozen state emitted again: %v %v", duplicate, err)
+				}
+				atom.Status, atom.Value.Content = "present", "NEW_RULES"
+				restored := projectOne(compacted)
+				view, _ = json.Marshal(sessions.ReplaceContextSnapshots(append(folded, restored)))
+				if strings.Contains(string(view), "暂不可用") || !strings.Contains(string(view), "NEW_RULES") {
+					t.Fatalf("model did not recover to current state: %s", view)
+				}
+			}
+		})
+	}
+}

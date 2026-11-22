@@ -1,4 +1,5 @@
 import { FeishuMessageConverter, type FeishuApiMessage, type FeishuDataProvider, type FeishuMessageEvent, type ListChatMessagesParams, type ResourceRequest, type ConversionError, type ResourceError, type ConvertResult } from 'feishu-message-for-llm';
+import { BladeApiError } from '@blade-hq/agent-client';
 import type { FeishuBotOperationResult, FeishuBotPlatformResult, FeishuBotReferenceScope, FeishuDocumentType } from '@blade-hq/agent-client';
 import type { Engine } from './engine.js';
 import type { BotInput } from './feishu-bots.js';
@@ -43,14 +44,14 @@ function platformData<T>(response: FeishuBotOperationResult<FeishuBotPlatformRes
 }
 
 function botConverter(engine: Engine, input: Pick<BotInput, 'owner' | 'connection_id' | 'app_id' | 'chat_id' | 'payload' | 'assistant_id'>, downloadResources = true, office = false, signal?: AbortSignal) {
-  const readFailures: string[] = [];
+  const readFailureCauses: unknown[] = [];
   const base = engine.blade.client(input.owner).feishuBots;
   // Bound every office read to the conversion deadline, including library lookups.
   const sdk = signal ? new Proxy(base, { get(target, key) {
     const method = Reflect.get(target, key);
     return typeof method === 'function' ? async (...args: unknown[]) => {
-      try { signal.throwIfAborted(); return await Reflect.apply(method, target, [...args, { signal }]); }
-      catch (error) { readFailures.push(engine.safeError(error)); throw error; }
+      signal.throwIfAborted();
+      return Reflect.apply(method, target, [...args, { signal }]);
     } : method;
   } }) : base;
   const scope = { connection_id: input.connection_id, app_id: input.app_id };
@@ -140,7 +141,7 @@ function botConverter(engine: Engine, input: Pick<BotInput, 'owner' | 'connectio
     const method = Reflect.get(target, key);
     return typeof method === 'function' ? async (...args: unknown[]) => {
       try { return await Reflect.apply(method, target, args); }
-      catch (error) { readFailures.push(engine.safeError(error)); throw error; }
+      catch (error) { readFailureCauses.push(error); throw error; }
     } : method;
   } }) : provider;
   const attachments = new Map<string, Attachment>();
@@ -175,7 +176,7 @@ function botConverter(engine: Engine, input: Pick<BotInput, 'owner' | 'connectio
     if (results.some(result => result.conversionErrors?.some((error: ConversionError) => !unavailableSources.has(`${error.messageId}:${error.operation}`)))) throw new Error('飞书引用或转发内容尚未获取完整，已保留原消息等待重试');
     if (results.some(result => result.resourceErrors?.some((error: ResourceError) => error.code !== 'too_large' && resourceFailures.get(`${error.messageId}:${error.fileKey}`) !== true))) throw new Error('飞书附件尚未获取完整，已保留原消息等待重试');
   };
-  return { converter, provider, attachments, unavailable, check, payload, nameErrors, readFailures };
+  return { converter, provider, attachments, unavailable, check, payload, nameErrors, readFailureCauses };
 }
 
 export async function convertBotInput(engine: Engine, input: BotInput) {
@@ -222,13 +223,31 @@ export async function readBotSourceHistory(engine: Engine, input: BotInput, page
 /** Personal API items use the same provider and converter as bot receive events.
  * Any incomplete conversion keeps SW's original content rather than losing text.
  */
+export function recordPersonalConversionFailure(errors: unknown[]) {
+  let reason = 'other';
+  for (const error of errors) {
+    if (error === 'oversized') { reason = 'oversized'; break; }
+    if (error instanceof Error && error.message === 'FEISHU_CONVERSION_TIMEOUT') { reason = 'timeout'; break; }
+    const status = error instanceof BladeApiError ? error.status : undefined;
+    if (status === 403 || status === 404 || status === 429 || status === 503) {
+      reason = `http_${status}`;
+      break;
+    }
+  }
+  console.warn('PA 飞书个人消息转换未完成', { reason });
+}
+
 export async function convertPersonalMessage(engine: Engine, owner: string, item: {
   content?: string; raw?: unknown; raw_omitted?: string; message_id?: string; chat_id?: string; chat_type?: string;
   reference_scope?: { connection_id: string; app_id: string }; conversionErrors?: unknown[];
 }, timeoutMs = 3000): Promise<{ content: string; conversionErrors: unknown[] }> {
   const fallback = item.content ?? '';
   const errors = [...(item.conversionErrors ?? [])];
-  if (!item.raw || item.raw_omitted) return { content: fallback, conversionErrors: [...errors, item.raw_omitted === 'too_large' ? 'RAW_MESSAGE_TOO_LARGE' : 'RAW_MESSAGE_UNAVAILABLE'] };
+  if (!item.raw || item.raw_omitted) {
+    recordPersonalConversionFailure([item.raw_omitted === 'too_large' ? 'oversized' : 'other']);
+    return { content: fallback, conversionErrors: [...errors, item.raw_omitted === 'too_large' ? 'RAW_MESSAGE_TOO_LARGE' : 'RAW_MESSAGE_UNAVAILABLE'] };
+  }
+  let readFailureCauses: unknown[] = [];
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -237,15 +256,19 @@ export async function convertPersonalMessage(engine: Engine, owner: string, item
     if (!scope?.connection_id || !scope.app_id || !raw.body?.content || !raw.sender || raw.message_id !== item.message_id || raw.chat_id !== item.chat_id) throw new Error('RAW_MESSAGE_INVALID');
     const work = async () => {
       const state = botConverter(engine, { owner, ...scope, chat_id: item.chat_id!, assistant_id: '', payload: JSON.stringify(item) }, false, true, controller.signal);
+      readFailureCauses = state.readFailureCauses;
       const converted = await state.converter.convertApiMessage(raw, { chatType: item.chat_type === 'group' ? 'group' : 'p2p' });
       state.check([converted]);
-      if (!converted.bodyMarkdown.trim() || state.unavailable.length || state.nameErrors.size || state.readFailures.length) throw new Error([...state.unavailable, ...state.nameErrors.values(), ...state.readFailures].join('; ') || 'EMPTY_CONVERSION');
+      if (!converted.bodyMarkdown.trim() || state.unavailable.length || state.nameErrors.size || readFailureCauses.length) throw new Error([...state.unavailable, ...state.nameErrors.values(), ...readFailureCauses.map(error => engine.safeError(error))].join('; ') || 'EMPTY_CONVERSION');
       return converted.markdown;
     };
     const content = await Promise.race([work(), new Promise<never>((_, reject) => {
-      timer = setTimeout(() => { controller.abort(); reject(new Error('FEISHU_CONVERSION_TIMEOUT')); }, timeoutMs);
+      timer = setTimeout(() => { reject(new Error('FEISHU_CONVERSION_TIMEOUT')); controller.abort(); }, timeoutMs);
     })]);
     return { content, conversionErrors: errors };
-  } catch (error) { return { content: fallback, conversionErrors: [...errors, engine.safeError(error)] }; }
+  } catch (error) {
+    recordPersonalConversionFailure([error, ...readFailureCauses]);
+    return { content: fallback, conversionErrors: [...errors, engine.safeError(error)] };
+  }
   finally { clearTimeout(timer); controller.abort(); }
 }

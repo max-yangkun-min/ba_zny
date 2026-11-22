@@ -826,3 +826,43 @@ func TestBusyRejectedAttemptOnlyRetriesProvenUnconsumedRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestQueueDispatchSettlesPreparationRejectionWithoutResubmitting(t *testing.T) {
+	d, writes := dispatchFixture(t)
+	ctx := context.Background()
+	if err := d.queue.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := writes.Open(ctx, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Append(ctx, sessions.Entry{Kind: "session_header", ID: "s1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := "request-preparation-failed"
+	snapshot, err := d.business.store.Enqueue(ctx, "s1", "run once", &request, json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := d.queue.ClaimNew(ctx, "runner", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claim: %+v %v", claims, err)
+	}
+	if err := d.queue.FailClaim(ctx, writes.Workspace, claims[0], "context-read-failed", "无法读取本轮指令"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	item, err := d.business.store.Item(ctx, "s1", snapshot.Items[0].ID)
+	if err != nil || item.Status != chatqueue.Consumed || len(pendingQueueRuns(t, d.queue)) != 0 {
+		t.Fatalf("rejected request was not settled: %+v %v", item, err)
+	}
+}

@@ -34,7 +34,7 @@ async def test_child_context_requery_retains_existing_per_retrieval_hit_count(mo
     prompt = SimpleNamespace(assemble_context=SimpleNamespace(workspace=SimpleNamespace(host_path=tmp_path), shared={}))
     lookup = internal_runner.ChildSpecLookup(session_id="s", user_id="alice", loop_name="agent:one", prompt="task")
     for expected in (1, 2):
-        await internal_runner._assemble_context(engine, lookup, prompt, "task", "agent:one", None, "child")
+        await internal_runner._assemble_context(engine, lookup, prompt, "task", "agent:one", None, "child", registry_token=None)
         row = store.get(memory_id, user_id="alice")
         assert row is not None and row["hit_count"] == expected
     assert [item["id"] for item in recalled[0]["injected"]] == [memory_id]

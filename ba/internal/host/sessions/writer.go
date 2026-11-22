@@ -526,7 +526,7 @@ func (w *Writer) Close() error {
 
 func isRunControl(kind string) bool {
 	switch kind {
-	case "run_start", "run_end", "step_start", "step_end", "loop_started", "loop_ended", "child_pause", "truncate":
+	case "run_start", "run_end", "step_start", "step_end", "loop_started", "loop_ended", "child_pause", "truncate", "chat_start_started", "chat_start_passed", "chat_start_ready":
 		return true
 	}
 	return false

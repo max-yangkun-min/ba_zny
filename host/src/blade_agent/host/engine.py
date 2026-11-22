@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import threading
 import time
@@ -558,23 +557,6 @@ class Engine(
         不会启动沙盒或读用户配置。
         """
         return self._session_manager.local_user_home(user_id) / ".blade" / "plugin-cache"
-
-    async def _pre_chat_resource_sync(self, session_id: str) -> None:
-        """每轮开始触发账号资源同步。
-
-        会话**首次**同步给一个有界的前台机会(≤3s):否则新会话的第一轮永远在
-        空 hook 仓上构造 HookRunner,账号安装的 deny/审计 hook 对整个首轮失效。
-        之后的轮次照旧后台去抖,Hub 不进用户等待路径。
-        """
-        sync = self._resources.sync
-        if not await sync.initialized(session_id):
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(
-                    asyncio.shield(sync.run_now(session_id)), timeout=3
-                )
-            return
-        sync.ensure(session_id)
-
 
     def _session_skill_display_root(self, session_id: str) -> str:
         return f"/opt/blade/skills/session/{session_id}"

@@ -417,7 +417,10 @@ def test_runner_routes_require_service_key_and_owned_session(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_context_atoms_return_loader_result_without_projecting(monkeypatch, tmp_path) -> None:
-    snapshot = SimpleNamespace(workspace=SimpleNamespace(host_path=tmp_path), shared={})
+    snapshot = SimpleNamespace(
+        workspace=SimpleNamespace(host_path=tmp_path), shared={},
+        registry_allowed=True, is_tool_disabled=lambda *_: False,
+    )
     prompt = SimpleNamespace(assemble_context=snapshot)
     monkeypatch.setattr(internal_runner, "_run_spec_and_prompt", lambda *_args: (
         {"message": "hello", "branch_tip": None, "client_request_id": None, "start_reason": "user", "topic_asset_note": None}, prompt,
@@ -466,6 +469,11 @@ async def test_context_atoms_return_loader_result_without_projecting(monkeypatch
     result = await internal_runner.load_context_atoms(
         internal_runner.RunLookup(session_id="s1", user_id="alice"), None, engine,
     )
+    assert result["skill_recommendation_input"] == {
+        "is_root": True, "frozen": False, "registry_allowed": True, "bash_disabled": False,
+        "input_kind": None, "start_reason": "user", "search_query": "hello",
+        "display_query": "hello", "prior_value": None,
+    }
     assert result["atoms"] == [{
         "name": "user-profile", "order": 10, "status": "present",
         "value": {"content": "profile text", "source": {"kind": "profile", "form": "snapshot", "key": "alice", "version": 1, "data": {}}, "display": {}},
@@ -1359,4 +1367,30 @@ async def test_prepare_history_conflict_returns_explicit_code(monkeypatch, stage
     assert caught.value.detail == {
         "code": "history_changed_during_preparation",
         "message": "history changed during preparation",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("retryable", "status"), [(False, 422), (True, 503)])
+async def test_prepare_required_context_failure_has_stable_detail(monkeypatch, retryable, status):
+    from blade_agent.host.prompting.assembler import RequiredContextLoadError
+
+    async def load_context(*_args, **_kwargs):
+        raise RequiredContextLoadError(
+            "skill-references", retryable, "context-load-failed", "无法读取引用的技能。"
+        )
+
+    monkeypatch.setattr(internal_runner, "_owned_session", lambda *_: None)
+    monkeypatch.setattr(internal_runner, "_resolve_run_input", lambda *_: None)
+    monkeypatch.setattr(internal_runner, "_run_spec_and_prompt", lambda *_args, **_kwargs: ({}, None))
+    monkeypatch.setattr(internal_runner, "load_context_atoms", load_context)
+    lookup = internal_runner.PrepareLookup(
+        session_id="s1", user_id="alice", section="context", resume=True,
+    )
+    with pytest.raises(HTTPException) as caught:
+        await internal_runner.prepare_run(lookup, None, SimpleNamespace())
+    assert caught.value.status_code == status
+    assert caught.value.detail == {
+        "source": "skill-references", "code": "context-load-failed",
+        "user_message": "无法读取引用的技能。",
     }

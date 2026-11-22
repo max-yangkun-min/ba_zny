@@ -7,9 +7,12 @@ from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.orchestrator import PromptBuilder
 from blade_agent.host.orchestrator.runtime_services import WorkspaceTreeScan
+from blade_agent.host.prompting.assembler import RequiredContextLoadError
 from blade_agent.host.prompting.builtin.connectors import render_connector_guidance
 from blade_agent.host.prompting.builtin.platform import (
     render_datetime_guidance, render_source_provenance_guidance,
@@ -70,11 +73,6 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
         description="本地技能",
         md_path=Path("/tmp/skill-a/SKILL.md"),
     )
-    remote_skill = SimpleNamespace(
-        skill_id="remote-skill",
-        description="远程技能",
-        md_path=Path("/tmp/remote-skill/SKILL.md"),
-    )
     result = builder.build_prompt(
 
         mode=MODES[ModeId.PLANNING],
@@ -117,25 +115,13 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
     async def load_memory(_ctx: ContextLoadContext) -> dict[str, str]:
         return {"text": "memory"}
 
-    async def load_recommendations(_ctx: ContextLoadContext) -> list[object]:
-        return [remote_skill]
-
-    services = ContextServices(
-        memory_recall=load_memory,
-        skill_recommendations=load_recommendations,
-    )
+    services = ContextServices(memory_recall=load_memory)
     memory_text = _context_text(
         builder, result, "memory", services, user_query="帮我查一下"
     )
     assert "「帮我查一下」" in memory_text
     assert "memory" in memory_text
     assert "memory" not in result.system_prompt
-
-    recommendations = _context_text(
-        builder, result, "skill-recommendations", services, user_query="帮我查一下"
-    )
-    assert 'id="remote-skill"' in recommendations
-    assert "remote-skill" not in result.system_prompt
 
 
 def test_build_skills_prompt_renders_container_skill_path() -> None:
@@ -324,6 +310,9 @@ def test_solution_skill_prefill_is_separate_once_context(
         local_skills=("draft", "review"),
         prefill_skills=("draft", "review"),
     )
+    review_path = tmp_path / "skills" / "review" / "SKILL.md"
+    review_path.parent.mkdir()
+    review_path.write_text("Review instructions", encoding="utf-8")
     active_child = builder.build_prompt(
         solution=replace(solution, roles=(active_role,)),
         biz_role_id="writer",
@@ -371,14 +360,15 @@ def test_solution_skill_prefill_is_separate_once_context(
         skills=[SkillMeta(skill_id="draft", source_kind="container")],
         session_skill_root=tmp_path / "skills",
     )
-    oversized_prefill = _context_item(
-        builder, oversized, "skill-prefill/draft"
-    )
-    assert oversized_prefill.result.error_code == "skill-prefill-too-large"
+    with pytest.raises(RequiredContextLoadError) as failure:
+        _context_item(builder, oversized, "skill-prefill/draft")
+    assert failure.value.source == "skill-prefill/draft"
+    assert failure.value.code == "skill-prefill-too-large"
+    assert not failure.value.retryable
     assert read_sizes == [MAX_PREFILL_SKILL_CHARS + 1]
 
 
-def test_rejected_prefill_does_not_consume_later_skill_budget(tmp_path: Path) -> None:
+def test_required_prefill_uses_visible_prior_and_refuses_partial_assembly(tmp_path: Path) -> None:
     sizes = (19_500, 19_500, 19_500, 2_000, 1_500)
     skills = []
     for index, size in enumerate(sizes):
@@ -418,46 +408,27 @@ def test_rejected_prefill_does_not_consume_later_skill_budget(tmp_path: Path) ->
         ),
         display={"title": "旧预加载"},
     )
-    assembly = asyncio.run(
-        builder.assemble(
-            result.assemble_context,
-            prior={
-                "skill-prefill/skill-0": PriorContext(
-                    value=prior_value,
-                    content=prior_value.content,
-                    baseline_available=True,
-                    model_visible=True,
+    for visible, source, code in (
+        (True, "skill-3", "skill-prefill-total-too-large"),
+        (False, "skill-0", "skill-prefill-read-failed"),
+    ):
+        with pytest.raises(RequiredContextLoadError) as failure:
+            asyncio.run(
+                builder.assemble(
+                    result.assemble_context,
+                    prior={
+                        "skill-prefill/skill-0": PriorContext(
+                            value=prior_value,
+                            content=prior_value.content,
+                            baseline_available=True,
+                            model_visible=visible,
+                        )
+                    },
                 )
-            },
-        )
-    )
-    prefills = {
-        item.name: item.result
-        for item in assembly.contexts
-        if item.name.startswith("skill-prefill/")
-    }
-
-    assert prefills["skill-prefill/skill-3"].error_code == "skill-prefill-total-too-large"
-    assert isinstance(prefills["skill-prefill/skill-4"], Present)
-
-    compacted = asyncio.run(
-        builder.assemble(
-            result.assemble_context,
-            prior={
-                "skill-prefill/skill-0": PriorContext(
-                    value=prior_value,
-                    content=prior_value.content,
-                    baseline_available=True,
-                    model_visible=False,
-                )
-            },
-        )
-    )
-    compacted_first = next(
-        item for item in compacted.contexts if item.name == "skill-prefill/skill-0"
-    )
-    assert compacted_first.result.error_code == "skill-prefill-read-failed"
-    assert compacted_first.retained_value is None
+            )
+        assert failure.value.source == f"skill-prefill/{source}"
+        assert failure.value.code == code
+        assert not failure.value.retryable
 
 
 def test_solution_app_ui_protocol_keeps_root_prefix_stable_and_planning_read_only() -> None:
@@ -843,8 +814,5 @@ def test_skill_references_identify_mentions_without_execution_or_fake_paths(tmp_
     monkeypatch.setattr(prompt_contribution, "_render_catalog_text", failed_catalog)
     current_ref = {"provider": "skill", "id": "current-skill", "label": "当前技能"}
     current = replace(load, snapshot=replace(load.snapshot, skills=(replace(skill, skill_id="current-skill"),)), skill_refs=(current_ref,), prior={"skill-references": PriorContext(value=value.value)})
-    failure = asyncio.run(prompt_contribution.load_skill_references(current))
-    assert isinstance(failure, Present)
-    assert "Skill ID: current-skill" in failure.value.content
-    assert "暂时无法读取" in failure.value.content
-    assert "develop-skill" not in failure.value.content
+    with pytest.raises(OSError, match="catalog unavailable"):
+        asyncio.run(prompt_contribution.load_skill_references(current))

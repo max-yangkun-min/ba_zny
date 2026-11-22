@@ -60,7 +60,7 @@ func packPrepareHandler(next http.Handler, store *pack.Store) http.Handler {
 		r.Header.Set("Accept-Encoding", "identity")
 		response := &packResponse{header: make(http.Header)}
 		next.ServeHTTP(response, r)
-		if response.status == 200 && (in.Section == "" || in.Section == "all" || in.Section == "hooks" || in.Section == "context") {
+		if response.status == 200 && (in.Section == "" || in.Section == "all" || in.Section == "context") {
 			var value map[string]json.RawMessage
 			if e = json.Unmarshal(response.body.Bytes(), &value); e == nil {
 				var spec struct {
@@ -101,17 +101,6 @@ func packPrepareHandler(next http.Handler, store *pack.Store) http.Handler {
 // Context contribution. Keep package composition here rather than in each
 // execution path, and leave frozen continuations as returned from history.
 func composePackPreparation(value map[string]json.RawMessage, profile pack.Profile) error {
-	if raw, ok := value["configs"]; ok {
-		var configs []json.RawMessage
-		if err := json.Unmarshal(raw, &configs); err != nil {
-			return err
-		}
-		for _, hook := range profile.Agent.Hooks {
-			b, _ := json.Marshal(hook)
-			configs = append(configs, b)
-		}
-		value["configs"], _ = json.Marshal(configs)
-	}
 	var frozen bool
 	if raw, ok := value["contexts_frozen"]; ok {
 		if err := json.Unmarshal(raw, &frozen); err != nil {

@@ -290,48 +290,42 @@ async def test_task_lifetime_history_and_nonblocking_load(topic, monkeypatch, tm
     assert prior.values["chat-group-assets"].value is None
 
 
-def test_failed_new_reference_load_cannot_keep_old_selection():
-    from blade_agent.host.prompting.builtin.topic_assets import clear_failed_selection
+@pytest.mark.asyncio
+async def test_failed_reference_read_stops_assembly_and_cancels_optional_load():
+    import asyncio
+
+    from blade_agent.host.prompting.assembler import PromptAssembler, RequiredContextLoadError
+    from blade_agent.host.prompting.builtin.topic_assets import register_prompt_sections
+    from blade_agent.host.prompting.registry import PromptRegistry
     from blade_agent.host.prompting.types import (
-        AssembledContext,
-        AssembledPrompt,
-        AssemblyTrace,
-        ContextSource,
-        ContextValue,
-        Present,
-        Unavailable,
+        AssembledPrompt, AssemblyTrace, ContextLoadContext, ContextServices,
     )
 
-    old = ContextValue(
-        content="old private metadata",
-        display={},
-        source=ContextSource(
-            kind="topic-asset-references", form="snapshot", key="message-selection"
-        ),
+    optional_started, optional_cancelled = asyncio.Event(), asyncio.Event()
+
+    async def load_directory(_context):
+        optional_started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            optional_cancelled.set()
+
+    async def load_references(_context):
+        await optional_started.wait()
+        raise OSError("database unavailable")
+
+    registry = PromptRegistry()
+    register_prompt_sections(registry)
+    assembler = PromptAssembler(registry)
+    context = ContextLoadContext(
+        snapshot=None, session_id="s1", user_id="alice", loop_name="root", start_reason="user",
+        services=ContextServices(topic_assets=load_directory, topic_asset_references=load_references),
     )
-    assembly = AssembledPrompt(
-        system_prompt="",
-        contexts=(
-            AssembledContext(
-                name="topic-asset-references",
-                order=369,
-                result=Unavailable(error_code="timeout"),
-                retained_value=old,
-            ),
-            AssembledContext(
-                name="chat-group-assets",
-                order=346,
-                result=Unavailable(error_code="timeout"),
-                retained_value=old,
-            ),
-        ),
-        trace=AssemblyTrace(system_sections=(), contexts=()),
-    )
-    scoped = clear_failed_selection(assembly)
-    assert isinstance(scoped.contexts[0].result, Present)
-    assert scoped.contexts[0].result.value.content == "该资产已不可访问"
-    assert scoped.contexts[0].retained_value is None
-    assert scoped.contexts[1].retained_value == old
+    with pytest.raises(RequiredContextLoadError) as failure:
+        await assembler.assemble_contexts(context, system=AssembledPrompt("", (), AssemblyTrace((), ())))
+    assert failure.value.source == "topic-asset-references"
+    assert failure.value.retryable
+    assert optional_cancelled.is_set()
 
 
 def test_leading_hyphen_path_download_command_ends_options(topic):

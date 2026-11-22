@@ -66,7 +66,7 @@ async def _spec_and_mounts(tmp_path, monkeypatch, kind):
     monkeypatch.setattr(
         provider._background, "stage_wrapper_for_sandbox", AsyncMock()
     )
-    monkeypatch.setattr(worker, "_pre_chat_resource_sync", AsyncMock())
+    monkeypatch.setattr(worker._resources.sync, "ensure", lambda _sid: None)
     monkeypatch.setattr(internal_runner, "_registry_token", AsyncMock(return_value=None))
     monkeypatch.setattr(deps, "_api_key_store", SimpleNamespace(first_active_v3_plaintext=lambda _: "test-token"))
     loop_thread, path_threads = threading.get_ident(), []

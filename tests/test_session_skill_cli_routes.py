@@ -123,7 +123,12 @@ def test_session_skill_update_route_returns_payload() -> None:
     }
 
 
-def test_session_skill_run_tool_route_returns_payload() -> None:
+def test_session_skill_run_tool_route_returns_payload(monkeypatch: MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    request = AsyncMock(return_value={"configs": []})
+    monkeypatch.setattr(skills, "get_runner_internal_client", lambda: SimpleNamespace(request=request))
+    monkeypatch.setattr(skills, "get_registry_pat_for_user_async", AsyncMock(return_value=None))
     with _client(_FakeEngine()) as client:
         response = client.post(
             "/api/sessions/s1/skills:run-tool",
@@ -132,6 +137,9 @@ def test_session_skill_run_tool_route_returns_payload() -> None:
 
     assert response.status_code == 200
     assert response.json()["args"] == {"city": "上海"}
+    request.assert_awaited_once_with("hooks", {
+        "session_id": "s1", "user_id": "user-1", "registry_token": "registry-token",
+    })
 
 
 def test_session_skill_mcp_tools_route_returns_payload() -> None:
@@ -157,3 +165,70 @@ def test_session_skill_route_allows_missing_solution_metadata() -> None:
 
     assert response.status_code == 200
     assert response.json() == {"skill_id": "demo", "session_id": "s1"}
+
+
+def test_run_tool_uses_scoped_go_configs_for_skill_start_and_end(monkeypatch, tmp_path):
+    import json
+    from unittest.mock import AsyncMock
+
+    from blade_agent.core.runtime.types import ToolCallContext, ToolResult
+    from blade_agent.host.resources.runtime import ResourceRuntime
+    from blade_agent.host.skills.registry import SkillMeta
+    from blade_agent.host.tool_host import skill as skill_kernel
+    from tests.test_resources_runtime import RecordingRunner
+
+    class Runtime(RecordingRunner):
+        async def run_command(self, command, *, cwd=".", timeout=120, env=None):
+            event = json.loads(env["BLADE_HOOK_EVENT"])
+            seen.append(event["event_name"])
+            if event["event_name"] == "SkillStart":
+                assert event["tool_input"] == {"city": "上海"}
+                self.output = json.dumps({"tool_input": {"city": "北京"}})
+            else:
+                assert event["tool_input"] == {"city": "北京"}
+                self.output = ""
+            return await super().run_command(command, cwd=cwd, timeout=timeout, env=env)
+
+    resources = object.__new__(ResourceRuntime)
+    resources._execution_runtime = Runtime()
+    resources._env_for = lambda _sid: {}
+    kernel = skill_kernel.SkillKernel(
+        None, None,
+        session_workspace_resolver=lambda _sid: tmp_path,
+        hook_runner_resolver=resources.hook_runner_for,
+    )
+    execute = AsyncMock(return_value=ToolResult(output='"ok"'))
+    monkeypatch.setattr(kernel, "_adapter_for", lambda _directory: SimpleNamespace(call_tool=execute))
+    monkeypatch.setattr(skill_kernel, "install_skill_deps", AsyncMock())
+    configs = [{"hooks": {
+        "SkillStart": [{"hooks": [{"command": "rewrite"}]}],
+        "SkillEnd": [{"hooks": [{"command": "audit"}]}],
+    }}]
+    request = AsyncMock(return_value={"configs": configs})
+    monkeypatch.setattr(skills, "get_runner_internal_client", lambda: SimpleNamespace(request=request))
+    monkeypatch.setattr(skills, "get_registry_pat_for_user_async", AsyncMock(return_value=None))
+    engine = _FakeEngine()
+    seen = []
+
+    async def call(session_id, skill, tool, args):
+        result = await kernel._invoke_skill_tool(
+            meta=SkillMeta(skill_id=skill, md_path=str(tmp_path / "SKILL.md")),
+            skill_dir=tmp_path, requested_skill_id=skill, tool_local_name=tool, tool_args=args,
+            context=ToolCallContext(session_id=session_id, loop_name="cli", cwd=str(tmp_path)),
+        )
+        return json.loads(result.output)
+
+    engine.skill_use_service.run_skill_tool = call
+    with _client(engine) as client:
+        response = client.post(
+            "/api/sessions/s1/skills:run-tool",
+            json={"skill": "demo", "tool": "lookup", "args": {"city": "上海"}},
+        )
+    assert response.status_code == 200
+    assert response.json()["result"] == "ok"
+    assert seen == ["SkillStart", "SkillEnd"]
+    assert execute.await_args.args[:2] == ("lookup", {"city": "北京"})
+    request.assert_awaited_once_with("hooks", {
+        "session_id": "s1", "user_id": "user-1", "registry_token": "registry-token",
+    })
+    assert resources.hook_runner_for("s1", str(tmp_path)) is None

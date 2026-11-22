@@ -49,6 +49,9 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 	written := make([]sessions.Entry, 0)
 	stopped := false
 	for _, pending := range messages {
+		if h.leaseLost() {
+			return written, stopped, ErrLeaseLost
+		}
 		command := pending.Command
 		if historyCommand(command.Kind) {
 			entry, err := applyHistoryWrite(ctx, h.writer, command)
@@ -324,6 +327,9 @@ func (h *RunHandle) RecordObservedStop(ctx context.Context, pending PendingComma
 }
 
 func (h *RunHandle) applyCommand(ctx context.Context, msg PendingCommand, build func(Command) (sessions.Entry, error)) error {
+	if h.leaseLost() {
+		return ErrLeaseLost
+	}
 	if historyCommand(msg.Command.Kind) {
 		if _, err := applyHistoryWrite(ctx, h.writer, msg.Command); err != nil {
 			return err

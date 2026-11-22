@@ -109,7 +109,6 @@ class ContextServices:
     topic_asset_references: ContextFetcher | None = None
     # Recall and runtime sources that used to be prefixed onto the user message.
     memory_recall: ContextFetcher | None = None
-    skill_recommendations: ContextFetcher | None = None
     application_runtime: ContextFetcher | None = None
     mcp_app_context: ContextFetcher | None = None
     # 协同空间房间现场（房间标识、成员名单、说话方式）。内置智能体被房间叫醒时由
@@ -220,6 +219,9 @@ ContextUpdateReason: TypeAlias = Literal[
 ]
 
 
+DEFAULT_LOAD_TIMEOUT_SECONDS = 5.0
+
+
 @dataclass(frozen=True, slots=True)
 class ContextContribution:
     name: str
@@ -232,6 +234,8 @@ class ContextContribution:
     update_format: UpdateFormat = "snapshot"
     injection_policy: InjectionPolicy = "refresh"
     unavailable_retention: UnavailableRetention = "baseline"
+    failure_policy: Literal["fail", "degrade"] = "degrade"
+    timeout_seconds: float | None = DEFAULT_LOAD_TIMEOUT_SECONDS
 
 
 @dataclass(frozen=True, slots=True)

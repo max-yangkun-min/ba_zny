@@ -11,20 +11,28 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 )
 
-func (c *Client) connectorAtom(ctx context.Context, lookup Lookup, disabled ...string) Atom {
-	atom := Atom{Name: "connector-catalog", Order: 532, Status: "absent", UpdateFormat: "snapshot", InjectionPolicy: "refresh", UnavailableRetention: "baseline"}
+func (c *Client) connectorAtom(ctx context.Context, lookup Lookup, disabled ...string) (Atom, error) {
+	atom := Atom{Name: "connector-catalog", Order: 532, Status: "absent", UpdateFormat: "snapshot", InjectionPolicy: "refresh", Value: replacementValue("connector-catalog", "connected-connectors", "catalog", "已连接的服务", "")}
+	atom.Value.Source["version"] = 1
 	if isLazyRuntimeDisabled(disabled) {
-		return atom
+		observeReplacement(atom.Name, "not_applicable")
+		return atom, ctx.Err()
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	call, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	var entries []sessionmcp.Entry
-	if err := c.plugin(ctx, lookup, "connector-catalog", "", "", nil, &entries); err != nil {
-		atom.Status, atom.ErrorCode = "unavailable", "connector-catalog-read-failed"
-		return atom
+	err := c.plugin(call, lookup, "connector-catalog", "", "", nil, &entries)
+	if ctx.Err() != nil {
+		return Atom{}, ctx.Err()
+	}
+	if err != nil {
+		atom.Status, atom.Value.Content = "present", "连接器目录暂不可用。请稍后重新查询。"
+		observeReplacement(atom.Name, "unavailable")
+		return atom, nil
 	}
 	if len(entries) == 0 {
-		return atom
+		observeReplacement(atom.Name, "ok_empty")
+		return atom, nil
 	}
 	slices.SortFunc(entries, func(a, b sessionmcp.Entry) int { return strings.Compare(a.ID, b.ID) })
 	text := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
@@ -64,8 +72,7 @@ func (c *Client) connectorAtom(ctx context.Context, lookup Lookup, disabled ...s
 	}
 	lines = append(lines, "</available_connectors>")
 	atom.Status = "present"
-	atom.Value = &ContextValue{Content: strings.Join(lines, "\n"), Source: map[string]any{
-		"kind": "connector-catalog", "form": "catalog", "key": "connected-connectors", "version": 1, "data": map[string]any{},
-	}, Display: map[string]any{"title": "已连接的服务"}}
-	return atom
+	atom.Value.Content = strings.Join(lines, "\n")
+	observeReplacement(atom.Name, "ok_nonempty")
+	return atom, nil
 }

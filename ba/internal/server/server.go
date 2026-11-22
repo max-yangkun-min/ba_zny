@@ -1557,6 +1557,8 @@ func Run(args []string) error {
 	runtime.registerInternal(runnerMux)
 	registerBoardDispatch(runnerMux, runtime)
 	registerBoardCleanup(runnerMux, runtime, runnerWrites, runnerConsumer, maintenanceQuery, backgroundHandler)
+	registerSkillRecommendations(runnerMux, sessionReader, chain.users)
+	registerRunnerHooks(runnerMux, configuration.Workspace, sessionReader, chain.users, versionResolver, packStore)
 	registerSubagentTools(runnerMux, sessionReader, runtime, runnerQuery, backgroundHandler)
 	registerRunnerReplay(runnerMux, database, driver == sessions.PostgreSQL, sessionReader, configuration.Workspace, socketGateway.EmitRoom)
 	registerRunnerModelChoice(runnerMux, database, driver == sessions.PostgreSQL)
