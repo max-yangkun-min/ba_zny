@@ -810,7 +810,7 @@ class SessionManager:
 
     @runner_read
     def prepare_history_store(self, session_id: str, *, allow_append: bool = False) -> PrepareHistoryStore:
-        from .prepare_history import PrepareHistoryStore
+        from .prepare_history import HistoryChangedDuringPreparationError, PrepareHistoryStore
 
         for _ in range(3):
             with self._history_cache_lock:
@@ -820,7 +820,7 @@ class SessionManager:
                 try:
                     cached.validate()
                     return cached
-                except RuntimeError:
+                except HistoryChangedDuringPreparationError:
                     pass
             store = PrepareHistoryStore(
                 self.session_root(session_id), history_dir=self.history_dir(session_id),
@@ -831,7 +831,7 @@ class SessionManager:
                     store.validate_prefix()
                 else:
                     store.validate()
-            except RuntimeError:
+            except HistoryChangedDuringPreparationError:
                 continue
             with self._history_cache_lock:
                 if generation != self._history_cache_generation:
@@ -845,7 +845,7 @@ class SessionManager:
                            and sum(item._loaded_offset for item in self._prepare_history_cache.values()) > self._history_cache_budget_bytes)):
                     self._prepare_history_cache.popitem(last=False)
                 return store
-        raise RuntimeError("history changed during preparation")
+        raise HistoryChangedDuringPreparationError("history changed during preparation")
 
     @runner_read
     def history_store(self, session_id: str) -> JsonlHistoryStore:

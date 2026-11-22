@@ -430,13 +430,13 @@ func headlessExceptionResult(err error, schema json.RawMessage) json.RawMessage 
 
 func retryablePreclaim(err error) bool {
 	var status *serverapi.StatusError
-	if errors.As(err, &status) {
-		return status.Code >= 500 || status.Code == 429
+	if errors.As(err, &status) && status != nil {
+		return serverapi.IsHistoryChangedError(err) || status.Code >= 500 || status.Code == 429
 	}
 	var network net.Error
 	var request *url.Error
 	return errors.Is(err, errDraining) || errors.Is(err, runner.ErrUserLimit) || errors.Is(err, runner.ErrLeaseHeld) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, sessions.ErrHistoryBusy) ||
+		errors.Is(err, sessions.ErrHistoryBusy) || errors.Is(err, sessions.ErrHistoryChanged) ||
 		errors.As(err, &network) || errors.As(err, &request)
 }
 

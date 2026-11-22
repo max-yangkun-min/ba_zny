@@ -9,7 +9,7 @@ import json
 import inspect
 import sys
 from collections.abc import Sequence
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 import tempfile
@@ -24,7 +24,7 @@ from blade_agent.host._async_io import run_sync_cancellation_safe
 from blade_agent.host.checkpoints import SKILL_EDITOR_SOLUTION_ID, is_file_checkpoints_enabled
 from blade_agent.host.sessions.history_writes import capture_pending_history_records
 from blade_agent.host.sessions.history import DETACHED_ANNOTATION_KINDS, JsonlHistoryStore
-from blade_agent.host.sessions.prepare_history import PrepareHistoryStore, ProjectedSpec
+from blade_agent.host.sessions.prepare_history import HistoryChangedDuringPreparationError, PrepareHistoryStore, ProjectedSpec
 from blade_agent.host.orchestrator.tool_registry_setup import USER_HIDDEN_TODO_TOOL, build_mode_tool_registry
 from blade_agent.host.orchestrator.prompt import subagent_responsibility
 from ._runner_subagents import SUBAGENT_BLOCKED_TOOLS, SUBAGENT_TOOLS, SpawnIntent, prepare_subagent, subagent_tool_specs
@@ -220,6 +220,17 @@ _RUN_INPUT_FIELDS = {
     "context_attachments", "refs", "plugin_context", "topic_asset_refs",
     "mode_override", "whatif", "command_id", "pack_event",
 }
+
+
+@contextmanager
+def _prepare_history_conflict():
+    try:
+        yield
+    except HistoryChangedDuringPreparationError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "history_changed_during_preparation", "message": str(exc)},
+        ) from exc
 
 
 def _prepare_history(engine: Any, session_id: str, *, allow_append: bool = False) -> JsonlHistoryStore:
@@ -953,7 +964,7 @@ async def get_child_spec(
         )
         return prompt, tools, tool_names, list(session_disabled)
 
-    with runner_read_scope():
+    with _prepare_history_conflict(), runner_read_scope():
         prompt, tools, tool_names, disabled = await asyncio.to_thread(build)
         assembly, _ = await _assemble_context(
             engine, lookup, prompt, lookup.prompt, lookup.loop_name, None, "child-start",
@@ -1292,7 +1303,7 @@ async def prepare_run(
         registry_token = await _registry_token(lookup)
         with scoped_run_registry_token(lookup.session_id, registry_token):
             await engine._pre_chat_resource_sync(lookup.session_id)
-    with runner_read_scope():
+    with _prepare_history_conflict(), runner_read_scope():
         manager: SessionManager | None = getattr(engine, "session_manager", None)
         history_reader = (manager.prepare_history_store
                           if manager is not None and callable(getattr(manager, "prepare_history_store", None))

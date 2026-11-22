@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -141,11 +142,11 @@ func TestPrepareVersionRejectsChangesDespiteUnchangedTip(t *testing.T) {
 	info, _ := os.Stat(path)
 	os.WriteFile(path, bytes.ReplaceAll(original, []byte("before"), []byte("after!")), 0600)
 	os.Chtimes(path, info.ModTime(), info.ModTime())
-	if err := ValidatePrepareVersion(workspace, "s1", version); err == nil {
-		t.Fatal("same-size rewrite with no tip change admitted a stale prepare")
+	if err := ValidatePrepareVersion(workspace, "s1", version); !errors.Is(err, ErrHistoryChanged) {
+		t.Fatalf("same-size rewrite should report a prepare conflict, got %v", err)
 	}
 	os.WriteFile(path, append(original, []byte("{\"kind\":\"rewind_marker\"}\n")...), 0600)
-	if err := ValidatePrepareVersion(workspace, "s1", version); err == nil {
-		t.Fatal("idless control append admitted a stale prepare")
+	if err := ValidatePrepareVersion(workspace, "s1", version); !errors.Is(err, ErrHistoryChanged) {
+		t.Fatalf("idless control append should report a prepare conflict, got %v", err)
 	}
 }

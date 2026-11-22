@@ -19,6 +19,16 @@ import (
 
 func (r *runState) prepareRuntime() error {
 	e := r.e
+	sessionID := r.claim.Request.SessionID
+	// These probes only skip known busy sessions. Admission still owns the checks.
+	if busy, _ := sessions.HistoryBusy(e.Workspace, sessionID); busy {
+		return &PreclaimError{Err: sessions.ErrHistoryBusy}
+	}
+	if e.Redis.Client != nil {
+		if active, err := e.Redis.ActiveSessions(r.ctx, []string{sessionID}); err == nil && active[sessionID] {
+			return &PreclaimError{Err: runner.ErrLeaseHeld}
+		}
+	}
 	if r.claim.Request.Kind == "recover" || r.claim.Reclaimed {
 		history, err := sessions.ReadRootHistoryAt(e.Workspace, r.claim.Request.SessionID)
 		if err == nil {

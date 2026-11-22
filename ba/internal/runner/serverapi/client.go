@@ -827,8 +827,16 @@ func (c *Client) relay(ctx context.Context, method, path string, body []byte, he
 // IsSandboxCapacityError recognizes only the explicit preparation contract.
 // HTTP 503 alone (or arbitrary upstream text) cannot identify a capacity issue.
 func IsSandboxCapacityError(err error) bool {
+	return hasPrepareErrorCode(err, http.StatusServiceUnavailable, "sandbox_capacity_unavailable")
+}
+
+func IsHistoryChangedError(err error) bool {
+	return hasPrepareErrorCode(err, http.StatusConflict, "history_changed_during_preparation")
+}
+
+func hasPrepareErrorCode(err error, statusCode int, detailCode string) bool {
 	var status *StatusError
-	if !errors.As(err, &status) || status.Code != 503 || status.Path != "/internal/runner/prepare" {
+	if !errors.As(err, &status) || status == nil || status.Code != statusCode || status.Path != "/internal/runner/prepare" {
 		return false
 	}
 	var body struct {
@@ -836,5 +844,5 @@ func IsSandboxCapacityError(err error) bool {
 			Code string `json:"code"`
 		} `json:"detail"`
 	}
-	return json.Unmarshal([]byte(status.Body), &body) == nil && body.Detail.Code == "sandbox_capacity_unavailable"
+	return json.Unmarshal([]byte(status.Body), &body) == nil && body.Detail.Code == detailCode
 }

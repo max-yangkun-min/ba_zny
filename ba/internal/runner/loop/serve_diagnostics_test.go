@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -82,17 +83,26 @@ func TestLogRunFailureNonHTTPErrorKeepsExistingFields(t *testing.T) {
 
 func TestLogRunFailureTypedCategories(t *testing.T) {
 	for category, cause := range map[string]error{
-		"deadline":     context.DeadlineExceeded,
-		"canceled":     context.Canceled,
-		"user_limit":   runner.ErrUserLimit,
-		"lease_held":   runner.ErrLeaseHeld,
-		"history_busy": sessions.ErrHistoryBusy,
-		"draining":     errDraining,
+		"deadline":        context.DeadlineExceeded,
+		"canceled":        context.Canceled,
+		"user_limit":      runner.ErrUserLimit,
+		"lease_held":      runner.ErrLeaseHeld,
+		"history_busy":    sessions.ErrHistoryBusy,
+		"draining":        errDraining,
+		"history_changed": sessions.ErrHistoryChanged,
+		"network":         &url.Error{URL: "https://private.example", Err: errors.New("secret")},
 	} {
 		t.Run(category, func(t *testing.T) {
 			record, _ := captureRunFailure(t, &PreclaimError{Err: &unformattedRunError{cause: cause}})
 			if record["error_category"] != category {
 				t.Fatalf("error category = %v, want %s", record["error_category"], category)
+			}
+			level, message := "ERROR", "run failed"
+			if category == "history_busy" || category == "lease_held" || category == "history_changed" {
+				level, message = "WARN", "run waiting"
+			}
+			if record["level"] != level || record["msg"] != message {
+				t.Fatalf("unexpected log level or message: %v", record)
 			}
 			if _, exists := record["http_status"]; exists {
 				t.Fatal("sentinel error has unexpected HTTP status")
@@ -130,7 +140,7 @@ func captureRunFailure(t *testing.T, err error) (map[string]any, string) {
 		t.Fatalf("invalid structured log: %v", decodeErr)
 	}
 	for key, want := range map[string]string{
-		"level": "ERROR", "msg": "run failed", "session_id": "session-test", "run_id": "run-test", "error_type": fmt.Sprintf("%T", err),
+		"session_id": "session-test", "run_id": "run-test", "error_type": fmt.Sprintf("%T", err),
 	} {
 		if record[key] != want {
 			t.Fatalf("field %s = %v, want %s", key, record[key], want)

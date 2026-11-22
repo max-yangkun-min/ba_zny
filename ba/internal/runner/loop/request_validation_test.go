@@ -35,7 +35,7 @@ func (m *validationModel) Complete(context.Context, llm.Request, func(llm.DeltaE
 	return llm.Message{Role: "assistant", Content: "done"}, nil
 }
 
-func validationHTTPFixture(t *testing.T, engine *Engine, status *atomic.Int32, calls *atomic.Int32) {
+func validationHTTPFixture(t *testing.T, engine *Engine, status *atomic.Int32, calls *atomic.Int32, errorBody ...func() string) {
 	t.Helper()
 	base := engine.Server.(childServer).fakeServer
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -47,8 +47,12 @@ func validationHTTPFixture(t *testing.T, engine *Engine, status *atomic.Int32, c
 		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		if code := int(status.Load()); code != http.StatusOK {
+			body := `{"detail":"unsupported input; private-server-detail"}`
+			if len(errorBody) != 0 {
+				body = errorBody[0]()
+			}
 			w.WriteHeader(code)
-			_, _ = w.Write([]byte(`{"detail":"unsupported input; private-server-detail"}`))
+			_, _ = w.Write([]byte(body))
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"spec": base.spec})

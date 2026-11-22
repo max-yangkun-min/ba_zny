@@ -17,6 +17,10 @@ from .history import JsonlHistoryStore
 from .prepare_metadata import continuation_fields, record_metadata
 
 
+class HistoryChangedDuringPreparationError(RuntimeError):
+    pass
+
+
 class ProjectedSpec(dict):
     """Only run-selection metadata; values are read after selection."""
 
@@ -77,7 +81,7 @@ class PrepareHistoryStore(JsonlHistoryStore):
                 while remaining:
                     line = handle.readline(remaining)
                     if not line:
-                        raise RuntimeError("history changed while building directory")
+                        raise HistoryChangedDuringPreparationError("history changed while building directory")
                     remaining -= len(line)
                     self._appendable = line.endswith(b"\n")
                     digest.update(line)
@@ -125,7 +129,7 @@ class PrepareHistoryStore(JsonlHistoryStore):
         except FileNotFoundError:
             identity = None
         if identity != self._identity:
-            raise RuntimeError("history changed during preparation")
+            raise HistoryChangedDuringPreparationError("history changed during preparation")
 
     def validate_prefix(self) -> None:
         """An owned child can prepare while siblings append their own output."""
@@ -138,16 +142,16 @@ class PrepareHistoryStore(JsonlHistoryStore):
             if (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns) == self._identity:
                 return
             if (stat.st_dev, stat.st_ino) != self._identity[:2] or stat.st_size < self._loaded_offset:
-                raise RuntimeError("history changed during preparation")
+                raise HistoryChangedDuringPreparationError("history changed during preparation")
             remaining = self._loaded_offset
             while remaining:
                 chunk = handle.read(min(remaining, 1 << 20))
                 if not chunk:
-                    raise RuntimeError("history changed during preparation")
+                    raise HistoryChangedDuringPreparationError("history changed during preparation")
                 digest.update(chunk)
                 remaining -= len(chunk)
         if digest.hexdigest() != self.fingerprint:
-            raise RuntimeError("history changed during preparation")
+            raise HistoryChangedDuringPreparationError("history changed during preparation")
 
     @runner_read
     def validate_read(self) -> None:

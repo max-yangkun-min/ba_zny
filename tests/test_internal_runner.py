@@ -1330,3 +1330,33 @@ async def test_imported_history_context_comes_from_the_persisted_receipt(tmp_pat
             assert "blade app deploy status" in result.value.content
         else:
             assert isinstance(result, Absent)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["read", "context", "validate"])
+async def test_prepare_history_conflict_returns_explicit_code(monkeypatch, stage):
+    from blade_agent.host.sessions.prepare_history import HistoryChangedDuringPreparationError
+
+    def changed(*_args, **_kwargs):
+        raise HistoryChangedDuringPreparationError("history changed during preparation")
+
+    async def load_context(*_args, **_kwargs):
+        if stage == "context":
+            changed()
+        return {}
+
+    store = SimpleNamespace(validate=changed if stage == "validate" else lambda: None)
+    manager = SimpleNamespace(prepare_history_store=changed if stage == "read" else lambda _: store)
+    monkeypatch.setattr(internal_runner, "_owned_session", lambda *_: None)
+    monkeypatch.setattr(internal_runner, "_resolve_run_input", lambda *_: None)
+    monkeypatch.setattr(internal_runner, "_run_spec_and_prompt", lambda *_args, **_kwargs: ({}, None))
+    monkeypatch.setattr(internal_runner, "load_context_atoms", load_context)
+    lookup = internal_runner.PrepareLookup(session_id="s1", user_id="alice", section="context", resume=True)
+
+    with pytest.raises(HTTPException) as caught:
+        await internal_runner.prepare_run(lookup, None, SimpleNamespace(session_manager=manager))
+    assert caught.value.status_code == 409
+    assert caught.value.detail == {
+        "code": "history_changed_during_preparation",
+        "message": "history changed during preparation",
+    }

@@ -8,6 +8,8 @@ import (
 	"os"
 )
 
+var ErrHistoryChanged = errors.New("session history changed during preparation")
+
 // ValidatePrepareVersion runs under the history writer's lock at admission.
 // Hash bytes, not log_seq alone: resets, rewrites and idless controls matter.
 func ValidatePrepareVersion(workspace, sessionID, expected string) error {
@@ -36,7 +38,7 @@ func ValidatePrepareVersion(workspace, sessionID, expected string) error {
 		return err
 	}
 	if hex.EncodeToString(hash.Sum(nil)) != expected {
-		return errors.New("session history changed during preparation")
+		return ErrHistoryChanged
 	}
 	return nil
 }

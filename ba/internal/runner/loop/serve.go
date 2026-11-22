@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
+	"net"
+	"net/url"
 	"sync"
 	"time"
 
@@ -61,6 +64,29 @@ func (e *Engine) Serve(ctx context.Context) error {
 			runs.Add(1)
 			go func() {
 				defer runs.Done()
+				var attempt, suppressed int
+				var lastCategory string
+				var lastLog time.Time
+				retry := func(err error, message string) {
+					attempt++
+					delay := retryDelay(attempt, rand.Float64())
+					category := runErrorCategory(err)
+					now := time.Now()
+					if lastLog.IsZero() || category != lastCategory || now.Sub(lastLog) >= 30*time.Second {
+						extra := []any{"attempt", attempt, "suppressed", suppressed, "retry_delay_ms", delay.Milliseconds()}
+						if suppressed > 0 && lastCategory != "" {
+							extra = append(extra, "suppressed_category", lastCategory)
+						}
+						logRunError(logger, claim.Request.SessionID, claim.Request.RunID, err, category, message, extra...)
+						lastLog, lastCategory, suppressed = now, category, 0
+					} else {
+						suppressed++
+					}
+					select {
+					case <-ctx.Done():
+					case <-time.After(delay):
+					}
+				}
 				for {
 					if ctx.Err() != nil {
 						returnClaim(claim)
@@ -73,8 +99,11 @@ func (e *Engine) Serve(ctx context.Context) error {
 					if err == nil || (errors.Is(err, context.Canceled) && !isPending && !isPermanent) {
 						return
 					}
-					logRunFailure(logger, claim.Request.SessionID, claim.Request.RunID, err)
+					if !isPending {
+						logRunFailure(logger, claim.Request.SessionID, claim.Request.RunID, err)
+					}
 					if isPermanent {
+						attempt, suppressed, lastCategory, lastLog = 0, 0, "", time.Time{}
 						for {
 							if ctx.Err() != nil {
 								returnClaim(claim)
@@ -84,27 +113,18 @@ func (e *Engine) Serve(ctx context.Context) error {
 							if endErr == nil {
 								return
 							}
-							logger.Error("failed to close invalid run", "session_id", claim.Request.SessionID, "error_type", fmt.Sprintf("%T", endErr))
 							if !retryablePreclaim(endErr) {
+								logRunError(logger, claim.Request.SessionID, claim.Request.RunID, endErr,
+									runErrorCategory(endErr), "failed to close invalid run")
 								return
 							}
-							select {
-							case <-ctx.Done():
-								returnClaim(claim)
-								return
-							case <-time.After(3 * time.Second):
-							}
+							retry(endErr, "failed to close invalid run")
 						}
 					}
 					if !isPending {
 						return
 					}
-					select {
-					case <-ctx.Done():
-						returnClaim(claim)
-						return
-					case <-time.After(3 * time.Second):
-					}
+					retry(err, "run failed")
 				}
 			}()
 		}
@@ -149,11 +169,51 @@ func (e *Engine) Serve(ctx context.Context) error {
 	return nil
 }
 
+func retryDelay(attempt int, random float64) time.Duration {
+	// Double from 500 ms to a 16 s base, then apply up to 20% jitter.
+	base := 500 * time.Millisecond << min(attempt-1, 5)
+	return time.Duration(float64(base) * (0.8 + 0.4*random))
+}
+
+func runErrorCategory(err error) string {
+	var status *serverapi.StatusError
+	var network net.Error
+	var request *url.Error
+	switch {
+	case serverapi.IsHistoryChangedError(err), errors.Is(err, sessions.ErrHistoryChanged):
+		return "history_changed"
+	case errors.As(err, &status) && status != nil:
+		return "http_status"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, runner.ErrUserLimit):
+		return "user_limit"
+	case errors.Is(err, runner.ErrLeaseHeld):
+		return "lease_held"
+	case errors.Is(err, sessions.ErrHistoryBusy):
+		return "history_busy"
+	case errors.Is(err, errDraining):
+		return "draining"
+	case errors.As(err, &network), errors.As(err, &request):
+		return "network"
+	default:
+		return ""
+	}
+}
+
 func logRunFailure(logger *slog.Logger, sessionID, runID string, err error) {
+	logRunError(logger, sessionID, runID, err, runErrorCategory(err), "run failed")
+}
+
+func logRunError(logger *slog.Logger, sessionID, runID string, err error, category, message string, extra ...any) {
 	fields := []any{"session_id", sessionID, "run_id", runID, "error_type", fmt.Sprintf("%T", err)}
+	if category != "" {
+		fields = append(fields, "error_category", category)
+	}
 	var status *serverapi.StatusError
 	if errors.As(err, &status) && status != nil {
-		fields = append(fields, "error_category", "http_status")
 		if status.Code >= 100 && status.Code <= 599 {
 			fields = append(fields, "http_status", status.Code)
 		}
@@ -161,27 +221,21 @@ func logRunFailure(logger *slog.Logger, sessionID, runID string, err error) {
 		case "/internal/runner/prepare", "/internal/daemon/call":
 			fields = append(fields, "internal_route", status.Path)
 		}
-	} else {
-		category := ""
-		switch {
-		case errors.Is(err, context.DeadlineExceeded):
-			category = "deadline"
-		case errors.Is(err, context.Canceled):
-			category = "canceled"
-		case errors.Is(err, runner.ErrUserLimit):
-			category = "user_limit"
-		case errors.Is(err, runner.ErrLeaseHeld):
-			category = "lease_held"
-		case errors.Is(err, sessions.ErrHistoryBusy):
-			category = "history_busy"
-		case errors.Is(err, errDraining):
-			category = "draining"
-		}
-		if category != "" {
-			fields = append(fields, "error_category", category)
+	}
+	fields = append(fields, extra...)
+	var pending *PreclaimError
+	isWaiting := errors.As(err, &pending) || message != "run failed"
+	switch category {
+	case "history_busy", "lease_held", "history_changed":
+		if isWaiting {
+			if message == "run failed" {
+				message = "run waiting"
+			}
+			logger.Warn(message, fields...)
+			return
 		}
 	}
-	logger.Error("run failed", fields...)
+	logger.Error(message, fields...)
 }
 
 // BeginDrain never cancels run contexts: in-flight LLM and tools finish pairing.

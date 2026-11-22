@@ -3,12 +3,14 @@ package loop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -34,7 +36,10 @@ func runServeRetry(t *testing.T, engine *Engine) (context.CancelFunc, <-chan err
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- engine.Serve(ctx) }()
+	go func() {
+		defer close(done)
+		done <- engine.Serve(ctx)
+	}()
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -158,21 +163,38 @@ func (h serveRetryLog) Handle(ctx context.Context, record slog.Record) error {
 	return h.Handler.Handle(ctx, record)
 }
 
+func lockDuringRejectedPrepare(t *testing.T, engine *Engine, workspace string, status, queries *atomic.Int32) <-chan *sessions.Writer {
+	t.Helper()
+	locked := make(chan *sessions.Writer, 1)
+	t.Cleanup(func() {
+		select {
+		case writer := <-locked:
+			_ = writer.Close()
+		default:
+		}
+	})
+	validationHTTPFixture(t, engine, status, queries, func() string {
+		writer, err := sessions.OpenWriter(workspace, "s1", nil)
+		if err != nil {
+			t.Error(err)
+		} else {
+			locked <- writer
+		}
+		return `{"detail":"unsupported input"}`
+	})
+	return locked
+}
+
 func TestServeRetriesRejectedRunWriteWithoutRepeatingPreparation(t *testing.T) {
 	engine, queue, workspace, _ := childRunFixture(t, false)
 	ctx := context.Background()
 	var status, queries atomic.Int32
 	status.Store(http.StatusBadRequest)
-	validationHTTPFixture(t, engine, &status, &queries)
+	locked := lockDuringRejectedPrepare(t, engine, workspace, &status, &queries)
 	model := new(validationModel)
 	engine.Model = model
 	failed := make(chan struct{}, 1)
 	engine.Logger = slog.New(serveRetryLog{Handler: slog.NewTextHandler(io.Discard, nil), failed: failed})
-	writer, err := sessions.OpenWriter(workspace, "s1", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer writer.Close()
 	request := runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "rejected-write", Kind: "start"}
 	id, err := queue.SubmitRun(ctx, request)
 	if err != nil {
@@ -184,6 +206,8 @@ func TestServeRetriesRejectedRunWriteWithoutRepeatingPreparation(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("expected history-busy rejection write")
 	}
+	writer := <-locked
+	defer writer.Close()
 	status.Store(http.StatusOK)
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
@@ -258,14 +282,9 @@ func TestServeShutdownStopsRejectedWriteRetries(t *testing.T) {
 	engine, queue, workspace, _ := childRunFixture(t, false)
 	var status, queries atomic.Int32
 	status.Store(http.StatusBadRequest)
-	validationHTTPFixture(t, engine, &status, &queries)
+	locked := lockDuringRejectedPrepare(t, engine, workspace, &status, &queries)
 	failed := make(chan struct{}, 1)
 	engine.Logger = slog.New(serveRetryLog{Handler: slog.NewTextHandler(io.Discard, nil), failed: failed})
-	writer, err := sessions.OpenWriter(workspace, "s1", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer writer.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if _, err := queue.SubmitRun(ctx, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "shutdown-rejected", Kind: "start"}); err != nil {
@@ -278,6 +297,8 @@ func TestServeShutdownStopsRejectedWriteRetries(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("expected rejection-write contention")
 	}
+	writer := <-locked
+	defer writer.Close()
 	cancel()
 	select {
 	case err := <-done:
@@ -327,5 +348,212 @@ func TestServeRetainsInvalidHistoryWithoutRepeatedWrites(t *testing.T) {
 	unchanged, err := os.ReadFile(path)
 	if err != nil || string(unchanged) != string(broken) || queries.Load() != 1 || queue.Client.XLen(ctx, "runs:pending").Val() != 1 || queue.Client.XPending(ctx, "runs:pending", "runners").Val().Count != 1 {
 		t.Fatal("unsettled invalid history was changed or its delivery lost")
+	}
+}
+
+type waitingRunLog struct {
+	slog.Handler
+	records chan slog.Record
+}
+
+func (h waitingRunLog) Handle(ctx context.Context, record slog.Record) error {
+	if record.Message == "run waiting" && record.Level == slog.LevelWarn {
+		h.records <- record.Clone()
+	}
+	return h.Handler.Handle(ctx, record)
+}
+
+func nextWaitingLog(t *testing.T, records <-chan slog.Record, category string) map[string]slog.Value {
+	t.Helper()
+	select {
+	case record := <-records:
+		fields := map[string]slog.Value{}
+		record.Attrs(func(attr slog.Attr) bool {
+			fields[attr.Key] = attr.Value
+			return true
+		})
+		if fields["error_category"].String() != category {
+			t.Fatalf("want %s, got %v", category, fields)
+		}
+		return fields
+	case <-time.After(5 * time.Second):
+		t.Fatalf("no waiting log for %s", category)
+		return nil
+	}
+}
+
+func TestServeWaitsForWriterAndLiveLeaseBeforePreparing(t *testing.T) {
+	engine, queue, workspace, _ := childRunFixture(t, false)
+	ctx := context.Background()
+	var status, queries atomic.Int32
+	status.Store(http.StatusOK)
+	validationHTTPFixture(t, engine, &status, &queries)
+	model := new(validationModel)
+	engine.Model = model
+	logs := make(chan slog.Record, 16)
+	engine.Logger = slog.New(waitingRunLog{slog.NewTextHandler(io.Discard, nil), logs})
+	writer, err := sessions.OpenWriter(workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	lease := runner.Lease{Redis: queue, SessionID: "s1", RunnerID: "previous", UserID: "alice"}
+	if err := queue.Heartbeat(ctx, lease.RunnerID); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Acquire(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release(ctx)
+
+	request := runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "queued-input", Kind: "start",
+		Input: &runner.ChatInput{Message: json.RawMessage(`"pending user input"`)}}
+	if _, err := queue.SubmitRun(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	runServeRetry(t, engine)
+	first := nextWaitingLog(t, logs, "history_busy")
+	delay := first["retry_delay_ms"].Int64()
+	if first["attempt"].Int64() != 1 || delay < 400 || delay > 600 {
+		t.Fatalf("unexpected first retry: %v", first)
+	}
+	// The second probe happens with the writer still held and must be suppressed.
+	// Attempt 2 waits 800-1200ms, so delay+400ms leaves >=400ms margin on both sides.
+	time.Sleep(time.Duration(delay+400) * time.Millisecond)
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	afterWriter := nextWaitingLog(t, logs, "lease_held")
+	if afterWriter["attempt"].Int64() != 3 || afterWriter["suppressed"].Int64() != 1 ||
+		afterWriter["suppressed_category"].String() != "history_busy" || afterWriter["retry_delay_ms"].Int64() < 1600 {
+		t.Fatalf("retry did not back off and summarize: %v", afterWriter)
+	}
+	if queries.Load() != 0 {
+		t.Fatalf("prepare reached Python while writer/lease was busy: %d", queries.Load())
+	}
+	if err := lease.Release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitServeRetry(t, func() bool {
+		return queue.Client.XLen(ctx, "runs:pending").Val() == 0 && queue.Client.Exists(ctx, "sess:{s1}:lease").Val() == 0
+	}, 5*time.Second)
+	history, err := sessions.ReadRootHistoryAt(workspace, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var starts, ends, inputs int
+	for _, row := range history.Entries {
+		if string(row.Extra["run_id"]) == `"queued-input"` {
+			switch row.Kind {
+			case "run_start":
+				starts++
+			case "run_end":
+				ends++
+			}
+		}
+		if row.Kind == "message" && strings.Contains(string(row.Message), "pending user input") {
+			inputs++
+		}
+	}
+	if starts != 1 || ends != 1 || inputs != 1 || queries.Load() != 1 || model.calls.Load() != 1 {
+		t.Fatalf("queued run did not execute exactly once: starts=%d ends=%d inputs=%d prepares=%d model=%d",
+			starts, ends, inputs, queries.Load(), model.calls.Load())
+	}
+}
+
+func TestServeShutdownReturnsBusyPendingRun(t *testing.T) {
+	engine, queue, workspace, _ := childRunFixture(t, false)
+	ctx := context.Background()
+	var status, queries atomic.Int32
+	status.Store(http.StatusOK)
+	validationHTTPFixture(t, engine, &status, &queries)
+	logs := make(chan slog.Record, 4)
+	engine.Logger = slog.New(waitingRunLog{slog.NewTextHandler(io.Discard, nil), logs})
+	writer, err := sessions.OpenWriter(workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	request := runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "wait-shutdown", Kind: "start",
+		Input: &runner.ChatInput{Message: json.RawMessage(`"keep this"`)}}
+	if _, err := queue.SubmitRun(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	cancel, done := runServeRetry(t, engine)
+	nextWaitingLog(t, logs, "history_busy")
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve did not stop")
+	}
+	claimCtx, stopClaim := context.WithTimeout(ctx, 5*time.Second)
+	defer stopClaim()
+	claims, err := queue.ClaimNew(claimCtx, "next-runner", 1)
+	if err != nil || len(claims) != 1 || claims[0].Request.RunID != request.RunID ||
+		claims[0].Request.Input == nil || string(claims[0].Request.Input.Message) != string(request.Input.Message) || queries.Load() != 0 {
+		t.Fatalf("waiting run was not returned intact: %v, %v, prepares=%d", claims, err, queries.Load())
+	}
+}
+
+func TestServeRetriesOnlyCodedPrepareConflict(t *testing.T) {
+	engine, queue, _, _ := childRunFixture(t, false)
+	ctx := context.Background()
+	var status, queries atomic.Int32
+	status.Store(http.StatusConflict)
+	var coded atomic.Bool
+	coded.Store(true)
+	validationHTTPFixture(t, engine, &status, &queries, func() string {
+		if coded.Load() {
+			return `{"detail":{"code":"history_changed_during_preparation","message":"private conflict detail"}}`
+		}
+		return `{"detail":"unrelated conflict"}`
+	})
+	engine.Model = new(validationModel)
+	logs := make(chan slog.Record, 4)
+	engine.Logger = slog.New(waitingRunLog{slog.NewTextHandler(io.Discard, nil), logs})
+	request := runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "prepare-conflict", Kind: "start"}
+	if _, err := queue.SubmitRun(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	runServeRetry(t, engine)
+	fields := nextWaitingLog(t, logs, "history_changed")
+	if fields["http_status"].Int64() != http.StatusConflict || fields["internal_route"].String() != "/internal/runner/prepare" {
+		t.Fatalf("missing safe conflict diagnostics: %v", fields)
+	}
+	status.Store(http.StatusOK)
+	waitServeRetry(t, func() bool {
+		return queue.Client.XLen(ctx, "runs:pending").Val() == 0 && queue.Client.Exists(ctx, "sess:{s1}:lease").Val() == 0
+	}, 5*time.Second)
+	if queries.Load() != 2 || engine.Model.(*validationModel).calls.Load() != 1 {
+		t.Fatalf("coded conflict did not recover: queries=%d", queries.Load())
+	}
+	coded.Store(false)
+	status.Store(http.StatusConflict)
+	request.RunID = "plain-conflict"
+	var permanent *PermanentError
+	if err := engine.Run(ctx, runner.PendingRun{Request: request}); !errors.As(err, &permanent) {
+		t.Fatalf("plain HTTP 409 should be permanent, got %T", err)
+	}
+}
+
+func TestRetryDelayBackoffCapAndJitter(t *testing.T) {
+	if got := retryDelay(1, 0.5); got != 500*time.Millisecond {
+		t.Fatalf("attempt 1 midpoint = %v, want 500ms", got)
+	}
+	if got := retryDelay(1, 0.0); got != 400*time.Millisecond {
+		t.Fatalf("attempt 1 min jitter = %v, want 400ms", got)
+	}
+	if got := retryDelay(1, 1.0); got != 600*time.Millisecond {
+		t.Fatalf("attempt 1 max jitter = %v, want 600ms", got)
+	}
+	if got := retryDelay(6, 0.5); got != 16*time.Second {
+		t.Fatalf("attempt 6 cap = %v, want 16s", got)
+	}
+	if got := retryDelay(20, 0.5); got != 16*time.Second {
+		t.Fatalf("attempt 20 cap = %v, want 16s", got)
 	}
 }

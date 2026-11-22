@@ -8,6 +8,7 @@ import zipfile
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
 from blade_agent.host.prompting.context_projector import ContextProjector
 from blade_agent.host.sessions.context import ContextBuilder
@@ -225,11 +226,13 @@ async def test_prepare_rechecks_history_after_business_fetch(tmp_path, monkeypat
         return {}
 
     monkeypatch.setattr(internal_runner, "_read_get_credential", credential)
-    with pytest.raises(RuntimeError, match="history changed"):
+    with pytest.raises(HTTPException) as caught:
         await internal_runner.prepare_run(
             internal_runner.PrepareLookup(session_id="s1", user_id="alice", section="credential"),
             engine=SimpleNamespace(session_manager=manager),
         )
+    assert caught.value.status_code == 409
+    assert caught.value.detail["code"] == "history_changed_during_preparation"
 
 
 def test_child_prepare_allows_sibling_append_but_checks_the_frozen_prefix(tmp_path, monkeypatch):
