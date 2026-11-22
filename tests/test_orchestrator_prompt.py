@@ -95,7 +95,6 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
         "base",
         render_datetime_guidance(result.assemble_context),
         render_source_provenance_guidance(result.assemble_context),
-        MODES[ModeId.PLANNING].prompt.strip(),
         build_tool_guidance(
             [
                 ToolSpec(
@@ -106,7 +105,9 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
                 )
             ]
         ),
-        "用 `plan_set` 绘制或修改计划。计划就绪后，提醒用户点击「确认并开始执行」。",
+        "复杂的多步任务用 `plan_set` 建立或修改计划，简单问答直接完成。"
+        "规划模式下，草稿就绪后提醒用户点击「确认并开始执行」。"
+        " 有计划时，用 `plan_mark` 更新正在执行或已结束的步骤。",
         render_connector_guidance(result.assemble_context),
     ]
     assert result.system_prompt == "\n\n".join(expected_system_parts)
@@ -459,9 +460,7 @@ def test_rejected_prefill_does_not_consume_later_skill_budget(tmp_path: Path) ->
     assert compacted_first.retained_value is None
 
 
-def test_solution_app_ui_protocol_gated_to_root_executing_agent() -> None:
-    """solution-app 进度面板协议要求写 `.ui/state.json`，
-    只应注入给执行模式的根智能体。"""
+def test_solution_app_ui_protocol_keeps_root_prefix_stable_and_planning_read_only() -> None:
     builder = PromptBuilder()
     solution = SolutionRegistry.scan_builtin().get("smart_bid")
 
@@ -486,13 +485,16 @@ def test_solution_app_ui_protocol_gated_to_root_executing_agent() -> None:
     )
 
     assert "`.ui/state.json`" in executing.system_prompt
-    assert "进度面板协议" in executing.system_prompt
+    assert "执行模式进度面板协议" in executing.system_prompt
+    assert "下文的写入要求只在执行模式生效" in executing.system_prompt
     assert "## 进度面板配置" not in executing.system_prompt
     assert "## 进度面板配置" in _context_text(
         builder, executing, "agent-instructions-solution"
     )
-    assert "`.ui/state.json`" not in planning.system_prompt
-    assert "## 进度面板配置" not in planning.system_prompt
+    assert planning.system_prompt == executing.system_prompt
+    assert "## 进度面板配置" not in _context_text(
+        builder, planning, "agent-instructions-solution"
+    )
     assert "`.ui/state.json`" not in child.system_prompt
     assert "## 进度面板配置" not in child.system_prompt
 
@@ -561,7 +563,6 @@ def test_solution_prompt_extends_platform_prompt() -> None:
     instructions = _context_text(builder, result, "agent-instructions-solution")
     assert "Solution 业务规则" in instructions
     assert "Solution 业务规则" not in prompt
-    assert MODES[ModeId.PLANNING].prompt.strip() in prompt
     assert "<tool-guidance>" in prompt
     assert '<skill id="product-design"' not in prompt
 
@@ -620,7 +621,7 @@ def test_prompt_builder_tool_guidance_recommends_render_html() -> None:
     assert "`RenderHtml`" not in build_tool_guidance([])
 
 
-def test_prompt_builder_guides_go_plan_tools_by_mode_and_availability() -> None:
+def test_prompt_builder_guides_go_plan_tools_with_shared_prompt_and_respects_availability() -> None:
     builder = PromptBuilder()
     planning = builder.build_prompt(mode=MODES[ModeId.PLANNING], tools=[]).system_prompt
     executing = builder.build_prompt(mode=MODES[ModeId.EXECUTING], tools=[]).system_prompt
@@ -633,11 +634,9 @@ def test_prompt_builder_guides_go_plan_tools_by_mode_and_availability() -> None:
         mode=MODES[ModeId.EXECUTING], tools=[], is_child_agent=True,
     ).system_prompt
 
-    assert "只读工具" in planning
-    assert "AskUserQuestion" in planning
-    assert "`plan_set`" in planning and "确认并开始执行" in planning
-    assert "`plan_mark`" not in planning
+    assert planning == executing
     assert "`plan_set`" in executing and "`plan_mark`" in executing
+    assert "确认并开始执行" in executing
     for prompt in (disabled, child):
         assert "`plan_set`" not in prompt and "`plan_mark`" not in prompt
 

@@ -36,10 +36,12 @@ func BudgetRequest(request llm.Request, window int) (llm.Request, RequestBudget)
 		request = withOutputLimit(request, output)
 	}
 	available := window - output - max(64, window/20)
-	toolTokens := 0
-	for _, tool := range request.Tools {
-		raw, _ := json.Marshal(tool)
-		toolTokens += max(1, len([]rune(string(raw)))/3)
+	toolTokens := request.ToolTokens
+	if toolTokens == 0 {
+		for _, tool := range request.Tools {
+			raw, _ := json.Marshal(tool)
+			toolTokens += max(1, len([]rune(string(raw)))/3)
+		}
 	}
 	systems, conversation := splitRequestMessages(request.Messages)
 	fixed := roughTokensWithVision(requestItems(systems), true) + toolTokens
@@ -88,16 +90,22 @@ func FitRequest(ctx context.Context, request llm.Request, window int, model Mode
 		return request, nil
 	}
 	request, budget := BudgetRequest(request, window)
+	request, _, err := FitBudgetedRequest(ctx, request, budget, window, model)
+	return request, err
+}
+
+// FitBudgetedRequest reports whether fitting replaced the source messages.
+func FitBudgetedRequest(ctx context.Context, request llm.Request, budget RequestBudget, window int, model Model) (llm.Request, bool, error) {
 	output, explicitOutput := budget.OutputTokens, budget.ExplicitOutput
 	available, fixed := budget.InputLimit, budget.FixedTokens
-	systems, conversation := splitRequestMessages(request.Messages)
 	if fixed >= available {
-		return request, llm.RequestWindowTooSmall{Window: window, Personal: request.ModelAuthMode == llm.PersonalModelAuthMode}
+		return request, false, llm.RequestWindowTooSmall{Window: window, Personal: request.ModelAuthMode == llm.PersonalModelAuthMode}
 	}
+	if budget.InputTokens <= available {
+		return request, false, nil
+	}
+	systems, conversation := splitRequestMessages(request.Messages)
 	count := func(messages []any) int { return roughTokensWithVision(requestItems(messages), true) }
-	if fixed+count(conversation) <= available {
-		return request, nil
-	}
 	// Leave ordinary requests with no configured limit to their provider. Once
 	// fitting is necessary, bind output to the reserve used by this projection.
 	request.MaxTokens = &output
@@ -114,7 +122,7 @@ func FitRequest(ctx context.Context, request llm.Request, window int, model Mode
 		keep = len(conversation)
 	}
 	summaryRequest := request
-	summaryRequest.Tools = nil
+	summaryRequest.Tools, summaryRequest.ToolTokens = nil, 0
 	// Reserve enough output for a long-history handoff, while keeping the
 	// summary smaller than the target window and the final projection space.
 	summaryOutput := min(max(1, window/8), max(1, (available-fixed-count(conversation[keep:]))/2))
@@ -135,13 +143,13 @@ func FitRequest(ctx context.Context, request llm.Request, window int, model Mode
 	text := serializeConversation(requestItems(conversation[:keep]))
 	summary, err := summarize(ctx, model, summaryRequest, text, summaryInstructions, window, 0)
 	if err != nil {
-		return request, err
+		return request, false, err
 	}
 	for attempt := 0; attempt < 3; attempt++ {
 		projected := append([]any{map[string]any{"role": "user", "content": "<compaction-summary>\n" + summary + "\n</compaction-summary>"}}, conversation[keep:]...)
 		if fixed+count(projected) <= available {
 			request.Messages = append(append([]any(nil), systems...), projected...)
-			return request, nil
+			return request, true, nil
 		}
 		if attempt == 2 {
 			break
@@ -150,10 +158,10 @@ func FitRequest(ctx context.Context, request llm.Request, window int, model Mode
 		summaryRequest = withOutputLimit(summaryRequest, summaryOutput)
 		summary, err = summarize(ctx, model, summaryRequest, summary, summaryInstructions+"\n进一步缩短，保留用户目标、请求来源归属（主人本人 vs 外部事件/协作者）、限制、已完成证据与下一步。", window, 0)
 		if err != nil {
-			return request, err
+			return request, false, err
 		}
 	}
-	return request, llm.RequestWindowTooSmall{Window: window, Personal: request.ModelAuthMode == llm.PersonalModelAuthMode}
+	return request, false, llm.RequestWindowTooSmall{Window: window, Personal: request.ModelAuthMode == llm.PersonalModelAuthMode}
 }
 
 func summaryNeedsSplit(request llm.Request, text, instructions string, window int) bool {

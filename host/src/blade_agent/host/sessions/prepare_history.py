@@ -43,6 +43,7 @@ class PrepareHistoryStore(JsonlHistoryStore):
         self._deprecated_ids = set()
         self._loaded_offset = 0
         self._appendable = True
+        self._has_import_boundary = False
         digest = hashlib.sha256()
         try:
             with self._session_file.open("rb") as handle:
@@ -69,6 +70,7 @@ class PrepareHistoryStore(JsonlHistoryStore):
                         self._annotations = list(base_store._annotations)
                         self._active_branch = base_store._active_branch
                         self._deprecated_ids = set(base_store._deprecated_ids)
+                        self._has_import_boundary = base_store._has_import_boundary
                     else:
                         handle.seek(0)
                         digest = hashlib.sha256()
@@ -96,6 +98,8 @@ class PrepareHistoryStore(JsonlHistoryStore):
                         continue
                     if metadata.get("kind") == "run_start" and isinstance(metadata.get("run_spec"), dict):
                         metadata["run_spec"] = ProjectedSpec(metadata["run_spec"], offset, len(line))
+                    if metadata.get("kind") == "truncate" and metadata.get("import_boundary") is True:
+                        self._has_import_boundary = True
                     self._raw_entries.append(metadata)
                     self._apply_loaded_entry(metadata)
                     if isinstance(metadata.get("id"), str):
@@ -110,6 +114,9 @@ class PrepareHistoryStore(JsonlHistoryStore):
         self.fingerprint = digest.hexdigest()
         self._source_signature = "missing" if self._identity is None else f"{self._identity[2]}:{self._identity[3]}"
         return self._identity is not None
+
+    def has_import_boundary(self) -> bool:
+        return self._has_import_boundary
 
     def validate(self) -> None:
         try:

@@ -219,7 +219,7 @@ async def test_prepare_rechecks_history_after_business_fetch(tmp_path, monkeypat
     _write(path, [{"kind": "message", "id": "user", "message": {"role": "user", "content": "task"}}])
     monkeypatch.setattr(internal_runner, "_owned_session", lambda *_: None)
 
-    def credential(*_):
+    def credential(*_, **_kwargs):
         with path.open("a") as stream:
             stream.write('{"kind":"rewind_marker","target_id":"user"}\n')
         return {}

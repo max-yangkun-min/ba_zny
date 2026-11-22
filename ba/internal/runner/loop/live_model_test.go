@@ -339,3 +339,55 @@ func TestLiveWatchCatchesPreSubscribeModelChange(t *testing.T) {
 		t.Fatalf("expected switched-before-subscribe, got %+v %v", config, err)
 	}
 }
+
+func TestLiveSelectionRebuildsMessagesOnlyForChangedProjection(t *testing.T) {
+	source := &liveSourceFixture{choice: "model"}
+	provider := serverapi.Provider{Model: "model", ContextWindow: 4096}
+	calls, builds := 0, 0
+	base := steerTestModel(func(_ context.Context, req llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
+		calls++
+		if got := req.PayloadImageRefs["inline"]; calls <= 2 && got != "" || calls == 3 && got != "/media/image" {
+			t.Fatalf("request %d carried image reference %q", calls, got)
+		}
+		return llm.Message{Content: "ok"}, nil
+	})
+	live := newLiveModel(base, source, serverapi.Lookup{}, serverapi.RunSpec{Model: "model", Provider: provider, StartReason: "user"}, serverapi.Credential{})
+	request := llm.Request{Messages: []any{map[string]any{"role": "user", "content": "look at this"}}}
+	projection := modelMessages{messageOptions(provider, ""), func(req *llm.Request, p serverapi.Provider, apiBase string) error {
+		builds++
+		if !p.MessageOptions(apiBase).SupportsVision {
+			t.Fatal("message rebuild used the old image policy")
+		}
+		req.Messages = append([]any(nil), request.Messages...)
+		req.PayloadImageRefs = map[string]string{"inline": "/media/image"}
+		return nil
+	}}
+	ctx := context.WithValue(context.Background(), modelMessagesKey{}, projection)
+	for range 2 {
+		if _, err := live.Complete(ctx, request, nil); err != nil {
+			t.Fatal(err)
+		}
+		request.Messages = append(request.Messages, map[string]any{"role": "assistant", "content": "step"})
+	}
+	if builds != 0 || len(live.projections) != 0 {
+		t.Fatalf("ordinary steps ran %d rebuilds and stored %d fitted projections", builds, len(live.projections))
+	}
+	live.config.Provider.SupportsVision = true
+	if _, err := live.Complete(ctx, request, nil); err != nil || builds != 1 {
+		t.Fatalf("changed image policy ran %d rebuilds, err=%v", builds, err)
+	}
+}
+
+func TestPreparedModelToolsKeepProviderBytes(t *testing.T) {
+	definitions := []json.RawMessage{json.RawMessage(`{"type":"function","function":{"parameters":{"z":1e2,"a":"<中文>"},"name":"test"}}`)}
+	var previous any
+	if err := json.Unmarshal(definitions[0], &previous); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := json.Marshal([]any{previous})
+	tools, tokens := llm.PrepareTools(definitions)
+	after, err := json.Marshal(tools)
+	if err != nil || string(after) != string(before) || tokens == 0 {
+		t.Fatalf("prepared tools=%s, previous=%s, tokens=%d, err=%v", after, before, tokens, err)
+	}
+}

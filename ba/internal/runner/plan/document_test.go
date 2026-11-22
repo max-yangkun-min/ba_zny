@@ -133,21 +133,20 @@ func TestPlanSchemasUseFrozenPositiveAllowlist(t *testing.T) {
 	for alias := range names {
 		defs = append(defs, json.RawMessage(`{"type":"function","function":{"name":"`+alias+`"}}`))
 	}
-	for _, mode := range []string{"planning", "executing"} {
-		tools, registered := InstallTools(mode, defs, names, nil)
-		for _, schema := range tools {
-			if !json.Valid(schema) {
-				t.Fatalf("invalid schema: %s", schema)
-			}
+	tools, registered := InstallTools(defs, names, nil)
+	for _, schema := range tools {
+		if !json.Valid(schema) {
+			t.Fatalf("invalid schema: %s", schema)
 		}
-		if registered["plan_set"] != SetTool || registered["ExitPlanMode"] != "" || registered["update_plan"] != "" {
-			t.Fatalf("%s tool names=%v", mode, registered)
-		}
-		if mode == "planning" && (len(registered) != 6 || len(tools) != 6 || registered["ReadSkill"] != "skill:ReadSkill") {
-			t.Fatalf("planning exposed the wrong tools: %v", registered)
-		}
-		if mode == "executing" && (registered["plan_mark"] != MarkTool || registered["Bash"] != "builtin:Bash") {
-			t.Fatalf("executing tools=%v", registered)
+	}
+	if registered["plan_set"] != SetTool || registered["plan_mark"] != MarkTool ||
+		registered["Bash"] != "builtin:Bash" || registered["ReadSkill"] != "skill:ReadSkill" ||
+		registered["ExitPlanMode"] != "" || registered["update_plan"] != "" {
+		t.Fatalf("unexpected registered tools: %v", registered)
+	}
+	for _, alias := range []string{"Bash", "Write", "Agent", "ReadFromMCP", "plan_mark"} {
+		if AllowsTool("planning", registered[alias]) {
+			t.Fatalf("planning allows %s", alias)
 		}
 	}
 }

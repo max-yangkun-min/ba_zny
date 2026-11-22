@@ -6,12 +6,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
 func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
+	var capabilityQueries, sessionToolQueries atomic.Int32
 	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/internal/runner/capabilities" {
+			capabilityQueries.Add(1)
 			w.Write([]byte(`{"status":"known","capabilities":[],"expires_at":"2099-01-01T00:00:00Z"}`))
 			return
 		}
@@ -19,11 +22,17 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 		json.NewDecoder(r.Body).Decode(&lookup)
 		path := r.URL.Path
 		if path == "/internal/runner/prepare" {
-			path += "/all"
+			section, _ := lookup["section"].(string)
+			if section == "" {
+				section = "all"
+			}
+			path += "/" + section
 		}
 		switch path {
 		case "/internal/runner/prepare/all":
-			w.Write([]byte(`{"spec":{"session_id":"s1","user_id":"alice","mode":"executing","tools":[],"tool_names":{}},"atoms":[]}`))
+			w.Write([]byte(`{"spec":{"session_id":"s1","user_id":"alice","mode":"executing","tools":[],"tool_names":{}},"atoms":[],"capabilities":{"status":"known","capabilities":[],"expires_at":"2099-01-01T00:00:00Z"}}`))
+		case "/internal/runner/prepare/context":
+			w.Write([]byte(`{"spec":{"session_id":"s1","user_id":"alice","mode":"executing"},"atoms":[],"capabilities":{"status":"known","capabilities":["browser.use"],"expires_at":"2099-01-01T00:00:00Z"}}`))
 		case "/internal/runner/child-spec":
 			w.Write([]byte(`{"system_prompt":"child","context_loop_name":"agent:one","context_atoms":[],"tools":[],"tool_names":{}}`))
 		default:
@@ -52,6 +61,7 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 		case "/api/internal/runner/plugins/connector-catalog":
 			w.Write([]byte(`[]`))
 		case "/api/internal/runner/plugins/session-tools":
+			sessionToolQueries.Add(1)
 			w.Write([]byte(`{"tools":[],"tool_names":{}}`))
 		case "/api/internal/runner/plugins/catalog-context":
 			if unavailable {
@@ -74,11 +84,27 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	contextLookup := lookup
+	contextLookup.Section = "context"
+	contextOnly, err := client.PrepareRun(context.Background(), contextLookup)
+	if err != nil || len(contextOnly.Spec.Tools) != 0 || sessionToolQueries.Load() != 1 || capabilityQueries.Load() != 0 {
+		t.Fatalf("context-only prepare rebuilt tools or refreshed preloaded capabilities: tools=%d calls=%d capabilities=%d err=%v",
+			len(contextOnly.Spec.Tools), sessionToolQueries.Load(), capabilityQueries.Load(), err)
+	}
+	foundCapability := false
+	for _, atom := range contextOnly.Atoms {
+		if atom.Name == "platform_capabilities" && strings.Contains(atom.Value.Content.(string), "browser.use") {
+			foundCapability = true
+		}
+	}
+	if !foundCapability {
+		t.Fatal("context-only prepare did not use returned capabilities")
+	}
 	child, err := client.GetChildSpec(context.Background(), lookup, "agent:one", "look up customer", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(root.Tools) != 3 || len(child.Tools) != 3 {
+	if len(root.Tools) != 5 || len(child.Tools) != 3 {
 		t.Fatal("fixed tools absent in a run path")
 	}
 	for _, flags := range []map[string]bool{root.ToolIntentOnly, child.ToolIntentOnly} {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections import OrderedDict
@@ -119,6 +120,8 @@ class ToolRegistry:
         self._provider_tools: OrderedDict[str, list[_RegisteredTool]] = OrderedDict()
         self._runtime_tools: OrderedDict[str, _RegisteredTool] = OrderedDict()
         self._llm_to_runtime: dict[str, str] = {}
+        self.revision = 0
+        self._schema_digest: tuple[int, str] | None = None
 
     def register(self, provider: ToolProvider) -> None:
         provider_name = provider.name
@@ -162,6 +165,7 @@ class ToolRegistry:
         for entry in entries:
             self._runtime_tools[entry.runtime_name] = entry
             self._llm_to_runtime[entry.llm_name] = entry.runtime_name
+        self.revision += 1
 
     def unregister(self, provider_or_name: str | ToolProvider) -> None:
         provider_name = (
@@ -176,6 +180,24 @@ class ToolRegistry:
         for entry in entries:
             self._runtime_tools.pop(entry.runtime_name, None)
             self._llm_to_runtime.pop(entry.llm_name, None)
+        self.revision += 1
+
+    def schema_fingerprint(self) -> str:
+        revision = self.revision
+        cached = self._schema_digest
+        if cached is not None and cached[0] == revision:
+            return cached[1]
+        # Include the runtime mapping and preserve registration order, which
+        # determines schema order and may affect alias assignment.
+        entries = [
+            (entry.runtime_name, entry.llm_name, entry.spec.display_name,
+             entry.spec.description, entry.spec.parameters)
+            for entry in self._runtime_tools.values()
+        ]
+        encoded = json.dumps(entries, sort_keys=True, separators=(",", ":")).encode()
+        digest = hashlib.sha256(encoded).hexdigest()
+        self._schema_digest = (revision, digest)
+        return digest
 
     def provider_names(self) -> list[str]:
         return list(self._providers)

@@ -1,9 +1,4 @@
-"""planning 模式专用的只读技能工具。
-
-executing 等模式下直接读取本地 Skill，并用 mcp2cli 执行工具；但 planning 模式
-的工具白名单没有 Bash，因此保留这个唯一的只读 LLM 工具：搜索+读取合一、
-不执行技能工具、不安装依赖。executing 模式通过 ToolFilter 排除本工具。
-"""
+"""Read a skill and its directory tree, including in planning mode."""
 
 from __future__ import annotations
 

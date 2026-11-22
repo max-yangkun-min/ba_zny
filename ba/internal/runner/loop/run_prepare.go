@@ -149,6 +149,10 @@ func (r *runState) prepareSpec() (bool, error) {
 		}
 	} else {
 		r.lookup.RuntimeEnv = r.runtimeEnv
+		input := r.claim.Request.Input
+		if !r.recovering && (input == nil || input.Headless == nil || !*input.Headless) {
+			r.lookup.PrefixConfig, r.lookup.PrefixWorkspace = &r.configurationStamp, e.Workspace
+		}
 		r.preparedAt = time.Now()
 		r.prepared, err = e.Server.PrepareRun(r.ctx, r.lookup)
 		r.spec = r.prepared.Spec
@@ -157,10 +161,17 @@ func (r *runState) prepareSpec() (bool, error) {
 		}
 	}
 	r.lookup.RuntimeEnv = nil
+	r.lookup.PrefixConfig, r.lookup.PrefixWorkspace = nil, ""
 	if r.spec.SessionID != r.lookup.SessionID || r.spec.UserID != r.lookup.UserID || len(r.spec.Raw) == 0 {
 		return true, errors.New("server returned a mismatched or empty run spec")
 	}
-	r.spec.Tools, r.spec.ToolNames = plan.InstallTools(r.spec.Mode, r.spec.Tools, r.spec.ToolNames, r.spec.DisableTools)
+	if r.spec.ModelTools == nil {
+		// Older snapshots installed the native plan tools after freezing.
+		if !r.resuming || r.spec.ToolNames["plan_set"] != plan.SetTool && r.spec.ToolNames["plan_mark"] != plan.MarkTool {
+			r.spec.Tools, r.spec.ToolNames = plan.InstallTools(r.spec.Tools, r.spec.ToolNames, r.spec.DisableTools)
+		}
+		r.spec.ModelTools, r.spec.ModelToolTokens = llm.PrepareTools(r.spec.Tools)
+	}
 	frozenInput := runner.ChatInput{}
 	if len(r.lookup.Input) > 0 {
 		if err := json.Unmarshal(r.lookup.Input, &frozenInput); err != nil {

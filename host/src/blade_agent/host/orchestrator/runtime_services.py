@@ -23,6 +23,7 @@ from ..prompting.context_projector import (
 from ..prompting.types import (
     AssemblyTrace,
     AssembledContext,
+    AssembleContext,
     AssembledPrompt,
     ContextLoadContext,
     ContextServices,
@@ -45,6 +46,7 @@ from .prompt import (
     PromptBuildResult,
     PromptBuilder,
     WorkspaceTreeScanError,
+    bind_instruction_snapshot,
     build_base_prompt,
     build_workspace_tree,
 )
@@ -455,6 +457,10 @@ class RuntimeQueryServices:
                     contexts=(),
                 ),
             )
+        if prompt.load_context_inputs is not None:
+            context = await asyncio.to_thread(prompt.load_context_inputs, context)
+            if load_context is not None:
+                load_context = replace(load_context, snapshot=context)
         assemble_contexts = getattr(self._prompt_builder, "assemble_contexts", None)
         if callable(assemble_contexts):
             from blade_agent.host.prompting.builtin.topic_assets import clear_failed_selection
@@ -473,6 +479,15 @@ class RuntimeQueryServices:
         if mode.max_turns == _MODE_MAX_TURNS_DEFAULT:
             return self.config.max_turns
         return mode.max_turns
+
+    def resolve_prompt_capabilities(self, user_id: str) -> dict[str, Any] | None:
+        if self._platform_capabilities_resolver is None:
+            return None
+        try:
+            return self._platform_capabilities_resolver(user_id)
+        except Exception:
+            logger.warning("platform capability lookup failed; hiding browser skill")
+            return {"status": "unknown", "capabilities": []}
 
     def _build_prompt(
         self,
@@ -496,7 +511,62 @@ class RuntimeQueryServices:
         child_skill_layer: str | None = None,
         active_skill_id: str | None = None,
         active_skill_aliases: tuple[str, ...] = (),
+        defer_context: bool = False,
+        render_system: bool = True,
+        capabilities: dict[str, Any] | None = None,
     ) -> PromptBuildResult:
+        workspace_context = self._workspace_context(session_id)
+        bash_disabled = any(
+            item in {"bash:Bash", "Bash", "builtin:Bash"} for item in disable_tools
+        )
+        effective_registry_allowed = registry_allowed and not bash_disabled
+        prompt = self._prompt_builder.build_prompt(
+            solution=solution,
+            biz_role_id=biz_role_id,
+            session_id=session_id,
+            user_id=session_user_id,
+            mode=mode,
+            base_prompt=build_base_prompt(
+                child_agent=child_agent,
+                registry_allowed=effective_registry_allowed,
+                disable_tools=disable_tools,
+            ) if render_system else None,
+            tools=tools,
+            cwd=with_home_alias(workspace_context.tool_cwd),
+            runtime_home=workspace_context.runtime_home,
+            user_workspace=Path(session_dir),
+            compaction_enabled=compaction_enabled,
+            headless=headless,
+            is_child_agent=child_agent,
+            loop_name=loop_name,
+            child_skill_layer=child_skill_layer,
+            active_skill_id=active_skill_id,
+            active_skill_aliases=active_skill_aliases,
+            disable_tools=disable_tools,
+            registry_allowed=effective_registry_allowed,
+            output_schema=output_schema,
+            render_system=render_system,
+        )
+        def load_inputs(snapshot: AssembleContext) -> AssembleContext:
+            return self._load_prompt_context(snapshot, workspace_context, builtin_skills, capabilities)
+
+        if prompt.assemble_context is None:
+            return prompt
+        if defer_context:
+            return replace(prompt, load_context_inputs=load_inputs)
+        return replace(prompt, assemble_context=load_inputs(prompt.assemble_context))
+
+    def _load_prompt_context(
+        self,
+        snapshot: AssembleContext,
+        workspace_context: WorkspaceRuntimeContext,
+        builtin_skills: list | None,
+        capabilities: dict[str, Any] | None,
+    ) -> AssembleContext:
+        from blade_agent.host.solutions.prompt_contribution import normalize_sandbox_ports
+
+        session_id = snapshot.session_id
+        session_dir = workspace_context.host_path
         session_skill_root = (
             self._session_skill_root_resolver(session_id)
             if self._session_skill_root_resolver is not None
@@ -517,19 +587,12 @@ class RuntimeQueryServices:
             session_skills = list(builtin_skills) + [
                 m for m in session_skills if m.skill_id not in seen_ids
             ]
-        if self._platform_capabilities_resolver is not None:
-            try:
-                capability = self._platform_capabilities_resolver(session_user_id or "")
-                browser_allowed = (
-                    capability.get("status") == "known"
-                    and "browser.use" in capability.get("capabilities", [])
-                )
-            except Exception:
-                logger.warning("platform capability lookup failed; hiding browser skill")
-                browser_allowed = False
-            if not browser_allowed:
-                session_skills = [m for m in session_skills if m.skill_id != "sandbox-browser"]
-        workspace_context = self._workspace_context(session_id)
+        if capabilities is None:
+            capabilities = self.resolve_prompt_capabilities(snapshot.user_id or "")
+        if capabilities is not None and not (
+            capabilities.get("status") == "known" and "browser.use" in capabilities.get("capabilities", [])
+        ):
+            session_skills = [meta for meta in session_skills if meta.skill_id != "sandbox-browser"]
         pending = (
             self._pending_plugin_config_resolver(session_id)
             if self._pending_plugin_config_resolver
@@ -541,7 +604,6 @@ class RuntimeQueryServices:
                 for meta in session_skills
                 if not _is_plugin_projected_skill(meta, session_skill_root, pending)
             ]
-        cwd_display = with_home_alias(workspace_context.tool_cwd)
         resolver = self._session_access_host_resolver
         access_host = resolver(session_id) if resolver is not None else None
         sandbox_ports = build_ports(
@@ -563,41 +625,13 @@ class RuntimeQueryServices:
                 else None
             ),
         )
-        bash_disabled = any(
-            item in {"bash:Bash", "Bash", "builtin:Bash"} for item in disable_tools
-        )
-        effective_registry_allowed = registry_allowed and not bash_disabled
-        prompt = self._prompt_builder.build_prompt(
-            solution=solution,
-            biz_role_id=biz_role_id,
-            session_id=session_id,
-            user_id=session_user_id,
-            mode=mode,
-            base_prompt=build_base_prompt(
-                child_agent=child_agent,
-                registry_allowed=effective_registry_allowed,
-                disable_tools=disable_tools,
-            ),
-            tools=tools,
-            skills=session_skills,
-            cwd=cwd_display,
-            runtime_home=workspace_context.runtime_home,
-            user_workspace=Path(session_dir),
+        return bind_instruction_snapshot(replace(
+            snapshot,
+            skills=tuple(session_skills),
             session_skill_root=session_skill_root,
             session_skill_display_root=session_skill_display_root,
-            compaction_enabled=compaction_enabled,
-            sandbox_ports=sandbox_ports,
-            request_origin=build_access_origin(access_host),
-            headless=headless,
-            is_child_agent=child_agent,
-            loop_name=loop_name,
-            child_skill_layer=child_skill_layer,
-            active_skill_id=active_skill_id,
-            active_skill_aliases=active_skill_aliases,
-            disable_tools=disable_tools,
-            registry_allowed=effective_registry_allowed,
-            output_schema=output_schema,
+            sandbox_ports=normalize_sandbox_ports(sandbox_ports),
+            request_origin=(build_access_origin(access_host) or "").strip(),
             instruction_config=instruction_config,
-            instruction_inline_sources=instruction_inline_sources,
-        )
-        return prompt
+            instruction_inline_sources=tuple(instruction_inline_sources),
+        ))

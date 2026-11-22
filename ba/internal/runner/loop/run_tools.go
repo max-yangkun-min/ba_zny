@@ -91,9 +91,13 @@ func (r *runState) startTool(call llm.ToolCall, failure *ToolResult, after []*sc
 				payload, _ := json.Marshal(map[string]string{"error": fmt.Sprintf("Tool '%s' is not registered.", call.Function.Name)})
 				out.result = ToolResult{Output: string(payload), IsError: true}
 			case !plan.AllowsTool(spec.Mode, name):
-				out.result = ToolResult{Output: "当前模式未提供此工具", IsError: true}
+				out.result = ToolResult{Output: plan.UnavailableMessage(spec.Mode), IsError: true}
 			case name == plan.SetTool || name == plan.MarkTool:
-				out.result = r.applyPlanTool(name, call.Function.Arguments)
+				if plan.IsToolDisabled(spec.DisableTools, name) {
+					out.result = ToolResult{Output: "当前会话未提供此工具", IsError: true}
+				} else {
+					out.result = r.applyPlanTool(name, call.Function.Arguments)
+				}
 			case name == "fork:Agent":
 				out.result, out.args = callWithHooks(ctx, hook, sid, name, args, func(args map[string]any) ToolResult {
 					childTool, err := e.NewTools(ctx, spec, credentials, env)

@@ -27,6 +27,7 @@ from blade_agent.host.prompting.registry import PromptRegistry
 from blade_agent.host.prompting.types import (
     AssembleContext,
     AssembledPrompt,
+    AssemblyTrace,
     ContextLoadContext,
     ContextServices,
     MessageContent,
@@ -316,11 +317,34 @@ def _collect_tree_lines(base: Path, *, max_depth: int, max_entries: int) -> list
     return lines
 
 
+
+def bind_instruction_snapshot(context: AssembleContext) -> AssembleContext:
+    config = context.instruction_config
+    if config is None and not any(item.is_template for item in context.instruction_inline_sources):
+        return context
+    from blade_agent.host.solutions.prompt_contribution import solution_template_context
+
+    template_context = solution_template_context(context).as_mapping()
+    return replace(
+        context,
+        instruction_config=(
+            replace(config, solution_template_context=template_context, role_template_context=template_context)
+            if config is not None else None
+        ),
+        instruction_inline_sources=tuple(
+            replace(item, template_context=template_context)
+            if item.is_template and not item.template_context else item
+            for item in context.instruction_inline_sources
+        ),
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class PromptBuildResult:
     system_prompt: str
     assembly: AssembledPrompt | None = None
     assemble_context: AssembleContext | None = None
+    load_context_inputs: Callable[[AssembleContext], AssembleContext] | None = None
 
 
 class PromptBuilder:
@@ -380,6 +404,7 @@ class PromptBuilder:
         registry_allowed: bool = True,
         instruction_config: InstructionDiscoveryConfig | None = None,
         instruction_inline_sources: Sequence[InlineInstructionSource] = (),
+        render_system: bool = True,
     ) -> PromptBuildResult:
         from blade_agent.host.solutions.prompt_contribution import (
             normalize_sandbox_ports,
@@ -430,33 +455,9 @@ class PromptBuilder:
             instruction_config=instruction_config,
             instruction_inline_sources=tuple(instruction_inline_sources),
         )
-        if instruction_config is not None or any(
-            item.is_template for item in context.instruction_inline_sources
-        ):
-            from blade_agent.host.solutions.prompt_contribution import (
-                solution_template_context,
-            )
-
-            template_context = solution_template_context(context).as_mapping()
-            context = replace(
-                context,
-                instruction_config=(
-                    replace(
-                        instruction_config,
-                        solution_template_context=template_context,
-                        role_template_context=template_context,
-                    )
-                    if instruction_config is not None
-                    else None
-                ),
-                instruction_inline_sources=tuple(
-                    replace(item, template_context=template_context)
-                    if item.is_template and not item.template_context
-                    else item
-                    for item in context.instruction_inline_sources
-                ),
-            )
-        assembly = self._assembler.assemble_system(context)
+        context = bind_instruction_snapshot(context)
+        assembly = (self._assembler.assemble_system(context) if render_system else
+                    AssembledPrompt(system_prompt="", contexts=(), trace=AssemblyTrace(system_sections=(), contexts=())))
         return PromptBuildResult(
             system_prompt=assembly.system_prompt,
             assembly=assembly,

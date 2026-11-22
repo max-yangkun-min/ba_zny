@@ -118,11 +118,11 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 		if session == "worker" {
 			want = 1
 		}
-		if len(spec.Tools) != want+3 {
+		if len(spec.Tools) != want+5 {
 			t.Fatalf("%s tool list: %s", session, spec.Tools)
 		}
 		child, err := client.GetChildSpec(ctx, lookup, "agent:one", "hello", "")
-		if err != nil || len(child.Tools) != len(spec.Tools) {
+		if err != nil || len(child.Tools) != want+3 {
 			t.Fatalf("child tools missing: %v", err)
 		}
 		childJSON, _ := json.Marshal(child)
@@ -140,7 +140,7 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 			if strings.Contains(string(bodyJSON), secret) {
 				t.Error("credential leaked into actual model request")
 			}
-			if len(body.Tools) != want+3 {
+			if len(body.Tools) != want+5 {
 				t.Errorf("actual model tool list: %s", body.Tools)
 			}
 			name := ""
@@ -238,7 +238,7 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	child, err := client.GetChildSpec(ctx, lazyLookup, "agent:one", "hello", "")
-	if err != nil || len(lazy.Spec.Tools) != 3 || len(child.Tools) != 3 {
+	if err != nil || len(lazy.Spec.Tools) != 5 || len(child.Tools) != 3 {
 		t.Fatalf("lazy schema entered function list: %v", err)
 	}
 	for _, atoms := range [][]serverapi.Atom{lazy.Atoms, child.ContextAtoms} {

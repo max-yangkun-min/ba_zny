@@ -8,6 +8,13 @@ import (
 const SetTool = "builtin:plan_set"
 const MarkTool = "builtin:plan_mark"
 
+func UnavailableMessage(mode string) string {
+	if mode == "planning" {
+		return "当前处于规划模式，只能使用会话允许的只读工具、AskUserQuestion 和 plan_set。"
+	}
+	return "当前模式未提供此工具"
+}
+
 func AllowsTool(mode, name string) bool {
 	switch name {
 	case "builtin:ExitPlanMode", "builtin:update_plan", "ExitPlanMode", "update_plan":
@@ -53,13 +60,23 @@ func FilterTools(mode string, tools []json.RawMessage, names map[string]string) 
 	return filtered, allowed
 }
 
-func InstallTools(mode string, tools []json.RawMessage, names map[string]string, disabled []string) ([]json.RawMessage, map[string]string) {
-	filtered, allowed := FilterTools(mode, tools, names)
-	if !slices.Contains(disabled, "plan_set") && !slices.Contains(disabled, SetTool) {
+func IsToolDisabled(disabled []string, name string) bool {
+	alias := name
+	if name == SetTool {
+		alias = "plan_set"
+	} else if name == MarkTool {
+		alias = "plan_mark"
+	}
+	return slices.Contains(disabled, name) || slices.Contains(disabled, alias)
+}
+
+func InstallTools(tools []json.RawMessage, names map[string]string, disabled []string) ([]json.RawMessage, map[string]string) {
+	filtered, allowed := FilterTools("executing", tools, names)
+	if !IsToolDisabled(disabled, SetTool) {
 		filtered = append(filtered, setSchema)
 		allowed["plan_set"] = SetTool
 	}
-	if mode != "planning" && !slices.Contains(disabled, "plan_mark") && !slices.Contains(disabled, MarkTool) {
+	if !IsToolDisabled(disabled, MarkTool) {
 		filtered = append(filtered, markSchema)
 		allowed["plan_mark"] = MarkTool
 	}

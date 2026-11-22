@@ -168,7 +168,10 @@ func (r *runState) compactionRequestBuilder(spec serverapi.RunSpec, credential s
 		r.imageCache = map[string]string{}
 	}
 	deprecated := deprecatedHistoryIDs(r.history.ActiveBranchEntries())
-	tools := decodeModelTools(spec.Tools)
+	tools, toolTokens := spec.ModelTools, spec.ModelToolTokens
+	if tools == nil {
+		tools, toolTokens = llm.PrepareTools(spec.Tools)
+	}
 	prompt := r.prompt
 	if prompt == "" {
 		prompt = spec.SystemPrompt
@@ -176,7 +179,7 @@ func (r *runState) compactionRequestBuilder(spec serverapi.RunSpec, credential s
 	return func(entries []sessions.Entry) (llm.Request, error) {
 		messages := repairToolSequences(entriesToMessages(sessions.FilterModelImages(entries), false, deprecated))
 		messages, err := prepareConversation(prompt, messages, spec.Provider, credential.LLMAPIBase, r.e.Workspace, r.lookup.SessionID, r.imageCache)
-		return spec.Provider.Request(llm.Request{Messages: messages, Tools: tools, ExtraBody: credential.LLMExtraBody}), err
+		return spec.Provider.Request(llm.Request{Messages: messages, Tools: tools, ToolTokens: toolTokens, ExtraBody: credential.LLMExtraBody}), err
 	}
 }
 

@@ -507,17 +507,6 @@ func payloadImageRefs(sessionID string, cache map[string]string) map[string]stri
 	return refs
 }
 
-func decodeModelTools(rawTools []json.RawMessage) []any {
-	tools := make([]any, 0, len(rawTools))
-	for _, raw := range rawTools {
-		var value any
-		if json.Unmarshal(raw, &value) == nil {
-			tools = append(tools, value)
-		}
-	}
-	return tools
-}
-
 func appendMessage(ctx context.Context, handle *runner.RunHandle, parent string, message any) (sessions.Entry, error) {
 	return appendMessageWithID(ctx, handle, parent, newID("msg"), message)
 }

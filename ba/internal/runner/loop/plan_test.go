@@ -1,6 +1,7 @@
 package loop
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"strings"
@@ -184,6 +185,7 @@ func (m *draftToolModel) Complete(_ context.Context, request llm.Request, _ func
 	var calls []llm.ToolCall
 	for _, candidate := range []struct{ name, args string }{
 		{"Agent", `{"prompt":"run a child"}`}, {"workflow", `{}`}, {"Bash", `{"command":"touch file"}`},
+		{"Write", `{"file_path":"notes.txt","content":"bypass"}`}, {"plan_mark", `{"plan_id":"draft","updates":[]}`},
 		{"plan_set", `{"title":"Draft","nodes":[{"id":"step","label":"Step","status":"done"}]}`},
 	} {
 		call := llm.ToolCall{ID: candidate.name, Type: "function"}
@@ -196,11 +198,12 @@ func (m *draftToolModel) Complete(_ context.Context, request llm.Request, _ func
 func TestPlanningRootRejectsBypassToolsAndHooksAndPersistsDraft(t *testing.T) {
 	ctx := context.Background()
 	engine, queue, workspace, _ := childRunFixture(t, false)
-	engine.Server = planningHookServer{fakeServer{spec: serverapi.RunSpec{
+	service := planningHookServer{fakeServer{spec: serverapi.RunSpec{
 		SessionID: "s1", UserID: "alice", Mode: "planning", MaxTurns: 2,
-		ToolNames: map[string]string{"Agent": "fork:Agent", "Bash": "builtin:Bash", "workflow": "workflow:run"},
+		ToolNames: map[string]string{"Agent": "fork:Agent", "Bash": "builtin:Bash", "workflow": "workflow:run", "Write": "file_ops:Write"},
 		Raw:       json.RawMessage(`{"session_id":"s1","user_id":"alice","mode":"planning"}`),
 	}}}
+	engine.Server = service
 	model, tool := &draftToolModel{}, &planningHookTool{}
 	engine.Model = model
 	opened := 0
@@ -213,7 +216,7 @@ func TestPlanningRootRejectsBypassToolsAndHooksAndPersistsDraft(t *testing.T) {
 	if err := engine.Run(ctx, claim); err != nil {
 		t.Fatal(err)
 	}
-	if opened != 1 || tool.calls != 0 || tool.hooks != 0 || len(model.requests) != 2 || len(model.requests[0].Tools) != 1 {
+	if opened != 1 || tool.calls != 0 || tool.hooks != 0 || len(model.requests) != 2 || len(model.requests[0].Tools) != 2 {
 		t.Fatalf("planning dispatched unexpected work: envs=%d calls=%d hooks=%d requests=%d", opened, tool.calls, tool.hooks, len(model.requests))
 	}
 	history, err := sessions.ReadRootMetadataAt(workspace, "s1")
@@ -224,5 +227,36 @@ func TestPlanningRootRejectsBypassToolsAndHooksAndPersistsDraft(t *testing.T) {
 	doc := plan.ActivePlanFromRecords(branch)
 	if doc == nil || doc.Phase != plan.Draft || doc.Nodes[0].Status != plan.Pending || sessions.BranchMode(branch) != "planning" {
 		t.Fatalf("text implicitly approved draft: %+v", doc)
+	}
+
+	planning := model.requests[len(model.requests)-1]
+	service.spec.Mode = "executing"
+	service.spec.Raw = json.RawMessage(`{"session_id":"s1","user_id":"alice","mode":"executing"}`)
+	engine.Server = service
+	approval := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "approval-run", Kind: "start",
+		Input: &runner.ChatInput{ModeOverride: "executing", ClientRequestID: "approval-1",
+			Message:     json.RawMessage(`"确认并开始执行"`),
+			ApprovePlan: &plan.Approval{PlanID: doc.PlanID, Revision: doc.Revision, ExpectedBranchTip: history.ActiveBranch}}})
+	if err := engine.Run(ctx, approval); err != nil {
+		t.Fatal(err)
+	}
+	if len(model.requests) != 3 {
+		t.Fatalf("approval produced %d model requests", len(model.requests))
+	}
+	executing := model.requests[2]
+	beforeTools, _ := json.Marshal(planning.Tools)
+	afterTools, _ := json.Marshal(executing.Tools)
+	if !bytes.Equal(beforeTools, afterTools) {
+		t.Fatalf("approval changed tools: %s / %s", beforeTools, afterTools)
+	}
+	if len(executing.Messages) <= len(planning.Messages) {
+		t.Fatal("approval did not append to the planning conversation")
+	}
+	beforeMessages, _ := json.Marshal(planning.Messages)
+	afterPrefix, _ := json.Marshal(executing.Messages[:len(planning.Messages)])
+	appended, _ := json.Marshal(executing.Messages[len(planning.Messages):])
+	if !bytes.Equal(beforeMessages, afterPrefix) || !strings.Contains(string(appended), "当前处于执行模式") ||
+		!strings.Contains(string(beforeMessages), "当前处于规划模式") {
+		t.Fatalf("approval changed history or omitted mode context: %s", appended)
 	}
 }

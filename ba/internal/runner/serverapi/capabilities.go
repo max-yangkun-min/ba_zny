@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"time"
 )
 
 type CapabilitySnapshot struct {
@@ -18,8 +19,15 @@ type capabilitySnapshot struct {
 	value CapabilitySnapshot
 }
 
-func withCapabilitySnapshot(ctx context.Context) context.Context {
-	return context.WithValue(ctx, capabilitySnapshotKey{}, &capabilitySnapshot{})
+func withCapabilitySnapshot(ctx context.Context, preloaded *CapabilitySnapshot) context.Context {
+	shared := &capabilitySnapshot{}
+	if preloaded != nil {
+		expiry, _ := time.Parse(time.RFC3339Nano, preloaded.ExpiresAt)
+		if preloaded.ExpiresAt == "" || time.Now().Before(expiry) {
+			shared.once.Do(func() { shared.value = *preloaded })
+		}
+	}
+	return context.WithValue(ctx, capabilitySnapshotKey{}, shared)
 }
 
 func (c *Client) capabilities(ctx context.Context, lookup Lookup) CapabilitySnapshot {

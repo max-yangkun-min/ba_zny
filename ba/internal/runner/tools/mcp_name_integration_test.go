@@ -51,8 +51,14 @@ func (m *messageNameModel) Complete(_ context.Context, req llm.Request, _ func(l
 	expectedJSON, _ := json.Marshal(m.tools)
 	var expected []any
 	_ = json.Unmarshal(expectedJSON, &expected)
-	if len(req.Tools) != len(expected)+2 || !reflect.DeepEqual(req.Tools[:len(expected)], expected) {
-		m.t.Error("advertised schemas were rewritten")
+	if len(req.Tools) != len(expected)+2 {
+		m.t.Error("unexpected number of advertised schemas")
+	} else {
+		canonical, _ := json.Marshal(expected)
+		actual, _ := json.Marshal(req.Tools[:len(expected)])
+		if string(actual) != string(canonical) {
+			m.t.Error("advertised provider schemas were rewritten")
+		}
 	}
 	if m.calls > 1 {
 		return llm.Message{Role: "assistant", Content: "done"}, nil

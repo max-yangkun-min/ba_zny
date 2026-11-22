@@ -234,6 +234,18 @@ func (r *runState) projectTurnContext() error {
 	return nil
 }
 
+func (r *runState) refreshTurnContext() error {
+	lookup := r.lookup
+	lookup.Section, lookup.Resume, lookup.EffectiveMode = "context", true, r.spec.Mode
+	lookup.IncludeSubagentRoster = r.spec.Mode != "planning" && r.spec.ToolNames["spawn_agent"] == "builtin:spawn_agent"
+	fresh, err := r.e.Server.PrepareRun(r.workCtx, lookup)
+	if err != nil {
+		return err
+	}
+	r.atoms = preserveApplicationContext(fresh.Atoms, r.atoms)
+	return nil
+}
+
 func (r *runState) writeTurnInput() (bool, error) {
 	started := time.Now()
 	defer func() { observability.Stage("write_turn_input", time.Since(started)) }()
@@ -241,14 +253,9 @@ func (r *runState) writeTurnInput() (bool, error) {
 	whatif := !r.resuming && r.claim.Request.Input != nil &&
 		len(r.claim.Request.Input.WhatIf) > 0 && string(r.claim.Request.Input.WhatIf) != "null"
 	if r.childContinuation || whatif {
-		lookup := r.lookup
-		lookup.Section = "context"
-		lookup.Resume = true
-		fresh, err := r.e.Server.PrepareRun(r.workCtx, lookup)
-		if err != nil {
+		if err := r.refreshTurnContext(); err != nil {
 			return true, err
 		}
-		r.atoms, r.spec.SystemPrompt = preserveApplicationContext(fresh.Atoms, r.atoms), fresh.Spec.SystemPrompt
 	}
 	// Recovery starts with the frozen run input. Reapply supplements already
 	// committed by this run before projecting or rehydrating its context.
@@ -479,13 +486,9 @@ func (r *runState) writeTurnInput() (bool, error) {
 			return true, err
 		}
 		if deferContext {
-			lookup := r.lookup
-			lookup.Section, lookup.Resume = "context", true
-			fresh, err := r.e.Server.PrepareRun(r.workCtx, lookup)
-			if err != nil {
+			if err := r.refreshTurnContext(); err != nil {
 				return true, err
 			}
-			r.atoms, r.spec.SystemPrompt = preserveApplicationContext(fresh.Atoms, r.atoms), fresh.Spec.SystemPrompt
 			if err := r.projectTurnContext(); err != nil {
 				return true, err
 			}

@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFrozenRunFieldsShareContentAndResolveExactRun(t *testing.T) {
@@ -25,7 +26,6 @@ func TestFrozenRunFieldsShareContentAndResolveExactRun(t *testing.T) {
 	for i := 0; i < 30; i++ {
 		spec := map[string]any{
 			"tools":         []any{map[string]any{"name": "Read", "description": strings.Repeat("schema", 2000)}},
-			"tool_specs":    []any{map[string]any{"name": "Read", "parameters": map[string]any{"type": "object"}}},
 			"system_prompt": strings.Repeat("prompt", 2000), "tool_names": map[string]string{"Read": "builtin:Read"},
 			"branch_tip": "old-branch", "model": "frozen", "client_request_id": i,
 			"unknown": map[string]any{"future": true},
@@ -47,7 +47,7 @@ func TestFrozenRunFieldsShareContentAndResolveExactRun(t *testing.T) {
 		}
 	}
 	blobs, _ := os.ReadDir(filepath.Join(root, "run-spec-fields"))
-	if len(blobs) != 3 {
+	if len(blobs) != 2 {
 		t.Fatalf("30 identical field sets produced %d files", len(blobs))
 	}
 	log, _ := os.Stat(filepath.Join(root, "session.jsonl"))
@@ -69,9 +69,25 @@ func TestFrozenRunFieldsShareContentAndResolveExactRun(t *testing.T) {
 		t.Fatalf("legacy snapshot changed: %s %v", full, err)
 	}
 	refs, _ := decodeRunSpecFields(first)
-	for _, digest := range refs.Fields {
-		os.WriteFile(filepath.Join(root, "run-spec-fields", digest+".json"), []byte(`[]`), 0600)
-		break
+	path := filepath.Join(root, "run-spec-fields", refs.Fields["tools"]+".json")
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, bytes.Replace(body, []byte("Read"), []byte("Edit"), 1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, time.Now(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	repeatSpec, _ := json.Marshal(expected)
+	repeat, _ := RunStartEntry("repeat", repeatSpec)
+	if _, err := w.Append(t.Context(), repeat); err == nil {
+		t.Fatal("new reference accepted a corrupt file with unchanged size and mtime")
 	}
 	if _, err := resolveRunSpec(w.root, first); err == nil {
 		t.Fatal("corrupt frozen field silently restored")

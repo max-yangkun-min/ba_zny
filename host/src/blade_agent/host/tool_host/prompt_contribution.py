@@ -10,7 +10,6 @@ from typing import Any
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.prompting.registry import PromptRegistry
 from blade_agent.host.prompting.types import AssembleContext
-from blade_agent.host.sessions.modes import ModeId
 from blade_agent.host.tool_host.registry import llm_visible_tool_name
 from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 
@@ -107,14 +106,9 @@ def _render_plan_guidance(context: AssembleContext) -> str:
     if context.is_child_agent:
         return ""
     set_enabled = not context.is_tool_disabled("builtin:plan_set")
-    if context.mode.id == ModeId.PLANNING:
-        if not set_enabled:
-            return ""
-        return "用 `plan_set` 绘制或修改计划。计划就绪后，提醒用户点击「确认并开始执行」。"
-
     guidance: list[str] = []
     if set_enabled:
-        guidance.append("复杂的多步任务用 `plan_set` 建立计划。简单问答直接完成。")
+        guidance.append("复杂的多步任务用 `plan_set` 建立或修改计划，简单问答直接完成。规划模式下，草稿就绪后提醒用户点击「确认并开始执行」。")
     if not context.is_tool_disabled("builtin:plan_mark"):
         guidance.append("有计划时，用 `plan_mark` 更新正在执行或已结束的步骤。")
     return " ".join(guidance)

@@ -238,7 +238,7 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 	identity.ParentLoopName, identity.LoopName, identity.CallRole = identity.LoopName, loopName, "main"
 	ctx = llm.WithCallIdentity(ctx, identity)
 	callID, description := frozen.ParentCallID, frozen.Description
-	childTools := frozen.Tools
+	tools, toolTokens := llm.PrepareTools(frozen.Tools)
 	var executor hooks.Executor
 	if value, ok := tool.(hooks.Executor); ok {
 		executor = value
@@ -255,22 +255,27 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 		}
 	}
 	imageCache := map[string]string{}
-	for turn := startTurn; turn < frozen.MaxTurns; turn++ {
-		conversation, err := prepareConversation(frozen.SystemPrompt, messages, frozen.Provider,
-			credential.LLMAPIBase, e.Workspace, frozen.SessionID, imageCache)
+	buildMessages := func(request *llm.Request, provider serverapi.Provider, apiBase string) error {
+		conversation, err := prepareConversation(frozen.SystemPrompt, messages, provider, apiBase, e.Workspace, frozen.SessionID, imageCache)
 		if err != nil {
-			return ToolResult{Output: "子智能体消息准备失败", IsError: true}
+			return err
 		}
-		tools := decodeModelTools(childTools)
-		callCtx := context.WithValue(ctx, modelMessagesKey{}, modelMessages(func(p serverapi.Provider, c serverapi.Credential) ([]any, error) {
-			return prepareConversation(frozen.SystemPrompt, messages, p, c.LLMAPIBase, e.Workspace, frozen.SessionID, imageCache)
-		}))
-		answer, err := modelForContext(ctx, e.Model).Complete(callCtx, frozen.Provider.Request(llm.Request{
+		request.Messages, request.PayloadImageRefs = conversation, payloadImageRefs(frozen.SessionID, imageCache)
+		return nil
+	}
+	for turn := startTurn; turn < frozen.MaxTurns; turn++ {
+		request := frozen.Provider.Request(llm.Request{
 			URL: credential.LLMAPIBase, APIKey: credential.LLMAPIKey,
 			ProxyURL: credential.LLMProxyURL,
-			Messages: conversation, Tools: tools, Headers: credential.LLMHeaders,
-			PayloadImageRefs: payloadImageRefs(frozen.SessionID, imageCache),
-			ExtraBody:        credential.LLMExtraBody}), nil)
+			Tools:    tools, ToolTokens: toolTokens, Headers: credential.LLMHeaders,
+			ExtraBody: credential.LLMExtraBody,
+		})
+		provider, apiBase := currentMessageConfig(ctx, frozen.Provider, credential.LLMAPIBase)
+		if err := buildMessages(&request, provider, apiBase); err != nil {
+			return ToolResult{Output: "子智能体消息准备失败", IsError: true}
+		}
+		callCtx := context.WithValue(ctx, modelMessagesKey{}, modelMessages{messageOptions(provider, apiBase), buildMessages})
+		answer, err := modelForContext(ctx, e.Model).Complete(callCtx, request, nil)
 		if err == nil && strings.TrimSpace(answer.Content) == "" && len(answer.ToolCalls) == 0 {
 			err = errors.New("模型未返回有效内容，请重试")
 		}

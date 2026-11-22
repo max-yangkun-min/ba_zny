@@ -29,6 +29,41 @@ from blade_agent.host.tool_host.workspace import WorkspaceToolProvider
 from blade_agent.core.runtime.types import ToolSpec
 
 
+def test_prefix_fingerprints_are_deterministic_across_workers():
+    import os
+    import subprocess
+    import sys
+
+    program = """
+from blade_agent.core.runtime.types import ToolSpec
+from blade_agent.host.tool_host.registry import ToolRegistry
+from blade_agent.server.routes.internal_runner import _PREFIX_CODE_FINGERPRINT
+
+class Provider:
+    name = "example"
+    def list_tools(self):
+        return [ToolSpec("read", "Read", "Read files", {"type": "object"})]
+
+registry = ToolRegistry()
+registry.register(Provider())
+original = registry.schema_fingerprint()
+registry.unregister("example")
+assert registry.schema_fingerprint() != original
+registry.register(Provider())
+assert registry.schema_fingerprint() == original
+print(_PREFIX_CODE_FINGERPRINT, original)
+"""
+    fingerprints = [
+        subprocess.check_output(
+            [sys.executable, "-c", program],
+            env=dict(os.environ, PYTHONHASHSEED=seed), text=True,
+        ).strip().splitlines()[-1].split()
+        for seed in ("17", "29")
+    ]
+    assert fingerprints[0] == fingerprints[1]
+    assert all(len(value) == 64 for value in fingerprints[0])
+
+
 @pytest.mark.usefixtures("offline_model_metadata")
 def test_get_run_spec_excludes_credentials(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("BLADE_CHECKPOINTS_ENABLED", "true")
@@ -108,6 +143,50 @@ def test_get_run_spec_excludes_credentials(monkeypatch, tmp_path) -> None:
     registry.resolve_from_llm = allowed_tools.get
     lookup = internal_runner.RunLookup(session_id="s1", user_id="alice")
     parent_spec = internal_runner._run_spec(engine, lookup)
+    planning_lookup = lookup.model_copy(update={"input": internal_runner.ChatInput(message="规划", mode_override="planning")})
+    planning_spec = internal_runner._run_spec(engine, planning_lookup)
+    assert planning_spec["mode"] == "planning"
+    assert planning_spec["tools"] == parent_spec["tools"]
+    assert planning_spec["tool_names"] == parent_spec["tool_names"]
+    orchestrator._tool_registry = Mock()
+    orchestrator._tool_registry.schema_fingerprint.return_value = "original-schema"
+    first_prefix_lookup = internal_runner.PrepareLookup(
+        session_id="s1", user_id="alice",
+        input=internal_runner.ChatInput(message="规划", mode_override="planning"),
+        prefix_config=internal_runner.PrefixConfiguration(revision=1, publication_generation=1),
+    )
+    first_prefix, _ = internal_runner._run_spec_and_prompt(engine, first_prefix_lookup)
+    next_prefix_lookup = first_prefix_lookup.model_copy(update={
+        "cached_prefix_key": first_prefix["_prefix_key"],
+        "input": internal_runner.ChatInput(message="执行", mode_override="executing"),
+    })
+    with monkeypatch.context() as patch:
+        patch.setattr(internal_runner, "build_mode_tool_registry", Mock(side_effect=AssertionError("matched prefix rebuilt tools")))
+        reused, _ = internal_runner._run_spec_and_prompt(engine, next_prefix_lookup)
+        assert reused["_prefix_reused"] and reused["message"] == "执行"
+        assert not {"tools", "tool_names", "system_prompt"} & reused.keys()
+    orchestrator._tool_registry.schema_fingerprint.return_value = "changed-schema"
+    changed, _ = internal_runner._run_spec_and_prompt(engine, next_prefix_lookup)
+    assert not changed["_prefix_reused"] and changed["_prefix_key"] != first_prefix["_prefix_key"]
+    with monkeypatch.context() as patch:
+        patch.setattr(internal_runner, "_PREFIX_CODE_FINGERPRINT", "new-code")
+        restarted, _ = internal_runner._run_spec_and_prompt(
+            engine, next_prefix_lookup.model_copy(update={"cached_prefix_key": changed["_prefix_key"]})
+        )
+        assert not restarted["_prefix_reused"] and restarted["_prefix_key"] != changed["_prefix_key"]
+    with monkeypatch.context() as patch:
+        patch.setattr(internal_runner, "build_mode_tool_registry", Mock(side_effect=AssertionError("context-only rebuilt tools")))
+        patch.setattr(orchestrator, "_build_prompt", Mock(return_value=SimpleNamespace()))
+        context_lookup = internal_runner.PrepareLookup(
+            session_id="s1", user_id="alice", section="context", resume=True, effective_mode="planning",
+            input=internal_runner.ChatInput(message="继续规划", branch_tip="selected-tip"),
+        )
+        context_spec, _ = internal_runner._run_spec_and_prompt(engine, context_lookup)
+        assert context_spec["mode"] == "planning"
+        assert context_spec["branch_tip"] == "selected-tip"
+        assert not {"provider", "tools", "system_prompt", "tool_specs"} & context_spec.keys()
+        assert orchestrator._build_prompt.call_args.kwargs["render_system"] is False
+        assert orchestrator._build_prompt.call_args.kwargs["defer_context"] is True
     assert set(parent_spec["tool_names"]) == {"AskUserQuestion", "Read", "BgBash", "spawn_agent", "send_message", "interrupt_agent", "wait"}
     wait = next(tool["function"]["parameters"] for tool in parent_spec["tools"] if tool["function"]["name"] == "wait")
     assert set(wait["properties"]) == {"agents", "commands", "timeout_seconds"}
@@ -673,40 +752,6 @@ def test_convert_rich_file_accepts_binary_body(monkeypatch, tmp_path) -> None:
     assert seen == [(b"%PDF-sample", "1")]
 
 
-@pytest.mark.asyncio
-async def test_system_sections_only_rebuilds_prompt(monkeypatch) -> None:
-    def forbidden(*_args, **_kwargs):
-        raise AssertionError("history or tool registry rebuilt on every step")
-    monkeypatch.setattr(internal_runner, "build_mode_tool_registry", forbidden)
-    seen = []
-    def build_prompt(**kwargs):
-        seen.append(kwargs)
-        return SimpleNamespace(system_prompt="new prompt")
-    engine = SimpleNamespace(
-        get_session=lambda _: SimpleNamespace(user_id="alice", biz_role_id=None),
-        get_messages=forbidden,
-        get_session_solution=lambda _: None,
-        session_manager=SimpleNamespace(
-            read_mcp_sources=lambda *_args, **_kw: [],
-            mode_manager=SimpleNamespace(get_spec=lambda _: SimpleNamespace()),
-            get_mode=lambda _, **_kw: "executing",
-        ),
-        runtime_services=SimpleNamespace(
-            _build_prompt=build_prompt,
-            _workspace_context=lambda _: SimpleNamespace(host_path=Path("/workspace")),
-            _builtin_skills=[],
-        ),
-    )
-    result = await internal_runner.render_system_sections(
-        internal_runner.SystemSectionsRequest(
-            session_id="s1", user_id="alice", message="hello",
-            tool_specs=[{"name": "builtin:Bash", "display_name": "Bash", "description": "run", "parameters": {}}],
-        ), None, engine,
-    )
-    assert result == {"system_prompt": "new prompt"}
-    assert [tool.name for tool in seen[0]["tools"]] == ["builtin:Bash"]
-
-
 @pytest.mark.parametrize("explicit_branch", [False, True], ids=["active", "supplied"])
 @pytest.mark.parametrize("keep_old_answer", [False, True], ids=["rewind", "switch"])
 def test_continuation_ignores_frozen_runs_on_abandoned_answer_branch(tmp_path, explicit_branch, keep_old_answer):
@@ -1244,7 +1289,7 @@ async def test_prepare_capacity_failure_keeps_explicit_retryable_code(monkeypatc
     event_loop_thread = threading.get_ident()
     response = httpx.Response(503, request=httpx.Request("POST", "http://private/resolve"))
 
-    def unavailable(*_):
+    def unavailable(*_, **_kwargs):
         assert threading.get_ident() != event_loop_thread
         raise SandboxCapacityUnavailable("private capacity detail", request=response.request, response=response)
 

@@ -8,14 +8,16 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
+	"sync"
 )
 
 // Only recovery needs these fields. All control and business fields stay inline.
 // The marker belongs to the entry, not the spec, so unknown spec fields survive.
 const runSpecFieldsKey = "run_spec_fields"
 
-var frozenFieldNames = []string{"tools", "tool_specs", "system_prompt"}
+var frozenFieldNames = []string{"tools", "system_prompt"}
 var frozenDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 type runSpecFields struct {
@@ -118,6 +120,37 @@ func validateFrozenField(field string, value json.RawMessage) error {
 	return nil
 }
 
+// Skip the repeated content check only while the fully verified file retains
+// its identity, including ctime to catch same-size rewrites with restored mtime.
+var verifiedRunSpecFiles = struct {
+	sync.Mutex
+	stamps map[string]cacheFileStamp
+}{stamps: make(map[string]cacheFileStamp)}
+
+func knownRunSpecFile(root *os.Root, name string, info os.FileInfo) bool {
+	stamp, ok := cacheStamp(info)
+	if !ok {
+		return false
+	}
+	verifiedRunSpecFiles.Lock()
+	defer verifiedRunSpecFiles.Unlock()
+	known, exists := verifiedRunSpecFiles.stamps[filepath.Join(root.Name(), name)]
+	return exists && known == stamp
+}
+
+func rememberRunSpecFile(root *os.Root, name string, info os.FileInfo) {
+	stamp, ok := cacheStamp(info)
+	if !ok {
+		return
+	}
+	verifiedRunSpecFiles.Lock()
+	defer verifiedRunSpecFiles.Unlock()
+	if len(verifiedRunSpecFiles.stamps) >= 1024 {
+		clear(verifiedRunSpecFiles.stamps)
+	}
+	verifiedRunSpecFiles.stamps[filepath.Join(root.Name(), name)] = stamp
+}
+
 func (w *Writer) freezeRunSpecFields(entry *Entry) error {
 	if entry.Kind != "run_start" {
 		return nil
@@ -134,7 +167,7 @@ func (w *Writer) freezeRunSpecFields(entry *Entry) error {
 		return errors.New("run_start requires an object run_spec")
 	}
 	refs := runSpecFields{Version: 1, Fields: map[string]string{}}
-	wroteField := false
+	var wroteFields []string
 	for _, field := range frozenFieldNames {
 		value, exists := spec[field]
 		if !exists {
@@ -165,15 +198,25 @@ func (w *Writer) freezeRunSpecFields(entry *Entry) error {
 			return errors.Join(err, ErrPathOutsideRoot)
 		}
 		name := "run-spec-fields/" + digest + ".json"
-		if _, err := w.root.Lstat(name); errors.Is(err, os.ErrNotExist) {
+		info, err = w.root.Lstat(name)
+		if errors.Is(err, os.ErrNotExist) {
 			if err = atomicImageWrite(w.root, name, data); err != nil {
 				return err
 			}
-			wroteField = true
+			wroteFields = append(wroteFields, name)
 		} else if err != nil {
 			return err
-		} else if _, err = readRunSpecField(w.root, digest); err != nil {
-			return err
+		} else if !knownRunSpecFile(w.root, name, info) {
+			if _, err = readRunSpecField(w.root, digest); err != nil {
+				return err
+			}
+			if after, err := w.root.Lstat(name); err == nil {
+				beforeStamp, beforeOK := cacheStamp(info)
+				afterStamp, afterOK := cacheStamp(after)
+				if beforeOK && afterOK && beforeStamp == afterStamp {
+					rememberRunSpecFile(w.root, name, after)
+				}
+			}
 		}
 		refs.Fields[field] = digest
 		delete(spec, field)
@@ -186,8 +229,14 @@ func (w *Writer) freezeRunSpecFields(entry *Entry) error {
 	if err == nil {
 		entry.Extra[runSpecFieldsKey], err = json.Marshal(refs)
 	}
-	if err == nil && wroteField {
-		err = syncRootDir(w.root)
+	if err == nil && len(wroteFields) > 0 {
+		if err = syncRootDir(w.root); err == nil {
+			for _, name := range wroteFields {
+				if info, statErr := w.root.Lstat(name); statErr == nil {
+					rememberRunSpecFile(w.root, name, info)
+				}
+			}
+		}
 	}
 	return err
 }

@@ -27,7 +27,28 @@ type persistentFitKey struct{}
 
 var errNeedsPersistentCompaction = errors.New("root request needs persistent compaction")
 
-type modelMessages func(serverapi.Provider, serverapi.Credential) ([]any, error)
+type messageProjectionOptions struct {
+	replayReasoning, replayDetails, reasoningContent, vision bool
+	toolResultImageMode                                      string
+}
+
+func messageOptions(p serverapi.Provider, apiBase string) messageProjectionOptions {
+	options := p.MessageOptions(apiBase)
+	return messageProjectionOptions{options.ReplayReasoning, options.ReplayReasoningDetails,
+		options.ReasoningContent, options.SupportsVision, options.ToolResultImageMode}
+}
+
+type modelMessages struct {
+	options messageProjectionOptions
+	build   func(*llm.Request, serverapi.Provider, string) error
+}
+
+type modelProjectionKey struct {
+	selection, loopName, callRole string
+	options                       messageProjectionOptions
+	window, outputTokens          int
+	explicitOutput                bool
+}
 
 // One view belongs to the entire run, including all child loops. Changing it
 // cancels model requests, never the tools that share their parent context.
@@ -50,7 +71,7 @@ type liveModel struct {
 	choice      string
 	config      serverapi.ModelConfig
 	changed     chan struct{}
-	projections map[string]modelProjection
+	projections map[modelProjectionKey]modelProjection
 }
 
 func newLiveModel(base Model, server Server, lookup serverapi.Lookup, spec serverapi.RunSpec, credential serverapi.Credential) *liveModel {
@@ -60,7 +81,7 @@ func newLiveModel(base Model, server Server, lookup serverapi.Lookup, spec serve
 		checked = time.Now()
 	}
 	return &liveModel{lastChecked: checked, base: base, source: source, lookup: lookup, choice: spec.Model,
-		config: serverapi.ModelConfig{Selection: spec.Model, Provider: spec.Provider, Credential: credential}, changed: make(chan struct{}), projections: map[string]modelProjection{}}
+		config: serverapi.ModelConfig{Selection: spec.Model, Provider: spec.Provider, Credential: credential}, changed: make(chan struct{})}
 }
 
 func (m *liveModel) refresh(ctx context.Context) error {
@@ -207,13 +228,13 @@ func (m *liveModel) Complete(ctx context.Context, original llm.Request, onDelta 
 		request.URL, request.APIKey = config.Credential.LLMAPIBase, config.Credential.LLMAPIKey
 		request.ProxyURL = config.Credential.LLMProxyURL
 		request.Headers, request.ExtraBody = config.Credential.LLMHeaders, config.Credential.LLMExtraBody
-		if build, ok := ctx.Value(modelMessagesKey{}).(modelMessages); ok && llm.CallIdentityFromContext(ctx).CallRole != "compaction" {
-			request.Messages, err = build(config.Provider, config.Credential)
-			if err != nil {
+		identity := llm.CallIdentityFromContext(ctx)
+		options := messageOptions(config.Provider, request.URL)
+		if projection, ok := ctx.Value(modelMessagesKey{}).(modelMessages); ok && identity.CallRole != "compaction" && projection.options != options {
+			if err := projection.build(&request, config.Provider, request.URL); err != nil {
 				return llm.Message{}, err
 			}
 		}
-		identity := llm.CallIdentityFromContext(ctx)
 		if identity.CallRole == "compaction" {
 			if original.MaxTokens != nil && (request.MaxTokens == nil || *original.MaxTokens < *request.MaxTokens) {
 				request.MaxTokens = original.MaxTokens
@@ -260,10 +281,15 @@ func (m *liveModel) Complete(ctx context.Context, original llm.Request, onDelta 
 				cause = context.Cause(callCtx)
 				cancel(nil)
 			}()
-			if allowed, _ := ctx.Value(persistentFitKey{}).(bool); allowed && identity.LoopName == "root" && identity.CallRole != "compaction" && config.Provider.ContextWindow > 0 {
-				_, budget := compaction.BudgetRequest(request, config.Provider.ContextWindow)
+			window := config.Provider.ContextWindow
+			if window <= 0 {
+				message, callErr = m.base.Complete(callCtx, request, onDelta)
+				return
+			}
+			budgeted, budget := compaction.BudgetRequest(request, window)
+			if allowed, _ := ctx.Value(persistentFitKey{}).(bool); allowed && identity.LoopName == "root" && identity.CallRole != "compaction" {
 				if budget.FixedTokens >= budget.InputLimit {
-					callErr = llm.RequestWindowTooSmall{Window: config.Provider.ContextWindow, Personal: request.ModelAuthMode == llm.PersonalModelAuthMode}
+					callErr = llm.RequestWindowTooSmall{Window: window, Personal: request.ModelAuthMode == llm.PersonalModelAuthMode}
 					return
 				}
 				if budget.InputTokens > budget.InputLimit {
@@ -271,7 +297,10 @@ func (m *liveModel) Complete(ctx context.Context, original llm.Request, onDelta 
 					return
 				}
 			}
-			projectionKey := config.Selection + "|" + identity.LoopName + "|" + identity.CallRole
+			projectionKey := modelProjectionKey{
+				selection: config.Selection, loopName: identity.LoopName, callRole: identity.CallRole,
+				options: options, window: window, outputTokens: budget.OutputTokens, explicitOutput: budget.ExplicitOutput,
+			}
 			sourceMessages := request.Messages
 			if identity.CallRole != "compaction" {
 				m.mu.Lock()
@@ -284,21 +313,22 @@ func (m *liveModel) Complete(ctx context.Context, original llm.Request, onDelta 
 						if request.MaxTokens == nil {
 							request.MaxTokens = cached.maxTokens
 						}
+						budgeted, budget = compaction.BudgetRequest(request, window)
 					}
 				}
 			}
-			request, err = compaction.FitRequest(callCtx, request, config.Provider.ContextWindow, m.base)
-			callErr = err
+			fitted, cropped, fitErr := compaction.FitBudgetedRequest(callCtx, budgeted, budget, window, m.base)
+			callErr = fitErr
 			if callErr == nil {
-				message, callErr = m.base.Complete(callCtx, request, onDelta)
+				message, callErr = m.base.Complete(callCtx, fitted, onDelta)
 			}
-			if callErr == nil && identity.CallRole != "compaction" {
+			if callErr == nil && cropped && identity.CallRole != "compaction" {
 				encoded, _ := json.Marshal(sourceMessages)
 				m.mu.Lock()
 				if m.projections == nil {
-					m.projections = map[string]modelProjection{}
+					m.projections = map[modelProjectionKey]modelProjection{}
 				}
-				m.projections[projectionKey] = modelProjection{count: len(sourceMessages), digest: sha256.Sum256(encoded), messages: request.Messages, maxTokens: request.MaxTokens}
+				m.projections[projectionKey] = modelProjection{count: len(sourceMessages), digest: sha256.Sum256(encoded), messages: fitted.Messages, maxTokens: fitted.MaxTokens}
 				m.mu.Unlock()
 			}
 			return
@@ -319,6 +349,17 @@ func (m *liveModel) Complete(ctx context.Context, original llm.Request, onDelta 
 		}
 		return message, callErr
 	}
+}
+
+// Use the last resolved policy when building the next step. Complete still
+// rechecks it before sending in case the user switched models in the meantime.
+func currentMessageConfig(ctx context.Context, provider serverapi.Provider, apiBase string) (serverapi.Provider, string) {
+	if live, ok := ctx.Value(liveModelKey{}).(*liveModel); ok && live.source != nil {
+		live.mu.Lock()
+		defer live.mu.Unlock()
+		return live.config.Provider, live.config.Credential.LLMAPIBase
+	}
+	return provider, apiBase
 }
 
 func modelForContext(ctx context.Context, fallback Model) Model {

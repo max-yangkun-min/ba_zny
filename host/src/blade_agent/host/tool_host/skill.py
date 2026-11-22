@@ -2,7 +2,7 @@
 
 不再是 ToolProvider——本地技能由系统提示词发现并直接读取；Hub 生命周期走
 `blade hub skill`，工具执行走 mcp2cli。旧 tools.py 仅由 MCP 兼容层复用本内核。
-planning 模式的只读 `ReadSkill` 工具同样经 `SkillUseService` 复用本内核。
+只读 `ReadSkill` 工具同样经 `SkillUseService` 复用本内核。
 """
 
 from __future__ import annotations

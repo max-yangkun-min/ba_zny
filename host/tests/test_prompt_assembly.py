@@ -247,7 +247,6 @@ def test_prompt_assembly_matches_stage7_golden(
         "platform:datetime",
         "platform:source-provenance",
         "solution:night-build-safety",
-        "mode:current",
         "tools:guidance",
         "tools:plan-guidance",
         "connectors:guidance",
@@ -520,9 +519,9 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
     rendered = [section.render(context) for section in sections]
 
     assert registry.frozen is True
-    # 身份和用户偏好都通过运行期 Context 注入，固定 System Section 共12项。
-    assert len(sections) == 12
-    assert len(rendered) == 12
+    # 身份和用户偏好都通过运行期 Context 注入，固定 System Section 共11项。
+    assert len(sections) == 11
+    assert len(rendered) == 11
     assert all(getattr(section.render, "__closure__", None) is None for section in sections)
     context_names = [item.name for item in registry.contexts()]
     assert context_names[:4] == [

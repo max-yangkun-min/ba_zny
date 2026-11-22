@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
 )
@@ -116,6 +117,7 @@ type Request struct {
 	Model               string
 	Messages            []any
 	Tools               []any
+	ToolTokens          int // Precomputed estimate for Tools, when available.
 	Headers             map[string]string
 	ExtraBody           map[string]any
 	MaxTokens           *int
@@ -131,6 +133,26 @@ type Request struct {
 	RequestTimeout time.Duration
 	// TLS verification is disabled only by an explicit false.
 	VerifyTLS *bool
+}
+
+// PrepareTools preserves the provider bytes of decoded tool definitions.
+func PrepareTools(rawTools []json.RawMessage) ([]any, int) {
+	tools := make([]any, 0, len(rawTools))
+	tokens := 0
+	for _, raw := range rawTools {
+		var value any
+		if json.Unmarshal(raw, &value) != nil {
+			continue
+		}
+		// Match the provider JSON previously produced from decoded maps.
+		canonical, err := json.Marshal(value)
+		if err != nil {
+			continue
+		}
+		tools = append(tools, json.RawMessage(canonical))
+		tokens += max(1, utf8.RuneCount(canonical)/3)
+	}
+	return tools, tokens
 }
 
 type Client struct {

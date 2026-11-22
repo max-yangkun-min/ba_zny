@@ -156,6 +156,10 @@ func TestRootFitAfterModelSwitchPersists(t *testing.T) {
 		if req.Model != "small" {
 			t.Errorf("continued with %s", req.Model)
 		}
+		messages, err := json.Marshal(req.Messages)
+		if err != nil || !strings.Contains(string(messages), "brief handoff") || strings.Contains(string(messages), strings.Repeat("old history ", 100)) {
+			t.Fatal("retry did not send the compacted history")
+		}
 		return llm.Message{Role: "assistant", Content: "done", Usage: map[string]any{"prompt_tokens": 30}}, nil
 	})
 	claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "model-switch", Kind: "start"})

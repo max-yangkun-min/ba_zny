@@ -249,8 +249,10 @@ func TestPausedChildLegacySpecAndFrozenEmptyResumeWithoutSources(t *testing.T) {
 				t.Fatalf("restored child model input=%s", request)
 			}
 			parent, err := json.Marshal(model.parentRequest)
-			if err != nil || !strings.Contains(string(parent), "parent workspace after child") || !strings.Contains(string(parent), "parent prompt after child") {
-				t.Fatalf("parent kept its pre-child snapshot: %s, %v", parent, err)
+			if err != nil || !strings.Contains(string(parent), "parent workspace after child") ||
+				!strings.Contains(string(parent), "parent prompt before child") ||
+				strings.Contains(string(parent), "parent prompt after child") {
+				t.Fatalf("parent did not keep its frozen prompt and refresh workspace context: %s, %v", parent, err)
 			}
 			history, err := sessions.ReadRootHistoryAt(workspace, "s1")
 			if err != nil {

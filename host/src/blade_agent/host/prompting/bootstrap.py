@@ -55,9 +55,6 @@ def build_prompt_registry(
     from blade_agent.host.instructions.prompt_contribution import (
         register_prompt_sections as register_instruction_sections,
     )
-    from blade_agent.host.sessions.modes.prompt_contribution import (
-        register_prompt_sections as register_mode_sections,
-    )
     from blade_agent.host.skills.prompt_contribution import (
         register_prompt_sections as register_skill_sections,
     )
@@ -84,7 +81,6 @@ def build_prompt_registry(
         agent_identity=agent_identity,
     )
     register_solution_sections(registry)
-    register_mode_sections(registry)
     register_tool_sections(registry)
     register_skill_sections(registry)
     register_instruction_sections(registry)

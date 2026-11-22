@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
@@ -27,6 +28,7 @@ type Client struct {
 	http      *http.Client
 	pool      *workerPool
 	limits    *sessionLimits
+	prefixes  *prefixCache
 }
 
 type StatusError struct {
@@ -45,7 +47,7 @@ func New(baseURL string, key []byte) (*Client, error) {
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	return &Client{baseURL: strings.TrimRight(baseURL, "/"), key: append([]byte(nil), key...), limits: &sessionLimits{},
+	return &Client{baseURL: strings.TrimRight(baseURL, "/"), key: append([]byte(nil), key...), limits: &sessionLimits{}, prefixes: &prefixCache{},
 		http: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}}}, nil
@@ -61,17 +63,21 @@ func WithRegistryToken(ctx context.Context, sessionID, token string) context.Con
 }
 
 type Lookup struct {
-	SubagentRequestID string `json:"-"`
+	SubagentRequestID     string `json:"-"`
+	IncludeSubagentRoster bool   `json:"-"`
 	// inherited from the owning run; never supplied by the model
-	Section         string            `json:"section,omitempty"`
-	EffectiveMode   string            `json:"effective_mode,omitempty"`
-	Resume          bool              `json:"resume,omitempty"`
-	RegistryToken   string            `json:"registry_token,omitempty"`
-	EnvironmentKeys *[]string         `json:"environment_keys,omitempty"`
-	SessionID       string            `json:"session_id"`
-	UserID          string            `json:"user_id"`
-	Input           json.RawMessage   `json:"input,omitempty"`
-	RuntimeEnv      map[string]string `json:"runtime_env"`
+	Section         string                       `json:"section,omitempty"`
+	EffectiveMode   string                       `json:"effective_mode,omitempty"`
+	Resume          bool                         `json:"resume,omitempty"`
+	RegistryToken   string                       `json:"registry_token,omitempty"`
+	EnvironmentKeys *[]string                    `json:"environment_keys,omitempty"`
+	SessionID       string                       `json:"session_id"`
+	UserID          string                       `json:"user_id"`
+	Input           json.RawMessage              `json:"input,omitempty"`
+	RuntimeEnv      map[string]string            `json:"runtime_env"`
+	PrefixWorkspace string                       `json:"-"`
+	PrefixConfig    *sessions.ConfigurationStamp `json:"prefix_config,omitempty"`
+	CachedPrefixKey string                       `json:"cached_prefix_key,omitempty"`
 }
 
 func (c *Client) ValidateSession(ctx context.Context, lookup Lookup) error {
@@ -121,7 +127,6 @@ type RunSpec struct {
 	Provider               Provider            `json:"provider"`
 	SystemPrompt           string              `json:"system_prompt"`
 	Tools                  []json.RawMessage   `json:"tools"`
-	ToolSpecs              []json.RawMessage   `json:"tool_specs"`
 	ToolNames              map[string]string   `json:"tool_names"`
 	ToolIntentOnly         map[string]bool     `json:"tool_intent_only,omitempty"`
 
@@ -149,6 +154,8 @@ type RunSpec struct {
 	TopicAssetRefs        json.RawMessage `json:"topic_asset_refs,omitempty"`
 	TopicAssetNote        json.RawMessage `json:"topic_asset_note,omitempty"`
 	Raw                   json.RawMessage `json:"-"`
+	ModelTools            []any           `json:"-"`
+	ModelToolTokens       int             `json:"-"`
 }
 
 // SandboxServiceSpec contains only the identity needed to resolve the user's
@@ -392,14 +399,34 @@ func (c *Client) PrepareSandbox(ctx context.Context, lookup Lookup) (PreparedSan
 
 func (c *Client) PrepareRun(ctx context.Context, lookup Lookup) (PreparedRun, error) {
 	var value PreparedRun
+	originalLookup := lookup
+	identity := prefixIdentity{lookup.UserID, lookup.SessionID}
+	var cached *preparedPrefix
+	var mcp sessions.MCPPrefixFiles
+	if lookup.PrefixConfig != nil && c.pluginURL != "" {
+		var available bool
+		mcp, available = sessions.ReadMCPPrefixFiles(lookup.PrefixWorkspace, lookup.SessionID)
+		if !available {
+			lookup.PrefixConfig = nil
+		}
+	}
+	if lookup.PrefixConfig != nil {
+		if candidate := c.prefixes.get(identity); candidate != nil && candidate.config == *lookup.PrefixConfig && candidate.mcp == mcp {
+			cached = candidate
+			lookup.CachedPrefixKey = cached.etag
+		}
+	}
 	var response struct {
-		HistoryVersion string            `json:"history_version"`
-		Spec           json.RawMessage   `json:"spec"`
-		Credential     Credential        `json:"credential"`
-		Env            map[string]string `json:"env"`
-		Configs        []json.RawMessage `json:"configs"`
-		Atoms          []Atom            `json:"atoms"`
-		ContextsFrozen bool              `json:"contexts_frozen"`
+		HistoryVersion string              `json:"history_version"`
+		Spec           json.RawMessage     `json:"spec"`
+		Credential     Credential          `json:"credential"`
+		Env            map[string]string   `json:"env"`
+		Configs        []json.RawMessage   `json:"configs"`
+		Atoms          []Atom              `json:"atoms"`
+		ContextsFrozen bool                `json:"contexts_frozen"`
+		Capabilities   *CapabilitySnapshot `json:"capabilities"`
+		PrefixKey      string              `json:"prefix_key"`
+		PrefixReused   bool                `json:"prefix_reused"`
 	}
 	prepareCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
@@ -407,7 +434,20 @@ func (c *Client) PrepareRun(ctx context.Context, lookup Lookup) (PreparedRun, er
 	if err != nil {
 		return value, err
 	}
-	value.Spec, err = c.decodeRunSpec(ctx, lookup, response.Spec)
+	var reused *preparedPrefix
+	if response.PrefixReused {
+		if cached == nil || cached.etag != response.PrefixKey {
+			return value, errors.New("runner prepare returned an unknown prefix")
+		}
+		reused = cached
+	}
+	var cacheable bool
+	if lookup.Section == "context" {
+		err = json.Unmarshal(response.Spec, &value.Spec)
+	} else {
+		value.Spec, cacheable, err = c.decodeRunSpec(ctx, lookup, response.Spec, reused)
+		lookup.IncludeSubagentRoster = value.Spec.Mode != "planning" && value.Spec.ToolNames["spawn_agent"] == "builtin:spawn_agent"
+	}
 	value.HistoryVersion = response.HistoryVersion
 	value.Credential, value.Env = response.Credential, response.Env
 	value.Configs = response.Configs
@@ -428,12 +468,27 @@ func (c *Client) PrepareRun(ctx context.Context, lookup Lookup) (PreparedRun, er
 			lookup.Input, err = json.Marshal(input)
 		}
 		if err == nil && value.Spec.StartReason != "manual-compaction" {
-			value.Atoms, err = c.completeAtoms(ctx, lookup, response.Atoms, response.ContextsFrozen, value.Spec.DisableTools)
-			if err == nil && c.pluginURL != "" && value.Spec.ToolNames["spawn_agent"] == "builtin:spawn_agent" {
-				if atom, rosterErr := c.SubagentRoster(ctx, lookup); rosterErr == nil {
-					value.Atoms = append(value.Atoms, atom)
+			value.Atoms, err = c.completeAtoms(ctx, lookup, response.Atoms, response.ContextsFrozen, value.Spec.DisableTools, response.Capabilities)
+		}
+	}
+	if err == nil && lookup.PrefixConfig != nil && response.PrefixKey != "" {
+		if c.pluginURL != "" {
+			current, available := sessions.ReadMCPPrefixFiles(lookup.PrefixWorkspace, lookup.SessionID)
+			if !available || current != mcp {
+				if reused != nil {
+					originalLookup.PrefixConfig, originalLookup.CachedPrefixKey = nil, ""
+					return c.PrepareRun(ctx, originalLookup)
 				}
+				return value, nil
 			}
+		}
+		spec := value.Spec
+		if reused == nil && cacheable && spec.UserID == lookup.UserID && spec.SessionID == lookup.SessionID {
+			c.prefixes.put(&preparedPrefix{
+				identity: identity, etag: response.PrefixKey, config: *lookup.PrefixConfig, mcp: mcp,
+				prompt: spec.SystemPrompt, tools: spec.Tools, names: spec.ToolNames, intentOnly: spec.ToolIntentOnly,
+				disabled: spec.DisableTools, modelTools: spec.ModelTools, modelToolTokens: spec.ModelToolTokens,
+			})
 		}
 	}
 	return value, err
@@ -452,51 +507,62 @@ func (c *Client) prepareSection(ctx context.Context, section string, input, outp
 	return c.call(ctx, "prepare", fields, output)
 }
 
-func (c *Client) decodeRunSpec(ctx context.Context, lookup Lookup, raw json.RawMessage) (RunSpec, error) {
+func (c *Client) decodeRunSpec(ctx context.Context, lookup Lookup, raw json.RawMessage, cached *preparedPrefix) (RunSpec, bool, error) {
 	var spec RunSpec
-	var err error
-	if err == nil {
-		err = json.Unmarshal(raw, &spec)
-		if err == nil && c.pluginURL != "" {
-			if err = c.installSessionTools(ctx, lookup, spec.Mode, &spec.Tools, &spec.ToolNames); err != nil {
-				return spec, err
-			}
-			installLazyDefinitions(spec.Mode, &spec.Tools, &spec.ToolNames)
-			filterDisabledTools(spec.DisableTools, &spec.Tools, spec.ToolNames)
-			var fields map[string]json.RawMessage
-			_ = json.Unmarshal(raw, &fields)
-			if spec.StartReason == "user" && !lookup.Resume && len(spec.Message) > 0 && string(spec.Message) != "null" {
-				spec.PluginContext = c.resolveEntities(ctx, lookup, spec.Refs)
-			}
-			fields["plugin_context"] = spec.PluginContext
-			fields["tools"], _ = json.Marshal(spec.Tools)
-			fields["tool_names"], _ = json.Marshal(spec.ToolNames)
-			raw, err = json.Marshal(fields)
-		}
-		var frozen map[string]json.RawMessage
-		if err == nil {
-			spec.ToolIntentOnly, err = installToolDescriptions(spec.Tools, spec.ToolNames, spec.ToolIntentOnly)
-			if err != nil {
-				return spec, err
-			}
-			err = json.Unmarshal(raw, &frozen)
-		}
-		if err == nil {
-			frozen["tools"], _ = json.Marshal(spec.Tools)
-			delete(frozen, "plan_progress_provider")
-			frozen["tool_intent_only"], _ = json.Marshal(spec.ToolIntentOnly)
-			delete(frozen, "bg_host_root")
-			delete(frozen, "bg_container_root")
-			delete(frozen, "registry_token")
-			delete(frozen, "runtime_env")
-			delete(frozen, "sandbox_spec")
-			delete(frozen, "sandbox_service_spec")
-			delete(frozen, "sandbox_address")
-			delete(frozen, "container_id")
-			spec.Raw, err = json.Marshal(frozen)
-		}
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		return spec, false, err
 	}
-	return spec, err
+	cacheable := true
+	if cached != nil {
+		cached.apply(&spec)
+	} else {
+		if c.pluginURL != "" {
+			toolMode := spec.Mode
+			if toolMode == "planning" {
+				toolMode = "executing"
+			}
+			err := c.installSessionTools(ctx, lookup, toolMode, &spec.Tools, &spec.ToolNames)
+			if err != nil {
+				if spec.Mode != "planning" {
+					return spec, false, err
+				}
+				cacheable = false
+			}
+			installLazyDefinitions(toolMode, &spec.Tools, &spec.ToolNames)
+			filterDisabledTools(spec.DisableTools, &spec.Tools, spec.ToolNames)
+		}
+		var err error
+		spec.ToolIntentOnly, err = installToolDescriptions(spec.Tools, spec.ToolNames, spec.ToolIntentOnly)
+		if err != nil {
+			return spec, false, err
+		}
+		spec.Tools, spec.ToolNames = plan.InstallTools(spec.Tools, spec.ToolNames, spec.DisableTools)
+		spec.ModelTools, spec.ModelToolTokens = llm.PrepareTools(spec.Tools)
+	}
+
+	var frozen map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &frozen); err != nil {
+		return spec, false, err
+	}
+	if c.pluginURL != "" {
+		if spec.StartReason == "user" && !lookup.Resume && len(spec.Message) > 0 && string(spec.Message) != "null" {
+			spec.PluginContext = c.resolveEntities(ctx, lookup, spec.Refs)
+		}
+		frozen["plugin_context"] = spec.PluginContext
+	}
+	// Persist the exact prepared definitions before adopting a new run.
+	frozen["system_prompt"], _ = json.Marshal(spec.SystemPrompt)
+	frozen["tools"], _ = json.Marshal(spec.Tools)
+	frozen["tool_names"], _ = json.Marshal(spec.ToolNames)
+	frozen["tool_intent_only"], _ = json.Marshal(spec.ToolIntentOnly)
+	frozen["disable_tools"], _ = json.Marshal(spec.DisableTools)
+	for _, field := range []string{"plan_progress_provider", "tool_specs", "bg_host_root", "bg_container_root",
+		"registry_token", "runtime_env", "sandbox_spec", "sandbox_service_spec", "sandbox_address", "container_id"} {
+		delete(frozen, field)
+	}
+	var err error
+	spec.Raw, err = json.Marshal(frozen)
+	return spec, cacheable, err
 }
 
 func optionalString(value string) any {
@@ -507,7 +573,7 @@ func optionalString(value string) any {
 }
 
 func (c *Client) GetChildSpec(ctx context.Context, lookup Lookup, loopName, prompt, skillID string) (ChildSpec, error) {
-	ctx = withCapabilitySnapshot(ctx)
+	ctx = withCapabilitySnapshot(ctx, nil)
 	var spec ChildSpec
 	err := c.call(ctx, "child-spec", map[string]any{"session_id": lookup.SessionID,
 		"user_id": lookup.UserID, "input": lookup.Input, "loop_name": loopName, "prompt": prompt, "skill_id": skillID, "effective_mode": optionalString(lookup.EffectiveMode)}, &spec)
@@ -541,15 +607,23 @@ func (c *Client) PrepareFlow(ctx context.Context, lookup Lookup, skillID, flow s
 	return plan, err
 }
 
-func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom, frozen bool, disabled []string) ([]Atom, error) {
+func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom, frozen bool, disabled []string, capabilities *CapabilitySnapshot) ([]Atom, error) {
 	if c.pluginURL != "" {
-		ctx = withCapabilitySnapshot(ctx)
+		ctx = withCapabilitySnapshot(ctx, capabilities)
 		group, ctx := errgroup.WithContext(ctx)
-		var lazy, capability, connector Atom
+		var lazy, capability, connector, roster Atom
 		group.Go(func() error { var err error; lazy, err = c.lazyAtom(ctx, lookup, disabled); return err })
 		group.Go(func() error { capability = c.capabilityAtom(ctx, lookup, disabled...); return nil })
 		if !frozen {
 			group.Go(func() error { connector = c.connectorAtom(ctx, lookup, disabled...); return nil })
+		}
+		if lookup.IncludeSubagentRoster {
+			group.Go(func() error {
+				if atom, err := c.SubagentRoster(ctx, lookup); err == nil {
+					roster = atom
+				}
+				return nil
+			})
 		}
 		if err := group.Wait(); err != nil {
 			return nil, err
@@ -557,6 +631,9 @@ func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom,
 		atoms = append(atoms, lazy, capability)
 		if !frozen {
 			atoms = append(atoms, connector)
+		}
+		if roster.Name != "" {
+			atoms = append(atoms, roster)
 		}
 	}
 	current := append(textAttachmentAtoms(lookup.Input), entityAtom(lookup.Input), attachmentAtom(lookup.Input))

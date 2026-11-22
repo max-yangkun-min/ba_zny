@@ -160,7 +160,7 @@ func (d *Dispatcher) Call(ctx context.Context, loopName, name, callID string, ar
 
 func (d *Dispatcher) call(ctx context.Context, loopName, name, callID string, args map[string]any) loop.ToolResult {
 	if !plan.AllowsTool(d.spec.Mode, name) {
-		return toolError("当前模式未提供此工具")
+		return toolError(plan.UnavailableMessage(d.spec.Mode))
 	}
 	if d.spec.Subagent && (name == "builtin:AskUserQuestion" || name == "AskUserQuestion" || serverapi.IsSubagentTool(name) && name != "builtin:wait") {
 		return toolError("子智能体不能直接向用户提问或派生其他子智能体")

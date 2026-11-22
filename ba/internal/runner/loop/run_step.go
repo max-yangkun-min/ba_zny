@@ -297,21 +297,20 @@ func (r *runState) finishTerminal(terminal map[string]any) error {
 func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBoundary) (llm.Message, bool, error) {
 	e := r.e
 
-	conversation, err := prepareConversation(r.prompt, r.messages, r.spec.Provider, r.credentials.LLMAPIBase, e.Workspace, r.lookup.SessionID, r.imageCache)
-	if err != nil {
-		return llm.Message{}, true, err
-	}
-	tools := decodeModelTools(r.spec.Tools)
-	llmCtx, finishLLM := e.Tracing.Start(r.workCtx, "llm.request", "llm.response", r.lookup.SessionID, r.claim.Request.RunID,
-		map[string]any{"model": r.spec.Provider.Model, "message_count": len(conversation), "tool_count": len(tools)})
-	var deltaSeq uint64
 	request := r.spec.Provider.Request(llm.Request{
 		URL: r.credentials.LLMAPIBase, APIKey: r.credentials.LLMAPIKey,
 		ProxyURL: r.credentials.LLMProxyURL,
-		Messages: conversation, Tools: tools,
+		Tools:    r.spec.ModelTools, ToolTokens: r.spec.ModelToolTokens,
 		Headers: r.credentials.LLMHeaders, ExtraBody: r.credentials.LLMExtraBody,
-		PayloadImageRefs: payloadImageRefs(r.lookup.SessionID, r.imageCache),
 	})
+	provider, apiBase := currentMessageConfig(r.workCtx, r.spec.Provider, request.URL)
+	if err := r.buildModelMessages(&request, provider, apiBase); err != nil {
+		return llm.Message{}, true, err
+	}
+	projection := modelMessages{messageOptions(provider, apiBase), r.buildModelMessages}
+	llmCtx, finishLLM := e.Tracing.Start(r.workCtx, "llm.request", "llm.response", r.lookup.SessionID, r.claim.Request.RunID,
+		map[string]any{"model": r.spec.Provider.Model, "message_count": len(request.Messages), "tool_count": len(request.Tools)})
+	var deltaSeq uint64
 	onDelta := func(delta llm.DeltaEvent) {
 		if delta.Type == "llm:tool_call:arguments:delta" {
 			return
@@ -327,9 +326,7 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 		_ = e.Redis.Publish(llmCtx, runner.Event{SessionID: r.lookup.SessionID,
 			Kind: "llm_delta", StepLogSeq: start.LogSeq, DeltaSeq: deltaSeq, Payload: payload})
 	}
-	llmCtx = context.WithValue(llmCtx, modelMessagesKey{}, modelMessages(func(p serverapi.Provider, c serverapi.Credential) ([]any, error) {
-		return prepareConversation(r.prompt, r.messages, p, c.LLMAPIBase, e.Workspace, r.lookup.SessionID, r.imageCache)
-	}))
+	llmCtx = context.WithValue(llmCtx, modelMessagesKey{}, projection)
 	answer, err := r.sampleRoot(llmCtx, request, onDelta)
 	overflowFailure := ""
 	traceClosed := false
@@ -344,20 +341,18 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 			if err = r.rehydrateAfterCompaction(compactTip); err != nil {
 				return llm.Message{}, true, err
 			}
-			retry, prepareErr := prepareConversation(r.prompt, r.messages, r.spec.Provider, r.credentials.LLMAPIBase, e.Workspace, r.lookup.SessionID, r.imageCache)
-			if prepareErr != nil {
-				return llm.Message{}, true, prepareErr
+			provider, apiBase := currentMessageConfig(r.workCtx, r.spec.Provider, request.URL)
+			if err := r.buildModelMessages(&request, provider, apiBase); err != nil {
+				return llm.Message{}, true, err
 			}
-			request.Messages = retry
 			deltaSeq = 0
 			_ = e.Redis.Publish(r.workCtx, runner.Event{SessionID: r.lookup.SessionID,
 				Kind: "llm_reset", StepLogSeq: start.LogSeq})
 			llmCtx, finishLLM = e.Tracing.Start(r.workCtx, "llm.request", "llm.response", r.lookup.SessionID, r.claim.Request.RunID,
-				map[string]any{"model": r.spec.Provider.Model, "message_count": len(retry), "tool_count": len(tools)})
+				map[string]any{"model": r.spec.Provider.Model, "message_count": len(request.Messages), "tool_count": len(request.Tools)})
 			traceClosed = false
-			llmCtx = context.WithValue(llmCtx, modelMessagesKey{}, modelMessages(func(p serverapi.Provider, c serverapi.Credential) ([]any, error) {
-				return prepareConversation(r.prompt, r.messages, p, c.LLMAPIBase, e.Workspace, r.lookup.SessionID, r.imageCache)
-			}))
+			projection.options = messageOptions(provider, apiBase)
+			llmCtx = context.WithValue(llmCtx, modelMessagesKey{}, projection)
 			answer, err = r.sampleRoot(llmCtx, request, onDelta)
 			if errors.Is(err, llm.ErrContextLengthExceeded) {
 				overflowFailure = "当前模型暂时未能继续处理，请重试；已有对话仍保留"
@@ -428,6 +423,15 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 // from a live model switch. Later growth, pending tools and disabled automatic
 // compaction retain FitRequest as a request-local fallback. Provider-reported
 // overflows still have their separate, bounded forced-retry path.
+func (r *runState) buildModelMessages(request *llm.Request, provider serverapi.Provider, apiBase string) error {
+	messages, err := prepareConversation(r.prompt, r.messages, provider, apiBase, r.e.Workspace, r.lookup.SessionID, r.imageCache)
+	if err != nil {
+		return err
+	}
+	request.Messages, request.PayloadImageRefs = messages, payloadImageRefs(r.lookup.SessionID, r.imageCache)
+	return nil
+}
+
 func (r *runState) sampleRoot(ctx context.Context, request llm.Request, onDelta func(llm.DeltaEvent)) (llm.Message, error) {
 	allowed := !r.compactedThisRun && len(r.pendingTools) == 0 && r.spec.CompactionRatio > 0 && r.spec.CompactionRatio < 1
 	answer, err := r.sample(context.WithValue(ctx, persistentFitKey{}, allowed), request, onDelta)
@@ -440,12 +444,16 @@ func (r *runState) sampleRoot(ctx context.Context, request llm.Request, onDelta 
 		if err := r.rehydrateAfterCompaction(tip); err != nil {
 			return llm.Message{}, err
 		}
+		provider, apiBase := currentMessageConfig(ctx, r.spec.Provider, request.URL)
+		if err := r.buildModelMessages(&request, provider, apiBase); err != nil {
+			return llm.Message{}, err
+		}
+		ctx = context.WithValue(ctx, modelMessagesKey{}, modelMessages{messageOptions(provider, apiBase), r.buildModelMessages})
 	} else if r.workCtx.Err() != nil {
 		return llm.Message{}, r.workCtx.Err()
 	} else if !errors.Is(compactErr, compaction.ErrSkipped) && r.e.Logger != nil {
 		r.e.Logger.Warn("request budget compaction failed", "session_id", r.lookup.SessionID, "error_type", fmt.Sprintf("%T", compactErr))
 	}
-	// The model message builder reads rehydrated history; failure falls back to
-	// Fit without another automatic compaction attempt in this model call.
+	// Fall back to Fit without another automatic compaction attempt in this call.
 	return r.sample(context.WithValue(ctx, persistentFitKey{}, false), request, onDelta)
 }

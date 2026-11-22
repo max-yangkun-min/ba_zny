@@ -8,7 +8,6 @@ from typing import Any
 from blade_agent.host.paths import to_display_cwd
 from blade_agent.host.prompting.registry import PromptRegistry
 from blade_agent.host.prompting.types import AssembleContext
-from blade_agent.host.sessions.modes import ModeId
 from blade_agent.host.solutions.constants import GENERAL_CHAT_SOLUTION_ID
 from blade_agent.host.solutions.prompt_renderer import (
     PortMapping,
@@ -17,14 +16,16 @@ from blade_agent.host.solutions.prompt_renderer import (
 )
 
 _SOLUTION_APP_UI_PROTOCOL = """\
-## `.ui/state.json` — 进度面板协议（必须遵守）
+## `.ui/state.json` — 执行模式进度面板协议
+
+规划模式保持只读，进入执行模式后再写入进度面板。下文的写入要求只在执行模式生效。
 
 你的工作界面上方有一个**进度面板**（pipeline）和**关键信息面板**（meta），它们的数据来源是你写入的 `.ui/state.json` 文件。\
 **你必须通过 `Write` 工具维护这个文件，否则用户看不到任何进度。**
 
 ### 何时写入
 
-1. **首次写入**：收到用户消息后、开始任何工作之前，**立刻**用 `Write` 写入初始状态（全部 pending）
+1. **首次写入**：收到要执行的用户消息后、开始执行任务之前，**立刻**用 `Write` 写入初始状态（全部 pending）
 2. **每一步开始时**：把当前步骤标为 `active`
 3. **每一步完成时**：把当前步骤标为 `done`
 4. **获得关键信息时**：立刻更新 `meta`（如解析出关键数据后马上写入）
@@ -151,8 +152,6 @@ def _build_solution_app_ui_protocol(context: AssembleContext) -> str | None:
     if context.solution is None:
         return None
     if context.solution.layout_type != "solution-app":
-        return None
-    if context.mode.id != ModeId.EXECUTING:
         return None
     if context.is_child_agent:
         return None

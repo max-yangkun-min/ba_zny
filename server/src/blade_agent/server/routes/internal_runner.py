@@ -6,6 +6,8 @@ import asyncio
 import errno
 import hashlib
 import json
+import inspect
+import sys
 from collections.abc import Sequence
 from contextlib import ExitStack
 from dataclasses import asdict, replace
@@ -37,7 +39,7 @@ from blade_agent.host.prompting.query import user_query
 from blade_agent.host.prompting.types import Absent, ContextLoadContext, ContextServices, Present, Unavailable
 from blade_agent.host.sessions import ContextBuilder
 from blade_agent.host.solutions import build_biz_role_owner, solution_ref_manifest_id
-from blade_agent.core.runtime.types import ToolCallContext, ToolSpec, LLMRequestConfig
+from blade_agent.core.runtime.types import ToolCallContext, LLMRequestConfig
 from blade_agent.host.llm.client import _profile_supports_image_input_fast, _reasoning_decision, _resolve_dialect_for
 from blade_agent.host.llm.compat import REASONING_LEVELS, OpenAICompat, ReasoningLevel, normalize_reasoning_level
 from blade_agent.host.llm.config import LLMProfile, get_ssl_verify
@@ -53,7 +55,30 @@ if TYPE_CHECKING:
     from blade_agent.host.sessions.manager import SessionManager
 
 
+def _prefix_code_fingerprint() -> str:
+    from blade_agent.host.orchestrator import headless_setup, prompt, runtime_services, tool_registry_setup
+    from blade_agent.host.prompting import assembler, bootstrap
+    from blade_agent.host.prompting.builtin import connectors, headless, platform
+    from blade_agent.host.skills import prompt_contribution as skill_prompt
+    from blade_agent.host.solutions import prompt_contribution as solution_prompt
+    from blade_agent.host.tool_host import prompt_contribution as tool_prompt, registry
+    from . import _runner_subagents
+
+    modules = (
+        sys.modules[__name__], _runner_subagents, assembler, bootstrap, connectors,
+        headless, headless_setup, platform, prompt, registry, runtime_services,
+        skill_prompt, solution_prompt, tool_prompt, tool_registry_setup,
+    )
+    digest = hashlib.sha256()
+    for module in sorted(modules, key=lambda module: module.__name__):
+        digest.update(module.__name__.encode())
+        digest.update(b"\0")
+        digest.update(hashlib.sha256(Path(inspect.getfile(module)).read_bytes()).digest())
+    return digest.hexdigest()
+
+
 router = APIRouter(prefix="/internal/runner", include_in_schema=False)
+_PREFIX_CODE_FINGERPRINT = _prefix_code_fingerprint()
 
 
 class RunLookup(BaseModel):
@@ -314,7 +339,31 @@ def _read_run_input(engine: Any, encoded: str) -> ChatInput:
     return ChatInput.model_validate(values)
 
 
-def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInput | None = None) -> tuple[dict[str, Any], Any]:
+def _prepare_prefix_key(
+    lookup: RunLookup, input: ChatInput, *, solution: Any, session: Any,
+    mode: str, disabled: tuple[str, ...], replay: bool, subagent: bool,
+    subagent_name: str | None, tool_registry: Any,
+) -> str:
+    config = getattr(lookup, "prefix_config", None)
+    if (config is None or lookup.resume or input.headless or replay or subagent
+            or input.start_reason in {"replay", "replay-fallback", "manual-compaction", "ask-user-resume", "parent-continuation"}):
+        return ""
+    values = (
+        _PREFIX_CODE_FINGERPRINT, config.revision, config.publication_generation, tool_registry.schema_fingerprint(),
+        lookup.session_id, lookup.user_id, getattr(session, "biz_role_id", None),
+        solution.id if solution is not None else None,
+        solution.layout_type if solution is not None else None,
+        solution.skill_tools_enabled if solution is not None else True,
+        sorted(disabled), subagent, subagent_name, input.headless, input.output_schema, replay,
+        mode if USER_HIDDEN_TODO_TOOL in disabled else None,
+    )
+    return hashlib.sha256(json.dumps(values, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _run_spec_and_prompt(
+    engine: Any, lookup: RunLookup, resolved_input: ChatInput | None = None,
+    *, capabilities: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], Any]:
     session = _owned_session(engine, lookup)
     manager = engine.session_manager
     input = resolved_input or _resolve_run_input(engine, lookup)
@@ -336,19 +385,14 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInp
             message = stored_message.get("_runtime_content", stored_message.get("content"))
     if message is None:
         raise HTTPException(409, "会话还没有用户消息")
-    mode_id = "executing" if input.headless else input.mode_override or _prepare_mode(engine, lookup.session_id, input.branch_tip)
+    context_only = getattr(lookup, "section", "") == "context"
+    mode_id = ("executing" if input.headless else
+               (lookup.effective_mode if context_only else None) or input.mode_override
+               or _prepare_mode(engine, lookup.session_id, input.branch_tip))
     mode = manager.mode_manager.get_spec(mode_id)
     runtime_services = engine.runtime_services
     headless = input.headless
-    tool_filter = build_headless_tool_filter(mode.tool_filter) if headless else mode.tool_filter
-    tool_registry = build_mode_tool_registry(
-        runtime_services._tool_registry, tool_filter,
-        disable_tools=getattr(session, "disable_tools", ()),
-    )
-    if headless:
-        inject_submit_result_tool(tool_registry, input.output_schema)
     solution = engine.get_session_solution(lookup.session_id)
-    tool_specs = tool_registry.list_tools()
     session_disabled = tuple(getattr(session, "disable_tools", ()) or ())
     if mode_id == "executing" and USER_HIDDEN_TODO_TOOL in session_disabled:
         session_disabled += ("builtin:plan_set", "builtin:plan_mark")
@@ -363,31 +407,71 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInp
         subagent_name = board_title
     replay = (getattr(session, "replay_state", None) or {}).get("status") == "replay" and input.start_reason != "replay-fallback"
     tools_only = replay and input.start_reason == "replay"
-    can_delegate = not (is_subagent or headless or replay) and any(tool.name == "fork:Agent" for tool in tool_specs)
-    can_wait_commands = not replay and any(tool.name == "bash:BgBash" for tool in tool_specs)
-    new_tools = [
-        tool for tool in subagent_tool_specs(agents=can_delegate, commands=can_wait_commands)
-        if tool.name not in session_disabled and tool.display_name not in session_disabled
-    ]
-    blocked_tools = SUBAGENT_BLOCKED_TOOLS if is_subagent else set()
-    if can_delegate:
-        blocked_tools = {"fork:Agent"}
-    tool_specs = [tool for tool in tool_specs if tool.name not in blocked_tools] + new_tools
+    prefix_key = _prepare_prefix_key(
+        lookup, input, solution=solution, session=session, mode=mode_id,
+        disabled=session_disabled, replay=replay, subagent=is_subagent,
+        subagent_name=subagent_name, tool_registry=runtime_services._tool_registry,
+    ) if getattr(lookup, "prefix_config", None) is not None and not context_only else ""
+    reused = bool(prefix_key and prefix_key == getattr(lookup, "cached_prefix_key", ""))
+    build_prefix = not context_only and not reused
+    tool_specs = []
+    if build_prefix:
+        tool_filter = manager.mode_manager.get_spec("executing").tool_filter
+        if headless:
+            tool_filter = build_headless_tool_filter(tool_filter)
+        tool_registry = build_mode_tool_registry(
+            runtime_services._tool_registry, tool_filter,
+            disable_tools=getattr(session, "disable_tools", ()),
+        )
+        if headless:
+            inject_submit_result_tool(tool_registry, input.output_schema)
+        tool_specs = tool_registry.list_tools()
+        can_delegate = not (is_subagent or headless or replay) and any(tool.name == "fork:Agent" for tool in tool_specs)
+        can_wait_commands = not replay and any(tool.name == "bash:BgBash" for tool in tool_specs)
+        new_tools = [
+            tool for tool in subagent_tool_specs(agents=can_delegate, commands=can_wait_commands)
+            if tool.name not in session_disabled and tool.display_name not in session_disabled
+        ]
+        blocked_tools = SUBAGENT_BLOCKED_TOOLS if is_subagent else set()
+        if can_delegate:
+            blocked_tools = {"fork:Agent"}
+        tool_specs = [tool for tool in tool_specs if tool.name not in blocked_tools] + new_tools
     if is_subagent:
         session_disabled += tuple(sorted(SUBAGENT_BLOCKED_TOOLS))
+    workspace = runtime_services._workspace_context(lookup.session_id)
+    topic_asset_note = input.topic_asset_note
+    if topic_asset_note is None and input.start_reason == "user" and input.message is not None:
+        if (input.topic_asset_refs):
+            try:
+                topic_asset_note = resolve_topic_asset_refs(manager.workspace, lookup.session_id, lookup.user_id, input.topic_asset_refs).to_dict()
+            except Exception:
+                refs = normalize_topic_asset_refs(input.topic_asset_refs)
+                topic_asset_note = TopicAssetSelection(refs, "该资产已不可访问" if refs else "").to_dict()
+        else:
+            topic_asset_note = TopicAssetSelection().to_dict()
+    branch_tip = (input.branch_tip if input.branch_tip is not None
+                  else _prepare_history(engine, lookup.session_id).active_branch)
     prompt = runtime_services._build_prompt(
         message=message, solution=solution,
         session_id=lookup.session_id,
         biz_role_id=getattr(session, "biz_role_id", None), mode=mode,
         session_user_id=lookup.user_id,
-        session_dir=runtime_services._workspace_context(lookup.session_id).host_path,
+        session_dir=workspace.host_path,
         tools=tool_specs,
         registry_allowed=solution.skill_tools_enabled if solution else True,
         disable_tools=session_disabled,
         headless=input.headless,
         output_schema=input.output_schema,
         builtin_skills=runtime_services._builtin_skills,
+        defer_context=True, render_system=build_prefix, capabilities=capabilities,
     )
+    if context_only:
+        return {
+            "session_id": lookup.session_id, "user_id": lookup.user_id,
+            "mode": mode_id, "message": message, "branch_tip": branch_tip,
+            "start_reason": input.start_reason, "topic_asset_note": topic_asset_note,
+            "disable_tools": list(session_disabled),
+        }, prompt
     config = manager.get_session_config(lookup.session_id)
     model = input.model_override or mode.model_override or config.model or runtime_services.config.default_model
     effective_thinking = (input.thinking_override if input.thinking_override is not None
@@ -403,30 +487,26 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInp
         multimodal = build_multimodal_policy(profile=profile, llm_config=LLMRequestConfig(model=model, api_key=profile.api_key))
         profile = replace(profile, supports_vision=multimodal.supports_image_input)
         provider = _runner_provider(profile)
-    workspace = runtime_services._workspace_context(lookup.session_id)
-    tool_schemas = [
-        item for item in tool_registry.to_llm_schema()
-        if tool_registry.resolve_from_llm(item["function"]["name"]) not in blocked_tools
-    ]
-    tool_names = {
-        item["function"]["name"]: tool_registry.resolve_from_llm(item["function"]["name"])
-        for item in tool_schemas
-    }
-    for tool in new_tools:
-        tool_schemas.append({"type": "function", "function": {
-            "name": tool.display_name, "description": tool.description, "parameters": tool.parameters,
-        }})
-        tool_names[tool.display_name] = tool.name
-    topic_asset_note = input.topic_asset_note
-    if topic_asset_note is None and input.start_reason == "user" and input.message is not None:
-        if (input.topic_asset_refs):
-            try:
-                topic_asset_note = resolve_topic_asset_refs(manager.workspace, lookup.session_id, lookup.user_id, input.topic_asset_refs).to_dict()
-            except Exception:
-                refs = normalize_topic_asset_refs(input.topic_asset_refs)
-                topic_asset_note = TopicAssetSelection(refs, "该资产已不可访问" if refs else "").to_dict()
-        else:
-            topic_asset_note = TopicAssetSelection().to_dict()
+    prefix: dict[str, Any] = {}
+    if build_prefix:
+        tool_schemas = [
+            item for item in tool_registry.to_llm_schema()
+            if tool_registry.resolve_from_llm(item["function"]["name"]) not in blocked_tools
+        ]
+        tool_names = {
+            item["function"]["name"]: tool_registry.resolve_from_llm(item["function"]["name"])
+            for item in tool_schemas
+        }
+        for tool in new_tools:
+            tool_schemas.append({"type": "function", "function": {
+                "name": tool.display_name, "description": tool.description, "parameters": tool.parameters,
+            }})
+            tool_names[tool.display_name] = tool.name
+        prefix = {
+            "system_prompt": prompt.system_prompt + (subagent_responsibility(subagent_name) if subagent_name else ""),
+            "tools": tool_schemas,
+            "tool_names": tool_names,
+        }
     spec = {
         "session_id": lookup.session_id,
         "user_id": lookup.user_id,
@@ -434,12 +514,9 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInp
         "message": message,
         "model": model,
         "provider": provider,
-        "system_prompt": prompt.system_prompt + (subagent_responsibility(subagent_name) if subagent_name else ""),
+        **prefix,
         "subagent": is_subagent,
         "disable_tools": list(session_disabled),
-        "tools": tool_schemas,
-        "tool_specs": [asdict(tool) for tool in tool_specs],
-        "tool_names": tool_names,
 
         "bg_host_root": str(manager.bg_logs_dir(lookup.session_id)),
         "bg_container_root": (
@@ -456,8 +533,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInp
         "artifacts_display": str(manager.artifacts_display_path(lookup.session_id)),
         "max_turns": runtime_services._resolve_max_turns(mode),
         "headless": input.headless,
-        "branch_tip": (input.branch_tip if input.branch_tip is not None
-                       else _prepare_history(engine, lookup.session_id).active_branch),
+        "branch_tip": branch_tip,
         "start_reason": input.start_reason,
         "client_request_id": input.client_request_id,
         "input_kind": input.input_kind,
@@ -485,6 +561,9 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInp
         "topic_asset_note": topic_asset_note,
         "room_note": input.room_note,
     }
+    if prefix_key:
+        spec["_prefix_key"] = prefix_key
+        spec["_prefix_reused"] = reused
     return spec, prompt
 
 
@@ -862,6 +941,7 @@ async def get_child_spec(
             session_user_id=lookup.user_id,
             session_dir=runtime_services._workspace_context(lookup.session_id).host_path,
             tools=tool_specs,
+            defer_context=True,
             registry_allowed=solution.skill_tools_enabled if solution else True,
             disable_tools=session_disabled,
             child_agent=True,
@@ -947,33 +1027,6 @@ async def prepare_workflow(
     }
 
 
-class SystemSectionsRequest(RunLookup):
-    message: Any
-    tool_specs: list[dict[str, Any]]
-    headless: bool = False
-    output_schema: dict[str, Any] | None = None
-
-
-def _read_render_system_sections(lookup: SystemSectionsRequest, engine: Any) -> str:
-    session = _owned_session(engine, lookup)
-    manager = engine.session_manager
-    mode = manager.mode_manager.get_spec("executing" if lookup.headless else _prepare_mode(engine, lookup.session_id))
-    runtime_services = engine.runtime_services
-    solution = engine.get_session_solution(lookup.session_id)
-    prompt = runtime_services._build_prompt(
-        message=lookup.message, solution=solution,
-        session_id=lookup.session_id, biz_role_id=getattr(session, "biz_role_id", None),
-        mode=mode, session_user_id=lookup.user_id,
-        session_dir=runtime_services._workspace_context(lookup.session_id).host_path,
-        tools=[ToolSpec(**item) for item in lookup.tool_specs],
-        registry_allowed=solution.skill_tools_enabled if solution else True,
-        disable_tools=tuple(getattr(session, "disable_tools", ()) or ()),
-        headless=lookup.headless, output_schema=lookup.output_schema,
-        builtin_skills=runtime_services._builtin_skills,
-    )
-    return prompt.system_prompt
-
-
 def _read_get_credential(
     lookup: RunLookup, engine: Any, profile: LLMProfile | None = None,
     *, resolved_input: ChatInput | None = None,
@@ -1033,11 +1086,12 @@ async def call_platform_tool(
             engine.runtime_services._tool_registry, mode.tool_filter,
             disable_tools=getattr(session, "disable_tools", ()),
         )
-        return registry
+        return registry, mode_id
 
-    registry = await asyncio.to_thread(scoped_registry)
+    registry, mode_id = await asyncio.to_thread(scoped_registry)
     if payload.name not in registry.list_runtime_names():
-        message = f"Tool '{payload.name}' is not registered."
+        message = ("当前处于规划模式，只能使用会话允许的只读工具、AskUserQuestion 和 plan_set。"
+                   if mode_id == "planning" else f"Tool '{payload.name}' is not registered.")
         return {"result": {"output": json.dumps({"error": message}, ensure_ascii=False),
                            "is_error": True}, "append_records": []}
     local = payload.name.rsplit(":", 1)[-1]
@@ -1049,7 +1103,7 @@ async def call_platform_tool(
         session_id=payload.session_id, loop_name=payload.loop_name, cwd=workspace.tool_cwd,
         workspace_root=str(workspace.host_path), runtime_home=workspace.runtime_home,
          tool_call_id=payload.tool_call_id,
-        mode=payload.effective_mode or await asyncio.to_thread(engine.session_manager.get_mode, payload.session_id),
+        mode=mode_id,
     )
     registry_token = await _registry_token(payload)
     history_dir = await asyncio.to_thread(engine.session_manager.history_dir, payload.session_id)
@@ -1214,12 +1268,15 @@ async def convert_rich_file(
         await run_sync_cancellation_safe(resources.close)
 
 
-class PrepareLookup(ToolEnvLookup, SystemSectionsRequest):
-    section: Literal["all", "spec", "credential", "env", "hooks", "context", "system"] = "all"
-    message: Any = None
-    tool_specs: list[dict[str, Any]] = Field(default_factory=list)
-    headless: bool = False
-    output_schema: dict[str, Any] | None = None
+class PrefixConfiguration(BaseModel):
+    revision: int
+    publication_generation: int
+
+
+class PrepareLookup(ToolEnvLookup):
+    section: Literal["all", "spec", "credential", "env", "hooks", "context"] = "all"
+    prefix_config: PrefixConfiguration | None = None
+    cached_prefix_key: str = ""
 
 
 @router.post("/prepare")
@@ -1252,7 +1309,16 @@ async def prepare_run(
                     spec = _run_spec(engine, lookup)
                 else:
                     resolved_input = _resolve_run_input(engine, lookup)
-                    spec, prompt = _run_spec_and_prompt(engine, lookup, resolved_input)
+                    runtime_services = getattr(engine, "runtime_services", None)
+                    resolve_capabilities = getattr(runtime_services, "resolve_prompt_capabilities", None)
+                    capabilities = (resolve_capabilities(lookup.user_id) if callable(resolve_capabilities)
+                                    and (resolved_input is None or resolved_input.start_reason not in {"manual-compaction", "replay"}) else None)
+                    if capabilities is not None:
+                        value["capabilities"] = capabilities
+                    spec, prompt = _run_spec_and_prompt(engine, lookup, resolved_input, capabilities=capabilities)
+                    if "_prefix_key" in spec:
+                        value["prefix_key"] = spec.pop("_prefix_key")
+                        value["prefix_reused"] = spec.pop("_prefix_reused")
                 if lookup.section in {"all", "spec"}:
                     from blade_agent.host.sandbox.runner_spec import runner_sandbox_spec
                     runtime = engine._execution_runtime.runtime_for_session(lookup.session_id)
@@ -1276,8 +1342,6 @@ async def prepare_run(
                 lookup.section == "all" and not tools_only and value["spec"].get("start_reason") != "manual-compaction"
             ):
                 value["configs"] = discover_hook_files(engine._resources.store_for(lookup.session_id))
-            if lookup.section == "system":
-                value["system_prompt"] = _read_render_system_sections(lookup, engine)
             return value, prompt, resolved_input
 
         from blade_agent.host.sandbox.cluster_route import SandboxCapacityUnavailable
@@ -1380,12 +1444,6 @@ async def resolve_tool_env(lookup: ToolEnvLookup, _service: Any = None, engine: 
     with runner_read_scope():
         value = await asyncio.to_thread(_read_resolve_tool_env, lookup, engine)
         return value
-
-
-async def render_system_sections(lookup: SystemSectionsRequest, _service: Any = None, engine: Any = Depends(deps.get_engine)) -> dict[str, Any]:
-    with runner_read_scope():
-        value = await asyncio.to_thread(_read_render_system_sections, lookup, engine)
-        return {"system_prompt": value}
 
 
 class ModelSelection(RunLookup):
