@@ -110,7 +110,8 @@ async def test_followup_uses_frozen_source_conversation(monkeypatch):
 
     assert without_timestamps(seen)[0]["content"] == "请详细分析这些经营数据并给出结论"
     assert seen[-1]["content"] == "本轮结论"
-    assert result["data"]["title"] == "经营分析"
+    assert "title" not in result["data"]
+    assert result["records"][0]["data"]["suggestions"] == ["检查趋势"]
     assert result["data"]["user_entry_id"] == "user"
     assert result["records"][0]["data"]["assistant_entry_id"] == "assistant"
     assert result["records"][0]["data"]["console_cwd"] == "/work"

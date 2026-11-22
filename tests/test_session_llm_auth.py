@@ -46,7 +46,6 @@ async def test_all_session_llm_tasks_use_pat_and_user_id() -> None:
             {"role": "user", "content": "用户问题"},
             {"role": "assistant", "content": "助手回答"},
         ],
-        needs_title=True,
         llm_config=LLMRequestConfig(model="gateway/model"),
     )
     await MemoryManagerAgent(

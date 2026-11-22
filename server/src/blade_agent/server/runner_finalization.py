@@ -20,8 +20,8 @@ from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.host._engine_helpers import (
     _latest_root_exchange_ids,
     _memory_visible_message,
-    _title_generation_locked,
     generate_conversation_followup,
+    generate_session_title,
 )
 from blade_agent.host.eval_headers import build_eval_headers
 from blade_agent.host.memory import (
@@ -181,30 +181,24 @@ async def generate_finalization(engine: Any, job: dict[str, Any]) -> dict[str, A
         conversation = await asyncio.to_thread(
             ContextBuilder(cast(HistoryStore, _Snapshot(entries))).build_llm_context
         )
-        needs_title = not bool((session.intent or "").strip()) and not await asyncio.to_thread(_title_generation_locked, entries)
         project = await asyncio.to_thread(_unnamed_project, session, sid)
         kwargs: dict[str, Any] = {}
         if project is not None:
             kwargs["needs_project_title"] = True
         followup = await generate_conversation_followup(
-            llm, conversation, needs_title=needs_title, llm_config=config, **kwargs
+            llm, conversation, llm_config=config, **kwargs
         )
         if project is not None and followup.get("project_title"):
             result["data"].update(project_id=project.id, project_title=followup["project_title"])
         data = {key: followup[key] for key in (
             "recaption", "suggestions", "final_artifacts", "feedback_eligible"
         ) if key in followup}
-        if needs_title and followup.get("title"):
-            result["data"]["title"] = followup["title"]
-            data["auto_title_generated"] = True
         valid_followup = bool(data.get("recaption") or data.get("suggestions")
                               or data.get("final_artifacts") or data.get("feedback_eligible"))
-        if valid_followup or data.get("auto_title_generated"):
-            data.update(console_cwd=end.get("workspace_cwd", job.get("run_spec", {}).get("cwd", "")))
-            if valid_followup:
-                data.update(assistant_entry_id=assistant_id, feedback_scope="latest_result")
-            result["records"].append({"kind": "post_chat_followup", "loop_name": "root", "data": data})
         if valid_followup:
+            data.update(console_cwd=end.get("workspace_cwd", job.get("run_spec", {}).get("cwd", "")))
+            data.update(assistant_entry_id=assistant_id, feedback_scope="latest_result")
+            result["records"].append({"kind": "post_chat_followup", "loop_name": "root", "data": data})
             result["data"]["user_entry_id"] = user_id
             result["data"]["assistant_entry_id"] = assistant_id
             result["data"]["feedback_eligible"] = followup.get("feedback_eligible") is True
@@ -366,6 +360,16 @@ async def drain_memory_indexes(db: Any, service: Any) -> int:
 logger = logging.getLogger(__name__)
 
 
+async def _generate_title(engine: Any, sid: str, model: str, prompt: str) -> dict[str, Any]:
+    try:
+        llm = await asyncio.to_thread(engine._get_session_llm, sid, model)
+        title = await generate_session_title(llm, prompt, LLMRequestConfig(model=model))
+    except Exception as error:
+        logger.debug("Session title request failed: session_id=%s error=%s", sid, type(error).__name__)
+        return {}
+    return {"title": title} if title else {}
+
+
 def create_finalization_router() -> Any:
     """Authenticated finalization service, independent from ordinary query timeouts."""
     from fastapi import APIRouter, Depends, HTTPException
@@ -375,6 +379,11 @@ def create_finalization_router() -> Any:
 
     @router.post("/finalization/generate")
     async def generate(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+        if payload.get("task") == "session_title":
+            sid, run_id, model, prompt = (payload.get(key) for key in ("session_id", "run_id", "model", "prompt"))
+            if not all(isinstance(value, str) and value.strip() for value in (sid, run_id, model, prompt)):
+                raise HTTPException(422, "Invalid session title source")
+            return await _until_disconnect(request, _generate_title(deps.get_engine(), sid, model, prompt.strip()[:4000]))
         if (not payload.get("session_id") or not payload.get("run_id")
                 or payload.get("run_end", {}).get("run_id") != payload["run_id"]
                 or payload.get("task", "") not in {"", "followup", "memory"}):

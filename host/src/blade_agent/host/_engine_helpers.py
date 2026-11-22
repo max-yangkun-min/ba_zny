@@ -66,15 +66,6 @@ def _latest_root_exchange_ids(
     return user_entry_id, assistant_entry_id
 
 
-def _title_generation_locked(entries: Iterable[dict[str, Any]]) -> bool:
-    return any(
-        entry.get("kind") == "post_chat_followup"
-        and isinstance(entry.get("data"), dict)
-        and entry["data"].get("auto_title_generated") is True
-        for entry in entries
-    )
-
-
 def _llm_visible_message(message: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in message.items() if not key.startswith("_")}
 
@@ -389,11 +380,44 @@ def normalize_final_artifacts(raw: Any) -> list[dict[str, str]]:
     return artifacts
 
 
+async def generate_session_title(llm: LLMClientProtocol, prompt: str, config: LLMRequestConfig) -> str:
+    name = "submit_session_title"
+    response = await llm.complete(
+        [
+            {"role": "system", "content": f"用用户的语言概括其请求，调用 {name} 提交简短会话标题。"},
+            {"role": "user", "content": prompt},
+        ],
+        tools=[{"type": "function", "function": {
+            "name": name,
+            "description": "提交会话标题",
+            "parameters": {
+                "type": "object",
+                "properties": {"title": {"type": "string", "minLength": 1, "maxLength": 28}},
+                "required": ["title"],
+                "additionalProperties": False,
+            },
+        }}],
+        config=config,
+    )
+    arguments: Any = None
+    for call in response.get("tool_calls") or ():
+        function = call.get("function") if isinstance(call, dict) else None
+        if isinstance(function, dict) and function.get("name") == name:
+            arguments = function.get("arguments")
+            break
+    if arguments is None:
+        arguments = extract_message_text(response.get("content") or "")
+    parsed = parse_tool_arguments(arguments, tool_name=name)
+    title = parsed.get("title") if parsed else None
+    if isinstance(title, str):
+        return " ".join(title.split())[:28].strip()
+    return ""
+
+
 async def generate_conversation_followup(
     llm: LLMClientProtocol,
     conversation: list[dict[str, Any]],
     *,
-    needs_title: bool,
     needs_project_title: bool = False,
     llm_config: LLMRequestConfig,
     trace_context: dict[str, str] | None = None,
@@ -453,14 +477,6 @@ async def generate_conversation_followup(
         "feedback_eligible",
         "feedback_scope",
     ]
-    if needs_title:
-        properties["title"] = {
-            "type": "string",
-            "description": "概括用户主要意图的简短会话标题",
-            "minLength": 1,
-            "maxLength": 28,
-        }
-        required.append("title")
     if needs_project_title:
         properties["project_title"] = {
             "type": "string",
@@ -482,11 +498,6 @@ async def generate_conversation_followup(
             },
         },
     }
-    title_instruction = (
-        "同时提交一个概括用户主要意图的简短会话标题。"
-        if needs_title
-        else "不要提交或修改会话标题。"
-    )
     instruction = {
         "role": "user",
         "content": (
@@ -517,7 +528,6 @@ async def generate_conversation_followup(
             "已经交付时仍可为 true。宁可少邀请一次，也不要每轮结束都打扰用户。"
             "feedback_scope 必须传 latest_result。"
             "完成状态、数字、结论、文件位置和地址必须有以上对话依据。"
-            f"{title_instruction}"
         ),
     }
 
@@ -589,11 +599,6 @@ async def generate_conversation_followup(
         return {}
 
     result: dict[str, Any] = {}
-    raw_title = submitted.get("title")
-    if needs_title and isinstance(raw_title, str):
-        title = " ".join(raw_title.split())[:28].strip()
-        if title:
-            result["title"] = title
     raw_project_title = submitted.get("project_title")
     if needs_project_title and isinstance(raw_project_title, str):
         project_title = " ".join(raw_project_title.split())[:40].strip()

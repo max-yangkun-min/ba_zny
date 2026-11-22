@@ -204,37 +204,6 @@ func TestRunnerMemoryRechecksActiveRunBeforeEffects(t *testing.T) {
 	}
 }
 
-func TestRunnerManualTitleDuringGenerationWinsCAS(t *testing.T) {
-	for _, pg := range []bool{false, true} {
-		t.Run(fmt.Sprintf("pg=%v", pg), func(t *testing.T) {
-			c, writes := finalizationFixtureDB(t, pg)
-			ctx := context.Background()
-			appendFinalizationRun(t, c, "r1", true)
-			if err := c.Consume(ctx, "s1"); err != nil {
-				t.Fatal(err)
-			}
-			generated := 0
-			f := NewRunnerFinalizer(c, writes, func(context.Context, consumer.Finalization) (consumer.FinalizationResult, error) {
-				generated++
-				if _, err := c.DB.Exec(`UPDATE sessions SET intent='manual title' WHERE id='s1'`); err != nil {
-					return consumer.FinalizationResult{}, err
-				}
-				return consumer.FinalizationResult{Data: json.RawMessage(`{"title":"automatic title"}`)}, nil
-			})
-			if err := f.Process(ctx, "s1", "r1"); err != nil {
-				t.Fatal(err)
-			}
-			var title string
-			if err := c.DB.QueryRow(`SELECT intent FROM sessions WHERE id='s1'`).Scan(&title); err != nil {
-				t.Fatal(err)
-			}
-			if generated != 1 || title != "manual title" {
-				t.Fatalf("generated=%d title=%q", generated, title)
-			}
-		})
-	}
-}
-
 func TestRunnerPlanningSummaryCommitsWithConsumption(t *testing.T) {
 	c, _ := finalizationFixture(t)
 	ctx := context.Background()
@@ -399,7 +368,7 @@ func TestRunnerFollowupRejectsNewMessageLessRun(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					wantTitle := "source title"
+					wantTitle := ""
 					if moment == "before-generation" {
 						wantTitle = "user title"
 						if _, err := c.DB.Exec(`UPDATE sessions SET intent='user title' WHERE id='s1'`); err != nil {

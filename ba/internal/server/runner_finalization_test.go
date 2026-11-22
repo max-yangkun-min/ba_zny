@@ -127,7 +127,7 @@ func appendFinalizationRun(t *testing.T, c consumer.Consumer, rid string, ended 
 	}
 }
 
-func TestRunnerFinalizationKeepsSourceTitleAndDiscardsStaleEffects(t *testing.T) {
+func TestRunnerFinalizationIgnoresSourceTitleAndDiscardsStaleEffects(t *testing.T) {
 	c, writes := finalizationFixture(t)
 	ctx := context.Background()
 	appendFinalizationRun(t, c, "r1", true)
@@ -153,7 +153,7 @@ func TestRunnerFinalizationKeepsSourceTitleAndDiscardsStaleEffects(t *testing.T)
 	if err := c.DB.QueryRow(`SELECT COUNT(*) FROM memories`).Scan(&memories); err != nil {
 		t.Fatal(err)
 	}
-	if title != "标题" || eligible.Valid || memories != 0 {
+	if title != "" || eligible.Valid || memories != 0 {
 		t.Fatalf("title=%s feedback=%+v memories=%d", title, eligible, memories)
 	}
 	h, err := sessions.ReadRootHistoryAt(c.Workspace, "s1")
@@ -253,7 +253,7 @@ func TestRunnerFinalizationPythonProjectWire(t *testing.T) {
 					if err = c.DB.QueryRow(`SELECT COUNT(*) FROM session_pending_finalization`).Scan(&pending); err != nil {
 						t.Fatal(err)
 					}
-					if title != "会话标题" || projectTitle != wantProjectTitle || feedback.Valid == stale || pending != 0 || generated != 1 {
+					if title != "" || projectTitle != wantProjectTitle || feedback.Valid == stale || pending != 0 || generated != 1 {
 						t.Fatalf("title=%q project=%q feedback=%+v pending=%d generated=%d", title, projectTitle, feedback, pending, generated)
 					}
 				})
@@ -572,7 +572,7 @@ func TestRunnerFinalizationChecksLatestUserBeforeAssistantArrives(t *testing.T) 
 			if err = c.DB.QueryRow(`SELECT intent,feedback_eligible_entry_id FROM sessions WHERE id='s1'`).Scan(&title, &feedback); err != nil {
 				t.Fatal(err)
 			}
-			if title != "kept title" || feedback.Valid != tc.wantFollowup {
+			if title != "" || feedback.Valid != tc.wantFollowup {
 				t.Fatalf("title=%q feedback=%+v", title, feedback)
 			}
 			h, err := sessions.ReadRootMetadataAt(c.Workspace, "s1")

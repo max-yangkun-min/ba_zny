@@ -25,7 +25,7 @@ func TestFinalizationNotifiesCommittedMetadataAndPreservesManualNames(t *testing
 			if _, err := c.DB.Exec(`INSERT INTO agent_board_project VALUES(1,'')`); err != nil {
 				t.Fatal(err)
 			}
-			expectedTitle, expectedProject := "自动标题", "自动项目"
+			expectedTitle, expectedProject := "", "自动项目"
 			if manual {
 				expectedTitle, expectedProject = "手动标题", "手动项目"
 				if _, err := c.DB.Exec(`UPDATE sessions SET intent=?,shared=TRUE`, expectedTitle); err != nil {
@@ -72,7 +72,7 @@ func TestFinalizationNotifiesCommittedMetadataAndPreservesManualNames(t *testing
 					t.Fatal("expected rollback")
 				}
 				if len(rooms) != 0 {
-					t.Fatal("rolled back title was broadcast")
+					t.Fatal("rolled back project metadata was broadcast")
 				}
 				f.ApplyTx = apply
 			}

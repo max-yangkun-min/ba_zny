@@ -183,7 +183,6 @@ type memoryOperation struct {
 }
 
 type finalizationData struct {
-	Title            string            `json:"title"`
 	ProjectID        *int64            `json:"project_id"`
 	ProjectTitle     string            `json:"project_title"`
 	UserID           string            `json:"user_entry_id"`
@@ -192,7 +191,7 @@ type finalizationData struct {
 	MemoryOperations []memoryOperation `json:"memory_operations"`
 }
 
-// NewRunnerFinalizer wires computed output to CAS titles, feedback, canonical
+// NewRunnerFinalizer wires computed output to conditional project naming, feedback, canonical
 // memory rows and R2 history writes. Generate is the Python business query;
 // it must use generate_finalization and return computed output only.
 func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, generate func(context.Context, consumer.Finalization) (consumer.FinalizationResult, error)) *consumer.Finalizer {
@@ -287,11 +286,6 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 		var err error
 		if !source.branchCurrent || (job.Task == "memory" && !source.runCurrent) {
 			return nil
-		}
-		if data.Title != "" {
-			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET intent=`+b(1)+` WHERE id=`+b(2)+` AND (intent='' OR intent IS NULL)`, data.Title, job.SessionID); err != nil {
-				return err
-			}
 		}
 		if data.ProjectID != nil && data.ProjectTitle != "" {
 			if _, err := tx.ExecContext(ctx, `UPDATE agent_board_project SET name=`+b(1)+` WHERE id=`+b(2)+` AND name=''`, data.ProjectTitle, *data.ProjectID); err != nil {

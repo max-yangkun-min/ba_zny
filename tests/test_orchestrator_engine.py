@@ -438,13 +438,15 @@ async def test_runner_finalization_stages_followup_and_memory_with_source_contex
     monkeypatch.setattr(finalization.MemoryManagerAgent, "run", memory_run)
     generated = await finalization.generate_finalization(engine, source)
     assert generated["next_task"] == "memory"
-    assert captured["needs_title"] is True
+    assert "needs_title" not in captured
+    assert "title" not in generated["data"]
     assert captured["llm_config"].model == "engine-model"
     assert captured["conversation"][-1]["content"] == "assistant-output"
     data = generated["records"][0]["data"]
     assert data["recaption"] == "本轮工作已经完成"
     assert data["final_artifacts"] == [{"kind": "file", "target": "报告.md", "label": "分析报告"}]
-    assert data["auto_title_generated"] and data["feedback_eligible"]
+    assert "auto_title_generated" not in data
+    assert data["feedback_eligible"]
     assert data["feedback_scope"] == "latest_result"
     assert engine.get_session(sid).intent == ""
     assert engine.session_manager.history_store(sid).entries() == []
@@ -459,27 +461,7 @@ async def test_runner_finalization_stages_followup_and_memory_with_source_contex
 
 
 @pytest.mark.asyncio
-async def test_manual_title_during_followup_is_not_overwritten_by_generation(monkeypatch, tmp_path):
-    from blade_agent.server import runner_finalization as finalization
-    engine = _new_engine(tmp_path)
-    sid = engine.create_session("")
-    started, release = asyncio.Event(), asyncio.Event()
-    async def followup(*args, **kwargs):
-        started.set()
-        await release.wait()
-        return {"title": "不应写入的标题", "recaption": "本轮已经完成"}
-    monkeypatch.setattr(finalization, "generate_conversation_followup", followup)
-    task = asyncio.create_task(finalization.generate_finalization(engine, _finalization_job(engine, sid)))
-    await asyncio.wait_for(started.wait(), 1)
-    engine.rename_session(sid, "手动标题")
-    release.set()
-    result = await task
-    assert result["data"]["title"] == "不应写入的标题"
-    assert engine.get_session(sid).intent == "手动标题"
-
-
-@pytest.mark.asyncio
-async def test_followup_keeps_internal_wakeups_and_cross_branch_title_lock(monkeypatch, tmp_path):
+async def test_followup_keeps_internal_wakeups(monkeypatch, tmp_path):
     from blade_agent.server import runner_finalization as finalization
     engine = _new_engine(tmp_path)
     sid = engine.create_session("")
@@ -491,7 +473,7 @@ async def test_followup_keeps_internal_wakeups_and_cross_branch_title_lock(monke
         {"kind": "post_chat_followup", "data": {"auto_title_generated": True}, "assistant_entry_id": "old-branch"},
     ])
     async def followup(*args, **kwargs):
-        assert kwargs["needs_title"] is False
+        assert "needs_title" not in kwargs
         return {"recaption": "已经完成", "suggestions": ["继续一"]}
     monkeypatch.setattr(finalization, "generate_conversation_followup", followup)
     result = await finalization.generate_finalization(engine, source)
@@ -561,10 +543,10 @@ async def test_followup_reuses_completed_turn_llm_config(monkeypatch, tmp_path):
         assert config.model == "turn-model"
         assert config.enable_thinking is False
         assert config.reasoning_level == "off"
-        return {"title": "会话模型标题"}
+        return {"recaption": "分析已完成"}
     monkeypatch.setattr(finalization, "generate_conversation_followup", followup)
     result = await finalization.generate_finalization(engine, _finalization_job(engine, sid, model="turn-model"))
-    assert result["data"]["title"] == "会话模型标题"
+    assert result["records"][0]["data"]["recaption"] == "分析已完成"
     assert engine.get_session(sid).intent == ""
 
 
@@ -587,6 +569,7 @@ async def test_followup_reuses_llm_config_and_structured_tool() -> None:
                             "arguments": json.dumps(
                                 {
                                     "title": "Paseo 项目开发",
+                                    "project_title": "Paseo",
                                     "recaption": "项目已经开发完成",
                                     "suggestions": ["继续验证", "查看代码", "准备发布"],
                                 },
@@ -603,18 +586,20 @@ async def test_followup_reuses_llm_config_and_structured_tool() -> None:
             {"role": "user", "content": "开发项目"},
             {"role": "assistant", "content": "已经完成"},
         ],
-        needs_title=True,
+        needs_project_title=True,
         llm_config=LLMRequestConfig(
             model="turn-model",
             enable_thinking=False,
         ),
     )
 
-    assert result["title"] == "Paseo 项目开发"
+    assert "title" not in result
+    assert result["project_title"] == "Paseo"
     assert result["recaption"] == "项目已经开发完成"
     assert result["suggestions"] == ["继续验证", "查看代码", "准备发布"]
     assert captured["messages"][-1]["role"] == "user"
     assert captured["tools"][0]["function"]["name"] == "submit_conversation_followup"
+    assert "title" not in captured["tools"][0]["function"]["parameters"]["properties"]
     assert captured["config"].model == "turn-model"
     assert captured["config"].enable_thinking is False
 
@@ -658,7 +643,6 @@ async def test_followup_missing_tool_is_ignored_without_title_fallback(
         result = await helpers_module.generate_conversation_followup(
             EmptyLLM(),
             [{"role": "user", "content": "请生成一份季度经营分析报告"}],
-            needs_title=True,
             llm_config=LLMRequestConfig(model="empty-model"),
             trace_context={
                 "X-Trace-Session-Id": "session-title-empty",
@@ -684,7 +668,6 @@ async def test_followup_failure_is_isolated(
         result = await helpers_module.generate_conversation_followup(
             FailingLLM(),
             [{"role": "user", "content": "请生成一份季度经营分析报告"}],
-            needs_title=True,
             llm_config=LLMRequestConfig(model="slow-model"),
             trace_context={
                 "X-Trace-Session-Id": "session-title-timeout",

@@ -1484,6 +1484,7 @@ func Run(args []string) error {
 		return runnerQuery.SessionMaintenance(ctx, map[string]any{"operation": "board-refresh", "session_id": sid, "run_id": rid, "ended": ended}, nil)
 	}
 	runnerConsumer = withBoardExecution(runnerConsumer, wakeChatQueue, boardUpdate)
+	runnerConsumer = withSessionTitles(ctx, runnerConsumer, runnerQuery, socketGateway.EmitRoom)
 	runnerMux := http.NewServeMux()
 	runnerMux.HandleFunc("POST /api/internal/runner/background/{operation}", backgroundHandler.internal)
 	payloadStore := payloads.New(database, driver == sessions.PostgreSQL, configuration.Workspace, sandboxports.ResolveHostID())

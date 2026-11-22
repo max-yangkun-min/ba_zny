@@ -1,6 +1,5 @@
 {
   "with_project": {
-    "title": "会话标题",
     "project_id": 42,
     "project_title": "项目标题",
     "user_entry_id": "user",
@@ -8,7 +7,6 @@
     "feedback_eligible": true
   },
   "without_project": {
-    "title": "会话标题",
     "user_entry_id": "user",
     "assistant_entry_id": "r1-assistant",
     "feedback_eligible": true
