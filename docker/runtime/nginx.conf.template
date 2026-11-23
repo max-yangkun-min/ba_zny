@@ -123,8 +123,7 @@ http {
         keepalive 32;
     }
 
-    # Ordinary Python requests use token affinity for cache locality. Routes
-    # that require process-local state have an explicit owner below.
+    # Ordinary Python requests use token affinity for cache locality.
     #
     # 故意不配 max_fails：worker 退出时保持 hash ring 稳定，由 entrypoint 带
     # 退避拉起。摘除节点会触发大规模 rehash，把长连接打散、制造热点，
@@ -199,15 +198,6 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
         location ^~ /api/internal/ { return 404; }
         location = /internal { return 404; }
         location ^~ /internal/ { return 404; }
-        # The auth SDK consumes OAuth state in the process that issued it.
-        location = /api/auth/login {
-            proxy_pass http://blade_agent_uvicorn;
-            include /etc/nginx/blade-agent-proxy.conf;
-        }
-        location = /api/auth/oauth/casdoor/callback {
-            proxy_pass http://blade_agent_uvicorn;
-            include /etc/nginx/blade-agent-proxy.conf;
-        }
         # /api/ must stay a plain prefix location: `ba routes --nginx` writes
         # one regex location per migrated route into the include above, and a
         # `^~` here outranks every regex, which silently sends each migrated

@@ -652,14 +652,15 @@ def test_runtime_nginx_keeps_token_affinity_for_http_workers() -> None:
         "/api/auth/oauth/casdoor/callback",
     ],
 )
-def test_runtime_nginx_keeps_auth_state_on_one_worker(route: str) -> None:
+def test_runtime_nginx_routes_browser_login_to_go(route: str) -> None:
     template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
-    location = _location_block(template, f"location = {route} {{")
-    assert "proxy_pass http://blade_agent_uvicorn;" in location
-    upstream = _location_block(template, "upstream blade_agent_uvicorn {")
-    assert re.findall(r"\bserver\s+(\S+);", upstream) == [
-        "127.0.0.1:${BLADE_AGENT_INTERNAL_PORT}"
-    ]
+    routes = (
+        RUNTIME_GO_ROUTES.read_text(encoding="utf-8")
+        + RUNTIME_GO_ROUTE_MAPS.read_text(encoding="utf-8")
+    )
+    assert f"location = {route} " not in template
+    for method in (("GET", "POST") if route.endswith("/login") else ("GET",)):
+        assert _nginx_request_owner(routes, method, route) == "go"
 
 
 @pytest.mark.parametrize("route", ["/api/auth/extension/authorize", "/api/auth/extension/token"])

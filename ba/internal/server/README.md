@@ -21,6 +21,7 @@
 
 ## 保留边界
 
+- 浏览器登录（`GET/POST /api/auth/login`）和 Casdoor 回调由 Go 处理。OAuth state 通过共享 Redis 保存 5 分钟，回调或登录表单提交时只能消费一次。登出、刷新、提供方列表和当前用户查询仍由 Python HTTP worker 处理。
 - `GET /api/version` 仍由 Python 公开提供，不在 Go 已接管路由表，也不加鉴权。
 - 会话列表（包括 `q` 搜索、URL 编码与重复参数）、详情、历史、`/turns`、
   `/turn-index`、`/turn-commands` 与全局搜索由 Go 接管；会话写入仍交给 Python。

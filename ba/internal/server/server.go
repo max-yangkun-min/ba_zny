@@ -104,6 +104,8 @@ const (
 )
 
 var routes = []route{
+	{path: authLoginPath, methods: []string{http.MethodGet, http.MethodPost}},
+	{path: authCallbackPath, methods: []string{http.MethodGet}},
 	{path: profilePath, methods: []string{http.MethodGet}},
 	{path: stylesPath, methods: []string{http.MethodGet}},
 	{path: styleSelectPath, methods: []string{http.MethodPost}},
@@ -885,6 +887,16 @@ func Run(args []string) error {
 	if err != nil {
 		return errors.New("invalid runner Redis configuration")
 	}
+	stateOptions := *redisOptions
+	stateOptions.ContextTimeoutEnabled = true
+	// GETDEL is single-use. A retry after a lost reply would report a false miss.
+	stateOptions.MaxRetries = -1
+	stateRedis := redis.NewClient(&stateOptions)
+	defer stateRedis.Close()
+	login := &oauthLogin{config: oauthConfig, chain: chain, redis: stateRedis}
+	if !oauthConfig.OAuth.Mock {
+		login.oidc = bladeauth.NewOIDCClient(oauthConfig.OAuth)
+	}
 	appTools := apprpc.New(ctx, redisOptions, func(ctx context.Context, r *http.Request) (string, error) {
 		if consoleAuth == nil {
 			return "", errors.New("application authentication unavailable")
@@ -1011,7 +1023,7 @@ func Run(args []string) error {
 	sessionReader := sessions.NewReader(database, driver)
 	portProxy := NewSandboxPortProxy(
 		authClient, database,
-		sandboxports.NewStore(database, driver == sessions.PostgreSQL), oauthConfig)
+		sandboxports.NewStore(database, driver == sessions.PostgreSQL), oauthConfig.Config)
 	configureBSSPortProxy(portProxy, database, driver == sessions.PostgreSQL)
 	previewPorts := newRootPreviewPorts(portProxy, configuration.Workspace)
 	defer previewPorts.Close()
@@ -1464,6 +1476,10 @@ func Run(args []string) error {
 			activeRoutes[i].handler = runtimeConfigHandler.Handler()
 		case modelsConfigPath:
 			activeRoutes[i].handler = runtimeConfigHandler.ModelsHandler()
+		case authLoginPath:
+			activeRoutes[i].handler = http.HandlerFunc(login.login)
+		case authCallbackPath:
+			activeRoutes[i].handler = http.HandlerFunc(login.callback)
 		case publicConfigPath:
 			activeRoutes[i].handler = publicConfigHandler.ConfigHandler()
 		case publicConfigAssetPath:

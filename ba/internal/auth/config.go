@@ -13,9 +13,28 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// LoadConfig uses the same deployment file discovery and effective defaults as
-// Python AuthConfig 0.4.20. repoRoot is supplied by the existing BA bootstrap.
+type LoginConfig struct {
+	bladeauth.Config
+	MockLoginPage   bool
+	MockUsers       []MockLoginUser
+	CallbackBaseURL string
+}
+
+type MockLoginUser struct {
+	Claims   bladeauth.Claims
+	Password string
+	profile  map[string]any
+}
+
+// LoadConfig returns the SDK configuration used by existing callers.
 func LoadConfig(repoRoot string) (bladeauth.Config, error) {
+	login, err := LoadLoginConfig(repoRoot)
+	return login.Config, err
+}
+
+// LoadLoginConfig uses the same deployment file discovery and effective defaults as
+// Python AuthConfig 0.4.20. repoRoot is supplied by the existing BA bootstrap.
+func LoadLoginConfig(repoRoot string) (LoginConfig, error) {
 	path := strings.TrimSpace(os.Getenv("OAUTH_CONFIG_YAML_PATH"))
 	if path == "" {
 		path = strings.TrimSpace(os.Getenv("OAUTH_CONFIG_YAML_DEFAULT_PATH"))
@@ -25,15 +44,15 @@ func LoadConfig(repoRoot string) (bladeauth.Config, error) {
 	}
 	path, err := expandHome(path)
 	if err != nil {
-		return bladeauth.Config{}, err
+		return LoginConfig{}, err
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return bladeauth.Config{}, fmt.Errorf("read OAuth configuration: %w", err)
+		return LoginConfig{}, fmt.Errorf("read OAuth configuration: %w", err)
 	}
 	var data map[string]any
 	if err := yaml.Unmarshal(raw, &data); err != nil {
-		return bladeauth.Config{}, fmt.Errorf("invalid OAuth YAML: %w", err)
+		return LoginConfig{}, fmt.Errorf("invalid OAuth YAML: %w", err)
 	}
 	if data == nil {
 		data = map[string]any{}
@@ -79,19 +98,19 @@ func LoadConfig(repoRoot string) (bladeauth.Config, error) {
 		case "secure":
 			b, e := pythonBool(value)
 			if e != nil {
-				return bladeauth.Config{}, fmt.Errorf("invalid %s", env)
+				return LoginConfig{}, fmt.Errorf("invalid %s", env)
 			}
 			parsed = b
 		case "public_port", "jwks_cache_ttl_seconds":
 			n, e := strconv.Atoi(value)
 			if e != nil {
-				return bladeauth.Config{}, fmt.Errorf("invalid %s", env)
+				return LoginConfig{}, fmt.Errorf("invalid %s", env)
 			}
 			parsed = n
 		case "revocation_cache_ttl_seconds":
 			n, e := strconv.ParseFloat(value, 64)
 			if e != nil {
-				return bladeauth.Config{}, fmt.Errorf("invalid %s", env)
+				return LoginConfig{}, fmt.Errorf("invalid %s", env)
 			}
 			parsed = n
 		}
@@ -99,7 +118,7 @@ func LoadConfig(repoRoot string) (bladeauth.Config, error) {
 	}
 	oauth, ok := data["oauth"].(map[string]any)
 	if !ok {
-		return bladeauth.Config{}, fmt.Errorf("oauth must be a mapping")
+		return LoginConfig{}, fmt.Errorf("oauth must be a mapping")
 	}
 	version := 2
 	if _, single := oauth["mock_user"]; single {
@@ -114,10 +133,10 @@ func LoadConfig(repoRoot string) (bladeauth.Config, error) {
 		if value := data[key]; value != nil {
 			parsed, e := strconv.Atoi(fmt.Sprint(value))
 			if e != nil || (parsed != 1 && parsed != 2) {
-				return bladeauth.Config{}, fmt.Errorf("%s must be 1 or 2", key)
+				return LoginConfig{}, fmt.Errorf("%s must be 1 or 2", key)
 			}
 			if explicitVersion != 0 && explicitVersion != parsed {
-				return bladeauth.Config{}, fmt.Errorf("configuration versions must match")
+				return LoginConfig{}, fmt.Errorf("configuration versions must match")
 			}
 			explicitVersion, version = parsed, parsed
 		}
@@ -125,32 +144,32 @@ func LoadConfig(repoRoot string) (bladeauth.Config, error) {
 	if version == 1 {
 		for _, key := range []string{"mock_users", "mock_users_file"} {
 			if _, exists := oauth[key]; exists {
-				return bladeauth.Config{}, fmt.Errorf("config_version=1 does not support oauth.%s", key)
+				return LoginConfig{}, fmt.Errorf("config_version=1 does not support oauth.%s", key)
 			}
 		}
 	}
 	if file, exists := oauth["mock_users_file"]; exists && file != nil {
 		if _, exists := oauth["mock_users"]; exists {
-			return bladeauth.Config{}, fmt.Errorf("mock_users and mock_users_file cannot be combined")
+			return LoginConfig{}, fmt.Errorf("mock_users and mock_users_file cannot be combined")
 		}
 		name, ok := file.(string)
 		if !ok || strings.TrimSpace(name) == "" {
-			return bladeauth.Config{}, fmt.Errorf("invalid mock_users_file")
+			return LoginConfig{}, fmt.Errorf("invalid mock_users_file")
 		}
 		name, err = expandHome(name)
 		if err != nil {
-			return bladeauth.Config{}, err
+			return LoginConfig{}, err
 		}
 		if !filepath.IsAbs(name) {
 			name = filepath.Join(filepath.Dir(path), name)
 		}
 		usersRaw, e := os.ReadFile(name)
 		if e != nil {
-			return bladeauth.Config{}, fmt.Errorf("read mock users: %w", e)
+			return LoginConfig{}, fmt.Errorf("read mock users: %w", e)
 		}
 		var users any
 		if e = yaml.Unmarshal(usersRaw, &users); e != nil {
-			return bladeauth.Config{}, fmt.Errorf("invalid mock users YAML: %w", e)
+			return LoginConfig{}, fmt.Errorf("invalid mock users YAML: %w", e)
 		}
 		if users == nil {
 			users = []any{}
@@ -163,40 +182,40 @@ func LoadConfig(repoRoot string) (bladeauth.Config, error) {
 			} else if value, exists := mapping["users"]; exists {
 				users = value
 			} else {
-				return bladeauth.Config{}, fmt.Errorf("mock users mapping requires mock_users or users")
+				return LoginConfig{}, fmt.Errorf("mock users mapping requires mock_users or users")
 			}
 		}
 		if _, ok := users.([]any); !ok {
-			return bladeauth.Config{}, fmt.Errorf("mock users must be a list")
+			return LoginConfig{}, fmt.Errorf("mock users must be a list")
 		}
 		oauth["mock_users"] = users
 	}
 	if oauth["mock_user"] != nil {
 		if _, exists := oauth["mock_users"]; exists {
-			return bladeauth.Config{}, fmt.Errorf("mock_user and mock_users cannot be combined")
+			return LoginConfig{}, fmt.Errorf("mock_user and mock_users cannot be combined")
 		}
 	}
 	for _, key := range []string{"client_id", "client_secret"} {
 		if _, ok := oauth[key].(string); !ok {
-			return bladeauth.Config{}, fmt.Errorf("oauth.%s is required", key)
+			return LoginConfig{}, fmt.Errorf("oauth.%s is required", key)
 		}
 	}
 	if verify, exists := data["verify"]; exists {
 		mapping, ok := verify.(map[string]any)
 		if !ok {
-			return bladeauth.Config{}, fmt.Errorf("verify must be a mapping")
+			return LoginConfig{}, fmt.Errorf("verify must be a mapping")
 		}
 		for key := range mapping {
 			switch key {
 			case "mode", "issuer", "audience", "allowed_clients", "revocation_check", "revocation_cache_ttl_seconds":
 			default:
-				return bladeauth.Config{}, fmt.Errorf("unknown verify field %s", key)
+				return LoginConfig{}, fmt.Errorf("unknown verify field %s", key)
 			}
 		}
 	}
 	if cookie, exists := data["cookie"]; exists {
 		if _, ok := cookie.(map[string]any); !ok {
-			return bladeauth.Config{}, fmt.Errorf("cookie must be a mapping")
+			return LoginConfig{}, fmt.Errorf("cookie must be a mapping")
 		}
 	}
 	for section, fields := range map[string][]string{
@@ -211,16 +230,16 @@ func LoadConfig(repoRoot string) (bladeauth.Config, error) {
 		}
 		for _, field := range fields {
 			if value, exists := mapping[field]; exists && value == nil {
-				return bladeauth.Config{}, fmt.Errorf("%s cannot be null", strings.TrimPrefix(section+"."+field, "."))
+				return LoginConfig{}, fmt.Errorf("%s cannot be null", strings.TrimPrefix(section+"."+field, "."))
 			}
 		}
 	}
 	if err := normalizeConfigBooleans(data); err != nil {
-		return bladeauth.Config{}, err
+		return LoginConfig{}, err
 	}
 	encoded, err := json.Marshal(data)
 	if err != nil {
-		return bladeauth.Config{}, fmt.Errorf("invalid OAuth configuration")
+		return LoginConfig{}, fmt.Errorf("invalid OAuth configuration")
 	}
 	cfg := bladeauth.DefaultConfig()
 	cfg.OAuth.Provider = "casdoor"
@@ -229,21 +248,21 @@ func LoadConfig(repoRoot string) (bladeauth.Config, error) {
 	cfg.Verify.RevocationCheck = "online"
 	cfg.Verify.RevocationCacheTTLSeconds = 5
 	if err = json.Unmarshal(encoded, &cfg); err != nil {
-		return bladeauth.Config{}, fmt.Errorf("invalid OAuth configuration types: %w", err)
+		return LoginConfig{}, fmt.Errorf("invalid OAuth configuration types: %w", err)
 	}
 	if err = validateMockLogin(oauth, cfg.OAuth.Mock); err != nil {
-		return bladeauth.Config{}, err
+		return LoginConfig{}, err
 	}
 	if err = validateConfig(cfg); err != nil {
-		return bladeauth.Config{}, err
+		return LoginConfig{}, err
 	}
 	if !cfg.OAuth.Mock {
 		endpoint := strings.TrimRight(strings.TrimSpace(os.Getenv("BLADE_SERVICE_OAUTH_URL")), "/")
 		if endpoint == "" {
-			return bladeauth.Config{}, fmt.Errorf("non-mock authentication requires BLADE_SERVICE_OAUTH_URL")
+			return LoginConfig{}, fmt.Errorf("non-mock authentication requires BLADE_SERVICE_OAUTH_URL")
 		}
 		if err := validateOAuthEndpoint(endpoint); err != nil {
-			return bladeauth.Config{}, err
+			return LoginConfig{}, err
 		}
 		cfg.OAuth.InternalEndpoint = endpoint
 	}
@@ -253,7 +272,55 @@ func LoadConfig(repoRoot string) (bladeauth.Config, error) {
 	if cfg.JWKSCacheTTL == 0 {
 		cfg.JWKSCacheTTL = -1
 	}
-	return cfg, nil
+	login := LoginConfig{Config: cfg}
+	if value := data["callback_base_url"]; value != nil {
+		callback, ok := value.(string)
+		if !ok {
+			return LoginConfig{}, fmt.Errorf("invalid callback_base_url")
+		}
+		login.CallbackBaseURL = callback
+	}
+	login.MockLoginPage, _ = oauth["mock_login_page"].(bool)
+	if login.CallbackBaseURL == "" {
+		if _, configured := data["callback_base_url"]; !configured {
+			login.CallbackBaseURL = os.Getenv("CALLBACK_BASE_URL")
+		}
+	}
+	rawUsers, _ := oauth["mock_users"].([]any)
+	if cfg.OAuth.MockUser != nil {
+		rawUsers = []any{oauth["mock_user"]}
+	}
+	claims := cfg.OAuth.MockUsers
+	if cfg.OAuth.MockUser != nil {
+		claims = []bladeauth.Claims{*cfg.OAuth.MockUser}
+	}
+	for i, user := range claims {
+		raw, _ := rawUsers[i].(map[string]any)
+		password, _ := raw["password"].(string)
+		profile := make(map[string]any)
+		for _, field := range []string{
+			"email", "name", "preferred_username", "picture", "given_name", "family_name",
+			"phone", "affiliation", "title", "language", "roles", "permissions", "groups", "properties",
+		} {
+			switch value := raw[field].(type) {
+			case string:
+				profile[field] = value
+			case []any:
+				if len(value) > 0 {
+					profile[field] = value
+				}
+			case map[string]any:
+				if len(value) > 0 {
+					profile[field] = value
+				}
+			}
+		}
+		login.MockUsers = append(login.MockUsers, MockLoginUser{Claims: user, Password: password, profile: profile})
+	}
+	if cfg.OAuth.Mock && len(login.MockUsers) == 0 {
+		login.MockUsers = []MockLoginUser{{Claims: *bladeauth.DefaultMockUser()}}
+	}
+	return login, nil
 }
 
 func validateConfig(cfg bladeauth.Config) error {
@@ -304,7 +371,7 @@ func validateConfig(cfg bladeauth.Config) error {
 	if cfg.OAuth.MockUser != nil {
 		users = []bladeauth.Claims{*cfg.OAuth.MockUser}
 	}
-	if cfg.OAuth.Mock && len(users) == 0 {
+	if cfg.OAuth.Mock && cfg.OAuth.MockUsers != nil && len(users) == 0 {
 		return fmt.Errorf("mock authentication requires configured users")
 	}
 	seen := map[string]bool{}
@@ -397,6 +464,9 @@ func validateMockLogin(oauth map[string]any, mock bool) error {
 	users, _ := oauth["mock_users"].([]any)
 	if single := oauth["mock_user"]; single != nil {
 		users = []any{single}
+	}
+	if len(users) == 0 {
+		return fmt.Errorf("mock login users require passwords")
 	}
 	identifiers := map[string]bool{}
 	for _, raw := range users {

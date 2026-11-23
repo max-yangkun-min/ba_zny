@@ -244,12 +244,12 @@ func (c *localAuthChain) licenseError(ctx context.Context, token string) error {
 
 func buildLocalAuthChain(
 	ctx context.Context, repoRoot string, database *sql.DB, driver sessions.Driver, databaseOptions db.Options,
-) (*localAuthChain, bladeauth.Config, func(), error) {
-	oauth, err := auth.LoadConfig(repoRoot)
+) (*localAuthChain, auth.LoginConfig, func(), error) {
+	oauth, err := auth.LoadLoginConfig(repoRoot)
 	if err != nil {
 		return nil, oauth, nil, fmt.Errorf("load OAuth configuration: %w", err)
 	}
-	verifier, err := auth.NewCredentialVerifier(oauth)
+	verifier, err := auth.NewCredentialVerifier(oauth.Config)
 	if err != nil {
 		return nil, oauth, nil, fmt.Errorf("configure credential verification: %w", err)
 	}

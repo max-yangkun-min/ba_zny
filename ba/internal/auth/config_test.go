@@ -277,3 +277,52 @@ func TestLegacyEnvironmentNullBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadConfigBrowserLogin(t *testing.T) {
+	const base = "oauth:\n  client_id: ba\n  client_secret: test\n  mock: true\n"
+	for _, tc := range []struct {
+		name, version, fields, sub, password string
+	}{
+		{"v1", "1", "  mock_user: {sub: first, preferred_username: one, password: ' pass '}\n", "first", " pass "},
+		{"v2", "2", "  mock_users: [{sub: first, email: one@example.test, password: pass}, {sub: second, preferred_username: two, password: other}]\n", "first", "pass"},
+		{"file", "2", "  mock_users_file: users.yaml\n", "file-user", "file-pass"},
+		{"missing password", "2", "  mock_users: [{sub: user, preferred_username: one}]\n", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeConfig(t, "config_version: "+tc.version+"\ncallback_base_url: https://fallback.test/callback\n"+base+"  mock_login_page: yes\n"+tc.fields)
+			if tc.name == "file" {
+				if err := os.WriteFile(filepath.Join(filepath.Dir(path), "users.yaml"), []byte("users: [{sub: file-user, email: one@example.test, password: file-pass}]"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, err := LoadLoginConfig("unused")
+			if tc.sub == "" {
+				if err == nil || !strings.Contains(err.Error(), "password") {
+					t.Fatalf("expected password validation, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !cfg.MockLoginPage || cfg.MockUsers[0].Claims.Sub != tc.sub || cfg.MockUsers[0].Password != tc.password ||
+				cfg.CallbackBaseURL != "https://fallback.test/callback" {
+				t.Fatal("login metadata was lost")
+			}
+			if tc.name == "v2" && cfg.MockUsers[1].Claims.Sub != "second" {
+				t.Fatal("mock user order changed")
+			}
+		})
+	}
+	t.Run("default", func(t *testing.T) {
+		writeConfig(t, base)
+		cfg, err := LoadLoginConfig("unused")
+		if err != nil || len(cfg.MockUsers) != 1 || cfg.MockUsers[0].Claims.Sub != bladeauth.DefaultMockUser().Sub {
+			t.Fatalf("default mock user unavailable: %v", err)
+		}
+		t.Setenv("BLADE_ENV", "production")
+		if _, err := LoadLoginConfig("unused"); err == nil || !strings.Contains(err.Error(), "production forbids mock") {
+			t.Fatalf("production mock was not rejected: %v", err)
+		}
+	})
+}

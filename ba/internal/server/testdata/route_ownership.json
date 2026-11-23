@@ -1,5 +1,61 @@
 [
   {
+    "name": "oauth-login",
+    "method": "GET",
+    "uri": "/api/auth/login",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "oauth-login-submit",
+    "method": "POST",
+    "uri": "/api/auth/login",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "oauth-callback",
+    "method": "GET",
+    "uri": "/api/auth/oauth/casdoor/callback?code=c&state=s",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "oauth-logout",
+    "method": "POST",
+    "uri": "/api/auth/logout",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "oauth-refresh",
+    "method": "POST",
+    "uri": "/api/auth/refresh",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "oauth-providers",
+    "method": "GET",
+    "uri": "/api/auth/providers",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "oauth-me",
+    "method": "GET",
+    "uri": "/api/auth/me",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
     "name": "session-run-result",
     "method": "GET",
     "uri": "/api/sessions/s1/runs/ex1",
