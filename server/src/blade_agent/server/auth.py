@@ -25,6 +25,8 @@ from sqlalchemy import event
 from sqlalchemy.exc import DBAPIError, IntegrityError, TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session
 
+from blade_agent.host.runner_reads import runner_read
+
 from . import db
 from .db_models import (
     AuthUser,
@@ -623,6 +625,7 @@ class UserDB:
             s.commit()
         return self.get_user_profile(user_id)
 
+    @runner_read
     def get_preference(self, user_id: str, key: str) -> str | None:
         with self._session() as s:
             row = s.execute(

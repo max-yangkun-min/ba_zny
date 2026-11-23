@@ -26,6 +26,7 @@ from blade_agent.host.agent_biz_role import AgentBizRoleStore
 from blade_agent.host.sessions import PayloadLogStore
 from blade_agent.host.sessions.manager import SessionManager
 from blade_agent.host.memory import Mem0Client
+from blade_agent.host.runner_reads import runner_read
 from blade_agent.host.sandbox.shell_env import rewrite_loopback_proxy
 from blade_agent.host.service_endpoints import public_service_url
 from blade_agent.host.agent_board import AgentBoardStore
@@ -1130,6 +1131,13 @@ def compose_blade_cli_env(
     Token 优先取该用户最近同步的系统 PAT，其次取最新的手动 PAT。
     无可用 token 时只设 URL，由 CLI 自身报错给出修复指引。
     """
+    return _compose_blade_cli_env(_api_key_store, user_id, session_id, bearer_token)
+
+
+@runner_read
+def _compose_blade_cli_env(
+    store: "ApiKeyStore | None", user_id: str, session_id: str | None, bearer_token: str | None,
+) -> dict[str, str]:
     env: dict[str, str] = {}
 
     base = os.environ.get("BLADE_PUBLIC_API_URL", "").strip()
@@ -1137,7 +1145,6 @@ def compose_blade_cli_env(
         base = public_service_url("agent") or _DEFAULT_LOOPBACK_API_URL
     env["BLADE_API_URL"] = rewrite_loopback_proxy(base)
 
-    store = _api_key_store
     from blade_agent.host.sessions.anonymous import anonymous_session_id, session_token
 
     anonymous_id = anonymous_session_id(user_id)

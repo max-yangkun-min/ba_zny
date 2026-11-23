@@ -30,6 +30,16 @@ def runner_read_scope() -> Iterator[None]:
         _reads.reset(token)
 
 
+@contextmanager
+def without_runner_reads() -> Iterator[None]:
+    """Keep request snapshots out of background work scheduled in this block."""
+    token = _reads.set(None)
+    try:
+        yield
+    finally:
+        _reads.reset(token)
+
+
 class _ReadOwner:
     """Keep the owner alive and compare by identity, including unhashable facades."""
 

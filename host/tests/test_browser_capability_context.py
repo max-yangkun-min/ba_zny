@@ -39,6 +39,8 @@ async def test_policy_read_failure_replaces_previously_allowed_context():
 
 @pytest.mark.asyncio
 async def test_capability_metadata_uses_verified_subject_without_allocating(monkeypatch):
+    import threading
+
     import httpx
     from blade_agent.host.sandbox import browser_capability as reader
     requests = []
@@ -49,6 +51,14 @@ async def test_capability_metadata_uses_verified_subject_without_allocating(monk
         assert request.headers["authorization"] == "Bearer service-only"
         return httpx.Response(200, json={"enabled": False, "source": "global", "reason": "BROWSER_DISABLED", "revision": "policy"})
     client = httpx.AsyncClient
+    create_ssl_context = httpx.create_ssl_context
+    loop_thread = threading.get_ident()
+
+    def load_ca_certificates(**kwargs):
+        assert threading.get_ident() != loop_thread
+        return create_ssl_context(**kwargs)
+
+    monkeypatch.setattr(reader.httpx, "create_ssl_context", load_ca_certificates)
     monkeypatch.setenv("BLADE_SANDBOX_CLUSTER_URL", "http://control.test")
     monkeypatch.setenv("BLADE_OS_SERVICE_TOKEN", "service-only")
     monkeypatch.setattr(reader.httpx, "AsyncClient", lambda **kwargs: client(transport=httpx.MockTransport(handle), **kwargs))

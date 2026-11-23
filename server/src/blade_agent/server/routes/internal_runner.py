@@ -6,6 +6,7 @@ import asyncio
 import errno
 import hashlib
 import json
+import logging
 import inspect
 import sys
 from collections.abc import Sequence
@@ -13,12 +14,13 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 import tempfile
+from time import perf_counter
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from blade_agent.host.runner_reads import runner_read, runner_read_scope
+from blade_agent.host.runner_reads import runner_read, runner_read_scope, without_runner_reads
 from blade_agent.host.run_credentials import scoped_run_registry_token
 from blade_agent.host._async_io import run_sync_cancellation_safe
 from blade_agent.host.checkpoints import SKILL_EDITOR_SOLUTION_ID, is_file_checkpoints_enabled
@@ -78,6 +80,7 @@ def _prefix_code_fingerprint() -> str:
     return digest.hexdigest()
 
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/internal/runner", include_in_schema=False)
 _PREFIX_CODE_FINGERPRINT = _prefix_code_fingerprint()
 
@@ -242,16 +245,19 @@ def _prepare_history_conflict():
 def _prepare_history(engine: Any, session_id: str, *, allow_append: bool = False) -> JsonlHistoryStore:
     manager: SessionManager = engine.session_manager
     if callable(getattr(manager, "prepare_history_store", None)):
-        return manager.prepare_history_store(session_id, allow_append=allow_append)
+        if allow_append:
+            return manager.prepare_history_store(session_id, allow_append=True)
+        return manager.prepare_history_store(session_id)
     return manager.history_store(session_id)
 
 
+@runner_read
 def _prepare_mode(engine: Any, session_id: str, branch_tip: str | None = None, *, allow_append: bool = False) -> str:
     manager = engine.session_manager
     reader = getattr(manager, "prepare_history_store", None)
     if not callable(reader):
         return manager.get_mode(session_id, branch_tip=branch_tip) if branch_tip is not None else manager.get_mode(session_id)
-    return manager.mode_manager.get_mode(reader(session_id, allow_append=allow_append), branch_tip)
+    return manager.mode_manager.get_mode(_prepare_history(engine, session_id, allow_append=allow_append), branch_tip)
 
 
 def _branch_run_spec(entries: Sequence[dict[str, Any]], branch_tip: str | None, branch_entries: Sequence[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -377,6 +383,11 @@ def _prepare_prefix_key(
     return hashlib.sha256(json.dumps(values, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+@runner_read
+def _read_model_profile(engine: Any, model: str | None, user_id: str) -> LLMProfile:
+    return resolve_user_model_profile(engine, model, user_id)
+
+
 def _run_spec_and_prompt(
     engine: Any, lookup: RunLookup, resolved_input: ChatInput | None = None,
     *, capabilities: dict[str, Any] | None = None,
@@ -499,7 +510,7 @@ def _run_spec_and_prompt(
         effective_thinking = getattr(getattr(engine, "_profile", None), "enable_thinking", None)
     provider = None
     if not tools_only:
-        profile = resolve_user_model_profile(engine, model, lookup.user_id).with_request(LLMRequestConfig(
+        profile = _read_model_profile(engine, model, lookup.user_id).with_request(LLMRequestConfig(
             enable_thinking=effective_thinking,
             reasoning_level=input.reasoning_level_override,
         ))
@@ -1076,7 +1087,7 @@ def _read_get_credential(
     runtime_services = engine.runtime_services
     model = (input.model_override
              or mode.model_override or config.model or runtime_services.config.default_model)
-    profile = profile or resolve_user_model_profile(engine, model, lookup.user_id)
+    profile = profile or _read_model_profile(engine, model, lookup.user_id)
     env = deps.compose_blade_cli_env(lookup.user_id, session_id=lookup.session_id)
     return {
         "llm_api_key": profile.api_key,
@@ -1310,64 +1321,105 @@ class PrepareLookup(ToolEnvLookup):
     recovering: bool = False
 
 
+@contextmanager
+def _observe_prepare(lookup: PrepareLookup):
+    started = perf_counter()
+    phases: dict[str, float] = {}
+    status = 200
+
+    @contextmanager
+    def phase(name: str):
+        phase_started = perf_counter()
+        try:
+            yield
+        finally:
+            phases[name] = (perf_counter() - phase_started) * 1000
+
+    try:
+        yield phase
+    except HTTPException as exc:
+        status = exc.status_code
+        raise
+    except asyncio.CancelledError:
+        status = 499
+        raise
+    except Exception:
+        status = 500
+        raise
+    finally:
+        total_ms = (perf_counter() - started) * 1000
+        if total_ms >= 500 or logger.isEnabledFor(logging.DEBUG):
+            timings = {name: round(ms, 2) for name, ms in phases.copy().items()}
+            logger.log(
+                logging.WARNING if total_ms >= 500 else logging.DEBUG,
+                "runner prepare section=%s status=%d total_ms=%.2f phases_ms=%s",
+                lookup.section, status, total_ms, timings,
+                extra={"prepare_ms": timings, "prepare_total_ms": round(total_ms, 2),
+                       "prepare_section": lookup.section, "prepare_status": status},
+            )
+
+
 @router.post("/prepare")
 async def prepare_run(
     lookup: PrepareLookup,
     _service: None = Depends(service_auth.require_service_auth),
     engine: Any = Depends(deps.get_engine),
 ) -> dict[str, Any]:
-    with _prepare_history_conflict(), runner_read_scope():
+    with _observe_prepare(lookup) as phase, _prepare_history_conflict(), runner_read_scope():
         manager: SessionManager | None = getattr(engine, "session_manager", None)
         history_reader = (manager.prepare_history_store
                           if manager is not None and callable(getattr(manager, "prepare_history_store", None))
                           else None)
-        def read() -> tuple[dict[str, Any], Any, ChatInput | None]:
-            _owned_session(engine, lookup)
-            if callable(history_reader):
-                history_reader(lookup.session_id)
+        def read() -> tuple[dict[str, Any], Any, ChatInput | None, PrepareHistoryStore | None]:
+            with phase("session_history_open"):
+                _owned_session(engine, lookup)
+                history = history_reader(lookup.session_id) if history_reader is not None else None
             value: dict[str, Any] = {}
             prompt = None
             resolved_input = None
             if lookup.section in {"all", "spec", "context"}:
-                if lookup.section == "spec":
-                    spec = _run_spec(engine, lookup)
-                else:
-                    resolved_input = _resolve_run_input(engine, lookup)
-                    runtime_services = getattr(engine, "runtime_services", None)
-                    resolve_capabilities = getattr(runtime_services, "resolve_prompt_capabilities", None)
-                    capabilities = (resolve_capabilities(lookup.user_id) if callable(resolve_capabilities)
-                                    and (resolved_input is None or resolved_input.start_reason not in {"manual-compaction", "replay"}) else None)
-                    if capabilities is not None:
-                        value["capabilities"] = capabilities
-                    spec, prompt = _run_spec_and_prompt(engine, lookup, resolved_input, capabilities=capabilities)
-                    if "_prefix_key" in spec:
-                        value["prefix_key"] = spec.pop("_prefix_key")
-                        value["prefix_reused"] = spec.pop("_prefix_reused")
+                with phase("spec_prefix_prompt"):
+                    if lookup.section == "spec":
+                        spec = _run_spec(engine, lookup)
+                    else:
+                        resolved_input = _resolve_run_input(engine, lookup)
+                        runtime_services = getattr(engine, "runtime_services", None)
+                        resolve_capabilities = getattr(runtime_services, "resolve_prompt_capabilities", None)
+                        capabilities = (resolve_capabilities(lookup.user_id) if callable(resolve_capabilities)
+                                        and (resolved_input is None or resolved_input.start_reason not in {"manual-compaction", "replay"}) else None)
+                        if capabilities is not None:
+                            value["capabilities"] = capabilities
+                        spec, prompt = _run_spec_and_prompt(engine, lookup, resolved_input, capabilities=capabilities)
+                        if "_prefix_key" in spec:
+                            value["prefix_key"] = spec.pop("_prefix_key")
+                            value["prefix_reused"] = spec.pop("_prefix_reused")
                 if lookup.section in {"all", "spec"}:
-                    from blade_agent.host.sandbox.runner_spec import runner_sandbox_spec
-                    runtime = engine._execution_runtime.runtime_for_session(lookup.session_id)
-                    provider = runtime.sandbox.provider
-                    sandbox_spec = runner_sandbox_spec(provider)
-                    if "sandbox_service" not in sandbox_spec:
-                        raise RuntimeError("sandbox runner configuration did not resolve through BSS")
-                    spec["sandbox_service_spec"] = sandbox_spec["sandbox_service"]
-                    spec["bg_wrapper_path"] = sandbox_spec["bg_wrapper_path"]
-                    spec["bg_container_root"] = provider._background.container_root()
+                    with phase("sandbox_spec"):
+                        from blade_agent.host.sandbox.runner_spec import runner_sandbox_spec
+                        runtime = engine._execution_runtime.runtime_for_session(lookup.session_id)
+                        provider = runtime.sandbox.provider
+                        sandbox_spec = runner_sandbox_spec(provider)
+                        if "sandbox_service" not in sandbox_spec:
+                            raise RuntimeError("sandbox runner configuration did not resolve through BSS")
+                        spec["sandbox_service_spec"] = sandbox_spec["sandbox_service"]
+                        spec["bg_wrapper_path"] = sandbox_spec["bg_wrapper_path"]
+                        spec["bg_container_root"] = provider._background.container_root()
                 value["spec"] = spec
-            tools_only = lookup.section == "all" and spec.get("start_reason") == "replay" and spec.get("provider") is None
-            if tools_only:
-                env = deps.compose_blade_cli_env(lookup.user_id, session_id=lookup.session_id)
-                value["credential"] = {"blade_api_token": env.get("BLADE_API_TOKEN")}
-            elif lookup.section in {"all", "credential"}:
-                value["credential"] = _read_get_credential(lookup, engine, resolved_input=resolved_input)
-            if lookup.section in {"all", "env"}:
-                value.update(_read_resolve_tool_env(lookup, engine))
-            return value, prompt, resolved_input
+            with phase("credentials_tool_env"):
+                tools_only = lookup.section == "all" and spec.get("start_reason") == "replay" and spec.get("provider") is None
+                if tools_only:
+                    env = deps.compose_blade_cli_env(lookup.user_id, session_id=lookup.session_id)
+                    value["credential"] = {"blade_api_token": env.get("BLADE_API_TOKEN")}
+                elif lookup.section in {"all", "credential"}:
+                    value["credential"] = _read_get_credential(lookup, engine, resolved_input=resolved_input)
+                if lookup.section in {"all", "env"}:
+                    value.update(_read_resolve_tool_env(lookup, engine))
+            return value, prompt, resolved_input, history
 
         from blade_agent.host.sandbox.cluster_route import SandboxCapacityUnavailable
 
         try:
-            value, prompt, resolved_input = await asyncio.to_thread(read)
+            value, prompt, resolved_input, history = await asyncio.to_thread(read)
         except SandboxCapacityUnavailable as exc:
             raise HTTPException(status_code=503, detail={"code": "sandbox_capacity_unavailable"}) from exc
         sync_plugins = (
@@ -1379,20 +1431,24 @@ async def prepare_run(
             lookup.section == "all" and value["spec"].get("start_reason") != "manual-compaction"
             and not (value["spec"].get("start_reason") == "replay" and value["spec"].get("provider") is None)
         )
-        registry_token = await _registry_token(lookup) if sync_plugins or load_context else None
-        if sync_plugins:
-            with scoped_run_registry_token(lookup.session_id, registry_token):
-                engine._resources.sync.ensure(lookup.session_id)
+        if sync_plugins or load_context:
+            with phase("registry_token_plugin_sync"):
+                registry_token = await _registry_token(lookup)
+                if sync_plugins:
+                    # AccountSync.ensure only schedules its loop-owned background task.
+                    with without_runner_reads(), scoped_run_registry_token(lookup.session_id, registry_token):
+                        engine._resources.sync.ensure(lookup.session_id)
         if load_context:
-            context_fields = {"registry_token": registry_token}
-            if "env" in value:
-                context_fields["environment_keys"] = sorted(value["env"])
-            lookup = lookup.model_copy(update=context_fields)
-            value.update(await load_context_atoms(lookup, engine=engine, prepared=(value["spec"], prompt), resolved_input=resolved_input))
-        if callable(history_reader):
-            store = await asyncio.to_thread(history_reader, lookup.session_id)
-            await asyncio.to_thread(store.validate)
-            value["history_version"] = store.fingerprint if store._identity is not None else "missing"
+            with phase("context_atoms"):
+                context_fields = {"registry_token": registry_token}
+                if "env" in value:
+                    context_fields["environment_keys"] = sorted(value["env"])
+                lookup = lookup.model_copy(update=context_fields)
+                value.update(await load_context_atoms(lookup, engine=engine, prepared=(value["spec"], prompt), resolved_input=resolved_input))
+        if history is not None:
+            with phase("final_validate"):
+                await asyncio.to_thread(history.validate)
+                value["history_version"] = history.fingerprint if history._identity is not None else "missing"
         return value
 
 

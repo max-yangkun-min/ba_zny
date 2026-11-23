@@ -7,6 +7,8 @@ from urllib.parse import quote
 
 import httpx
 
+from .blocking_io import sandbox_support_to_thread
+
 
 async def read_browser_capability(user_id: str, *, binding: Mapping[str, str | int] | None = None) -> dict[str, object]:
     base = os.environ.get("BLADE_SANDBOX_CLUSTER_URL", "").strip().rstrip("/")
@@ -16,9 +18,11 @@ async def read_browser_capability(user_id: str, *, binding: Mapping[str, str | i
         headers = {"Authorization": f"Bearer {token}"}
     else:
         from ._bss_mirror import _panel_target
-        panel, headers = _panel_target(user_id, binding=binding)
+        panel, headers = await sandbox_support_to_thread(_panel_target, user_id, binding=binding)
         url = f"{panel}/api/browser-policy/{quote(user_id, safe='')}"
-    async with httpx.AsyncClient(timeout=5, trust_env=False, verify=httpx.create_ssl_context(trust_env=True)) as client:
+    # Loading CA certificates performs synchronous disk reads and parsing.
+    ssl_context = await sandbox_support_to_thread(httpx.create_ssl_context, trust_env=True)
+    async with httpx.AsyncClient(timeout=5, trust_env=False, verify=ssl_context) as client:
         response = await client.get(url, headers=headers)
         response.raise_for_status()
         data = response.json()

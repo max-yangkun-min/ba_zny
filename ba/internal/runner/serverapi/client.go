@@ -399,6 +399,36 @@ func (c *Client) PrepareSandbox(ctx context.Context, lookup Lookup) (PreparedSan
 }
 
 func (c *Client) PrepareRun(ctx context.Context, lookup Lookup) (PreparedRun, error) {
+	started := time.Now()
+	value, err := c.prepareRun(ctx, lookup)
+	// The HTTP metric in post excludes local spec and Context completion.
+	observability.ServerQuery("prepare_run_total", prepareRunStatus(err), time.Since(started))
+	return value, err
+}
+
+func prepareRunStatus(err error) string {
+	var status *StatusError
+	switch {
+	case err == nil:
+		return "ok"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline"
+	case errors.As(err, &status):
+		switch status.Code {
+		case http.StatusConflict:
+			return "http_409"
+		case http.StatusServiceUnavailable:
+			return "http_503"
+		case http.StatusGatewayTimeout:
+			return "http_504"
+		}
+	}
+	return "error"
+}
+
+func (c *Client) prepareRun(ctx context.Context, lookup Lookup) (PreparedRun, error) {
 	var value PreparedRun
 	originalLookup := lookup
 	identity := prefixIdentity{lookup.UserID, lookup.SessionID}
@@ -477,7 +507,7 @@ func (c *Client) PrepareRun(ctx context.Context, lookup Lookup) (PreparedRun, er
 			if !available || current != mcp {
 				if reused != nil {
 					originalLookup.PrefixConfig, originalLookup.CachedPrefixKey = nil, ""
-					return c.PrepareRun(ctx, originalLookup)
+					return c.prepareRun(ctx, originalLookup)
 				}
 				return value, nil
 			}
