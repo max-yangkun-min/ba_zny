@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-import pytest
-
+import asyncio
 import logging
 from pathlib import Path
+from threading import Event
+
+import pytest
 
 from blade_agent.server import app as app_module
 
@@ -79,8 +81,8 @@ def test_create_app_logs_document_reader_config(
         _remove_file_handlers(log_path)
 
 
-@pytest.mark.parametrize("configure_uvicorn", [False, True])
-def test_uvicorn_records_written_once_after_reconfiguration(tmp_path: Path, configure_uvicorn) -> None:
+@pytest.mark.parametrize("access_log", [None, True, False], ids=["default", "enabled", "disabled"])
+def test_uvicorn_records_written_once_after_reconfiguration(tmp_path: Path, access_log) -> None:
     import uvicorn
 
     log_path = tmp_path / "server.log"
@@ -92,10 +94,15 @@ def test_uvicorn_records_written_once_after_reconfiguration(tmp_path: Path, conf
         for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
             logging.getLogger(name).handlers = []
             logging.getLogger(name).propagate = True
-        if configure_uvicorn:
-            uvicorn.Config("unused:app").configure_logging()
+        if access_log is not None:
+            uvicorn.Config("unused:app", access_log=access_log)
         app_module._configure_server_file_logging(log_path)
         app_module._configure_server_file_logging(log_path)
+        file_handlers = {
+            handler for name in names for handler in logging.getLogger(name).handlers
+            if getattr(handler, "baseFilename", None) == str(log_path)
+        }
+        assert len(file_handlers) == 1
         for name in names:
             logging.getLogger(name).warning("ONCE_%s_END", name or "root")
         for name in names:
@@ -103,12 +110,42 @@ def test_uvicorn_records_written_once_after_reconfiguration(tmp_path: Path, conf
                 handler.flush()
         content = log_path.read_text()
         for name in names:
-            assert content.count(f"ONCE_{name or 'root'}_END") == 1
+            expected = 0 if name == "uvicorn.access" and access_log is False else 1
+            assert content.count(f"ONCE_{name or 'root'}_END") == expected
     finally:
         _remove_file_handlers(log_path)
         for name, (handlers, propagate, level) in saved.items():
             target = logging.getLogger(name)
             target.handlers, target.propagate, target.level = handlers, propagate, level
+
+
+@pytest.mark.asyncio
+async def test_full_file_log_queue_does_not_wait_for_writer(tmp_path, monkeypatch, capsys) -> None:
+    from blade_agent.server.file_logging import ServerFileHandler
+
+    handler = ServerFileHandler(tmp_path / "server.log")
+    entered, release = Event(), Event()
+    record = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 0, "burst", (), None)
+
+    def block_writer(_record):
+        entered.set()
+        release.wait(timeout=5)
+
+    monkeypatch.setattr(logging, "raiseExceptions", True)
+    monkeypatch.setattr(handler.output, "emit", block_writer)
+    try:
+        handler.handle(record)
+        assert await asyncio.to_thread(entered.wait, 5)
+        overflow = 100
+        for _ in range(handler.records.maxsize + overflow):
+            handler.handle(record)
+        await asyncio.sleep(0)
+        assert handler.records.full()
+        assert handler.dropped_records == overflow
+        assert capsys.readouterr().err == ""
+    finally:
+        release.set()
+        handler.close()
 
 
 def _write_rotating_logs(path: str, worker: int, count: int) -> None:

@@ -286,18 +286,22 @@ func (d *bssWorkspaceFiles) ArchivePath(ctx context.Context, raw string) (string
 }
 
 func archiveRPCError(err error) error {
-	switch status.Code(err) {
+	rpcStatus := status.Convert(err)
+	switch rpcStatus.Code() {
 	case codes.ResourceExhausted:
-		return workspace.ErrArchiveTooLarge
+		// BSS uses this message for the archive size limit. gRPC can also
+		// exhaust resources before the archive handler is reached.
+		if rpcStatus.Message() == "directory is too large to download" {
+			return workspace.ErrArchiveTooLarge
+		}
 	case codes.InvalidArgument:
 		return workspace.ErrSymlink
 	case codes.PermissionDenied:
 		return fs.ErrPermission
 	case codes.NotFound:
 		return workspace.ErrNotDirectory
-	default:
-		return err
 	}
+	return err
 }
 
 func (d *bssWorkspaceFiles) WriteFile(ctx context.Context, raw string, body io.Reader) error {

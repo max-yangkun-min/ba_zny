@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"mime"
@@ -18,9 +19,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/diag"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 	"github.com/blade-hq/blade-agent/ba/internal/sessioncap"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 )
 
 // WorkspaceFileHandlers exposes one handler per Python endpoint.  The
@@ -504,6 +508,7 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 func writeWorkspaceError(w http.ResponseWriter, err error, archive bool) {
 	status := http.StatusInternalServerError
 	message := "Internal Server Error"
+	rpcCode := grpcstatus.Code(err)
 	switch {
 	case errors.Is(err, workspace.ErrInvalidName), errors.Is(err, workspace.ErrInvalidPath), errors.Is(err, workspace.ErrRootOperation):
 		status, message = http.StatusBadRequest, "Invalid workspace path"
@@ -545,6 +550,16 @@ func writeWorkspaceError(w http.ResponseWriter, err error, archive bool) {
 		status, message = http.StatusServiceUnavailable, "Workspace backend is unavailable"
 	case errors.Is(err, ErrDaemonDownloadUnsupported):
 		status, message = http.StatusConflict, "桌面工作区暂不支持直接下载整个文件夹"
+	case rpcCode == codes.DeadlineExceeded:
+		status, message = http.StatusGatewayTimeout, "Workspace backend timed out"
+	case rpcCode == codes.Unavailable, rpcCode == codes.ResourceExhausted:
+		status, message = http.StatusServiceUnavailable, "Workspace backend is unavailable"
+	}
+	if status >= 500 {
+		// Raw errors can contain credentials or user-controlled paths and payloads.
+		diag.Report("workspace_file_error", fmt.Errorf(
+			"status=%d detail=%q rpc_code=%s cause_type=%T archive=%t", status, message, rpcCode, err, archive,
+		), diag.Fields{})
 	}
 	writeDetailError(w, status, message)
 }

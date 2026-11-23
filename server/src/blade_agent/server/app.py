@@ -215,13 +215,12 @@ def _resolve_server_log_path() -> Path:
     )
 
 
-def _logger_has_file_handler(target_logger: logging.Logger, log_path: Path) -> bool:
-    resolved = log_path.resolve()
+def _find_file_handler(target_logger: logging.Logger, log_path: Path) -> logging.Handler | None:
     for handler in target_logger.handlers:
         base_filename = getattr(handler, "baseFilename", None)
-        if base_filename and Path(base_filename).resolve() == resolved:
-            return True
-    return False
+        if base_filename and Path(base_filename).resolve() == log_path:
+            return handler
+    return None
 
 
 def _apply_formatter_to_stream_handlers(
@@ -272,14 +271,18 @@ def _configure_server_file_logging(log_path: Path | None = None) -> Path:
 
     from .file_logging import ServerFileHandler
 
-    # Only attach at propagation roots. Uvicorn access has its own root;
-    # uvicorn.error inherits uvicorn's handlers.
+    # Share the queue and disk writer across propagation roots in this process.
+    file_handler = _find_file_handler(root_logger, resolved_log_path)
     for logger_name in ("", "uvicorn", "uvicorn.error", "uvicorn.access"):
         target_logger = logging.getLogger(logger_name)
+        # Uvicorn disables access logs by clearing handlers and propagation.
+        if logger_name == "uvicorn.access" and not target_logger.handlers and not target_logger.propagate:
+            continue
         if not target_logger.propagate or not logger_name:
-            if not _logger_has_file_handler(target_logger, resolved_log_path):
-                file_handler = ServerFileHandler(resolved_log_path)
-                file_handler.setLevel(logging.INFO)
+            if _find_file_handler(target_logger, resolved_log_path) is None:
+                if not isinstance(file_handler, ServerFileHandler):
+                    file_handler = ServerFileHandler(resolved_log_path)
+                    file_handler.setLevel(logging.INFO)
                 target_logger.addHandler(file_handler)
         _apply_formatter_to_stream_handlers(target_logger, formatter)
 
