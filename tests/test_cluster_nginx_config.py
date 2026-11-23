@@ -715,8 +715,6 @@ def test_runtime_nginx_keeps_token_affinity_for_http_workers() -> None:
     [
         "/api/auth/login",
         "/api/auth/oauth/casdoor/callback",
-        "/api/auth/extension/authorize",
-        "/api/auth/extension/token",
     ],
 )
 def test_runtime_nginx_keeps_auth_state_on_one_worker(route: str) -> None:
@@ -727,6 +725,13 @@ def test_runtime_nginx_keeps_auth_state_on_one_worker(route: str) -> None:
     assert re.findall(r"\bserver\s+(\S+);", upstream) == [
         "127.0.0.1:${BLADE_AGENT_INTERNAL_PORT}"
     ]
+
+
+@pytest.mark.parametrize("route", ["/api/auth/extension/authorize", "/api/auth/extension/token"])
+def test_runtime_nginx_balances_extension_authorization(route: str) -> None:
+    template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
+    assert f"location = {route} " not in template
+    assert "proxy_pass ${BLADE_AGENT_API_UPSTREAM};" in _location_block(template, "location /api/ {")
 
 
 def test_runtime_nginx_keeps_both_transfer_clients_on_the_daemon_worker() -> None:

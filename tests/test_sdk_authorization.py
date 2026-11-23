@@ -1,17 +1,23 @@
 from __future__ import annotations
 
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Lock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi import HTTPException, status
 from fastapi.testclient import TestClient
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from blade_agent.server.api_key_middleware import SDK_PAT_COOKIE_NAME
 from blade_agent.server import deps
 from blade_agent.server.app import create_app
 from blade_agent.server.auth import UserDB
+from blade_agent.server.routes.extension_auth import DEFAULT_EXTENSION_REDIRECT_URI
 from blade_agent.server.sdk_authorization import (
     AUTHORIZATION_CODE_KIND,
     CONFIRMATION_KIND,
@@ -26,7 +32,7 @@ STATE = "state-1234567890abcdef"
 
 
 @pytest.fixture
-def sdk_client(tmp_path: Path, auth_harness):
+def sdk_client(tmp_path: Path, auth_harness, offline_app_runtime):
     workspace = tmp_path / "workspace"
     skills = tmp_path / "skills"
     workspace.mkdir()
@@ -913,25 +919,145 @@ def test_sdk_delegated_or_service_identity_never_upgrades_approval_purpose(sdk_c
     assert open_credential(_load_or_create_key(), exchanged.json()["access_token"])[0] == "runtime"
 
 
-def _extension_login(client, headers=None, query_token=None):
-    from urllib.parse import parse_qs, urlsplit
-    from blade_agent.server.routes.extension_auth import DEFAULT_EXTENSION_REDIRECT_URI
-    params = {"redirect_uri": DEFAULT_EXTENSION_REDIRECT_URI, "client_id": "blade-browser-extension", "state": STATE}
+@pytest.fixture
+def extension_redis(sdk_client, monkeypatch):
+    records = {}
+    lock = Lock()
+
+    class RedisClient:
+        async def set(self, key, value, *, ex):
+            assert ex == 300
+            with lock:
+                records[key] = (time.monotonic() + ex, value)
+
+        async def getdel(self, key):
+            with lock:
+                expires, value = records.pop(key, (0, None))
+            return value if expires > time.monotonic() else None
+
+    issuer, consumer = RedisClient(), RedisClient()
+    with monkeypatch.context() as patch:
+        patch.setattr(deps, "get_runner_redis", lambda: issuer)
+        yield consumer, records
+
+
+def _extension_confirmation(client, headers=None, query_token=None):
+    params = {
+        "redirect_uri": DEFAULT_EXTENSION_REDIRECT_URI,
+        "client_id": "blade-browser-extension",
+        "state": STATE,
+    }
     if query_token:
         params["token"] = query_token
     page = client.get("/api/auth/extension/authorize", params=params, headers=headers)
     assert page.status_code == 200
     match = re.search(r"confirmation_code=([A-Za-z0-9_-]+)", page.text)
     assert match
-    approved = client.get("/api/auth/extension/authorize", params={**params, "approve": "1", "confirmation_code": match.group(1)}, headers=headers, follow_redirects=False)
+    return {**params, "approve": "1", "confirmation_code": match.group(1)}
+
+
+def _approve_extension(client, params, headers=None):
+    return client.get(
+        "/api/auth/extension/authorize", params=params, headers=headers, follow_redirects=False
+    )
+
+
+def _extension_exchange_body(approved, params):
     assert approved.status_code == 307
-    code = parse_qs(urlsplit(approved.headers["location"]).query)["code"][0]
-    exchanged = client.post("/api/auth/extension/token", json={"client_id": params["client_id"], "code": code})
+    query = parse_qs(urlsplit(approved.headers["location"]).query)
+    assert query["state"] == [params["state"]]
+    return {"client_id": params["client_id"], "code": query["code"][0]}
+
+
+def _extension_login(client, headers=None, query_token=None):
+    params = _extension_confirmation(client, headers, query_token)
+    body = _extension_exchange_body(_approve_extension(client, params, headers), params)
+    exchanged = client.post("/api/auth/extension/token", json=body)
     assert exchanged.status_code == 200
-    assert client.post("/api/auth/extension/token", json={"client_id": params["client_id"], "code": code}).status_code == 400
+    assert client.post("/api/auth/extension/token", json=body).status_code == 400
     return exchanged.json()
 
 
+def test_extension_shared_state_accepts_one_concurrent_exchange(sdk_client, extension_redis, monkeypatch):
+    consumer, _ = extension_redis
+    params = _extension_confirmation(sdk_client)
+    with monkeypatch.context() as patch:
+        patch.setattr(deps, "get_runner_redis", lambda: consumer)
+        body = _extension_exchange_body(_approve_extension(sdk_client, params), params)
+    assert _approve_extension(sdk_client, params).status_code == 400
+
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(sdk_client.post, "/api/auth/extension/token", json=body)
+        second = pool.submit(sdk_client.post, "/api/auth/extension/token", json=body)
+        responses = [first.result(), second.result()]
+    assert sorted(response.status_code for response in responses) == [200, 400]
+    payload = next(response.json() for response in responses if response.status_code == 200)
+    assert payload["user"]["id"] == "sdk-user"
+    assert payload["access_token"] == payload["refresh_token"]
+    assert payload["expires_in"] == 30 * 24 * 60 * 60
+    assert payload["token_type"] == "Bearer"
+
+
+@pytest.mark.parametrize("kind", ["confirmation", "code"])
+def test_extension_rejects_expired_state(sdk_client, extension_redis, kind):
+    _, records = extension_redis
+    params = _extension_confirmation(sdk_client)
+    if kind == "code":
+        body = _extension_exchange_body(_approve_extension(sdk_client, params), params)
+    [(key, (_, value))] = records.items()
+    records[key] = (0, value)
+
+    if kind == "confirmation":
+        response = _approve_extension(sdk_client, params)
+    else:
+        response = sdk_client.post("/api/auth/extension/token", json=body)
+    assert response.status_code == 400
+
+
+@pytest.mark.parametrize("field", ["user_id", "client_id", "redirect_uri", "state"])
+def test_extension_rejects_confirmation_binding_mismatch(
+    sdk_client, extension_redis, auth_harness, monkeypatch, field
+):
+    alternate_uri = "https://another-extension.chromiumapp.org/ba"
+    monkeypatch.setenv(
+        "BROWSER_EXTENSION_OAUTH_REDIRECT_URI", f"{DEFAULT_EXTENSION_REDIRECT_URI},{alternate_uri}"
+    )
+    params = _extension_confirmation(sdk_client)
+    if field == "user_id":
+        sdk_client.cookies.set(auth_harness.config.cookie.name, auth_harness.issue_token(sub="other"))
+    elif field == "client_id":
+        monkeypatch.setenv("BROWSER_EXTENSION_OAUTH_CLIENT_ID", "other-client")
+        params[field] = "other-client"
+    elif field == "redirect_uri":
+        params[field] = alternate_uri
+    else:
+        params[field] = "other-state"
+    assert _approve_extension(sdk_client, params).json() == {
+        "detail": "Authorization confirmation is required"
+    }
+
+
+@pytest.mark.parametrize("endpoint", ["authorize", "token"])
+@pytest.mark.parametrize("error,status_code", [(RedisConnectionError, 503), (RedisTimeoutError, 504)])
+def test_extension_maps_redis_errors(sdk_client, monkeypatch, endpoint, error, status_code):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    fail = AsyncMock(side_effect=error)
+    with monkeypatch.context() as patch:
+        patch.setattr(deps, "get_runner_redis", lambda: SimpleNamespace(set=fail, getdel=fail))
+        if endpoint == "authorize":
+            response = sdk_client.get(
+                "/api/auth/extension/authorize", params={"redirect_uri": DEFAULT_EXTENSION_REDIRECT_URI}
+            )
+        else:
+            response = sdk_client.post(
+                "/api/auth/extension/token", json={"client_id": "blade-browser-extension", "code": "code"}
+            )
+    assert response.status_code == status_code
+
+
+@pytest.mark.usefixtures("extension_redis")
 def test_extension_verified_login_and_refresh_keep_owner_scope(sdk_client, auth_harness):
     from blade_agent.server.purpose_credentials import open_credential
     from blade_agent.server.service_auth import _load_or_create_key
@@ -953,6 +1079,7 @@ def test_extension_verified_login_and_refresh_keep_owner_scope(sdk_client, auth_
 
 
 @pytest.mark.parametrize("kind", ["raw", "query_raw", "backend", "delegated", "service"])
+@pytest.mark.usefixtures("extension_redis")
 def test_extension_never_promotes_noninteractive_credentials_to_owner(sdk_client, auth_harness, kind):
     from blade_agent.server.purpose_credentials import open_credential, seal
     from blade_agent.server.service_auth import _load_or_create_key
@@ -977,6 +1104,7 @@ def test_extension_never_promotes_noninteractive_credentials_to_owner(sdk_client
 
 
 @pytest.mark.parametrize("transport", ["query", "bearer"])
+@pytest.mark.usefixtures("extension_redis")
 def test_extension_raw_pat_with_invalid_cookie_never_gains_owner(
     sdk_client, auth_harness, transport,
 ):

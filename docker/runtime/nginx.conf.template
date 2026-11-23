@@ -255,20 +255,11 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
             include /etc/nginx/blade-agent-proxy.conf;
         }
         # The auth SDK consumes OAuth state in the process that issued it.
-        # Extension confirmations and code exchange also share process memory.
         location = /api/auth/login {
             proxy_pass http://blade_agent_uvicorn;
             include /etc/nginx/blade-agent-proxy.conf;
         }
         location = /api/auth/oauth/casdoor/callback {
-            proxy_pass http://blade_agent_uvicorn;
-            include /etc/nginx/blade-agent-proxy.conf;
-        }
-        location = /api/auth/extension/authorize {
-            proxy_pass http://blade_agent_uvicorn;
-            include /etc/nginx/blade-agent-proxy.conf;
-        }
-        location = /api/auth/extension/token {
             proxy_pass http://blade_agent_uvicorn;
             include /etc/nginx/blade-agent-proxy.conf;
         }

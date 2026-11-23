@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 import secrets
-import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from html import escape
 from typing import Any
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from redis.asyncio import Redis
+from redis.exceptions import RedisError, TimeoutError as RedisTimeoutError
 
+from blade_agent.server import deps
 from blade_agent.server.api_keys import KEY_V3_PREFIX
 from blade_agent.server.auth import AuthenticatedUser, resolve_display_name
 from blade_agent.server.auth_setup import authenticate_request, credential_purpose
@@ -25,14 +31,12 @@ from blade_agent.server.deps import (
 router = APIRouter(prefix="/api/auth/extension", tags=["extension-auth"])
 
 EXTENSION_TOKEN_EXPIRES_IN_SECONDS = 30 * 24 * 60 * 60
-AUTHORIZATION_CODE_TTL_SECONDS = 5 * 60
-AUTHORIZATION_CONFIRMATION_TTL_SECONDS = 5 * 60
+_AUTHORIZATION_TTL_SECONDS = 300
+_REDIS_TIMEOUT_SECONDS = 5
+_REDIS_KEY_PREFIX = "blade:extension-auth"
 DEFAULT_EXTENSION_CLIENT_ID = "blade-browser-extension"
 DEFAULT_EXTENSION_ID = "aefdpgacpebhgpiblmojjimekgfhajdg"
 DEFAULT_EXTENSION_REDIRECT_URI = f"https://{DEFAULT_EXTENSION_ID}.chromiumapp.org/ba"
-
-_authorization_codes: dict[str, tuple[float, dict[str, Any]]] = {}
-_authorization_confirmations: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
 def _user_payload(auth: AuthenticatedUser) -> dict[str, Any]:
@@ -122,38 +126,46 @@ async def _extension_auth_from_bearer(request: Request) -> AuthenticatedUser:
     return await authenticate_request(request, allow_query_token=False)
 
 
-def _consume_code(code: str) -> dict[str, Any] | None:
-    now = time.time()
-    expired = [key for key, (expires_at, _) in _authorization_codes.items() if expires_at <= now]
-    for key in expired:
-        _authorization_codes.pop(key, None)
-    record = _authorization_codes.pop(code, None)
-    if record is None:
-        return None
-    expires_at, payload = record
-    return payload if expires_at > now else None
+@asynccontextmanager
+async def _authorization_redis() -> AsyncIterator[Redis]:
+    try:
+        redis = deps.get_runner_redis()
+    except RuntimeError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Extension authorization storage is unavailable",
+        ) from None
+
+    try:
+        async with asyncio.timeout(_REDIS_TIMEOUT_SECONDS):
+            yield redis
+    except (TimeoutError, RedisTimeoutError):
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Extension authorization storage timed out",
+        ) from None
+    except RedisError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Extension authorization storage is unavailable",
+        ) from None
 
 
-def _create_confirmation(payload: dict[str, Any]) -> str:
-    now = time.time()
-    expired = [key for key, (expires_at, _) in _authorization_confirmations.items() if expires_at <= now]
-    for key in expired:
-        _authorization_confirmations.pop(key, None)
-    confirmation_code = secrets.token_urlsafe(32)
-    _authorization_confirmations[confirmation_code] = (
-        now + AUTHORIZATION_CONFIRMATION_TTL_SECONDS,
-        payload,
-    )
-    return confirmation_code
+async def _save_authorization(kind: str, payload: dict[str, Any]) -> str:
+    code = secrets.token_urlsafe(32)
+    async with _authorization_redis() as redis:
+        await redis.set(
+            f"{_REDIS_KEY_PREFIX}:{kind}:{code}",
+            json.dumps(payload),
+            ex=_AUTHORIZATION_TTL_SECONDS,
+        )
+    return code
 
 
-def _consume_confirmation(confirmation_code: str) -> dict[str, Any] | None:
-    now = time.time()
-    record = _authorization_confirmations.pop(confirmation_code, None)
-    if record is None:
-        return None
-    expires_at, payload = record
-    return payload if expires_at > now else None
+async def _consume_authorization(kind: str, code: str) -> dict[str, Any] | None:
+    async with _authorization_redis() as redis:
+        payload = await redis.getdel(f"{_REDIS_KEY_PREFIX}:{kind}:{code}")
+    return json.loads(payload) if payload is not None else None
 
 
 def _authorization_confirm_page(
@@ -420,7 +432,8 @@ async def authorize_extension(
 
     auth = auth_or_redirect
     if approve != "1":
-        confirmation_code = _create_confirmation(
+        confirmation_code = await _save_authorization(
+            "confirmation",
             {
                 "user_id": auth.user_id,
                 "redirect_uri": redirect_uri,
@@ -437,7 +450,7 @@ async def authorize_extension(
             confirmation_code=confirmation_code,
         )
 
-    confirmation = _consume_confirmation(str(confirmation_code or ""))
+    confirmation = await _consume_authorization("confirmation", confirmation_code or "")
     if (
         confirmation is None
         or confirmation.get("user_id") != auth.user_id
@@ -450,11 +463,7 @@ async def authorize_extension(
             detail="Authorization confirmation is required",
         )
 
-    code = secrets.token_urlsafe(32)
-    _authorization_codes[code] = (
-        time.time() + AUTHORIZATION_CODE_TTL_SECONDS,
-        await _token_response(request, auth),
-    )
+    code = await _save_authorization("code", await _token_response(request, auth))
     params = {"code": code}
     if state:
         params["state"] = state
@@ -466,7 +475,7 @@ async def issue_extension_token(request: Request) -> JSONResponse:
     body = await request.json()
     _validate_client(str(body.get("client_id") or ""))
     code = str(body.get("code") or "")
-    payload = _consume_code(code)
+    payload = await _consume_authorization("code", code)
     if payload is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
