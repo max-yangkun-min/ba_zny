@@ -105,7 +105,6 @@ async def public_answer(answer_boundary, monkeypatch):
         if hasattr(module, "get_session_message_queue"):
             monkeypatch.setattr(module, "get_session_message_queue", lambda: queue)
 
-    monkeypatch.setattr(chat, "_is_session_owned_by_current_service", AsyncMock(return_value=(True, None)))
     monkeypatch.setattr(chat, "_require_session_owner", AsyncMock(return_value=True))
     monkeypatch.setattr(chat, "_refresh_session_access_host", AsyncMock())
     monkeypatch.setattr(chat, "_license_ok", AsyncMock(return_value=True))

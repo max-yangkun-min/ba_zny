@@ -234,9 +234,7 @@ func TestQueueReadAndEditThroughPublicSocketNeverCallRetiredOwner(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer gateway.Close()
-	gateway.ConfigureSession(nil, nil, func(context.Context, string) (string, error) {
-		return "", errors.New("retired owner must not be queried")
-	}, &options)
+	gateway.ConfigureSession(nil, nil, &options)
 	gateway.ConfigureBusiness((queueBusiness{store: store, workspace: writes.Workspace,
 		control: func(context.Context, string) (runnerControlState, error) {
 			return runnerControlState{RunID: "r1", Status: "running", Source: "runner"}, nil

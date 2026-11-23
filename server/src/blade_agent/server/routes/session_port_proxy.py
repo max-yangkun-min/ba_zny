@@ -19,6 +19,7 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from starlette.background import BackgroundTask
+from starlette.datastructures import Headers
 from starlette.responses import HTMLResponse, Response, StreamingResponse
 
 from blade_agent.host.app_domain import host_from_header, is_app_host
@@ -32,7 +33,6 @@ from blade_agent.server.internal_http import (
     internal_async_client,
     internal_websocket,
 )
-from blade_agent.server.session_route_proxy import HOP_BY_HOP_HEADERS, _forward_headers, _response_headers
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +53,35 @@ _INSECURE_WSS_CONTEXT.check_hostname = False
 _INSECURE_WSS_CONTEXT.verify_mode = ssl.CERT_NONE
 _AUTH_QUERY_KEYS = frozenset({"token"})
 _PROXY_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+
+
+HOP_BY_HOP_HEADERS = {
+    "connection",
+    "date",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "server",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+}
+
+
+def _forward_headers(headers: Headers) -> dict[str, str]:
+    """Copy request headers while removing hop-by-hop fields and the original host."""
+    out: dict[str, str] = {}
+    for key, value in headers.items():
+        lower = key.lower()
+        if lower in HOP_BY_HOP_HEADERS or lower == "host":
+            continue
+        out[key] = value
+    return out
+
+
+def _response_headers(headers: httpx.Headers) -> dict[str, str]:
+    return {key: value for key, value in headers.items() if key.lower() not in HOP_BY_HOP_HEADERS}
 
 
 async def close_proxy_client() -> None:

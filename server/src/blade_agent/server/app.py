@@ -153,7 +153,6 @@ from .platform_config_fanout import (
     PlatformConfigReloadPayload,
     apply_reload as apply_platform_config_reload,
 )
-from .session_route_proxy import SessionRouteProxy
 from .session_service_routes import extract_session_id_from_path
 
 logger = logging.getLogger(__name__)
@@ -856,12 +855,6 @@ def create_app(
                 flush_buffer_once(api_key_store, api_key_buffer)
             except Exception:
                 logger.debug("final api key flush failed", exc_info=True)
-            route_proxy = getattr(app.state, "session_route_proxy", None)
-            if route_proxy is not None:
-                try:
-                    await route_proxy.close()
-                except Exception:
-                    logger.debug("session route proxy close failed", exc_info=True)
             try:
                 await session_port_proxy.close_proxy_client()
             except Exception:
@@ -884,7 +877,6 @@ def create_app(
         lifespan=_lifespan,
     )
     app.include_router(sio.router())
-    app.state.session_route_proxy = SessionRouteProxy()
 
     @app.exception_handler(HTTPException)
     async def handle_http_exception(request: Request, exc: HTTPException) -> Response:
@@ -910,7 +902,7 @@ def create_app(
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
 
     @app.middleware("http")
-    async def route_session_to_owner(request: Request, call_next):
+    async def guard_readonly_session(request: Request, call_next):
         # Nginx sends Python-owned routes directly here, bypassing the Go write guard.
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             session_id = extract_session_id_from_path(request.url.path)
@@ -918,8 +910,7 @@ def create_app(
                 get_engine().session_manager.index.is_subagent_readonly, session_id,
             ):
                 return JSONResponse(status_code=403, content={"detail": "This session is read-only"})
-        proxy = request.app.state.session_route_proxy
-        return await proxy.dispatch(request, call_next)
+        return await call_next(request)
 
     @app.exception_handler(LegacySessionLayoutError)
     async def handle_legacy_session_layout_error(

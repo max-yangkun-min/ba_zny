@@ -66,8 +66,6 @@ from blade_agent.server.socketio_handlers import (
     _license_ok,
     _refresh_session_access_host,
     _require_session_owner,
-    _is_session_owned_by_current_service,
-    log_socket_session_route,
 )
 
 log = logging.getLogger(__name__)
@@ -295,16 +293,6 @@ def register_chat_send_handler(sio: BusinessSocket):
                 to=sid,
             )
             return
-        owned_here, owner_service_url = await _is_session_owned_by_current_service(session_id)
-        if not owned_here:
-            return {"status": "error", "message": "会话暂时无法连接，请稍后重试。"}
-        log_socket_session_route(
-            event="chat:send",
-            session_id=session_id,
-            owner_service_url=owner_service_url,
-            action="local",
-            sid=sid or "-",
-        )
         is_owner = (
             await asyncio.shield(owner_check)
             if owner_check is not None

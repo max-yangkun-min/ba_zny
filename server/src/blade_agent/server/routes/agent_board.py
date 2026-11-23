@@ -1773,13 +1773,6 @@ async def remove_project_session(
     return {"ok": True}
 
 
-async def _proxy_to_session_owner(request: Request, session_id: str):
-    route_proxy = getattr(request.app.state, "session_route_proxy", None)
-    if route_proxy is None:
-        return None
-    return await route_proxy.proxy_if_remote(request, session_id)
-
-
 def _reject_user_assignment_on_container(project: AgentBoardProject) -> None:
     """A conversation's private board has exactly one member: its owner.
 
@@ -1969,7 +1962,6 @@ async def stop_board_task(
     project_id: int,
     task_id: int,
     req: StopBoardTaskRequest,
-    request: Request,
     user_id: str = Depends(get_current_user_id),
 ):
     def load_stop_board_task():
@@ -1986,20 +1978,15 @@ async def stop_board_task(
             raise HTTPException(403, "只能停止当前会话自己派发的任务")
         if task.assignee_type != "agent":
             raise HTTPException(409, "只有智能体任务可以停止")
-        route_session_id = task.session_id or task.origin_session_id
         pending = bool(task.session_id and store.has_open_task_run(task.session_id))
-        return route_session_id, task, pending
+        return task, pending
 
-    route_session_id, task, pending = await asyncio.to_thread(load_stop_board_task)
+    task, pending = await asyncio.to_thread(load_stop_board_task)
     if task.status == AgentBoardTaskStatus.ARCHIVE or (
         task.status == AgentBoardTaskStatus.ENDED and not pending
     ):
         return _task_payload(task)
 
-    if route_session_id:
-        proxied = await _proxy_to_session_owner(request, route_session_id)
-        if proxied is not None:
-            return proxied
     try:
         stopped_task = await stop_task_run(task)
     except RuntimeError as exc:
@@ -2267,7 +2254,6 @@ async def start_board_task(
 async def create_board_task(
     project_id: int,
     req: CreateBoardTaskRequest,
-    request: Request,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
     user_id = auth.user_id
@@ -2284,10 +2270,6 @@ async def create_board_task(
             _require_project_session, raw_origin, project_id, user_id
         )
         origin_session_id = raw_origin
-        if req.assignee_type == "agent":
-            proxied = await _proxy_to_session_owner(request, raw_origin)
-            if proxied is not None:
-                return proxied
     store = get_agent_board_store()
     assignee_name = req.assignee_name.strip()
     assignee_user_id: str | None = None
@@ -2355,7 +2337,6 @@ async def update_board_task(
     project_id: int,
     task_id: int,
     req: UpdateBoardTaskRequest,
-    request: Request,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
     user_id = auth.user_id
@@ -2486,10 +2467,6 @@ async def update_board_task(
             and raw_origin != (current_task.origin_session_id or "")
         ):
             raise HTTPException(409, "只有重新分配任务时才能变更派发来源")
-        if assignment_changed and target_assignee_type == "agent":
-            proxied = await _proxy_to_session_owner(request, raw_origin)
-            if proxied is not None:
-                return proxied
 
     updates: dict[str, object] = {}
     if "title" in payload:

@@ -365,24 +365,6 @@ class BusinessSocket:
                 session["access_host"] = asdict(session["access_host"])
             return {"generation": self.generation, "session": session}
 
-        @router.post("/attach")
-        async def attach(request: Request):
-            body = await request.json()
-            if self.stopping:
-                raise HTTPException(503, "正在恢复")
-            sid = body["sid"]
-            if not await self.redis.exists(PREFIX + "sid:" + sid):
-                raise HTTPException(409, "Connection closed")
-            session = body["session"]
-            if session.get("access_host") is not None:
-                from .session_access import SessionAccessHost
-
-                session["access_host"] = SessionAccessHost(**session["access_host"])
-            self.sessions.setdefault(sid, session)
-            await self.redis.sadd(PREFIX + "workers:" + sid, self.worker)
-            await self.redis.expire(PREFIX + "workers:" + sid, LEASE_SECONDS)
-            return {"generation": self.generation}
-
         @router.post("/begin")
         async def begin(request: Request):
             body = await request.json()

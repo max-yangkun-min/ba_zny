@@ -56,8 +56,6 @@ type peer struct {
 	runnerWrite     sync.Mutex
 	runnerOutput    map[string]runnerOutput
 	rawWarning      bool
-	session         map[string]any
-	owners          map[string]string
 	lifetime        time.Time
 	counters        *transportCounters
 }
@@ -86,7 +84,6 @@ type Gateway struct {
 	stopping     atomic.Bool
 	closeOnce    sync.Once
 	runner       *runnerstream.Manager
-	route        func(context.Context, string) (string, error)
 	business     map[string]BusinessHandler
 }
 
@@ -253,7 +250,6 @@ func (g *Gateway) attachPeer(req *http.Request, identity Identity, p *peer, sid 
 	p.worker = worker
 	p.user = identity.UserID
 	p.identity = identity
-	p.owners = map[string]string{}
 	g.mu.Lock()
 	g.peers[sid] = p
 	g.mu.Unlock()
@@ -289,7 +285,6 @@ func (g *Gateway) attachPeer(req *http.Request, identity Identity, p *peer, sid 
 		return err
 	}
 	p.generation.Store(result.Generation)
-	p.session = result.Session
 	p.identity.RegistryToken, _ = result.Session["registry_token"].(string)
 	if host := result.Session["access_host"]; host != nil {
 		p.identity.AccessHost, _ = json.Marshal(host)
@@ -451,20 +446,12 @@ func (g *Gateway) dispatch(p *peer, sid, event string, args []any, ack socket.Ac
 			return
 		}
 	}
-	stage = "owner_route"
-	worker, err := g.eventWorker(ctx, sid, p, event, args)
-	if err != nil {
-		cancel()
-		release()
-		reply(nil, err)
-		return
-	}
 	body := map[string]any{"sid": sid, "event": event, "args": encode(args), "request_id": fmt.Sprintf("%s-%d", g.instance, g.sequence.Add(1)), "budget": budget.Seconds()}
 	finish := func(op string, b any) {
 		defer cancel()
 		defer release()
 		var result wireValue
-		err := g.call(ctx, worker, op, b, &result)
+		err := g.call(ctx, p.worker, op, b, &result)
 		if err != nil {
 			reply(nil, err)
 			return
@@ -487,27 +474,9 @@ func (g *Gateway) dispatch(p *peer, sid, event string, args []any, ack socket.Ac
 		finish("call", body)
 		return
 	}
-	stage = "batch"
-	if event == "session:subscribe_batch" {
-		wait, err := g.beginBatch(ctx, sid, p, args)
-		if err != nil {
-			cancel()
-			release()
-			reply(nil, err)
-			return
-		}
-		g.wg.Add(1)
-		go func() {
-			defer g.wg.Done()
-			defer cancel()
-			defer release()
-			values, err := wait()
-			reply(values, err)
-		}()
-		return
-	}
+	stage = "worker_begin"
 	var accepted map[string]any
-	if err := g.call(ctx, worker, "begin", body, &accepted); err != nil {
+	if err := g.call(ctx, p.worker, "begin", body, &accepted); err != nil {
 		cancel()
 		release()
 		reply(nil, err)
@@ -526,17 +495,6 @@ func (g *Gateway) detachPeer(sid string, p *peer) {
 	go func() {
 		g.redis.Del(context.Background(), prefix+"sid:"+sid, prefix+"workers:"+sid)
 		g.disconnectBusiness(sid, p.worker)
-		g.mu.RLock()
-		owners := make([]string, 0, len(p.owners))
-		for owner := range p.owners {
-			owners = append(owners, owner)
-		}
-		g.mu.RUnlock()
-		for _, owner := range owners {
-			if owner != p.worker {
-				g.disconnectBusiness(sid, owner)
-			}
-		}
 	}()
 }
 func (g *Gateway) disconnectBusiness(sid, worker string) {

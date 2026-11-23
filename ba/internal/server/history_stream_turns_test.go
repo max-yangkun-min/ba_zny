@@ -33,7 +33,7 @@ func sharedTurnsFixture(t *testing.T, root string) (*HistoryHandler, *HistoryHan
 	}
 	gateway.ConfigureSession(func(id string) runnerstream.Source {
 		return &runnerStreamSource{reader: RunnerLogReader{Workspace: root, SessionID: id}}
-	}, func(context.Context, string, string) (string, error) { return "owner", nil }, nil, opts)
+	}, func(context.Context, string, string) (string, error) { return "owner", nil }, opts)
 	t.Cleanup(func() { cancel(); gateway.Close() })
 	factory, err := NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {
 		return projections.NewBuilder(projections.BuilderOptions{DisplayNameResolver: projections.DefaultToolDisplayName})
@@ -262,7 +262,7 @@ func TestSharedTurnsExternalFallbackReleasesActorBeforeProjecting(t *testing.T) 
 	}
 	gateway.ConfigureSession(func(id string) runnerstream.Source {
 		return &runnerStreamSource{reader: RunnerLogReader{Workspace: root, SessionID: id}}
-	}, func(context.Context, string, string) (string, error) { return "owner", nil }, nil, opts)
+	}, func(context.Context, string, string) (string, error) { return "owner", nil }, opts)
 	t.Cleanup(func() { cancel(); gateway.Close() })
 
 	projecting := make(chan struct{}, 1)

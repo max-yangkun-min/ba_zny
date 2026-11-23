@@ -3,7 +3,6 @@ package socketiogateway
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -45,9 +44,6 @@ func TestGoBusinessEventBypassesRetiredPythonOwnerAndPreservesSocketIdentity(t *
 		t.Fatal(e)
 	}
 	defer g.Close()
-	g.route = func(context.Context, string) (string, error) {
-		return "", errors.New("retired Python owner must not be consulted")
-	}
 	origins := make(chan string, 1)
 	g.ConfigureBusiness(map[string]BusinessHandler{"chat:queue:list": func(_ context.Context, id Identity, args []any) (any, error) {
 		origins <- id.SocketID

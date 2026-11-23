@@ -177,7 +177,7 @@ func TestGoChatPreparationCanBeStoppedOnTheSamePublicSocket(t *testing.T) {
 	}
 	defer gateway.Close()
 	gateway.ConfigureBusiness(c.handlers())
-	gateway.ConfigureSession(nil, nil, func(context.Context, string) (string, error) { return "", errors.New("retired owner lookup") }, &options)
+	gateway.ConfigureSession(nil, nil, &options)
 	server := httptest.NewServer(gateway.Handler())
 	defer server.Close()
 	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/socket.io/?EIO=4&transport=websocket", nil)

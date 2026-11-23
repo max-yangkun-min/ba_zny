@@ -1486,16 +1486,7 @@ func Run(args []string) error {
 	timingSlots := make(chan struct{}, 128)
 	socketGateway.ConfigureSession(func(id string) runnerstream.Source {
 		return &runnerStreamSource{reader: RunnerLogReader{Workspace: configuration.Workspace, SessionID: id}, db: database, postgres: driver == sessions.PostgreSQL, timing: &streamTimings{writes: runnerWrites, slots: timingSlots}}
-	}, runnerStreamAccess(sessionReader), func(ctx context.Context, id string) (string, error) {
-		retained, err := retainedSessionCapability(ctx, database, driver == sessions.PostgreSQL, id)
-		if err != nil {
-			return "", err
-		}
-		if retained {
-			return retainedWorker, nil
-		}
-		return "", nil
-	}, redisOptions)
+	}, runnerStreamAccess(sessionReader), redisOptions)
 	wakeChatQueue := func(ctx context.Context, sid string) error {
 		return runnerQueue.Client.Publish(ctx, "runner:queue-pending", sid).Err()
 	}

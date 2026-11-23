@@ -432,19 +432,8 @@ class RunnerLifecycle:
         if is_multi_worker() and not is_daemon_worker():
             return
         self.tasks = [
-            asyncio.create_task(self._dispatch_queue(), name="runner-queue-dispatch"),
             asyncio.create_task(self._memory_indexes(), name="runner-memory-index"),
         ]
-
-    async def _dispatch_queue(self) -> None:
-        while True:
-            try:
-                await self._dispatch_waiting_messages()
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.exception("replay queue dispatch failed; retrying")
-            await asyncio.sleep(5)
 
     async def _wait_python_ready(self) -> None:
         import httpx
@@ -460,15 +449,6 @@ class RunnerLifecycle:
                 except httpx.HTTPError:
                     pass
                 await asyncio.sleep(0.1)
-
-    async def _dispatch_waiting_messages(self) -> None:
-        from .deps import get_session_message_queue
-        queue = get_session_message_queue()
-        sessions = await asyncio.to_thread(
-            queue._store.recoverable_session_ids, retained_only=True,
-        )
-        for session_id in sessions:
-            queue.request_dispatch(session_id)
 
     async def _memory_indexes(self) -> None:
         import logging

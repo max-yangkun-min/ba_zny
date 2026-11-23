@@ -67,7 +67,6 @@ from blade_agent.server.deps import (
 )
 from blade_agent.server.env_validation import coerce_runtime_env
 from blade_agent.server.session_access import extract_session_access_host
-from blade_agent.server.session_service_routes import current_service_url_from_env
 from blade_agent.server.routes.sessions_helpers import (
     _is_session_project_member,
     ensure_session_user_home,
@@ -273,34 +272,6 @@ async def _refresh_session_access_host(
         await asyncio.to_thread(get_session_access_host_store().set, session_id, access_host)
 
 
-async def _is_session_owned_by_current_service(session_id: str) -> tuple[bool, str | None]:
-    from .session_capabilities import retained_session_worker
-    target = await asyncio.to_thread(retained_session_worker, session_id)
-    return target is None, target
-
-
-def log_socket_session_route(
-    *,
-    event: str,
-    session_id: str,
-    owner_service_url: str | None,
-    action: str,
-    sid: str,
-) -> None:
-    current_service_url = current_service_url_from_env()
-    if current_service_url is None:
-        return
-    log.info(
-        "socket session route event=%s first_hop=%s owner=%s action=%s session=%s sid=%s",
-        event,
-        current_service_url,
-        owner_service_url or "-",
-        action,
-        session_id,
-        sid,
-    )
-
-
 async def stop_session(
     session_id: str,
     *,
@@ -487,18 +458,6 @@ def register_handlers(sio: BusinessSocket) -> None:
         if payload is None:
             return
         session_id = payload.session_id
-        owned_here, owner_service_url = await _is_session_owned_by_current_service(
-            session_id
-        )
-        if owned_here is False:
-            return {"ok": False, "status": "error", "message": "会话暂时无法连接，请稍后重试。"}
-        log_socket_session_route(
-            event="session:subscribe",
-            session_id=session_id,
-            owner_service_url=owner_service_url,
-            action="local",
-            sid=sid,
-        )
         access_level = await _resolve_session_access_level(sio, sid, session_id)
         if access_level is None:
             await sio.emit(
@@ -524,16 +483,9 @@ def register_handlers(sio: BusinessSocket) -> None:
         local_task_tails: dict[str, asyncio.Task[None]] = {}
 
         async def subscribe_local(
-            index: int, item: InternalSessionSubscribe, owner_service_url: str | None
+            index: int, item: InternalSessionSubscribe
         ) -> None:
             session_id = item.session_id
-            log_socket_session_route(
-                event="session:subscribe_batch",
-                session_id=session_id,
-                owner_service_url=owner_service_url,
-                action="local",
-                sid=sid,
-            )
             access_level = await _resolve_session_access_level(sio, sid, session_id)
             if access_level is None:
                 results[index] = {
@@ -548,24 +500,16 @@ def register_handlers(sio: BusinessSocket) -> None:
 
         for index, item in enumerate(payload.sessions):
             session_id = item.session_id
-            owned_here, owner_service_url = await _is_session_owned_by_current_service(
-                session_id
-            )
-            if not owned_here:
-                results[index] = {"session_id": session_id, "ok": False, "message": "会话暂时无法连接，请稍后重试。"}
-                continue
-
             previous_task = local_task_tails.get(session_id)
 
             async def run_in_session_order(
                 item_index: int = index,
                 session_item: InternalSessionSubscribe = item,
                 predecessor: asyncio.Task[None] | None = previous_task,
-                local_owner_service_url: str | None = owner_service_url,
             ) -> None:
                 if predecessor is not None:
                     await predecessor
-                await subscribe_local(item_index, session_item, local_owner_service_url)
+                await subscribe_local(item_index, session_item)
 
             task = asyncio.create_task(run_in_session_order())
             local_task_tails[session_id] = task
@@ -705,18 +649,6 @@ def register_handlers(sio: BusinessSocket) -> None:
                 "system:error", {"message": "Access denied for session"}, to=sid
             )
             return {"status": "error", "message": "Access denied for session"}
-        owned_here, owner_service_url = await _is_session_owned_by_current_service(
-            session_id
-        )
-        if owned_here is False:
-            return {"ok": False, "status": "error", "message": "会话暂时无法连接，请稍后重试。"}
-        log_socket_session_route(
-            event="chat:stop",
-            session_id=session_id,
-            owner_service_url=owner_service_url,
-            action="local",
-            sid=sid,
-        )
         if not await _require_session_owner(sio, sid, session_id):
             await sio.emit(
                 "system:error", {"message": "Access denied for session"}, to=sid

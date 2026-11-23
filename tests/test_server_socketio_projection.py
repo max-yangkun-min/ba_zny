@@ -20,7 +20,6 @@ async def runner_socket(monkeypatch):
     monkeypatch.setattr(socketio_handlers, "ensure_session_user_home", lambda *args: None)
     monkeypatch.setattr(socketio_handlers, "get_runner_adapter", lambda: SimpleNamespace(state=AsyncMock(return_value=RunState("session01"))))
     monkeypatch.setattr(socketio_handlers, "get_session_message_queue", lambda: SimpleNamespace(set_run_starter=lambda handler: None))
-    monkeypatch.setattr(socketio_handlers, "_is_session_owned_by_current_service", AsyncMock(return_value=(True, None)))
     sio.get_session = AsyncMock(return_value={"user_id": "user-1"})
     sio.enter_room = AsyncMock(side_effect=lambda sid, room: entered.append((sid, room)))
     sio.leave_room, sio.emit, sio.control = AsyncMock(), AsyncMock(), AsyncMock(return_value=True)

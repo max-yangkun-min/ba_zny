@@ -42,7 +42,6 @@ def entry(monkeypatch, tmp_path):
     sio.emit = AsyncMock()
     monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
     monkeypatch.setattr(socketio_handlers, "get_background_sessions", lambda: background)
-    monkeypatch.setattr(handlers, "_is_session_owned_by_current_service", AsyncMock(return_value=(True, None)))
     monkeypatch.setattr(handlers, "get_session_message_queue", lambda: queue)
     monkeypatch.setattr(handlers, "reconcile_app_background_refs", AsyncMock())
     monkeypatch.setattr(handlers, "get_app_cli_runtime", lambda *args, **kwargs: {})
@@ -222,19 +221,6 @@ async def test_payload_cannot_supply_internal_queue_command_id(entry, queue_id):
     assert kwargs["run_id"] == reply["chat_run_id"] != "client-run"
     assert "input_command_id" not in kwargs
     entry.queue.finish_claim.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_internal_queue_dispatch_never_proxies_as_client_when_owner_changed(entry, monkeypatch):
-    monkeypatch.setattr(handlers, "_is_session_owned_by_current_service",
-                        AsyncMock(return_value=(False, "http://other-owner")))
-    entry.engine._chat = AsyncMock()
-    reply = await entry.handle(None, {
-        "session_id": "s", "message": "work", "queue_item_id": "owned-queue-id",
-    })
-    assert reply == {"status": "error", "message": "会话暂时无法连接，请稍后重试。"}
-    entry.engine._chat.assert_not_called()
-    assert entry.background == {}
 
 
 @pytest.mark.asyncio

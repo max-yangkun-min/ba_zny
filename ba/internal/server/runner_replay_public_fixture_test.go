@@ -282,7 +282,7 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	}
 	gateway.ConfigureSession(func(id string) runnerstream.Source {
 		return &runnerStreamSource{reader: RunnerLogReader{Workspace: workspace, SessionID: id}, db: db, postgres: pg}
-	}, runnerStreamAccess(sessions.NewReader(db, readDriver)), nil, redisOptions)
+	}, runnerStreamAccess(sessions.NewReader(db, readDriver)), redisOptions)
 	defer gateway.Close()
 	{
 		query, e := serverapi.NewPool(workers, key)

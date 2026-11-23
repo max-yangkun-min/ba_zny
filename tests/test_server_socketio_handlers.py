@@ -43,14 +43,6 @@ async def wait_until(predicate, timeout_s=5.0):
     return True
 
 
-async def _owned_locally(_session_id: str) -> tuple[bool, str | None]:
-    return True, None
-
-
-async def _owned_locally_named(_session_id: str) -> tuple[bool, str]:
-    return True, "local"
-
-
 async def _owned_remotely(_session_id: str) -> tuple[bool, str]:
     return False, "http://localhost:8022"
 
@@ -903,11 +895,6 @@ async def test_slow_followup_does_not_block_next_chat(
         socketio_handlers,
         "get_background_sessions",
         lambda: background_sessions,
-    )
-    monkeypatch.setattr(
-        socketio_handlers,
-        "_is_session_owned_by_current_service",
-        _owned_locally,
     )
 
     async def allow_finalizer_owner(
@@ -1915,7 +1902,6 @@ async def test_chat_stop_ack_targets_ticket_without_waiting_for_observer_cleanup
     task = asyncio.create_task(asyncio.Event().wait())
     monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
     monkeypatch.setattr(socketio_handlers, "get_background_sessions", lambda: {"session01": task})
-    monkeypatch.setattr(socketio_handlers, "_is_session_owned_by_current_service", _owned_locally)
     monkeypatch.setattr(socketio_handlers, "_require_session_owner", AsyncMock(return_value=True))
     try:
         for _ in range(2):
@@ -2198,7 +2184,6 @@ async def test_status_and_full_subscriptions_are_exclusive(monkeypatch, batch):
     engine.get_session_sandbox = lambda sid: None
     monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
     monkeypatch.setattr(socketio_handlers, "get_background_sessions", lambda: {})
-    monkeypatch.setattr(socketio_handlers, "_is_session_owned_by_current_service", _owned_locally_named)
     monkeypatch.setattr(socketio_handlers, "ensure_session_user_home", lambda *args: None)
 
     async def refresh(*args):

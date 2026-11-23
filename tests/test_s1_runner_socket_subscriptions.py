@@ -24,11 +24,6 @@ async def test_runner_subscribe_authorization_cursor_and_state(monkeypatch, batc
         stop=AsyncMock(),
     )
     monkeypatch.setattr(handlers, "get_runner_adapter", lambda: adapter)
-    monkeypatch.setattr(
-        handlers,
-        "_is_session_owned_by_current_service",
-        AsyncMock(return_value=(True, None)),
-    )
     authorize = AsyncMock(return_value=None)
     monkeypatch.setattr(handlers, "_resolve_session_access_level", authorize)
     monkeypatch.setattr(handlers, "_refresh_session_access_host", AsyncMock())
@@ -201,7 +196,6 @@ async def test_sdk_stop_uses_requested_run_without_touching_queue_or_observer(mo
     )
     pause = AsyncMock()
     monkeypatch.setattr(handlers, "get_runner_adapter", lambda: adapter)
-    monkeypatch.setattr(handlers, "_is_session_owned_by_current_service", AsyncMock(return_value=(True, None)))
     monkeypatch.setattr(handlers, "_require_session_owner", AsyncMock(return_value=True))
     monkeypatch.setattr(handlers, "get_session_message_queue", lambda: SimpleNamespace(pause_if_active=pause, set_run_starter=Mock()))
     observer = asyncio.create_task(asyncio.Event().wait())
@@ -226,8 +220,6 @@ async def test_sdk_targeted_stop_requires_owner(monkeypatch):
     sio.emit = AsyncMock()
     adapter = SimpleNamespace(stop=AsyncMock())
     monkeypatch.setattr(handlers, "get_runner_adapter", lambda: adapter)
-    route = AsyncMock(return_value=(True, None))
-    monkeypatch.setattr(handlers, "_is_session_owned_by_current_service", route)
     monkeypatch.setattr(handlers, "_require_session_owner", AsyncMock(return_value=False))
     handlers.register_handlers(sio)
     request = {"session_id": "session01", "chat_run_id": "old"}

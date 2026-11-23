@@ -415,10 +415,7 @@ func (g *Gateway) heartbeat() {
 			}
 			for _, sid := range sids {
 				if p := peers[sid]; p != nil {
-					g.mu.RLock()
-					ownerGeneration := p.owners[worker]
-					g.mu.RUnlock()
-					if (p.worker == worker && p.generation.Load() != nil && p.generation.Load() != response.Generation) || (ownerGeneration != "" && ownerGeneration != response.Generation) {
+					if generation := p.generation.Load(); p.worker == worker && generation != nil && generation != response.Generation {
 						p.close()
 					}
 				}

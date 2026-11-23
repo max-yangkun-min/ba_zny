@@ -537,9 +537,6 @@ def init_deps(
     _session_access_host_store = session_access_host_store
     _session_message_queue = session_message_queue
     async def route_queue_dispatch(session_id: str) -> bool:
-        from .session_capabilities import has_retained_session_capability
-        if await asyncio.to_thread(has_retained_session_capability, session_id):
-            return False
         await get_runner_redis().publish("runner:queue-pending", session_id)
         return True
     session_message_queue.set_dispatch_router(route_queue_dispatch)
