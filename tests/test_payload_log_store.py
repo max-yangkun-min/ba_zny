@@ -807,8 +807,7 @@ def test_sqlite_payload_upgrade_has_one_owner_even_with_stale_marker(tmp_path: P
         waiting.set()
         return read_marker(path)
     monkeypatch.setattr(_legacy_sqlite, "legacy_sqlite_bootstrap", tracked_bootstrap)
-    monkeypatch.setattr(worker_roles, "is_multi_worker", lambda: True)
-    monkeypatch.setattr(worker_roles, "is_daemon_worker", lambda: threading.get_ident() == owner_thread)
+    monkeypatch.setattr(worker_roles, "is_primary_worker", lambda: threading.get_ident() == owner_thread)
     monkeypatch.setattr(worker_roles, "_POLL_SECONDS", .001)
     monkeypatch.setattr(worker_roles, "_read_marker", tracked_marker)
     with ThreadPoolExecutor(max_workers=3) as pool:

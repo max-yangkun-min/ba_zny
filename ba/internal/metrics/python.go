@@ -328,10 +328,6 @@ func PythonMetricsURL(host string, port string) string {
 // Recomputing it here rather than reading a configuration value keeps the
 // gateway working against a container that exports only the two variables the
 // entrypoint already sets.
-//
-// The daemon worker on internalPort-1 is scraped too, but only when the
-// entrypoint actually started one (workers > 1). It serves the daemon
-// WebSocket and HTTP routes that access the process-local daemon registry.
 func WorkerMetricsURLs(host, internalPort string, workers int) []string {
 	base, err := strconv.Atoi(strings.TrimSpace(internalPort))
 	if err != nil || base <= 0 {
@@ -340,23 +336,14 @@ func WorkerMetricsURLs(host, internalPort string, workers int) []string {
 	if workers < 1 {
 		workers = 1
 	}
-	urls := make([]string, 0, workers+1)
+	urls := make([]string, 0, workers)
 	for index := 0; index < workers; index++ {
 		urls = append(urls, PythonMetricsURL(host, strconv.Itoa(base+2*index)))
-	}
-	if workers > 1 && base-1 > 0 {
-		urls = append(urls, PythonMetricsURL(host, strconv.Itoa(base-1)))
 	}
 	return urls
 }
 
 // PythonWorkerCount reads the configured worker count.
-//
-// This counts HTTP workers only; the daemon worker on internalPort-1 is not one
-// of them and is added separately by WorkerMetricsURLs. It used to be left out
-// of the scrape entirely on the grounds that it served no HTTP traffic — that
-// stopped being true once nginx pinned the browser channel to it (#2958), so
-// the exclusion now lives in one place instead of being implied here.
 //
 // Absent or unparseable configuration means a single worker, which matches the
 // entrypoint's own default and keeps a `ba serve` run against a hand-started

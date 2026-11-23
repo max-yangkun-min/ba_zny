@@ -100,7 +100,7 @@ def _try_lock_export(file) -> bool:
 
 
 def sweep_project_exports() -> None:
-    """Only the daemon worker sweeps this shared directory."""
+    """Only the primary worker sweeps this shared directory."""
     cutoff = time.time() - _TOKEN_TTL_SECONDS
     for path in _export_dir().glob("blade_export_*"):
         try:

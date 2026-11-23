@@ -1,9 +1,7 @@
 """Single-point startup work and which worker owns it.
 
-One container runs several uvicorn processes: the HTTP workers that serve
-requests and, behind them, the daemon worker that holds daemon connections.
-Every process builds its own ``Engine``, so every process reaches the startup
-code that prepares shared state.
+A container can run several HTTP workers. Each builds its own ``Engine`` and
+reaches the startup code that prepares shared state.
 
 That is fine for state isolated per user or per session, and it is the reason
 those paths need no coordination. It is not fine for the shared paths: a
@@ -23,11 +21,8 @@ This module names that worker and gives the others a way to wait for it.
 How it works
 ------------
 
-The entrypoint starts the daemon worker first and marks it with
-``BLADE_AGENT_IS_DAEMON_WORKER=1``; the HTTP workers start after it and carry
-``BLADE_AGENT_WORKER_ID`` instead. In a single-worker deployment neither
-variable is set beyond the worker id, and there is nobody to coordinate with —
-the lone worker both prepares and proceeds, exactly as before.
+HTTP worker 0 owns shared preparation in multi-worker deployments. In a
+single-worker deployment the lone process owns it.
 
 The owner runs the preparation and publishes a marker recording what it
 produced. The others wait for that marker instead of preparing the same path a
@@ -53,8 +48,6 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
-
-_DAEMON_WORKER_ENV = "BLADE_AGENT_IS_DAEMON_WORKER"
 
 DEFAULT_WAIT_SECONDS = 20.0
 _POLL_SECONDS = 0.2
@@ -91,26 +84,17 @@ def sources_fingerprint(sources: Iterable[Path]) -> str:
     return digest.hexdigest()
 
 
-def is_daemon_worker() -> bool:
-    """True when this process is the worker that owns single-point preparation.
-
-    Single-worker deployments set no such variable, and the lone process is the
-    owner by default — that keeps the rule from inverting behaviour that
-    predates multi-worker support.
-    """
-    return (os.environ.get(_DAEMON_WORKER_ENV) or "").strip() == "1"
-
-
 def is_multi_worker() -> bool:
-    """True when several Python workers share this container.
+    """Whether several Python workers share this container."""
+    try:
+        return int(os.environ.get("BLADE_AGENT_PYTHON_WORKERS", "")) > 1
+    except ValueError:
+        return False
 
-    Derived from the variables the entrypoint sets, never from a worker count
-    the Python side would have to be told separately: a second source of truth
-    for "am I alone" is how a coordinating worker ends up waiting on nobody.
-    """
-    if is_daemon_worker():
-        return True
-    return bool((os.environ.get("BLADE_AGENT_DAEMON_WORKER_URL") or "").strip())
+
+def is_primary_worker() -> bool:
+    """Whether this worker owns shared preparation and maintenance."""
+    return not is_multi_worker() or (os.environ.get("BLADE_AGENT_WORKER_ID") or "").strip() == "0"
 
 
 def _marker_path(workspace_root: Path, key: str) -> Path:
@@ -230,7 +214,7 @@ def prepare_once(
     """
     marker = _marker_path(workspace_root, key)
 
-    if not is_multi_worker() or is_daemon_worker():
+    if is_primary_worker():
         result = prepare()
         _publish_marker(
             marker,

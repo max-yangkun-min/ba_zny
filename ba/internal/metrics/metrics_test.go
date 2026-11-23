@@ -447,9 +447,6 @@ func TestPythonMetricsURL(t *testing.T) {
 // internalPort + 2*i and leaves the odd ports to the Go gateway. A mismatch
 // would scrape the gateway itself or a non-existent process and report a
 // fraction of Python's metrics without any error.
-//
-// The daemon worker at internalPort-1 is scraped as well; that is pinned
-// separately by TestWorkerMetricsURLsIncludeTheDaemonWorker.
 func TestWorkerMetricsURLsFollowsTheEntrypointLayout(t *testing.T) {
 	urls := WorkerMetricsURLs("127.0.0.1", "18020", 4)
 	want := []string{
@@ -458,8 +455,8 @@ func TestWorkerMetricsURLsFollowsTheEntrypointLayout(t *testing.T) {
 		"http://127.0.0.1:18024/metrics",
 		"http://127.0.0.1:18026/metrics",
 	}
-	if len(urls) != len(want)+1 {
-		t.Fatalf("got %d urls, want %d: %v", len(urls), len(want)+1, urls)
+	if len(urls) != len(want) {
+		t.Fatalf("got %d urls, want %d: %v", len(urls), len(want), urls)
 	}
 	for index := range want {
 		if urls[index] != want[index] {
@@ -662,27 +659,7 @@ func TestMethodLabelKeepsStandardMethods(t *testing.T) {
 	}
 }
 
-// TestWorkerMetricsURLsIncludeTheDaemonWorker pins that the daemon worker is
-// scraped in multi-worker deployments.
-func TestWorkerMetricsURLsIncludeTheDaemonWorker(t *testing.T) {
-	got := WorkerMetricsURLs("127.0.0.1", "18020", 4)
-	want := []string{
-		"http://127.0.0.1:18020/metrics",
-		"http://127.0.0.1:18022/metrics",
-		"http://127.0.0.1:18024/metrics",
-		"http://127.0.0.1:18026/metrics",
-		"http://127.0.0.1:18019/metrics",
-	}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("WorkerMetricsURLs = %v, want %v", got, want)
-	}
-}
-
-// TestWorkerMetricsURLsSkipTheDaemonPortForOneWorker keeps single-worker
-// deployments unchanged: the entrypoint only starts a separate daemon process
-// when workers > 1, so internalPort-1 is nobody's port there and scraping it
-// would just log transport errors on every request to /metrics.
-func TestWorkerMetricsURLsSkipTheDaemonPortForOneWorker(t *testing.T) {
+func TestWorkerMetricsURLsForOneWorker(t *testing.T) {
 	for _, workers := range []int{0, 1} {
 		got := WorkerMetricsURLs("127.0.0.1", "18020", workers)
 		want := []string{"http://127.0.0.1:18020/metrics"}

@@ -84,22 +84,9 @@ def fanout_enabled() -> bool:
 
 
 def peer_service_urls() -> list[str]:
-    """同容器里除自己之外的每个 worker。
-
-    地址不查登记表，直接按 entrypoint 的排布算：HTTP worker 是
-    ``internal_port + 2 * i``，daemon worker 的地址由 entrypoint 通过
-    ``BLADE_AGENT_DAEMON_WORKER_URL`` 交给它们。登记表只记录"订阅了某房间的
-    worker"，而配置要送到**每一个** worker，这两件事不是一回事。
-
-    自己被排除掉靠的是 env 本身：HTTP worker 认得自己的
-    ``BLADE_AGENT_SERVICE_URL``；daemon worker 这两个变量都没有，
-    而它的端口也不在 HTTP worker 的序列里，所以同样不会发给自己。
-    """
+    """按 entrypoint 的端口排布列出同容器里除自己之外的 HTTP worker。"""
     port = _internal_port()
     urls = [f"http://127.0.0.1:{port + 2 * index}" for index in range(worker_count())]
-    daemon_url = (os.environ.get("BLADE_AGENT_DAEMON_WORKER_URL") or "").strip()
-    if daemon_url:
-        urls.append(daemon_url.rstrip("/"))
     own = current_service_url_from_env()
     return [url for url in urls if url != own]
 

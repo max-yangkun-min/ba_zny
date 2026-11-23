@@ -345,36 +345,6 @@ def test_runtime_entrypoint_rejects_reserved_go_port(
 
 @pytest.mark.process
 @pytest.mark.parametrize(
-    ("internal_port", "expected_message"),
-    [
-        ("18081", "collides with BLADE_AGENT_PORT"),
-        ("18022", "collides with Go port 18021"),
-        ("1024", "below 1024"),
-    ],
-)
-def test_runtime_entrypoint_rejects_colliding_daemon_worker_port(
-    tmp_path: Path, internal_port: str, expected_message: str
-) -> None:
-    """daemon worker 在内部端口下方，撞号必须在启动期响一声。
-
-    它不在 validate_port 的保护范围里：那个函数只看 BLADE_AGENT_PORT 和
-    BLADE_AGENT_INTERNAL_PORT 本身。没有这几条守卫的话，配错的后果是 nginx
-    把 daemon 连接转给别人，而不是启动失败——又是一条只会安静不工作的路径。
-    """
-    env, _ = _fake_runtime_env(tmp_path)
-    env["BLADE_AGENT_INTERNAL_PORT"] = internal_port
-    env["BLADE_AGENT_PYTHON_WORKERS"] = "2"
-
-    completed = subprocess.run(
-        [str(RUNTIME_ENTRYPOINT)], env=env, text=True, capture_output=True, timeout=5
-    )
-
-    assert completed.returncode == 64
-    assert expected_message in completed.stderr
-
-
-@pytest.mark.process
-@pytest.mark.parametrize(
     ("exit_env", "exit_status", "terminated_process"),
     [
         ("FAKE_BA_EXIT_STATUS", 23, "uvicorn"),
@@ -561,7 +531,7 @@ def test_shared_route_ownership_matrix_matches_shipped_nginx(case: dict) -> None
 
 @pytest.mark.process
 @pytest.mark.parametrize("workers", ["1", "2", "4"])
-def test_daemon_worker_only_exists_for_multiple_workers(
+def test_runtime_starts_only_configured_http_workers(
     tmp_path: Path, workers: str
 ) -> None:
     env, state_dir = _fake_runtime_env(tmp_path)
@@ -569,8 +539,6 @@ def test_daemon_worker_only_exists_for_multiple_workers(
     count = int(workers)
     base = int(env["BLADE_AGENT_INTERNAL_PORT"])
     expected_ports = {str(base + 2 * i) for i in range(count)}
-    if count > 1:
-        expected_ports.add(str(base - 1))
 
     script = _signal_script(RUNTIME_ENTRYPOINT, tmp_path / "entrypoint.sh", readiness="")
     process = subprocess.Popen(

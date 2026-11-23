@@ -69,7 +69,6 @@ def _clean_worker_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "BLADE_AGENT_PYTHON_WORKERS",
         "BLADE_AGENT_INTERNAL_PORT",
         "BLADE_AGENT_SERVICE_URL",
-        "BLADE_AGENT_DAEMON_WORKER_URL",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -137,16 +136,14 @@ def test_publish_sends_nothing_when_disabled(monkeypatch: pytest.MonkeyPatch) ->
 def test_peers_follow_the_entrypoint_port_layout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """HTTP worker 是 internal_port + 2 * i，daemon worker 由 env 给出。"""
+    """HTTP worker 是 internal_port + 2 * i。"""
     monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "3")
     monkeypatch.setenv("BLADE_AGENT_INTERNAL_PORT", "18020")
     monkeypatch.setenv("BLADE_AGENT_SERVICE_URL", "http://127.0.0.1:18022")
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://127.0.0.1:18026")
 
     assert peer_service_urls() == [
         "http://127.0.0.1:18020",
         "http://127.0.0.1:18024",
-        "http://127.0.0.1:18026",
     ]
 
 
@@ -156,19 +153,6 @@ def test_a_worker_does_not_notify_itself(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setenv("BLADE_AGENT_SERVICE_URL", "http://127.0.0.1:18020")
 
     assert "http://127.0.0.1:18020" not in peer_service_urls()
-
-
-def test_daemon_worker_reaches_the_http_workers(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """daemon worker 这两个 env 都没有，它的端口也不在 HTTP 序列里。"""
-    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
-    monkeypatch.setenv("BLADE_AGENT_INTERNAL_PORT", "18020")
-
-    assert peer_service_urls() == [
-        "http://127.0.0.1:18020",
-        "http://127.0.0.1:18022",
-    ]
 
 
 def test_publish_posts_the_kind_to_every_peer(

@@ -44,19 +44,6 @@ if ((max_http_worker_port > 65535)); then
     exit 64
 fi
 
-readonly daemon_worker_port=$((internal_port - 1))
-if ((daemon_worker_port < 1024)); then
-    echo "blade-agent entrypoint: daemon worker port $daemon_worker_port is below 1024; raise BLADE_AGENT_INTERNAL_PORT" >&2
-    exit 64
-fi
-if ((daemon_worker_port == public_port)); then
-    echo "blade-agent entrypoint: daemon worker port $daemon_worker_port collides with BLADE_AGENT_PORT" >&2
-    exit 64
-fi
-if ((daemon_worker_port == 18021)); then
-    echo "blade-agent entrypoint: daemon worker port $daemon_worker_port collides with Go port 18021" >&2
-    exit 64
-fi
 if [[ "$public_port" == "$internal_port" ]]; then
     echo "blade-agent entrypoint: public and internal ports must be different" >&2
     exit 64
@@ -92,7 +79,6 @@ export FRONTEND_DIST_DIR="$frontend_dist"
 export BLADE_AGENT_STATIC_DIR="$static_dir"
 export BLADE_AGENT_SPA_UPSTREAM="$spa_upstream"
 export BLADE_AGENT_PYTHON_WORKERS="$python_workers"
-export BLADE_AGENT_DAEMON_WORKER_PORT="$daemon_worker_port"
 
 http_worker_upstreams=""
 for ((i = 0; i < python_workers; i++)); do
@@ -103,17 +89,15 @@ export BLADE_AGENT_HTTP_WORKER_UPSTREAMS="${http_worker_upstreams%$'\n'}"
 if ((python_workers == 1)); then
     export BLADE_AGENT_API_UPSTREAM="http://blade_agent_uvicorn"
     export BLADE_AGENT_SOCKET_UPSTREAM="http://127.0.0.1:18021"
-    export BLADE_AGENT_DAEMON_UPSTREAM="http://blade_agent_uvicorn"
     export BLADE_AGENT_PYTHON_UPSTREAM="http://blade_agent_uvicorn"
 else
     export BLADE_AGENT_API_UPSTREAM="http://blade_agent_http_workers"
     export BLADE_AGENT_SOCKET_UPSTREAM="http://127.0.0.1:18021"
-    export BLADE_AGENT_DAEMON_UPSTREAM="http://blade_agent_daemon_worker"
     export BLADE_AGENT_PYTHON_UPSTREAM="http://blade_agent_http_workers"
 fi
 # The single quotes intentionally pass the variable names to envsubst.
 # shellcheck disable=SC2016
-envsubst '${BLADE_AGENT_PORT} ${BLADE_AGENT_INTERNAL_PORT} ${FRONTEND_DIST_DIR} ${BLADE_AGENT_STATIC_DIR} ${BLADE_AGENT_SPA_UPSTREAM} ${BLADE_AGENT_PYTHON_WORKERS} ${BLADE_AGENT_DAEMON_WORKER_PORT} ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS} ${BLADE_AGENT_API_UPSTREAM} ${BLADE_AGENT_SOCKET_UPSTREAM} ${BLADE_AGENT_DAEMON_UPSTREAM} ${BLADE_AGENT_PYTHON_UPSTREAM}' \
+envsubst '${BLADE_AGENT_PORT} ${BLADE_AGENT_INTERNAL_PORT} ${FRONTEND_DIST_DIR} ${BLADE_AGENT_STATIC_DIR} ${BLADE_AGENT_SPA_UPSTREAM} ${BLADE_AGENT_PYTHON_WORKERS} ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS} ${BLADE_AGENT_API_UPSTREAM} ${BLADE_AGENT_SOCKET_UPSTREAM} ${BLADE_AGENT_PYTHON_UPSTREAM}' \
     <"$nginx_template" >"$nginx_config"
 nginx -t -c "$nginx_config"
 
@@ -165,30 +149,6 @@ fi
 ba serve --listen 127.0.0.1:18021 "${runner_metrics_args[@]}" &
 go_pid=$!
 
-daemon_worker_pid=""
-daemon_worker_restarts=0
-daemon_worker_started_at=0
-
-if ((python_workers > 1)); then
-    export BLADE_AGENT_WORKER_ID="daemon"
-    export BLADE_AGENT_IS_DAEMON_WORKER="1"
-    unset BLADE_AGENT_DAEMON_WORKER_URL
-
-    echo "blade-agent entrypoint: starting daemon uvicorn on 127.0.0.1:$daemon_worker_port" >&2
-    uvicorn blade_agent.server.app:create_app \
-        --factory \
-        --host 127.0.0.1 \
-        --port "$daemon_worker_port" \
-        --backlog 2048 \
-        --no-access-log &
-    uvicorn_pids+=($!)
-    daemon_worker_pid=$!
-    daemon_worker_started_at="$(date +%s)"
-
-    export BLADE_AGENT_DAEMON_WORKER_URL="http://127.0.0.1:$daemon_worker_port"
-    unset BLADE_AGENT_IS_DAEMON_WORKER
-fi
-
 http_worker_pids=()
 worker_restarts=()
 worker_started_at=()
@@ -215,16 +175,13 @@ for ((i = 0; i < python_workers; i++)); do
     http_worker_pids+=($!)
 done
 
-
 if ! wait_for_port 18021 120; then
     echo "blade-agent entrypoint: internal Go service did not become ready" >&2
     stop_children
     exit 1
 fi
 
-readiness_ports=("${worker_ports[@]}")
-[[ -n "$daemon_worker_pid" ]] && readiness_ports+=("$daemon_worker_port")
-for port in "${readiness_ports[@]}"; do
+for port in "${worker_ports[@]}"; do
     if ! wait_for_port "$port" 600; then
         echo "blade-agent entrypoint: uvicorn on $port did not become reachable" >&2
         stop_children
@@ -285,42 +242,6 @@ while true; do
         for ((j = 0; j < ${#uvicorn_pids[@]}; j++)); do
             if [[ "${uvicorn_pids[j]}" == "$exited_pid" ]]; then
                 uvicorn_pids[j]="$new_pid"
-                break
-            fi
-        done
-        continue
-    fi
-
-    if [[ -n "$daemon_worker_pid" ]] && ! kill -0 "$daemon_worker_pid" 2>/dev/null; then
-        if wait "$daemon_worker_pid" 2>/dev/null; then :; fi
-        uptime=$(( $(now_seconds) - daemon_worker_started_at ))
-        if ((uptime >= worker_healthy_seconds)); then
-            daemon_worker_restarts=0
-        fi
-        if ((daemon_worker_restarts >= max_worker_restarts)); then
-            echo "blade-agent entrypoint: daemon worker exited $max_worker_restarts times in a row, exiting" >&2
-            requested_exit=1
-            break
-        fi
-        delay=$((1 << daemon_worker_restarts))
-        ((delay > max_restart_delay)) && delay="$max_restart_delay"
-        daemon_worker_restarts=$((daemon_worker_restarts + 1))
-        echo "blade-agent entrypoint: daemon worker exited after ${uptime}s, restarting in ${delay}s (attempt $daemon_worker_restarts/$max_worker_restarts)" >&2
-        sleep "$delay"
-        previous_daemon_pid="$daemon_worker_pid"
-        BLADE_AGENT_WORKER_ID="daemon" \
-        BLADE_AGENT_IS_DAEMON_WORKER="1" \
-        uvicorn blade_agent.server.app:create_app \
-            --factory \
-            --host 127.0.0.1 \
-            --port "$daemon_worker_port" \
-            --backlog 2048 \
-            --no-access-log &
-        daemon_worker_pid=$!
-        daemon_worker_started_at="$(now_seconds)"
-        for ((j = 0; j < ${#uvicorn_pids[@]}; j++)); do
-            if [[ "${uvicorn_pids[j]}" == "$previous_daemon_pid" ]]; then
-                uvicorn_pids[j]="$daemon_worker_pid"
                 break
             fi
         done

@@ -7,7 +7,7 @@
 刷新是**按窗口重算**而不是按天增量累加：明细行会被会话删除（``SessionIndex.delete``）
 和留存清理（``_purge_metrics_before_sync``）删掉，增量累加感知不到删除，重算天然幂等。
 
-多 worker 下只有 daemon worker 跑汇总（:func:`should_run_here`）：其余 worker 各算一遍没有意义，
+多 worker 下只有 primary worker 跑汇总（:func:`should_run_here`）：其余 worker 各算一遍没有意义，
 而且按天并发重算同一批行会在 PostgreSQL 上行锁互等（见 CLAUDE.md「尖锐边界」）。
 """
 
@@ -26,7 +26,7 @@ import sqlalchemy as sa
 
 from blade_agent.host.db import dialect_insert
 from blade_agent.host.db_models import LlmCallMetric, SessionRow
-from blade_agent.host.worker_roles import is_daemon_worker, is_multi_worker
+from blade_agent.host.worker_roles import is_primary_worker
 from blade_agent.server.db_models import AdminTrendDaily, AdminTrendDailyUser
 
 logger = logging.getLogger(__name__)
@@ -51,7 +51,7 @@ _ROWS_PER_BUDGET_CHECK = 4096
 def should_run_here() -> bool:
     """本进程是否负责汇总。单 worker 部署没有 daemon 标志，由该进程自己跑。"""
 
-    return is_daemon_worker() or not is_multi_worker()
+    return is_primary_worker()
 
 
 def today_local(now: datetime) -> date:

@@ -285,9 +285,9 @@ async def drain_memory_indexes(db: Any, service: Any) -> int:
     own storage fault exercise before S1. Old-vector deletion has durable
     cleanup progress and starts only after the new index mapping commits.
     """
-    from .runner_lifecycle import require_daemon
+    from .runner_lifecycle import require_primary_worker
     import sqlalchemy as sa
-    require_daemon()
+    require_primary_worker()
 
     def drain() -> int:
         count = 0

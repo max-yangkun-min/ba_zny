@@ -255,10 +255,10 @@ def test_backend_name_does_not_overwrite_a_relayed_marker(monkeypatch: pytest.Mo
     def relayed() -> object:
         from fastapi import Response
 
-        return Response(status_code=200, headers={"X-Blade-Backend": "python-daemon"})
+        return Response(status_code=200, headers={"X-Blade-Backend": "python-0"})
 
     response = TestClient(BackendMarker(app)).get("/api/relayed")
-    assert response.headers["X-Blade-Backend"] == "python-daemon"
+    assert response.headers["X-Blade-Backend"] == "python-0"
 
 
 _ORIGINAL_ASYNC_CLIENT = httpx.AsyncClient
@@ -272,30 +272,8 @@ def patch_async_client(monkeypatch: pytest.MonkeyPatch, transport: httpx.MockTra
     monkeypatch.setattr(daemon_forward.service_auth, "_load_or_create_key", lambda: b"x" * 32)
 
 
-def test_forwarding_is_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("BLADE_AGENT_DAEMON_WORKER_URL", raising=False)
-    monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
-    assert daemon_forward.daemon_worker_url() == ""
-    assert daemon_forward.is_forwarding_enabled() is False
-
-
-def test_daemon_worker_does_not_forward(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://127.0.0.1:18030")
-    monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "1")
-    assert daemon_forward.is_forwarding_enabled() is False
-
-
-def test_http_worker_forwards_when_configured(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://127.0.0.1:18030/")
-    monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
-    assert daemon_forward.daemon_worker_url() == "http://127.0.0.1:18030"
-    assert daemon_forward.is_forwarding_enabled() is True
-
-
 @pytest.mark.asyncio
 async def test_send_request_always_uses_the_go_daemon_owner(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon-worker")
-    monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
     seen: dict[str, object] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -323,7 +301,6 @@ async def test_send_request_always_uses_the_go_daemon_owner(monkeypatch: pytest.
 async def test_send_request_keeps_disconnected_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("BLADE_AGENT_DAEMON_WORKER_URL", raising=False)
     patch_async_client(monkeypatch, httpx.MockTransport(lambda _: httpx.Response(409)))
     with pytest.raises(DaemonDisconnected):
         await DaemonRegistry().send_request("d-missing", "noop")
@@ -331,8 +308,6 @@ async def test_send_request_keeps_disconnected_error(
 
 @pytest.mark.asyncio
 async def test_forwarded_version_error_keeps_its_type(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon-worker")
-    monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
     transport = httpx.MockTransport(
         lambda request: httpx.Response(410, json={"detail": "当前 daemon 版本过低，请升级 daemon 后再使用该功能"})
     )
@@ -343,8 +318,6 @@ async def test_forwarded_version_error_keeps_its_type(monkeypatch: pytest.Monkey
 
 @pytest.mark.asyncio
 async def test_forwarded_timeout_becomes_a_timeout_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon-worker")
-    monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
     transport = httpx.MockTransport(lambda request: httpx.Response(504, json={"detail": "timeout"}))
     patch_async_client(monkeypatch, transport)
     with pytest.raises(TimeoutError):
@@ -352,11 +325,9 @@ async def test_forwarded_timeout_becomes_a_timeout_error(monkeypatch: pytest.Mon
 
 
 @pytest.mark.asyncio
-async def test_unreachable_daemon_worker_is_reported_as_unavailable(
+async def test_unreachable_go_daemon_service_is_reported_as_unavailable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon-worker")
-    monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
 
     def raise_connect(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connection refused")
@@ -369,8 +340,6 @@ async def test_unreachable_daemon_worker_is_reported_as_unavailable(
 
 @pytest.mark.asyncio
 async def test_online_probe_failure_keeps_unavailable_distinct_from_offline(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon-worker")
-    monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
 
     def raise_connect(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connection refused")
@@ -391,8 +360,6 @@ async def test_online_ids_async_probes_everything_in_one_request(
     列表接口被前端每 5 秒轮询，逐台转发（每次都新建 client 和连接）会让
     内部连接数随设备数无界扇出。
     """
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon-worker")
-    monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:

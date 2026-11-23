@@ -894,8 +894,8 @@ def test_disallowed_session_is_not_indexed_or_reconciled(tmp_path: Path) -> None
 @pytest.mark.asyncio
 async def test_http_worker_does_not_replace_shared_startup_reconciliation_marker(monkeypatch, tmp_path):
     from unittest.mock import Mock
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://127.0.0.1:18019")
-    monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
+    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "1")
     runtime = SearchIndexRuntime(SimpleNamespace(workspace=tmp_path))
     publish = Mock(return_value=True)
     monkeypatch.setattr(runtime, "_write_startup_state", publish)

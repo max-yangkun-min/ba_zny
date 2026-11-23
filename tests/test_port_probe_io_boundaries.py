@@ -124,16 +124,12 @@ async def test_interactive_port_probe_prepares_off_loop(monkeypatch, fails):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("worker", ["single", "daemon", "http"])
+@pytest.mark.parametrize("worker", ["single", "primary", "peer"])
 async def test_periodic_probe_runs_only_on_owner_worker(monkeypatch, worker):
     from blade_agent.server.app import _run_app_dev_port_reconciler
 
-    monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
-    monkeypatch.delenv("BLADE_AGENT_DAEMON_WORKER_URL", raising=False)
-    if worker == "daemon":
-        monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "1")
-    elif worker == "http":
-        monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://127.0.0.1:18019")
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "1" if worker == "single" else "2")
+    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "1" if worker == "peer" else "0")
     calls = []
 
     async def reconcile():
@@ -141,7 +137,7 @@ async def test_periodic_probe_runs_only_on_owner_worker(monkeypatch, worker):
         raise asyncio.CancelledError
 
     monkeypatch.setattr(sessions, "reconcile_app_dev_port_leases", reconcile)
-    if worker == "http":
+    if worker == "peer":
         await _run_app_dev_port_reconciler(60)
         assert calls == []
     else:

@@ -84,9 +84,9 @@ def test_fingerprint_comes_from_the_database_not_the_marker(tmp_path: Path) -> N
 def test_single_worker_still_prepares_locally(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: str
 ) -> None:
-    """A lone worker owns the work; a daemon worker owns it for the others."""
-    if workers == "4":
-        monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "1")
+    """A lone worker owns the work; HTTP worker 0 owns it for the others."""
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", workers)
+    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "0")
     db = tmp_path / "board.db"
     store = AgentBoardStore(db)
     _seed_project(store, "alpha")

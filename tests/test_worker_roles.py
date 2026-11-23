@@ -14,10 +14,10 @@ from pathlib import Path
 import pytest
 
 from blade_agent.host.worker_roles import (
-    sources_fingerprint,
-    is_daemon_worker,
+    is_primary_worker,
     is_multi_worker,
     prepare_once,
+    sources_fingerprint,
 )
 
 
@@ -28,13 +28,17 @@ def _prepare_marker(workspace: Path, key: str) -> Path:
 @pytest.fixture(autouse=True)
 def _clear_worker_role_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every test starts as a single-worker deployment unless it says otherwise."""
-    monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
-    monkeypatch.delenv("BLADE_AGENT_DAEMON_WORKER_URL", raising=False)
+    monkeypatch.delenv("BLADE_AGENT_PYTHON_WORKERS", raising=False)
     monkeypatch.delenv("BLADE_AGENT_WORKER_ID", raising=False)
 
 
-def test_single_worker_prepares_itself_and_publishes(tmp_path: Path) -> None:
+@pytest.mark.parametrize("workers", [None, "invalid", "0", "1"])
+def test_single_worker_prepares_itself_and_publishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: str | None
+) -> None:
     """No peers means no waiting: the lone worker prepares and records it."""
+    if workers is not None:
+        monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", workers)
     prepared = tmp_path / "prepared"
     calls: list[int] = []
     result = prepare_once(
@@ -47,14 +51,16 @@ def test_single_worker_prepares_itself_and_publishes(tmp_path: Path) -> None:
     assert result == prepared
     assert _prepare_marker(tmp_path, "unit").is_file()
     assert not is_multi_worker()
+    assert is_primary_worker()
 
 
-def test_daemon_worker_is_the_owner(
+def test_primary_worker_is_the_owner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "1")
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
+    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "0")
 
-    assert is_daemon_worker()
+    assert is_primary_worker()
     assert is_multi_worker()
 
     prepared = tmp_path / "prepared"
@@ -83,9 +89,9 @@ def test_non_owner_receives_the_published_result_without_preparing(
         workspace_root=tmp_path, key="unit", prepare=lambda: prepared
     )
 
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://127.0.0.1:18028")
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
     assert is_multi_worker()
-    assert not is_daemon_worker()
+    assert not is_primary_worker()
 
     calls: list[int] = []
     result = prepare_once(
@@ -103,7 +109,7 @@ def test_none_result_round_trips_through_the_marker(
     """``None`` is a real answer (nothing to prepare), not a missing one."""
     prepare_once(workspace_root=tmp_path, key="unit", prepare=lambda: None)
 
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://127.0.0.1:18028")
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
     calls: list[int] = []
     result = prepare_once(
         workspace_root=tmp_path,
@@ -126,7 +132,7 @@ def test_stale_fingerprint_republishes(
         fingerprint_of=lambda: state["content"],
     )
 
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://127.0.0.1:18028")
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
     state["content"] = "second"
     calls: list[int] = []
     prepare_once(
@@ -149,7 +155,7 @@ def test_wait_times_out_into_preparing_instead_of_hanging(
     turn "the owner is slow or dead" into "this worker never becomes ready",
     which is strictly worse than racing a peer.
     """
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://127.0.0.1:18028")
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
 
     calls: list[int] = []
     prepare_once(
@@ -205,7 +211,7 @@ def test_engine_fields_are_assigned_on_a_non_owner(
         fingerprint_of=lambda: "same",
     )
 
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://127.0.0.1:18028")
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
     prepared_calls: list[int] = []
 
     def never_runs() -> Path:
@@ -237,7 +243,8 @@ def test_stale_marker_from_an_earlier_run_does_not_satisfy_changed_sources(
     source.mkdir(parents=True)
     (source / "SKILL.md").write_text("v1", encoding="utf-8")
 
-    monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "1")
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
+    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "0")
     prepare_once(
         workspace_root=workspace,
         key="builtin-skills",
@@ -246,8 +253,8 @@ def test_stale_marker_from_an_earlier_run_does_not_satisfy_changed_sources(
     )
 
     (source / "SKILL.md").write_text("v2", encoding="utf-8")
-    monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER")
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://127.0.0.1:18028")
+    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "1")
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
 
     ran: list[str] = []
     result = prepare_once(
@@ -271,7 +278,8 @@ def test_unchanged_sources_reuse_the_published_marker(
     (source / "SKILL.md").write_text("v1", encoding="utf-8")
     published = workspace / ".builtin-skills"
 
-    monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "1")
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
+    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "0")
     prepare_once(
         workspace_root=workspace,
         key="builtin-skills",
@@ -279,8 +287,8 @@ def test_unchanged_sources_reuse_the_published_marker(
         fingerprint_of=lambda: sources_fingerprint([source]),
     )
 
-    monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER")
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://127.0.0.1:18028")
+    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "1")
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
     ran: list[str] = []
     result = prepare_once(
         workspace_root=workspace,

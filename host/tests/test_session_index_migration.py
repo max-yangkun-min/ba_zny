@@ -477,9 +477,8 @@ def test_sqlite_group_upgrade_has_one_owner_with_stale_marker(tmp_path: Path, mo
         waiting.set()
         return read_marker(path)
     monkeypatch.setattr(_legacy_sqlite, "legacy_sqlite_bootstrap", tracked_bootstrap)
-    monkeypatch.setattr(worker_roles, "is_multi_worker", lambda: True)
     owner_thread = threading.get_ident()
-    monkeypatch.setattr(worker_roles, "is_daemon_worker", lambda: threading.get_ident() == owner_thread)
+    monkeypatch.setattr(worker_roles, "is_primary_worker", lambda: threading.get_ident() == owner_thread)
     monkeypatch.setattr(worker_roles, "_POLL_SECONDS", .001)
     monkeypatch.setattr(worker_roles, "_read_marker", tracked_marker)
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -517,8 +516,7 @@ def test_sqlite_group_upgrade_serializes_concurrent_fallbacks(tmp_path: Path, mo
         waiting.set()
         return read_marker(path)
     monkeypatch.setattr(_legacy_sqlite, "legacy_sqlite_bootstrap", tracked_bootstrap)
-    monkeypatch.setattr(worker_roles, "is_multi_worker", lambda: True)
-    monkeypatch.setattr(worker_roles, "is_daemon_worker", lambda: False)
+    monkeypatch.setattr(worker_roles, "is_primary_worker", lambda: False)
     monkeypatch.setattr(worker_roles, "_POLL_SECONDS", .001)
     monkeypatch.setattr(worker_roles, "_read_marker", tracked_marker)
     once = worker_roles.prepare_once

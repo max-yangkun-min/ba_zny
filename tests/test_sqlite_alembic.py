@@ -261,8 +261,7 @@ import json,os,sys,time
 from pathlib import Path
 from blade_agent.host import db,worker_roles,_legacy_sqlite
 path,log,gate=map(Path,sys.argv[1:])
-worker_roles.is_multi_worker=lambda: True
-worker_roles.is_daemon_worker=lambda: False
+worker_roles.is_primary_worker=lambda: False
 original=worker_roles.prepare_once
 worker_roles.prepare_once=lambda **kwargs: original(**{**kwargs,"wait_seconds":0})
 bootstrap=_legacy_sqlite.legacy_sqlite_bootstrap
@@ -455,8 +454,7 @@ def test_restored_legacy_database_invalidates_current_ready_marker(
     db.dispose_all()
     path.unlink()
     _legacy(path)
-    monkeypatch.setattr(worker_roles, "is_multi_worker", lambda: True)
-    monkeypatch.setattr(worker_roles, "is_daemon_worker", lambda: False)
+    monkeypatch.setattr(worker_roles, "is_primary_worker", lambda: False)
     original = worker_roles.prepare_once
     monkeypatch.setattr(
         worker_roles,

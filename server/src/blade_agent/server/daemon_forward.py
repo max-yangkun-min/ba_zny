@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from collections.abc import Sequence
 
 import httpx
@@ -21,22 +20,6 @@ ONLINE_BATCH_PATH = "/internal/daemon/online-batch"
 ONLINE_BATCH_MAX_IDS = 200
 
 _TRANSPORT_MARGIN_SECONDS = 5.0
-
-
-def daemon_worker_url() -> str:
-    """daemon worker 的内部地址；本进程就是 daemon worker 或未启用多 worker 时为空。
-
-    单实例部署不设 ``BLADE_AGENT_DAEMON_WORKER_URL``，转发路径整个不启用，
-    行为与原来一致。
-    """
-    return (os.environ.get("BLADE_AGENT_DAEMON_WORKER_URL") or "").strip().rstrip("/")
-
-
-def is_forwarding_enabled() -> bool:
-    """Whether legacy session traffic uses the dedicated Python worker."""
-    if (os.environ.get("BLADE_AGENT_IS_DAEMON_WORKER") or "").strip() == "1":
-        return False
-    return bool(daemon_worker_url())
 
 
 async def forward_online(daemon_id: str, timeout: float = 10.0) -> bool:
@@ -106,7 +89,7 @@ async def _forward_online_chunk(
 async def forward_rpc(
     daemon_id: str, method: str, params: dict | None, timeout: float
 ) -> dict:
-    """把一次 daemon RPC 转发给 daemon worker，返回 daemon 的原始应答。
+    """把一次 daemon RPC 转发给 Go daemon service，返回 daemon 的原始应答。
 
     超时与连接失败区分上报，与直连 ``send_request`` 的异常语义对齐，调用方
     不需要知道请求是本地还是转发的。
@@ -147,7 +130,7 @@ def _response_object(response: httpx.Response) -> dict:
 
 
 def _error_from_response(response: httpx.Response, method: str) -> Exception:
-    """把 daemon worker 上报的错误还原成调用方原本会看到的异常类型。
+    """把 Go daemon service 上报的错误还原成调用方原本会看到的异常类型。
 
     错误的分类必须在这里保真：调用方按异常类型决定提示文案（例如
     ``DaemonVersionError`` 会提示升级 daemon），转发后丢掉类型会让用户看到

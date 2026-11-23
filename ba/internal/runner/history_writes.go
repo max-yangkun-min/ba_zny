@@ -63,7 +63,7 @@ func (s HistoryWrites) Submit(ctx context.Context, sid, commandID, kind string, 
 	return applyHistoryWrite(ctx, w, command)
 }
 
-// DrainIdle is the unit of work for R4's daemon-only backlog scan. It does not
+// DrainIdle is the unit of work for the runner maintenance backlog scan. It does not
 // start a scanner; a busy session is left to its owner. Non-history commands
 // remain queued for the run that knows how to handle them.
 func (s HistoryWrites) DrainIdle(ctx context.Context, sid string) error {

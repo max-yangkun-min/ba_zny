@@ -54,10 +54,10 @@ def test_startup_catalog_is_shared_by_owner_and_eight_peers(catalog, monkeypatch
         "sync_builtin_solutions",
         lambda items: (calls.append(items), sync(items))[1],
     )
-    monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "1")
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "9")
+    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "0")
     prod_agent_roles.prepare_builtin_solutions()
-    monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER")
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon")
+    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "1")
     for _ in range(8):
         prod_agent_roles.prepare_builtin_solutions()
     assert len(calls) == 1

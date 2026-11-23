@@ -1083,11 +1083,11 @@ def revoke_stale_mock_keys(store: "ApiKeyStore") -> None:
     用户重建出来精确比对。真 PAT 是随机串且重启后依然有效——同一个库在 mock 与真实
     模式之间切换过时，一起吊销会让那些用户的 PAT 无故失效。
     """
-    from blade_agent.host.worker_roles import is_daemon_worker, is_multi_worker
+    from blade_agent.host.worker_roles import is_primary_worker
     from .api_keys import KEY_V3_PREFIX
     from .auth_setup import get_auth
 
-    if is_multi_worker() and not is_daemon_worker():
+    if not is_primary_worker():
         return
     auth = get_auth()
     if not auth.config.oauth.mock:

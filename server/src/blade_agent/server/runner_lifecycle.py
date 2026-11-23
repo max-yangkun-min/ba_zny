@@ -12,16 +12,16 @@ from typing import Any
 import sqlalchemy as sa
 
 from blade_agent.host._async_io import run_async_cancellation_safe, run_sync_cancellation_safe
-from blade_agent.host.worker_roles import is_daemon_worker, is_multi_worker, prepare_once
+from blade_agent.host.worker_roles import is_primary_worker, prepare_once
 
 from .runner_dispatch import ChatInput, RunTicket, _LogTail, deliver_run, prepare_run_delivery, stop_run
 from blade_agent.host.runner_port import RunDeliveryRejected, RunRejectedError
 from .internal_http import internal_async_client
 
 
-def require_daemon() -> None:
-    if is_multi_worker() and not is_daemon_worker():
-        raise RuntimeError("runner global maintenance belongs to the daemon worker")
+def require_primary_worker() -> None:
+    if not is_primary_worker():
+        raise RuntimeError("runner global maintenance belongs to the primary worker")
 
 
 async def prepare_runner_schema(workspace: Path, prepare: Callable[[], None]) -> None:
@@ -31,9 +31,9 @@ async def prepare_runner_schema(workspace: Path, prepare: Callable[[], None]) ->
     await run_sync_cancellation_safe(single_point)
 
 
-async def run_daemon_unit(work: Callable[[], Any]) -> Any:
+async def run_primary_worker_unit(work: Callable[[], Any]) -> Any:
     """For explicit startup/periodic reconcile, idle drain, finalization and orphans."""
-    require_daemon()
+    require_primary_worker()
     return await run_sync_cancellation_safe(work)
 
 
@@ -96,7 +96,7 @@ async def interrupt_waited_runs(
     interrupted marker fences stale successful owners while retaining recovery
     responsibility. No completed result is reconstructed after restart.
     """
-    require_daemon()
+    require_primary_worker()
 
     def recover() -> tuple[int, list[tuple[RunTicket, str]]]:
         with db.begin() as conn:
@@ -185,7 +185,7 @@ class OwnedRunSettlements:
 
     A cancelled request can stop waiting after a bounded join. This task keeps
     the business callback and cleanup until durable terminal proof. On shutdown
-    unproved work remains in SQL for the next daemon's interruption-only recovery.
+    unproved work remains in SQL for the next primary worker's interruption-only recovery.
     """
 
     def __init__(self, adapter: Any) -> None:
@@ -381,7 +381,7 @@ class RunnerLifecycle:
     async def prepare(self) -> None:
         client = self.adapter.client
         await self._wait_go_available()
-        owns_recovery = not is_multi_worker() or is_daemon_worker()
+        owns_recovery = is_primary_worker()
         prepare_operation = "prepare" if owns_recovery else "prepare-schema"
         await prepare_runner_schema(
             self.adapter.engine.session_manager.workspace,
@@ -429,7 +429,7 @@ class RunnerLifecycle:
     def start(self) -> None:
         if self.tasks:
             return
-        if is_multi_worker() and not is_daemon_worker():
+        if not is_primary_worker():
             return
         self.tasks = [
             asyncio.create_task(self._memory_indexes(), name="runner-memory-index"),

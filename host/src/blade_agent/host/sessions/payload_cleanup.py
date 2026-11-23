@@ -6,7 +6,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 
-from blade_agent.host.worker_roles import is_daemon_worker, is_multi_worker
+from blade_agent.host.worker_roles import is_primary_worker
 
 from .index import SessionIndex
 from .payload_log_store import METRICS_RETENTION_DAYS, PayloadLogStore
@@ -22,7 +22,7 @@ async def cleanup_loop(
     stale_days: int = 5,
     metrics_days: int = METRICS_RETENTION_DAYS,
 ) -> None:
-    if is_multi_worker() and not is_daemon_worker():
+    if not is_primary_worker():
         return
     while True:
         try:

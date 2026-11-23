@@ -114,13 +114,7 @@ def _client(
     return TestClient(app)
 
 
-def test_list_instances_reports_online_from_the_daemon_worker() -> None:
-    """实例列表的 online 必须来自跨 worker 判定，不能只看本进程的连接表。
-
-    多 worker 部署下 /api/ 只落到 HTTP worker，daemon 连接在 daemon worker
-    手里；用进程内的 is_online 会把在线的电脑一律显示成离线，而
-    /api/sessions/{id}/computers 查库又显示在线，两个接口自相矛盾。
-    """
+def test_list_instances_reports_online_from_the_registry() -> None:
     registry = FakeRegistry(online=True)
     response = _client(FakeDaemonStore(), FakeComputerStore(), registry).get(
         "/api/daemon/instances"

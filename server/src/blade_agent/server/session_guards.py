@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import logging
 from typing import Any
 
-from blade_agent.host.worker_roles import is_daemon_worker, is_multi_worker
+from blade_agent.host.worker_roles import is_primary_worker
 
 log = logging.getLogger(__name__)
 
@@ -135,7 +135,7 @@ async def reap_runaway_sessions(engine: Any, *, now: datetime | None = None) -> 
 
 async def reap_runaway_sessions_loop(engine: Any) -> None:
     """Keep ordinary session reclamation independent of application schedulers."""
-    if is_multi_worker() and not is_daemon_worker():
+    if not is_primary_worker():
         return
     while True:
         try:

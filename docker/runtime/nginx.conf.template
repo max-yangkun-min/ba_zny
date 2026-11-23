@@ -141,12 +141,6 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
         keepalive 32;
     }
 
-    # Keep the dedicated worker upstream until the worker is retired.
-    upstream blade_agent_daemon_worker {
-        server 127.0.0.1:${BLADE_AGENT_DAEMON_WORKER_PORT};
-        keepalive 32;
-    }
-
     upstream blade_agent_go {
         server 127.0.0.1:18021;
         keepalive 32;

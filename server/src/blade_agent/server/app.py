@@ -28,7 +28,7 @@ from starlette.types import Receive, Scope, Send
 
 from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.host.sessions.payload_cleanup import cleanup_loop
-from blade_agent.host.worker_roles import is_daemon_worker, is_multi_worker
+from blade_agent.host.worker_roles import is_primary_worker
 from blade_agent.host._engine_compaction import cleanup_orphan_archive_tmp_dirs
 from blade_agent.host._engine_runtime import UserHomeUnavailableError
 from blade_agent.host.memory import Mem0Client
@@ -288,7 +288,7 @@ def _configure_server_file_logging(log_path: Path | None = None) -> Path:
 
 async def _run_startup_archive_tmp_cleanup() -> None:
     """Remove stale archive temp dirs after the server is ready."""
-    if is_multi_worker() and not is_daemon_worker():
+    if not is_primary_worker():
         return
     import asyncio
 
@@ -305,10 +305,9 @@ async def _run_startup_archive_tmp_cleanup() -> None:
 
 
 async def _run_project_export_sweeper() -> None:
-    from blade_agent.host.worker_roles import is_multi_worker, is_daemon_worker
     from .routes._project_import_export import sweep_project_exports
 
-    if is_multi_worker() and not is_daemon_worker():
+    if not is_primary_worker():
         return
     while True:
         try:
@@ -343,7 +342,7 @@ async def _run_startup_agent_board_recovery() -> None:
 
 async def _run_startup_operations_analytics_session_cleanup() -> None:
     """Remove headless analysis sessions left by a process interruption."""
-    if is_multi_worker() and not is_daemon_worker():
+    if not is_primary_worker():
         return
     try:
         engine = get_engine()
@@ -396,7 +395,7 @@ async def _run_startup_operations_analytics_session_cleanup() -> None:
 async def _run_analytics_cleanup(
     interval_seconds: float = SESSION_ASSET_CLEANUP_INTERVAL_SECONDS,
 ) -> None:
-    if is_multi_worker() and not is_daemon_worker():
+    if not is_primary_worker():
         return
     import asyncio
 
@@ -416,7 +415,7 @@ async def _run_asset_cleanup(
     store: SessionAssetStore,
     interval_seconds: float = SESSION_ASSET_CLEANUP_INTERVAL_SECONDS,
 ) -> None:
-    if is_multi_worker() and not is_daemon_worker():
+    if not is_primary_worker():
         return
     import asyncio
 
@@ -432,9 +431,8 @@ async def _run_asset_cleanup(
 
 async def _run_app_dev_port_reconciler(interval_seconds: float) -> None:
     import asyncio
-    from blade_agent.host.worker_roles import is_daemon_worker, is_multi_worker
 
-    if is_multi_worker() and not is_daemon_worker():
+    if not is_primary_worker():
         return
 
     while True:
@@ -659,9 +657,8 @@ def create_app(
         await runner_lifecycle.prepare()
         mark_lifespan_stage("runner_recovery")
         try:
-            from blade_agent.host.worker_roles import is_multi_worker, is_daemon_worker
             restored = 0
-            if not is_multi_worker() or is_daemon_worker():
+            if is_primary_worker():
                 restored = await get_session_message_queue().recover_after_restart(retained_only=True)
             if restored:
                 logger.info(

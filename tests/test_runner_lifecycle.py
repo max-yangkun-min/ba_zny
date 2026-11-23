@@ -42,7 +42,7 @@ def lifecycle_db(request, tmp_path):
 
 @pytest.mark.asyncio
 async def test_noninteractive_downtime_completion_is_interrupted_not_successful(lifecycle_db, tmp_path, monkeypatch):
-    monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
+    monkeypatch.setattr(lifecycle, "is_primary_worker", lambda: True)
     with lifecycle_db.begin() as conn:
         for rid in ("ended", "active", "rejected"):
             conn.execute(sa.text("INSERT INTO session_run_waiters VALUES(:sid,:rid,:rid,'waiting')"), {"sid": rid, "rid": rid})
@@ -91,7 +91,7 @@ async def test_noninteractive_downtime_completion_is_interrupted_not_successful(
 
 @pytest.mark.asyncio
 async def test_business_and_recovery_marker_rollback_together(lifecycle_db, tmp_path, monkeypatch):
-    monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
+    monkeypatch.setattr(lifecycle, "is_primary_worker", lambda: True)
     with lifecycle_db.begin() as conn:
         conn.execute(sa.text("INSERT INTO session_run_waiters VALUES('s','r','board','waiting')"))
         conn.execute(sa.text("INSERT INTO business VALUES('board','running')"))
@@ -170,8 +170,8 @@ def preparation_clock(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_schema_timeout_preserves_preparation_error(tmp_path, monkeypatch, preparation_clock):
-    monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "0")
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon")
+    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "1")
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
     failure = OSError("schema database unavailable")
     calls = []
     def prepare():
@@ -185,33 +185,33 @@ async def test_schema_timeout_preserves_preparation_error(tmp_path, monkeypatch,
 
 
 @pytest.mark.asyncio
-async def test_schema_waits_for_daemon_marker_without_local_prepare(tmp_path, monkeypatch, preparation_clock):
-    monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "0")
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon")
+async def test_schema_waits_for_primary_marker_without_local_prepare(tmp_path, monkeypatch, preparation_clock):
+    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "1")
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
     calls = []
-    def daemon_prepares():
-        monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "1")
+    def primary_prepares():
+        monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "0")
         try:
             worker_roles.prepare_once(workspace_root=tmp_path, key="runner-event-schema-v1",
-                                      prepare=lambda: calls.append("daemon"))
+                                      prepare=lambda: calls.append("primary"))
         finally:
-            monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "0")
-    preparation_clock.on_poll = daemon_prepares
+            monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "1")
+    preparation_clock.on_poll = primary_prepares
     await lifecycle.prepare_runner_schema(tmp_path, lambda: calls.append("http"))
     await lifecycle.prepare_runner_schema(tmp_path, lambda: calls.append("http-restart"))
-    assert calls == ["daemon"]
+    assert calls == ["primary"]
     assert preparation_clock.polls == 1
     marker = json.loads((tmp_path / ".blade" / "ready-runner-event-schema-v1.json").read_text())
     assert marker["key"] == "runner-event-schema-v1"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("daemon", [True, False], ids=["daemon", "http-timeout"])
-async def test_lifecycle_schema_preparation_keeps_recovery_owned_by_daemon(
-    tmp_path, monkeypatch, preparation_clock, daemon,
+@pytest.mark.parametrize("primary", [True, False], ids=["primary", "http-timeout"])
+async def test_lifecycle_schema_preparation_keeps_recovery_owned_by_primary(
+    tmp_path, monkeypatch, preparation_clock, primary,
 ):
-    monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "1" if daemon else "0")
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon")
+    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "0" if primary else "1")
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
     calls, ready_polls = [], []
     def request_sync(operation):
         calls.append(operation)
@@ -230,19 +230,19 @@ async def test_lifecycle_schema_preparation_keeps_recovery_owned_by_daemon(
         db=None, redis=None, history_path=None,
     ))
     await owner.prepare()
-    assert calls[:2] == ["maintenance/status", "maintenance/prepare" if daemon else "maintenance/prepare-schema"]
+    assert calls[:2] == ["maintenance/status", "maintenance/prepare" if primary else "maintenance/prepare-schema"]
     assert calls[2:] == (["interrupt", "maintenance/reconcile", "maintenance/recover-answers", "maintenance/activate"]
-                         if daemon else ["maintenance/status", "maintenance/status"])
-    assert ready_polls == ([] if daemon else [0.1])
-    assert preparation_clock.polls == (0 if daemon else 100)
+                         if primary else ["maintenance/status", "maintenance/status"])
+    assert ready_polls == ([] if primary else [0.1])
+    assert preparation_clock.polls == (0 if primary else 100)
 
 
 @pytest.mark.asyncio
-async def test_schema_timeout_peer_can_arrive_after_daemon_activation(
+async def test_schema_timeout_peer_can_arrive_after_primary_activation(
     tmp_path, monkeypatch, preparation_clock,
 ):
-    monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "0")
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon")
+    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "1")
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
     loop = asyncio.get_running_loop()
     peer_waiting, send_peer = asyncio.Event(), threading.Event()
     ready = False
@@ -259,7 +259,7 @@ async def test_schema_timeout_peer_can_arrive_after_daemon_activation(
     async def request(operation, **kwargs):
         assert operation == "maintenance/status"
         if operations:
-            assert ready, "late HTTP preparation reset daemon recovery readiness"
+            assert ready, "late HTTP preparation reset primary recovery readiness"
         return {"ready": ready}
     owner = lifecycle.RunnerLifecycle(SimpleNamespace(
         client=SimpleNamespace(request=request, request_sync=request_sync),
@@ -269,8 +269,8 @@ async def test_schema_timeout_peer_can_arrive_after_daemon_activation(
     try:
         await asyncio.wait_for(peer_waiting.wait(), 3)
         assert preparation_clock.elapsed == worker_roles.DEFAULT_WAIT_SECONDS
-        with monkeypatch.context() as daemon:
-            daemon.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "1")
+        with monkeypatch.context() as primary:
+            primary.setenv("BLADE_AGENT_WORKER_ID", "0")
             await lifecycle.prepare_runner_schema(tmp_path, lambda: None)
         assert (tmp_path / ".blade" / "ready-runner-event-schema-v1.json").exists()
         ready = True
@@ -299,7 +299,7 @@ async def test_waiter_registered_before_r3_delivery(lifecycle_db, tmp_path):
 
 @pytest.mark.asyncio
 async def test_settled_marker_survives_late_consumption_and_late_result_is_rejected(lifecycle_db, monkeypatch):
-    monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
+    monkeypatch.setattr(lifecycle, "is_primary_worker", lambda: True)
     with lifecycle_db.begin() as conn:
         conn.execute(sa.text("INSERT INTO session_run_waiters VALUES('s','live','board','waiting'),('s','dead','board','interrupted')"))
     calls = []
@@ -316,7 +316,7 @@ async def test_settled_marker_survives_late_consumption_and_late_result_is_rejec
 @pytest.mark.asyncio
 async def test_vector_progress_survives_failure_and_repeated_drain(lifecycle_db, monkeypatch):
     from blade_agent.server.runner_finalization import drain_memory_indexes
-    monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
+    monkeypatch.setattr(lifecycle, "is_primary_worker", lambda: True)
     with lifecycle_db.begin() as conn:
         conn.execute(sa.text("CREATE TABLE session_memory_index_pending(memory_id BIGINT PRIMARY KEY,payload TEXT)"))
         conn.execute(sa.text("CREATE TABLE memories(id BIGINT PRIMARY KEY,mem0_id TEXT,disabled BOOLEAN)"))
@@ -341,7 +341,7 @@ async def test_vector_progress_survives_failure_and_repeated_drain(lifecycle_db,
 
 
 @pytest.mark.process
-def test_prepare_once_across_daemon_and_http_processes(tmp_path):
+def test_prepare_once_across_primary_and_http_processes(tmp_path):
     import subprocess
     import sys
     script = """
@@ -355,9 +355,9 @@ def prepare():
         stream.write('prepared\\n')
 asyncio.run(prepare_runner_schema(root, prepare))
 """
-    env = dict(os.environ, BLADE_AGENT_IS_DAEMON_WORKER="1", BLADE_AGENT_DAEMON_WORKER_URL="http://daemon")
+    env = dict(os.environ, BLADE_AGENT_WORKER_ID="0", BLADE_AGENT_PYTHON_WORKERS="2")
     subprocess.run([sys.executable, "-c", script, str(tmp_path)], env=env, check=True, timeout=15)
-    env["BLADE_AGENT_IS_DAEMON_WORKER"] = "0"
+    env["BLADE_AGENT_WORKER_ID"] = "1"
     subprocess.run([sys.executable, "-c", script, str(tmp_path)], env=env, check=True, timeout=15)
     assert (tmp_path / "schema-calls").read_text().splitlines() == ["prepared"]
 
@@ -415,7 +415,7 @@ def prepare_replacement_index(db):
 @pytest.mark.parametrize("failure", ["index-commit", "cleanup-commit", "get-error", "before-delete", "after-delete"])
 async def test_vector_replacement_commit_and_delete_failures_are_retryable(lifecycle_db, monkeypatch, failure):
     from blade_agent.server.runner_finalization import drain_memory_indexes
-    monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
+    monkeypatch.setattr(lifecycle, "is_primary_worker", lambda: True)
     prepare_replacement_index(lifecycle_db)
     class Service(FinalizationVectorClient):
         def index_memory(self, **kwargs):
@@ -466,7 +466,7 @@ async def test_vector_replacement_commit_and_delete_failures_are_retryable(lifec
 @pytest.mark.parametrize("new_state", ["disabled", "deleted"])
 async def test_vector_cleanup_survives_removed_canonical_rows(lifecycle_db, monkeypatch, new_state):
     from blade_agent.server.runner_finalization import drain_memory_indexes
-    monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
+    monkeypatch.setattr(lifecycle, "is_primary_worker", lambda: True)
     prepare_replacement_index(lifecycle_db)
     service = FinalizationVectorClient()
     service.failure = "before-delete"
@@ -509,7 +509,7 @@ def test_mem0_public_get_and_delete_missing_id_contract(tmp_path, monkeypatch):
 @pytest.mark.parametrize("new_state", ["indexed", "disabled", "deleted", "replaced-again"])
 async def test_vector_replacement_queue_does_not_recreate_inactive_rows(lifecycle_db, monkeypatch, new_state):
     from blade_agent.server.runner_finalization import drain_memory_indexes
-    monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
+    monkeypatch.setattr(lifecycle, "is_primary_worker", lambda: True)
     prepare_replacement_index(lifecycle_db)
     service = FinalizationVectorClient()
     with lifecycle_db.begin() as conn:
@@ -534,7 +534,7 @@ async def test_vector_replacement_queue_does_not_recreate_inactive_rows(lifecycl
 @pytest.mark.asyncio
 async def test_vector_replacement_cleanup_keeps_evicted_target(lifecycle_db, monkeypatch):
     from blade_agent.server.runner_finalization import drain_memory_indexes
-    monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
+    monkeypatch.setattr(lifecycle, "is_primary_worker", lambda: True)
     prepare_replacement_index(lifecycle_db)
     with lifecycle_db.begin() as conn:
         payload = json.loads(conn.execute(sa.text("SELECT payload FROM session_memory_index_pending WHERE memory_id=2")).scalar_one())
@@ -559,7 +559,7 @@ async def test_lexical_index_drain_retries_without_external_index(tmp_path, monk
     from blade_agent.host.memory import LexicalMemoryService, MemoryStore
     from blade_agent.server.runner_finalization import drain_memory_indexes
 
-    monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
+    monkeypatch.setattr(lifecycle, "is_primary_worker", lambda: True)
     path = tmp_path / "memory.db"
     store = MemoryStore(path)
     service = LexicalMemoryService(store=store)
@@ -614,7 +614,7 @@ async def test_vector_index_without_id_keeps_pending_work(lifecycle_db, monkeypa
     from blade_agent.host.memory.service import MemoryServiceError
     from blade_agent.server.runner_finalization import drain_memory_indexes
 
-    monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
+    monkeypatch.setattr(lifecycle, "is_primary_worker", lambda: True)
     prepare_replacement_index(lifecycle_db)
     event_thread = threading.get_ident()
 

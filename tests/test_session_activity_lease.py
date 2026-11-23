@@ -230,20 +230,20 @@ def test_reaper_query_includes_only_running_writable_sessions(tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("multi_worker", "daemon_worker"), [(False, False), (True, True), (True, False)])
-async def test_reaper_loop_runs_only_in_the_owning_worker(monkeypatch, multi_worker, daemon_worker):
+@pytest.mark.parametrize(("worker_count", "worker_id"), [("1", "0"), ("2", "0"), ("2", "1")])
+async def test_reaper_loop_runs_only_in_the_owning_worker(monkeypatch, worker_count, worker_id):
     import asyncio
     from unittest.mock import AsyncMock
 
     from blade_agent.server import session_guards
 
-    monkeypatch.setattr(session_guards, "is_multi_worker", lambda: multi_worker)
-    monkeypatch.setattr(session_guards, "is_daemon_worker", lambda: daemon_worker)
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", worker_count)
+    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", worker_id)
     reap = AsyncMock(side_effect=asyncio.CancelledError)
     monkeypatch.setattr(session_guards, "reap_runaway_sessions", reap)
 
     engine = object()
-    if not multi_worker or daemon_worker:
+    if worker_id == "0":
         with pytest.raises(asyncio.CancelledError):
             await session_guards.reap_runaway_sessions_loop(engine)
         reap.assert_awaited_once_with(engine)

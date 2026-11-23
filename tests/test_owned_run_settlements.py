@@ -327,7 +327,7 @@ async def test_cancelled_registration_proves_not_delivered_only_for_new_row(owne
 
 @pytest.mark.asyncio
 async def test_bounded_close_restart_waits_for_terminal_and_fences_stale_success(owned, monkeypatch):
-    monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
+    monkeypatch.setattr(lifecycle, "is_primary_worker", lambda: True)
     register(owned)
     assert not await owned.manager.settle(owned.ticket, owned.owner, owned.callback, after_settle=owned.cleanup)
     await asyncio.wait_for(owned.stopped.wait(), 2)

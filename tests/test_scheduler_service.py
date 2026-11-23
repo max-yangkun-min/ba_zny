@@ -398,7 +398,7 @@ async def test_registered_dead_owner_recovery_still_waits_for_terminal(store, mo
     from blade_agent.server import runner_lifecycle
     from blade_agent.server.runner_business import interrupt_business
 
-    monkeypatch.setattr(runner_lifecycle, "is_multi_worker", lambda: False)
+    monkeypatch.setattr(runner_lifecycle, "is_primary_worker", lambda: True)
     task = store.create("u1", title="A", prompt="run", cron="*/30 * * * *", script="exit 1", now=_now())
     store.update("u1", task.id, enabled=False, now=_now())
     run = store.create_run(task.id, "u1", session_id="dead-owner", triggered_at=_now())

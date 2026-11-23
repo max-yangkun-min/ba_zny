@@ -104,7 +104,7 @@ func (p *workerPool) pick() *url.URL { return p.urls[(p.next.Add(1)-1)%uint64(le
 func (p *workerPool) affinity() *url.URL { return p.urls[0] }
 
 // PythonHandler serves only the authenticated private gateway. Maintenance
-// stays on the existing capability worker; stateless queries use the pool.
+// stays on HTTP worker 0; stateless queries use the pool.
 func (c *Client) PythonHandler(retainedWorker string) (http.Handler, error) {
 	retained, err := New(retainedWorker, c.key)
 	if err != nil {

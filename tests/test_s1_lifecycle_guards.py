@@ -57,7 +57,7 @@ async def test_finalization_disconnect_cancels_inflight_generation():
 
 @pytest.mark.asyncio
 async def test_python_close_cancels_memory_index_task(monkeypatch):
-    monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
+    monkeypatch.setattr(lifecycle, "is_primary_worker", lambda: True)
     started = asyncio.Event()
     cancelled = asyncio.Event()
 

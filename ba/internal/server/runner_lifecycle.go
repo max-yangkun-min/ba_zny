@@ -51,7 +51,7 @@ type orphanObservation struct {
 
 const orphanRetryInterval = 2 * time.Minute
 
-// RunnerMaintenance is owned by the daemon worker, called explicitly by S1.
+// RunnerMaintenance handles backlog and orphan work for the Go maintenance driver.
 // It starts no goroutines and never uses Redis leases to decide ownership.
 type RunnerMaintenance struct {
 	Consumer consumer.Consumer

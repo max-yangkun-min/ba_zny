@@ -912,5 +912,5 @@ def build_search_index(
 
 
 def _owns_startup_reconciliation() -> bool:
-    from blade_agent.host.worker_roles import is_multi_worker, is_daemon_worker
-    return not is_multi_worker() or is_daemon_worker()
+    from blade_agent.host.worker_roles import is_primary_worker
+    return is_primary_worker()

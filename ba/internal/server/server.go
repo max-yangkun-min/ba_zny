@@ -1017,9 +1017,6 @@ func Run(args []string) error {
 	defer previewPorts.Close()
 	go previewPorts.Run(ctx)
 	retainedWorker := authBaseURL
-	if metrics.PythonWorkerCount() > 1 {
-		retainedWorker = strings.TrimSuffix(pythonMetricsURLs[metrics.PythonWorkerCount()], "/metrics")
-	}
 	previewTarget, _ := url.Parse(retainedWorker)
 	previewControl := previewPorts.Control(newCORSStrippingReverseProxy(previewTarget))
 	versionResolver, err := newSessionVersionPathResolver(sessionReader, configuration.Workspace)
