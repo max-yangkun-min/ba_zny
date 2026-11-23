@@ -706,6 +706,29 @@ async def list_project_sessions(
     _go_owned_route()
 
 
+_BOARD_TASK_READ_ERRORS: dict[int | str, dict[str, Any]] = {
+    404: {"description": "项目或任务不存在，或当前用户无权访问"},
+    503: {"description": "看板存储不可用"},
+    504: {"description": "看板存储查询超时"},
+}
+
+
+@agent_board_router.get(
+    "/projects/{project_id}/board-tasks", responses=_BOARD_TASK_READ_ERRORS
+)
+def list_board_tasks(project_id: int, user_id: str = Depends(get_current_user_id)):
+    _go_owned_route()
+
+
+@agent_board_router.get(
+    "/projects/{project_id}/board-tasks/{task_id}", responses=_BOARD_TASK_READ_ERRORS
+)
+def get_board_task(
+    project_id: int, task_id: int, user_id: str = Depends(get_current_user_id),
+):
+    _go_owned_route()
+
+
 @agent_board_router.get("/board-task-summary")
 def get_board_task_summary(
     user_id: str = Depends(get_current_user_id),

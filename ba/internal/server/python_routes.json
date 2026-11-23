@@ -3602,6 +3602,9 @@
       },
       "description": "Successful Response"
      },
+     "404": {
+      "description": "项目或任务不存在，或当前用户无权访问"
+     },
      "422": {
       "content": {
        "application/json": {
@@ -3611,6 +3614,12 @@
        }
       },
       "description": "Validation Error"
+     },
+     "503": {
+      "description": "看板存储不可用"
+     },
+     "504": {
+      "description": "看板存储查询超时"
      }
     },
     "summary": "List Board Tasks",
@@ -3746,6 +3755,9 @@
       },
       "description": "Successful Response"
      },
+     "404": {
+      "description": "项目或任务不存在，或当前用户无权访问"
+     },
      "422": {
       "content": {
        "application/json": {
@@ -3755,6 +3767,12 @@
        }
       },
       "description": "Validation Error"
+     },
+     "503": {
+      "description": "看板存储不可用"
+     },
+     "504": {
+      "description": "看板存储查询超时"
      }
     },
     "summary": "Get Board Task",

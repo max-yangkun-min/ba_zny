@@ -44,10 +44,6 @@ def task_payload(task: AgentBoardTask) -> dict[str, object]:
     return payload
 
 
-def task_payloads(tasks: list[AgentBoardTask]) -> list[dict[str, object]]:
-    return [task_payload(task) for task in tasks]
-
-
 async def emit_board_task_changed(
     project_id: int,
     task: AgentBoardTask,

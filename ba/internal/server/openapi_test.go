@@ -56,7 +56,7 @@ func TestAPIDocumentCoversBothServers(t *testing.T) {
 // another. Go wins for the methods it owns.
 func TestAPIDocumentPrefersGoForSharedPaths(t *testing.T) {
 	paths := documentPaths(t, renderAPIDocument(t, false))
-	for _, path := range []string{"/api/sessions", agentBoardProjectSessionsPath} {
+	for _, path := range []string{"/api/sessions", agentBoardProjectSessionsPath, agentBoardTasksPath} {
 		operations := paths[path]
 		if get, _ := operations["get"].(map[string]any); get["x-served-by"] != "go" {
 			t.Fatalf("GET %s should be Go, got %v", path, get)
@@ -68,6 +68,11 @@ func TestAPIDocumentPrefersGoForSharedPaths(t *testing.T) {
 	path := agentBoardProjectSessionsPath + "/{session_id}"
 	if del, _ := paths[path]["delete"].(map[string]any); del["x-served-by"] != "python" {
 		t.Fatalf("DELETE %s should be Python, got %v", path, del)
+	}
+	for method, owner := range map[string]string{"get": "go", "patch": "python", "delete": "python"} {
+		if operation, _ := paths[agentBoardTaskPath][method].(map[string]any); operation["x-served-by"] != owner {
+			t.Fatalf("%s %s should be %s, got %v", method, agentBoardTaskPath, owner, operation)
+		}
 	}
 }
 

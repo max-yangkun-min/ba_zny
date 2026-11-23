@@ -154,31 +154,6 @@ def test_app_dev_chat_without_a_project_still_asks_for_one(tmp_path: Path) -> No
     assert response.status_code == 404
 
 
-def test_container_board_lists_its_tasks(tmp_path: Path) -> None:
-    client = _make_client(tmp_path)
-    _new_session("chat-6")
-
-    container = client.get(
-        "/api/agent-board/sessions/chat-6/task-container", headers=_auth()
-    ).json()
-    store = get_agent_board_store()
-    store.create_task(
-        container["id"],
-        title="核对付款条款",
-        description="",
-        status=AgentBoardTaskStatus.TODO,
-        assignee_type="agent",
-        assignee_name="default",
-        origin_session_id="chat-6",
-    )
-
-    tasks = client.get(
-        f"/api/agent-board/projects/{container['id']}/board-tasks", headers=_auth()
-    )
-    assert tasks.status_code == 200
-    assert [t["title"] for t in tasks.json()] == ["核对付款条款"]
-
-
 def test_container_follows_the_conversation_when_it_changes_directory(
     tmp_path: Path,
 ) -> None:

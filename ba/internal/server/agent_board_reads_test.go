@@ -3,10 +3,13 @@ package server
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -15,7 +18,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/agentboard"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 // agentBoardReadFixture is the smallest schema the read routes touch. The
@@ -51,7 +54,18 @@ func seedAgentBoardReads(t *testing.T, database *sql.DB, statements string) {
 			session_type TEXT NOT NULL DEFAULT '', label TEXT NOT NULL DEFAULT '',
 			solution_id TEXT NOT NULL DEFAULT '', biz_role_id TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL DEFAULT '', board_task_id INTEGER, board_task_origin_session_id TEXT);
-		CREATE TEMP TABLE agent_board_task(id INTEGER PRIMARY KEY, session_id TEXT, execution_json TEXT);
+		CREATE TEMP TABLE agent_board_task(
+			id INTEGER PRIMARY KEY, project_id INTEGER, title TEXT NOT NULL DEFAULT '',
+			description TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'todo',
+			assignee_type TEXT NOT NULL DEFAULT 'user', assignee_name TEXT NOT NULL DEFAULT '',
+			agent_config_id INTEGER, session_id TEXT, solution_id TEXT, biz_role_id TEXT,
+			origin_session_id TEXT, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+			execution_json TEXT, active_run_id INTEGER, assignee_user_id TEXT);
+		CREATE TEMP TABLE agent_board_task_event(
+			id INTEGER PRIMARY KEY, project_id INTEGER, task_id INTEGER, run_id INTEGER,
+			session_id TEXT NOT NULL DEFAULT '', source_id TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL, kind TEXT NOT NULL, description TEXT NOT NULL,
+			err_msg TEXT NOT NULL DEFAULT '', payload_json TEXT NOT NULL DEFAULT '');
 		CREATE TEMP TABLE agent_board_task_run(id INTEGER PRIMARY KEY, session_id TEXT, execution_json TEXT);
 		CREATE TEMP TABLE users(id TEXT PRIMARY KEY, username TEXT NOT NULL, display_name TEXT, avatar_url TEXT);
 		CREATE TEMP TABLE scheduled_task_sessions(session_id TEXT NOT NULL);
@@ -422,6 +436,156 @@ func TestAgentBoardProjectSessions(t *testing.T) {
 					}
 				}
 			}
+		})
+	}
+}
+
+// database/sql has no SQLite query tracer, so count calls at its driver boundary.
+type boardSQLiteConnector struct {
+	driver  sqlite.Driver
+	counter *boardQueryCounter
+}
+
+func (c *boardSQLiteConnector) Driver() driver.Driver { return &c.driver }
+
+func (c *boardSQLiteConnector) Connect(context.Context) (driver.Conn, error) {
+	conn, err := c.driver.Open(":memory:")
+	if err != nil {
+		return nil, err
+	}
+	return &boardSQLiteConn{Conn: conn, ExecerContext: conn.(driver.ExecerContext),
+		queries: conn.(driver.QueryerContext), counter: c.counter}, nil
+}
+
+type boardSQLiteConn struct {
+	driver.Conn
+	driver.ExecerContext
+	queries driver.QueryerContext
+	counter *boardQueryCounter
+}
+
+func (c *boardSQLiteConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	c.counter.queries.Add(1)
+	return c.queries.QueryContext(ctx, query, args)
+}
+
+func TestAgentBoardTaskReads(t *testing.T) {
+	for _, dialect := range []string{"SQLite", "PostgreSQL"} {
+		t.Run(dialect, func(t *testing.T) {
+			postgres := dialect == "PostgreSQL"
+			var counter boardQueryCounter
+			var db *sql.DB
+			if postgres {
+				dsn := os.Getenv("BLADE_TEST_POSTGRES_URL")
+				if dsn == "" {
+					t.Skip("BLADE_TEST_POSTGRES_URL not configured")
+				}
+				config, err := pgx.ParseConfig(dsn)
+				if err != nil {
+					t.Fatal(err)
+				}
+				config.Tracer = &counter
+				db = stdlib.OpenDB(*config)
+			} else {
+				db = sql.OpenDB(&boardSQLiteConnector{counter: &counter})
+			}
+			seedAgentBoardReads(t, db, `
+				INSERT INTO agent_board_project(id,user_id,name,created_at,updated_at,owner_session_id) VALUES
+					(7,'alice','Board','2026-01-01','2026-01-01',NULL),(8,'alice','Empty','2026-01-01','2026-01-01','origin');
+				INSERT INTO agent_board_project_member(id,project_id,user_id,added_at) VALUES
+					(1,7,'alice','2026-01-01'),(2,7,'bob','2026-01-01'),(3,8,'bob','2026-01-01');
+				INSERT INTO users(id,username,display_name) VALUES ('bob','bob','Bob');
+				INSERT INTO sessions(id,intent,status,created_at,updated_at,user_id) VALUES
+					('live','  看板任务 - 内部标题  ','running','2026-01-01','2026-01-01','alice'),
+					('origin','  手工任务  ','completed','2026-01-01','2026-01-01','alice');
+				INSERT INTO agent_board_task(id,project_id,title,status,assignee_type,session_id,origin_session_id,execution_json,active_run_id,assignee_user_id,created_at,updated_at) VALUES
+					(11,7,'进行中','in_progress','agent','live','origin','',51,'bob','2026-01-02','2026-01-02'),
+					(12,7,'归档','archived','agent','missing','missing','{"worktree_root":"/root/w"}',52,NULL,'2026-01-03','2026-01-03'),
+					(10,7,'人工','completed','user','origin',NULL,'{}',NULL,'bob','2026-01-02','2026-01-02'),
+					(13,7,'已结束','review','agent','origin',NULL,'{}',NULL,NULL,'2026-01-04','2026-01-04');
+				INSERT INTO agent_board_task_event(id,project_id,task_id,run_id,kind,description,err_msg,payload_json,created_at) VALUES
+					(1,7,11,51,'run_queued','排队','','','2026-01-01'),
+					(2,7,11,50,'run_failed','旧执行','旧错误','','2026-01-06'),
+					(3,7,12,52,'submit_result','提交','','{"outputs":[{"type":"text","content":"  成果  "},{"type":"file"},{"type":"text","content":42}]}','2026-01-01'),
+					(4,7,12,52,'run_failed','结束','失败','{"end_reason":null}','2026-01-02'),
+					(5,7,12,52,'tool_description','稍后','','','2026-01-03');
+			`)
+			workspace := t.TempDir()
+			historyDir := filepath.Join(workspace, "live", ".blade", "history")
+			if err := os.MkdirAll(filepath.Join(workspace, "live", "workspace"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(historyDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			history := `{"kind":"message","id":"tool","timestamp":"2026-01-02","message":{"role":"assistant","tool_calls":[{"id":"call","function":{"name":"Bash","arguments":"{\"description\":\"  分析中  \"}" }},{"id":"unconfirmed","function":{"name":"submit_result","arguments":{"description":"未确认"}}}]}}` + "\n"
+			if err := os.WriteFile(filepath.Join(historyDir, "session.jsonl"), []byte(history), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			store := agentboard.NewStore(db, postgres)
+			member := NewAgentBoardReadHandler(store, extraAuthClient(t, "bob"))
+			request := func(handler *AgentBoardReadHandler, project, task string, status, queries int) *httptest.ResponseRecorder {
+				t.Helper()
+				ids := map[string]string{"project_id": project, "task_id": task}
+				counter.queries.Store(0)
+				res := call(t, handler.BoardTasks(workspace, task != ""), http.MethodGet, "/", "", ids)
+				if res.Code != status || (counter.queries.Load() != int64(queries)) {
+					t.Fatalf("project=%s task=%s status=%d queries=%d body=%s", project, task, res.Code, counter.queries.Load(), res.Body)
+				}
+				return res
+			}
+
+			res := request(member, "7", "", 200, 3)
+			got := decodeAgentBoard(t, res.Body.String()).([]any)
+			want := decodeAgentBoard(t, `[
+				{"id":10,"project_id":7,"title":"人工","description":"","status":"archive","assignee_type":"user","assignee_name":"","agent_config_id":null,"session_id":"origin","solution_id":null,"biz_role_id":null,"origin_session_id":null,"created_at":"2026-01-02","updated_at":"2026-01-02","execution_json":"{}","active_run_id":null,"assignee_user_id":"bob","session_status":"completed","session_intent":"手工任务","assignee_display_name":"Bob","origin_owner_user_id":null},
+				{"id":11,"project_id":7,"title":"进行中","description":"","status":"running","assignee_type":"agent","assignee_name":"","agent_config_id":null,"session_id":"live","solution_id":null,"biz_role_id":null,"origin_session_id":"origin","created_at":"2026-01-02","updated_at":"2026-01-02","execution_json":"{}","active_run_id":51,"assignee_user_id":"bob","session_status":"running","session_intent":"","assignee_display_name":null,"origin_owner_user_id":"alice","runtime_description":"分析中","runtime_state":"running","runtime_err_msg":""},
+				{"id":12,"project_id":7,"title":"归档","description":"","status":"archive","assignee_type":"agent","assignee_name":"","agent_config_id":null,"session_id":"missing","solution_id":null,"biz_role_id":null,"origin_session_id":"missing","created_at":"2026-01-03","updated_at":"2026-01-03","execution_json":"{\"worktree_root\":\"/root/w\"}","active_run_id":52,"assignee_user_id":null,"session_status":"","session_intent":"","assignee_display_name":null,"origin_owner_user_id":null,"history_available":false,"history_unavailable_reason":"历史会话不可用","workspace_cleanup_url":"/api/agent-board/projects/7/board-tasks/12/cleanup","runtime_description":"结束","runtime_state":"error","runtime_err_msg":"失败","end_reason":null,"outputs":[{"type":"text","content":"成果"}]},
+				{"id":13,"project_id":7,"title":"已结束","description":"","status":"ended","assignee_type":"agent","assignee_name":"","agent_config_id":null,"session_id":"origin","solution_id":null,"biz_role_id":null,"origin_session_id":null,"created_at":"2026-01-04","updated_at":"2026-01-04","execution_json":"{}","active_run_id":null,"assignee_user_id":null,"session_status":"completed","session_intent":"手工任务","assignee_display_name":null,"origin_owner_user_id":null,"history_available":true}
+			]`)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("projection differs from Python shape: %s", res.Body)
+			}
+			for i, queries := range []int{2, 3, 3, 2} {
+				detail := request(member, "7", fmt.Sprint(10+i), 200, queries)
+				if !reflect.DeepEqual(decodeAgentBoard(t, detail.Body.String()), got[i]) {
+					t.Fatalf("detail differs from list: %s", detail.Body)
+				}
+			}
+			if _, err := db.Exec(`
+				WITH RECURSIVE extra(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM extra WHERE id<199)
+				INSERT INTO agent_board_task(id,project_id,assignee_type,active_run_id)
+				SELECT id,7,'agent',id FROM extra`); err != nil {
+				t.Fatal(err)
+			}
+			large := request(member, "7", "", 200, 3)
+			if n := len(decodeAgentBoard(t, large.Body.String()).([]any)); n != 104 {
+				t.Fatalf("got %d tasks, want 104", n)
+			}
+			if body := request(member, "8", "", 200, 2).Body.String(); body != "[]" {
+				t.Fatalf("empty project returned %s", body)
+			}
+			request(member, "8", "12", 404, 2)
+			request(member, "99", "", 404, 1)
+			request(member, "7", "bad", 422, 0)
+			outsider := NewAgentBoardReadHandler(store, extraAuthClient(t, "carol"))
+			request(outsider, "7", "", 404, 1)
+			request(outsider, "7", "12", 404, 1)
+
+			conn, err := db.Conn(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { conn.Close() })
+			request(member, "7", "", 504, 0)
+			if err := conn.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			request(member, "7", "12", 503, 0)
 		})
 	}
 }

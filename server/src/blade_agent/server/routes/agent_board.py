@@ -52,7 +52,6 @@ from ._agent_board_project_dir import rollback_project_directory
 from ._agent_board_projection import (
     emit_board_task_changed,
     task_payload as _task_payload,
-    task_payloads as _task_payloads,
 )
 from ._agent_board_task_runs import cleanup_board_workspace, dispatch_task, stop_task_run
 from ._agent_board_project_fs import (
@@ -2100,29 +2099,6 @@ def _resolve_assignee_user(
                 raise HTTPException(400, f"用户 {name} 不是项目成员")
             return user.id, user.username
     return None, name
-
-
-@router.get("/projects/{project_id}/board-tasks")
-def list_board_tasks(
-    project_id: int, user_id: str = Depends(get_current_user_id)
-):
-    _get_project_or_404(project_id, user_id)
-    store = get_agent_board_store()
-    return _task_payloads(store.list_tasks(project_id))
-
-
-@router.get("/projects/{project_id}/board-tasks/{task_id}")
-def get_board_task(
-    project_id: int,
-    task_id: int,
-    user_id: str = Depends(get_current_user_id),
-):
-    _get_project_or_404(project_id, user_id)
-    store = get_agent_board_store()
-    task = store.get_task(task_id, project_id)
-    if not task:
-        raise HTTPException(404, "任务不存在")
-    return _task_payload(task)
 
 
 def _task_execution_solution(task: AgentBoardTask) -> tuple[str | None, str | None]:

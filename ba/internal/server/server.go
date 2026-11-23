@@ -283,6 +283,8 @@ var routes = []route{
 			"project_id": {"check-path": {}},
 		}},
 	{name: "agent_board_project_sessions", path: agentBoardProjectSessionsPath, methods: []string{http.MethodGet}},
+	{name: "agent_board_tasks", path: agentBoardTasksPath, methods: []string{http.MethodGet}},
+	{name: "agent_board_task", path: agentBoardTaskPath, methods: []string{http.MethodGet}},
 	{name: "agent_board_members", path: agentBoardMembersPath, methods: []string{http.MethodGet}},
 	{name: "agent_board_favorite", path: agentBoardFavoritePath, methods: []string{http.MethodPut, http.MethodDelete}},
 	{name: "public_config_asset", path: publicConfigAssetPath, methods: []string{http.MethodGet}},
@@ -1395,6 +1397,10 @@ func Run(args []string) error {
 			activeRoutes[i].handler = agentBoardReadHandler.GetProject()
 		case agentBoardProjectSessionsPath:
 			activeRoutes[i].handler = agentBoardReadHandler.ListProjectSessions()
+		case agentBoardTasksPath:
+			activeRoutes[i].handler = agentBoardReadHandler.BoardTasks(configuration.Workspace, false)
+		case agentBoardTaskPath:
+			activeRoutes[i].handler = agentBoardReadHandler.BoardTasks(configuration.Workspace, true)
 		case agentBoardMembersPath:
 			activeRoutes[i].handler = agentBoardReadHandler.ListMembers()
 		case agentBoardFavoritePath:

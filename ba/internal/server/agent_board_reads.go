@@ -2,10 +2,13 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/host/agentboard"
@@ -19,6 +22,8 @@ const (
 	agentBoardFavoritesPath       = "/api/agent-board/projects/favorites"
 	agentBoardProjectPath         = "/api/agent-board/projects/{project_id}"
 	agentBoardProjectSessionsPath = "/api/agent-board/projects/{project_id}/sessions"
+	agentBoardTasksPath           = agentBoardProjectPath + "/board-tasks"
+	agentBoardTaskPath            = agentBoardTasksPath + "/{task_id}"
 	agentBoardMembersPath         = "/api/agent-board/projects/{project_id}/members"
 	agentBoardFavoritePath        = "/api/agent-board/projects/{project_id}/favorite"
 	agentBoardDraftsPath          = "/api/agent-board/drafts"
@@ -131,6 +136,57 @@ func (h *AgentBoardReadHandler) ListProjectSessions() http.Handler {
 		}
 		writeAgentBoardJSON(w, http.StatusOK, links)
 	})
+}
+
+// BoardTasks serves both task reads with a single query budget.
+func (h *AgentBoardReadHandler) BoardTasks(workspace string, detail bool) http.Handler {
+	return h.withUser(func(w http.ResponseWriter, r *http.Request, userID string) {
+		projectID, ok := agentBoardProjectID(w, r)
+		if !ok {
+			return
+		}
+		var taskID *int64
+		if detail {
+			id, err := strconv.ParseInt(strings.TrimSpace(r.PathValue("task_id")), 10, 64)
+			if err != nil {
+				writeJSONError(w, http.StatusUnprocessableEntity, "参数校验失败：task_id 必须是整数")
+				return
+			}
+			taskID = &id
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+
+		project, err := h.store.GetForMember(ctx, projectID, userID)
+		if err != nil {
+			writeBoardTaskReadError(w, ctx, err)
+			return
+		}
+		if project == nil {
+			writeJSONError(w, http.StatusNotFound, "项目不存在")
+			return
+		}
+		tasks, err := h.store.Tasks(ctx, workspace, projectID, taskID)
+		if err != nil {
+			writeBoardTaskReadError(w, ctx, err)
+			return
+		}
+		if !detail {
+			writeAgentBoardJSON(w, http.StatusOK, tasks)
+		} else if len(tasks) == 0 {
+			writeJSONError(w, http.StatusNotFound, "任务不存在")
+		} else {
+			writeAgentBoardJSON(w, http.StatusOK, tasks[0])
+		}
+	})
+}
+
+func writeBoardTaskReadError(w http.ResponseWriter, ctx context.Context, err error) {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		writeJSONError(w, http.StatusGatewayTimeout, "agent board storage query timed out")
+		return
+	}
+	writeJSONError(w, http.StatusServiceUnavailable, "agent board storage is unavailable")
 }
 
 // ListMembers serves GET /api/agent-board/projects/{project_id}/members.
