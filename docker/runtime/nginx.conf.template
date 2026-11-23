@@ -141,7 +141,7 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
         keepalive 32;
     }
 
-    # Both sides of a computer file transfer share a Python worker.
+    # Keep the dedicated worker upstream until the worker is retired.
     upstream blade_agent_daemon_worker {
         server 127.0.0.1:${BLADE_AGENT_DAEMON_WORKER_PORT};
         keepalive 32;
@@ -214,16 +214,6 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
             proxy_pass http://blade_agent_uvicorn;
             include /etc/nginx/blade-agent-proxy.conf;
         }
-        # The session client and the remote computer use different credentials
-        # but must share the same in-memory ComputerTransferStore.
-        location ~ ^/api/sessions/[^/]+/computers/[^/]+/transfers(?:/|$) {
-            proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
-            include /etc/nginx/blade-agent-proxy.conf;
-        }
-        location ^~ /api/daemon/transfers/ {
-            proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
-            include /etc/nginx/blade-agent-proxy.conf;
-        }
         # /api/ must stay a plain prefix location: `ba routes --nginx` writes
         # one regex location per migrated route into the include above, and a
         # `^~` here outranks every regex, which silently sends each migrated
@@ -235,7 +225,7 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
         # rule below excludes /api(?:/|$) for exactly that reason.
         # Install scripts are piped into a shell and downloads are executed as
         # binaries. Their bytes must stay raw even when an outer proxy requests
-        # compression. The terminal WebSocket regex must take precedence.
+        # compression. The terminal and transfer regex locations must take precedence.
         location /api/daemon/ {
             gzip off;
             proxy_set_header Accept-Encoding "";

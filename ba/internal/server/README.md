@@ -14,7 +14,8 @@
   Daemon 设备连接和终端 WebSocket 由 Go 共用同一份连接表。Python 的管理、
   远程电脑和手机接口通过 Go 的回环服务查询在线状态与调用设备。Capture 事件由
   Go 经服务鉴权交给 Python 校验会话电脑权限并发布到会话房间。
-  回放和文件传输继续使用专用 Python worker。
+  会话和 Daemon 的文件传输接口共用 Go 进程内记录与本地中转目录，设备指令走已有连接。
+  网关重启后，在途传输需重新发起。回放继续使用专用 Python worker。
 - 开发：`start_server.sh` 启动公网 Go 8020，通过 `--dev-fallback` 把未接管请求
   交给 Python 18020。Go 内部服务 18021 不等于公网入口。
 

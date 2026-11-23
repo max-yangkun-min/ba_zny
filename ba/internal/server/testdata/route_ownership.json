@@ -774,5 +774,93 @@
     "development": "go",
     "runtime": "go",
     "upgrade": false
+  },
+  {
+    "name": "transfer-create",
+    "method": "POST",
+    "uri": "/api/sessions/s1/computers/desktop/transfers",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "transfer-session-state",
+    "method": "GET",
+    "uri": "/api/sessions/s1/computers/desktop/transfers/tr_test",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "transfer-session-chunk",
+    "method": "PUT",
+    "uri": "/api/sessions/s1/computers/desktop/transfers/tr_test/chunk",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "transfer-session-content",
+    "method": "GET",
+    "uri": "/api/sessions/s1/computers/desktop/transfers/tr_test/content",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "transfer-commit",
+    "method": "POST",
+    "uri": "/api/sessions/s1/computers/desktop/transfers/tr_test/commit",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "transfer-delete",
+    "method": "DELETE",
+    "uri": "/api/sessions/s1/computers/desktop/transfers/tr_test",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "transfer-ticket-chunk",
+    "method": "PUT",
+    "uri": "/api/daemon/transfers/tr_test/chunk",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "transfer-ticket-content",
+    "method": "GET",
+    "uri": "/api/daemon/transfers/tr_test/content",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "transfer-ticket-state",
+    "method": "GET",
+    "uri": "/api/daemon/transfers/tr_test/state",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "transfer-ticket-complete",
+    "method": "POST",
+    "uri": "/api/daemon/transfers/tr_test/complete",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "transfer-ticket-failed",
+    "method": "POST",
+    "uri": "/api/daemon/transfers/tr_test/failed",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
   }
 ]

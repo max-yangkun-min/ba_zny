@@ -129,6 +129,16 @@ var routes = []route{
 	{path: daemonWSPath, methods: []string{http.MethodGet}},
 	{path: daemonTerminalPath, methods: []string{http.MethodGet}},
 	{path: phoneDevicesPath, methods: []string{http.MethodGet}},
+	{path: sessionTransfersPath, methods: []string{http.MethodPost}},
+	{path: sessionTransferPath, methods: []string{http.MethodGet, http.MethodDelete}},
+	{path: sessionTransferPath + "/chunk", methods: []string{http.MethodPut}},
+	{path: sessionTransferPath + "/content", methods: []string{http.MethodGet}},
+	{path: sessionTransferPath + "/commit", methods: []string{http.MethodPost}},
+	{path: daemonTransferPath + "/chunk", methods: []string{http.MethodPut}},
+	{path: daemonTransferPath + "/content", methods: []string{http.MethodGet}},
+	{path: daemonTransferPath + "/state", methods: []string{http.MethodGet}},
+	{path: daemonTransferPath + "/complete", methods: []string{http.MethodPost}},
+	{path: daemonTransferPath + "/failed", methods: []string{http.MethodPost}},
 	{path: browserWSPath, methods: []string{http.MethodGet}},
 	{path: browserCommandPath, methods: []string{http.MethodPost}},
 	{path: browserStatusPath, methods: []string{http.MethodGet}},
@@ -988,6 +998,13 @@ func Run(args []string) error {
 		userIdentity: chain.ResolveUserID, capture: runnerQuery.DeliverDaemonCapture,
 		connections: make(map[string]*daemonConnection),
 	}
+	transferStore := &computerTransferStore{
+		root:    filepath.Join(configuration.Workspace, ".transfers"),
+		entries: make(map[string]*computerTransfer),
+	}
+	go transferStore.maintain(ctx)
+	transfers := &computerTransfers{store: transferStore, daemons: daemons}
+	sessionTransfers := auth.RequireAuthenticated(authClient, http.HandlerFunc(transfers.session))
 	browserChannel := newBrowserChannel(ctx, database, chain.browserIdentity)
 	browserHandler := newSessionBrowser()
 	configureSessionBrowser(browserHandler, database, driver == sessions.PostgreSQL, publicConfigHandler, runnerQuery)
@@ -1276,6 +1293,10 @@ func Run(args []string) error {
 			activeRoutes[i].handler = http.HandlerFunc(daemons.terminal)
 		case phoneDevicesPath:
 			activeRoutes[i].handler = auth.RequireAuthenticated(authClient, http.HandlerFunc(daemons.phoneDevices))
+		case sessionTransfersPath, sessionTransferPath, sessionTransferPath + "/chunk", sessionTransferPath + "/content", sessionTransferPath + "/commit":
+			activeRoutes[i].handler = sessionTransfers
+		case daemonTransferPath + "/chunk", daemonTransferPath + "/content", daemonTransferPath + "/state", daemonTransferPath + "/complete", daemonTransferPath + "/failed":
+			activeRoutes[i].handler = http.HandlerFunc(transfers.ticket)
 		case browserWSPath:
 			activeRoutes[i].handler = http.HandlerFunc(browserChannel.websocket)
 		case browserCommandPath:
@@ -1765,6 +1786,12 @@ func generateNginxLocations() error {
 		}
 		if _, err := fmt.Fprintf(os.Stdout, "    proxy_pass %s;\n", nginxUpstreamVariable(route)); err != nil {
 			return err
+		}
+		// Nginx error lines can include the full request target and its ticket.
+		if strings.HasPrefix(route.path, daemonTransfersPath) {
+			if _, err := fmt.Fprintln(os.Stdout, "    error_log /dev/null;"); err != nil {
+				return err
+			}
 		}
 		if _, err := fmt.Fprint(os.Stdout, "    include /etc/nginx/blade-agent-proxy.conf;\n}\n"); err != nil {
 			return err

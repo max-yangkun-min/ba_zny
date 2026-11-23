@@ -43,7 +43,6 @@ from blade_agent.host.user_profile import UserProfileProvider
 
 from .daemon_store import DaemonStore
 from .daemon_registry import DaemonRegistry
-from .computer_transfer_store import ComputerTransferStore
 from .session_computer_store import SessionComputerStore, build_views
 from .auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from .customization import CustomizationSource
@@ -128,7 +127,6 @@ _sdk_authorization_store: SdkAuthorizationStore | None = None
 _daemon_store: DaemonStore | None = None
 _daemon_registry: DaemonRegistry | None = None
 _session_computer_store: SessionComputerStore | None = None
-_computer_transfer_store: ComputerTransferStore | None = None
 _api_key_last_used_buffer: LastUsedBuffer | None = None
 _scheduled_task_store: ScheduledTaskStore | None = None
 _scheduler: SchedulerService | None = None
@@ -393,7 +391,7 @@ def init_deps(
     global _prod_solution_store
     global _api_key_store, _api_key_last_used_buffer, _sdk_authorization_store
     global _daemon_store, _daemon_registry
-    global _session_computer_store, _computer_transfer_store
+    global _session_computer_store
     global _scheduled_task_store, _scheduler, _operations_analytics_scheduler
     global _sandbox_port_pool, _publish_service, _analytics_store
     global _agent_biz_role_store
@@ -612,7 +610,6 @@ def init_deps(
     _daemon_store = DaemonStore(workspace / ".sessions.db")
     _daemon_registry = DaemonRegistry()
     _session_computer_store = SessionComputerStore(workspace / ".sessions.db")
-    _computer_transfer_store = ComputerTransferStore(workspace / ".transfers")
     from .search_index_runtime import SearchIndexRuntime, build_search_index
 
     def _search_session_allowed(session_id: str) -> bool:
@@ -1009,11 +1006,6 @@ def get_session_computer_store() -> SessionComputerStore:
 def get_phone_connector_store() -> PhoneConnectorSettingsStore:
     assert _phone_connector_store is not None, "PhoneConnectorSettingsStore not initialized"
     return _phone_connector_store
-
-
-def get_computer_transfer_store() -> ComputerTransferStore:
-    assert _computer_transfer_store is not None, "ComputerTransferStore not initialized"
-    return _computer_transfer_store
 
 
 def get_api_key_last_used_buffer() -> LastUsedBuffer:

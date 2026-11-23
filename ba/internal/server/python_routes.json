@@ -8395,6 +8395,17 @@
       }
      }
     ],
+    "requestBody": {
+     "content": {
+      "application/octet-stream": {
+       "schema": {
+        "format": "binary",
+        "type": "string"
+       }
+      }
+     },
+     "required": true
+    },
     "responses": {
      "200": {
       "content": {
@@ -8425,7 +8436,6 @@
   },
   "/api/daemon/transfers/{transfer_id}/complete": {
    "post": {
-    "description": "电脑把文件落到本地磁盘之后回报。push 方向的终点在那台电脑上，服务端看不见。",
     "operationId": "report_complete_api_daemon_transfers__transfer_id__complete_post",
     "parameters": [
      {
@@ -8477,7 +8487,6 @@
   },
   "/api/daemon/transfers/{transfer_id}/content": {
    "get": {
-    "description": "按 offset/length 取一段。daemon 断线重来时自己记得取到哪儿了。",
     "operationId": "download_content_to_daemon_api_daemon_transfers__transfer_id__content_get",
     "parameters": [
      {
@@ -8522,11 +8531,14 @@
     "responses": {
      "200": {
       "content": {
-       "application/json": {
-        "schema": {}
+       "application/octet-stream": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
        }
       },
-      "description": "Successful Response"
+      "description": "Transfer chunk"
      },
      "422": {
       "content": {
@@ -8547,7 +8559,6 @@
   },
   "/api/daemon/transfers/{transfer_id}/failed": {
    "post": {
-    "description": "电脑那边搬不动了就报回来，别让 CLI 一直轮询到超时。",
     "operationId": "report_failure_api_daemon_transfers__transfer_id__failed_post",
     "parameters": [
      {
@@ -8609,7 +8620,6 @@
   },
   "/api/daemon/transfers/{transfer_id}/state": {
    "get": {
-    "description": "电脑重试之前对齐续传点：上一块可能已经写进去了，只是应答没回来。",
     "operationId": "transfer_state_for_daemon_api_daemon_transfers__transfer_id__state_get",
     "parameters": [
      {
@@ -19124,15 +19134,6 @@
     "parameters": [
      {
       "in": "path",
-      "name": "transfer_id",
-      "required": true,
-      "schema": {
-       "title": "Transfer Id",
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
       "name": "session_id",
       "required": true,
       "schema": {
@@ -19146,6 +19147,15 @@
       "required": true,
       "schema": {
        "title": "Computer Ref",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "transfer_id",
+      "required": true,
+      "schema": {
+       "title": "Transfer Id",
        "type": "string"
       }
      }
@@ -19171,18 +19181,8 @@
     ]
    },
    "get": {
-    "description": "``received`` 就是续传点：断线重来先读它，从那里接着传。",
     "operationId": "get_transfer_api_sessions__session_id__computers__computer_ref__transfers__transfer_id__get",
     "parameters": [
-     {
-      "in": "path",
-      "name": "transfer_id",
-      "required": true,
-      "schema": {
-       "title": "Transfer Id",
-       "type": "string"
-      }
-     },
      {
       "in": "path",
       "name": "session_id",
@@ -19198,6 +19198,15 @@
       "required": true,
       "schema": {
        "title": "Computer Ref",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "transfer_id",
+      "required": true,
+      "schema": {
+       "title": "Transfer Id",
        "type": "string"
       }
      }
@@ -19236,15 +19245,6 @@
     "parameters": [
      {
       "in": "path",
-      "name": "transfer_id",
-      "required": true,
-      "schema": {
-       "title": "Transfer Id",
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
       "name": "session_id",
       "required": true,
       "schema": {
@@ -19262,6 +19262,15 @@
       }
      },
      {
+      "in": "path",
+      "name": "transfer_id",
+      "required": true,
+      "schema": {
+       "title": "Transfer Id",
+       "type": "string"
+      }
+     },
+     {
       "in": "query",
       "name": "offset",
       "required": true,
@@ -19271,6 +19280,17 @@
       }
      }
     ],
+    "requestBody": {
+     "content": {
+      "application/octet-stream": {
+       "schema": {
+        "format": "binary",
+        "type": "string"
+       }
+      }
+     },
+     "required": true
+    },
     "responses": {
      "200": {
       "content": {
@@ -19301,18 +19321,8 @@
   },
   "/api/sessions/{session_id}/computers/{computer_ref}/transfers/{transfer_id}/commit": {
    "post": {
-    "description": "CLI 传完之后调这个，服务端校验完整性再让那台电脑来取。",
     "operationId": "commit_push_api_sessions__session_id__computers__computer_ref__transfers__transfer_id__commit_post",
     "parameters": [
-     {
-      "in": "path",
-      "name": "transfer_id",
-      "required": true,
-      "schema": {
-       "title": "Transfer Id",
-       "type": "string"
-      }
-     },
      {
       "in": "path",
       "name": "session_id",
@@ -19328,6 +19338,15 @@
       "required": true,
       "schema": {
        "title": "Computer Ref",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "transfer_id",
+      "required": true,
+      "schema": {
+       "title": "Transfer Id",
        "type": "string"
       }
      }
@@ -19362,18 +19381,8 @@
   },
   "/api/sessions/{session_id}/computers/{computer_ref}/transfers/{transfer_id}/content": {
    "get": {
-    "description": "按 offset/length 取一段。\n\n和 daemon 侧对称：分块取才能断了从断点续，整文件一把流式给出去的话，\n连接一断客户端就只能从头再来一遍。",
     "operationId": "download_content_to_session_api_sessions__session_id__computers__computer_ref__transfers__transfer_id__content_get",
     "parameters": [
-     {
-      "in": "path",
-      "name": "transfer_id",
-      "required": true,
-      "schema": {
-       "title": "Transfer Id",
-       "type": "string"
-      }
-     },
      {
       "in": "path",
       "name": "session_id",
@@ -19389,6 +19398,15 @@
       "required": true,
       "schema": {
        "title": "Computer Ref",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "transfer_id",
+      "required": true,
+      "schema": {
+       "title": "Transfer Id",
        "type": "string"
       }
      },
@@ -19416,11 +19434,14 @@
     "responses": {
      "200": {
       "content": {
-       "application/json": {
-        "schema": {}
+       "application/octet-stream": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
        }
       },
-      "description": "Successful Response"
+      "description": "Transfer chunk"
      },
      "422": {
       "content": {

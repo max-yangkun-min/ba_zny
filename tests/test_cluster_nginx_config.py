@@ -701,17 +701,11 @@ def test_runtime_nginx_balances_extension_authorization(route: str) -> None:
     assert "proxy_pass ${BLADE_AGENT_API_UPSTREAM};" in _location_block(template, "location /api/ {")
 
 
-def test_runtime_nginx_keeps_both_transfer_clients_on_the_daemon_worker() -> None:
-    template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
-    session = _location_block(template, "location ~ ^/api/sessions/[^/]+/computers/")
-    daemon = _location_block(template, "location ^~ /api/daemon/transfers/ {")
-    for location in (session, daemon):
-        assert "proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};" in location
-    pattern = session.splitlines()[0].removeprefix("location ~ ").removesuffix(" {")
-    base = "/api/sessions/session/computers/desktop/"
-    for tail in ("transfers", "transfers/tr_test", "transfers/tr_test/chunk"):
-        assert re.search(pattern, base + tail)
-    assert not re.search(pattern, base + "transfers-other")
+def test_runtime_nginx_transfer_ticket_errors_do_not_log_request_targets() -> None:
+    routes = RUNTIME_GO_ROUTES.read_text(encoding="utf-8")
+    for action in ("chunk", "content", "state", "complete", "failed"):
+        location = _location_block(routes, f"location ~ ^/api/daemon/transfers/[^/]+/{action}")
+        assert "error_log /dev/null;" in location
 
 
 def test_runtime_nginx_serves_swagger_assets_from_disk() -> None:

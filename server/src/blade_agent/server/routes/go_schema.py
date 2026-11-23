@@ -861,3 +861,112 @@ class PhoneDeviceList(BaseModel):
 async def list_devices(user_id: str = Depends(get_current_user_id)) -> PhoneDeviceList:
     """列出当前账号的 Android 设备及其连接状态。"""
     _go_owned_route()
+
+
+session_transfer_router = APIRouter(
+    prefix="/api/sessions/{session_id}/computers/{computer_ref}/transfers",
+    tags=["computers"],
+    dependencies=[Depends(get_current_user_id)],
+)
+daemon_transfer_router = APIRouter(prefix="/api/daemon/transfers", tags=["daemon"])
+
+
+class CreateTransferRequest(BaseModel):
+    direction: str
+    remote_path: str
+    size: int | None = None
+    sha256: str | None = None
+
+
+class TransferResponse(BaseModel):
+    id: str
+    direction: str
+    remote_path: str
+    size: int
+    received: int
+    state: str
+    error: str | None = None
+    chunk_size: int = 8 << 20
+
+
+_TRANSFER_CONTENT_RESPONSES: dict[int | str, dict[str, Any]] = {
+    200: {
+        "description": "Transfer chunk",
+        "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
+    },
+}
+
+_TRANSFER_CHUNK_BODY = {
+    "requestBody": {
+        "required": True,
+        "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
+    },
+}
+
+
+@session_transfer_router.post("")
+def create_transfer(session_id: str, computer_ref: str, body: CreateTransferRequest) -> TransferResponse:
+    _go_owned_route()
+
+
+@session_transfer_router.get("/{transfer_id}")
+def get_transfer(session_id: str, computer_ref: str, transfer_id: str) -> TransferResponse:
+    _go_owned_route()
+
+
+@session_transfer_router.put("/{transfer_id}/chunk", openapi_extra=_TRANSFER_CHUNK_BODY)
+def upload_chunk_from_session(
+    session_id: str, computer_ref: str, transfer_id: str, offset: int = Query(...),
+) -> TransferResponse:
+    _go_owned_route()
+
+
+@session_transfer_router.get(
+    "/{transfer_id}/content", responses=_TRANSFER_CONTENT_RESPONSES, response_class=Response,
+)
+def download_content_to_session(
+    session_id: str, computer_ref: str, transfer_id: str,
+    offset: int = Query(0), length: int = Query(8 << 20),
+) -> Response:
+    _go_owned_route()
+
+
+@session_transfer_router.post("/{transfer_id}/commit")
+def commit_push(session_id: str, computer_ref: str, transfer_id: str) -> TransferResponse:
+    _go_owned_route()
+
+
+@session_transfer_router.delete("/{transfer_id}", status_code=204)
+def delete_transfer(session_id: str, computer_ref: str, transfer_id: str) -> None:
+    _go_owned_route()
+
+
+@daemon_transfer_router.put("/{transfer_id}/chunk", openapi_extra=_TRANSFER_CHUNK_BODY)
+def upload_chunk_from_daemon(
+    transfer_id: str, token: str = Query(...), offset: int = Query(...),
+) -> TransferResponse:
+    _go_owned_route()
+
+
+@daemon_transfer_router.get(
+    "/{transfer_id}/content", responses=_TRANSFER_CONTENT_RESPONSES, response_class=Response,
+)
+def download_content_to_daemon(
+    transfer_id: str, token: str = Query(...), offset: int = Query(0), length: int = Query(8 << 20),
+) -> Response:
+    _go_owned_route()
+
+
+@daemon_transfer_router.get("/{transfer_id}/state")
+def transfer_state_for_daemon(transfer_id: str, token: str = Query(...)) -> TransferResponse:
+    _go_owned_route()
+
+
+@daemon_transfer_router.post("/{transfer_id}/complete")
+def report_complete(transfer_id: str, token: str = Query(...)) -> TransferResponse:
+    _go_owned_route()
+
+
+@daemon_transfer_router.post("/{transfer_id}/failed")
+def report_failure(transfer_id: str, token: str = Query(...), reason: str = Query("")) -> TransferResponse:
+    _go_owned_route()

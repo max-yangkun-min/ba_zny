@@ -54,7 +54,6 @@ from .deps import (
     get_background_sessions,
     get_api_key_last_used_buffer,
     get_api_key_store,
-    get_computer_transfer_store,
     get_engine,
     get_payload_log_store,
     get_analytics_store,
@@ -111,7 +110,6 @@ from .routes import (
     prod_workspaces,
     prod_solution,
     registry,
-    computer_transfers,
     remote_computers,
     scheduled_tasks,
     mobile_phone_repo,
@@ -318,36 +316,6 @@ async def _run_project_export_sweeper() -> None:
         except Exception:
             logger.warning("project export cleanup failed", exc_info=True)
         await asyncio.sleep(60)
-
-
-TRANSFER_SWEEP_INTERVAL_SECONDS = 10 * 60
-
-
-async def _run_transfer_sweeper(interval_seconds: int) -> None:
-    """清掉废弃的大文件中转文件。
-
-    每次传输最大 2 GB，没人回收的话反复传几次就能把服务端磁盘吃光。启动时先清
-    上一轮的遗留——那些文件的内存记录已经随重启消失，再也没人认领得了。
-    """
-    import asyncio
-
-    try:
-        store = get_computer_transfer_store()
-    except AssertionError:
-        return
-    try:
-        removed = await asyncio.to_thread(store.sweep_orphans_on_start)
-        if removed:
-            logger.info("startup transfer cleanup removed %d stale files", removed)
-    except Exception:
-        logger.debug("startup transfer cleanup failed (non-fatal)", exc_info=True)
-
-    while True:
-        await asyncio.sleep(interval_seconds)
-        try:
-            await asyncio.to_thread(store.sweep)
-        except Exception:
-            logger.debug("transfer sweep failed (non-fatal)", exc_info=True)
 
 
 async def _run_startup_agent_board_recovery() -> None:
@@ -745,13 +713,6 @@ def create_app(
             _run_startup_archive_tmp_cleanup()
         )
         project_export_sweeper_task = asyncio.create_task(_run_project_export_sweeper())
-        # Both sides of a file transfer use the daemon worker's store. Another
-        # worker starting or exiting must never remove its shared spool files.
-        transfer_sweeper_task = None
-        if not is_multi_worker() or is_daemon_worker():
-            transfer_sweeper_task = asyncio.create_task(
-                _run_transfer_sweeper(TRANSFER_SWEEP_INTERVAL_SECONDS)
-            )
         startup_agent_board_recovery_task = asyncio.create_task(
             _run_startup_agent_board_recovery()
         )
@@ -832,12 +793,6 @@ def create_app(
             await _cancel_and_await(project_export_sweeper_task)
             await _cancel_and_await(analytics_cleanup_task)
             await _cancel_and_await(asset_cleanup_task)
-            if transfer_sweeper_task is not None:
-                await _cancel_and_await(transfer_sweeper_task)
-                try:
-                    get_computer_transfer_store().discard_all()
-                except (AssertionError, Exception):  # noqa: BLE001
-                    pass
             if trends_rollup_task is not None:
                 await _cancel_and_await(trends_rollup_task)
             await _cancel_and_await(flush_task)
@@ -1068,6 +1023,8 @@ def create_app(
     app.include_router(go_schema.public_config_router)
     app.include_router(go_schema.agent_board_router)
     app.include_router(go_schema.phone_router)
+    app.include_router(go_schema.session_transfer_router)
+    app.include_router(go_schema.daemon_transfer_router)
     if os.environ.get("BLADE_PUBLIC_SHARING", "").lower() == "true":
         app.include_router(go_schema.public_router)
     app.include_router(app_cli.router)
@@ -1127,8 +1084,6 @@ def create_app(
     app.include_router(daemon.router)
     app.include_router(remote_computers.router)
     app.include_router(mobile_phone_repo.router)
-    app.include_router(computer_transfers.session_router)
-    app.include_router(computer_transfers.daemon_router)
     app.include_router(scheduled_tasks.router)
     app.include_router(solutions.router)
     app.include_router(solution_layouts.router)
