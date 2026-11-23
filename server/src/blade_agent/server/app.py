@@ -747,9 +747,13 @@ def create_app(
             _run_startup_archive_tmp_cleanup()
         )
         project_export_sweeper_task = asyncio.create_task(_run_project_export_sweeper())
-        transfer_sweeper_task = asyncio.create_task(
-            _run_transfer_sweeper(TRANSFER_SWEEP_INTERVAL_SECONDS)
-        )
+        # Both sides of a file transfer use the daemon worker's store. Another
+        # worker starting or exiting must never remove its shared spool files.
+        transfer_sweeper_task = None
+        if not is_multi_worker() or is_daemon_worker():
+            transfer_sweeper_task = asyncio.create_task(
+                _run_transfer_sweeper(TRANSFER_SWEEP_INTERVAL_SECONDS)
+            )
         startup_agent_board_recovery_task = asyncio.create_task(
             _run_startup_agent_board_recovery()
         )
@@ -830,11 +834,12 @@ def create_app(
             await _cancel_and_await(project_export_sweeper_task)
             await _cancel_and_await(analytics_cleanup_task)
             await _cancel_and_await(asset_cleanup_task)
-            await _cancel_and_await(transfer_sweeper_task)
-            try:
-                get_computer_transfer_store().discard_all()
-            except (AssertionError, Exception):  # noqa: BLE001
-                pass
+            if transfer_sweeper_task is not None:
+                await _cancel_and_await(transfer_sweeper_task)
+                try:
+                    get_computer_transfer_store().discard_all()
+                except (AssertionError, Exception):  # noqa: BLE001
+                    pass
             if trends_rollup_task is not None:
                 await _cancel_and_await(trends_rollup_task)
             await _cancel_and_await(flush_task)

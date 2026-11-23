@@ -123,14 +123,8 @@ http {
         keepalive 32;
     }
 
-    # /api/ 仍按 blade_token 一致性 hash 到固定 worker。哈希不是为了共享内存，
-    # 而是因为迁移还没做完：`ComputerTransferStore`（电脑间文件传输的 id/token/
-    # offset/状态）仍只存在各进程的字典里，连续请求落到不同 worker 会让
-    # create → chunk → commit 这串操作找不到自己刚建的传输。
-    #
-    # 哈希本身不是正确性保证——同一用户的并发连接仍可能落到不同 worker，那是
-    # `sessions.run` / 队列这类共享状态该解决的问题。等这一批进程内状态都迁进
-    # Go 或落库之后，这里可以连同注释一起删掉。单 worker 部署下哈希恒等。
+    # Ordinary Python requests use token affinity for cache locality. Routes
+    # that require process-local state have an explicit owner below.
     #
     # 故意不配 max_fails：worker 退出时保持 hash ring 稳定，由 entrypoint 带
     # 退避拉起。摘除节点会触发大规模 rehash，把长连接打散、制造热点，
@@ -260,6 +254,34 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
             proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
             include /etc/nginx/blade-agent-proxy.conf;
         }
+        # The auth SDK consumes OAuth state in the process that issued it.
+        # Extension confirmations and code exchange also share process memory.
+        location = /api/auth/login {
+            proxy_pass http://blade_agent_uvicorn;
+            include /etc/nginx/blade-agent-proxy.conf;
+        }
+        location = /api/auth/oauth/casdoor/callback {
+            proxy_pass http://blade_agent_uvicorn;
+            include /etc/nginx/blade-agent-proxy.conf;
+        }
+        location = /api/auth/extension/authorize {
+            proxy_pass http://blade_agent_uvicorn;
+            include /etc/nginx/blade-agent-proxy.conf;
+        }
+        location = /api/auth/extension/token {
+            proxy_pass http://blade_agent_uvicorn;
+            include /etc/nginx/blade-agent-proxy.conf;
+        }
+        # The session client and the remote computer use different credentials
+        # but must share the same in-memory ComputerTransferStore.
+        location ~ ^/api/sessions/[^/]+/computers/[^/]+/transfers(?:/|$) {
+            proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
+            include /etc/nginx/blade-agent-proxy.conf;
+        }
+        location ^~ /api/daemon/transfers/ {
+            proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
+            include /etc/nginx/blade-agent-proxy.conf;
+        }
         # /api/ must stay a plain prefix location: `ba routes --nginx` writes
         # one regex location per migrated route into the include above, and a
         # `^~` here outranks every regex, which silently sends each migrated
@@ -267,9 +289,8 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
         # serves and a 404 for the ones it dropped, so nothing errors out.
         #
         # The plain prefix is outranked by regex locations, which is safe only
-        # while no other regex claims /api/*. The hidden-file rule below
-        # excludes /api(?:/|$) for exactly that reason, and
-        # tests/test_cluster_nginx_config.py pins both properties.
+        # while no other regex claims Go-owned API paths. The hidden-file
+        # rule below excludes /api(?:/|$) for exactly that reason.
         # Install scripts are piped into a shell and downloads are executed as
         # binaries. Their bytes must stay raw even when an outer proxy requests
         # compression. Keep this exception ahead of the Go route regexes only

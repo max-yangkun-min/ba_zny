@@ -42,9 +42,8 @@ def test_runtime_nginx_lets_go_route_regexes_own_api() -> None:
     in the logs says which backend should have answered.
 
     Dropping the modifier makes the prefix outranked by regexes instead, so the
-    same defect reappears the moment an unrelated regex claims /api/*. That is
-    what this test pins: no regex location in the template may match an /api/
-    path.
+    same defect reappears the moment an unrelated regex claims a Go-owned
+    API path. Stateful Python routes may have their own narrow locations.
     """
     template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
 
@@ -701,13 +700,7 @@ def test_runtime_nginx_drops_retired_phone_routes() -> None:
 
 
 def test_runtime_nginx_keeps_token_affinity_for_http_workers() -> None:
-    """`/api/` 仍需要按 blade_token 一致性 hash 钉 worker。
-
-    不是为了让 worker 共享内存，而是迁移还没做完：`ComputerTransferStore` 把
-    传输的 id/token/offset/状态只存在各进程的字典里，连续请求落到不同 worker
-    会让 create → chunk → commit 这串操作找不到自己刚建的传输。等这批进程内
-    状态迁进 Go 或落库后才可删。
-    """
+    """Keep ordinary requests balanced while preserving token cache locality."""
     template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
     assert re.search(
         r'map \$cookie_blade_token \$blade_agent_worker_hash\s*\{\s*'
@@ -715,6 +708,38 @@ def test_runtime_nginx_keeps_token_affinity_for_http_workers() -> None:
         template,
     )
     assert "hash $blade_agent_worker_hash consistent;" in template
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "/api/auth/login",
+        "/api/auth/oauth/casdoor/callback",
+        "/api/auth/extension/authorize",
+        "/api/auth/extension/token",
+    ],
+)
+def test_runtime_nginx_keeps_auth_state_on_one_worker(route: str) -> None:
+    template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
+    location = _location_block(template, f"location = {route} {{")
+    assert "proxy_pass http://blade_agent_uvicorn;" in location
+    upstream = _location_block(template, "upstream blade_agent_uvicorn {")
+    assert re.findall(r"\bserver\s+(\S+);", upstream) == [
+        "127.0.0.1:${BLADE_AGENT_INTERNAL_PORT}"
+    ]
+
+
+def test_runtime_nginx_keeps_both_transfer_clients_on_the_daemon_worker() -> None:
+    template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
+    session = _location_block(template, "location ~ ^/api/sessions/[^/]+/computers/")
+    daemon = _location_block(template, "location ^~ /api/daemon/transfers/ {")
+    for location in (session, daemon):
+        assert "proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};" in location
+    pattern = session.splitlines()[0].removeprefix("location ~ ").removesuffix(" {")
+    base = "/api/sessions/session/computers/desktop/"
+    for tail in ("transfers", "transfers/tr_test", "transfers/tr_test/chunk"):
+        assert re.search(pattern, base + tail)
+    assert not re.search(pattern, base + "transfers-other")
 
 
 def test_runtime_nginx_serves_swagger_assets_from_disk() -> None:
