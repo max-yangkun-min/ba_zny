@@ -245,42 +245,6 @@ def test_frontend_dist_conditional_requests_return_304(
     assert not revalidated.content
 
 
-def test_public_endpoints_are_served_from_explicit_file(
-    tmp_path: Path, monkeypatch
-) -> None:
-    endpoints_path = tmp_path / "endpoints.json"
-    endpoints_path.write_text(
-        json.dumps(
-            {
-                "services": {
-                    "os": "http://192.168.130.22",
-                    "hub": "https://example.com/hub/",
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(endpoints_module, "DEFAULT_PUBLIC_ENDPOINTS_PATH", endpoints_path)
-
-    client = _make_app(tmp_path, monkeypatch)
-    response = client.get("/config.json")
-
-    assert response.status_code == 200
-    assert response.headers["cache-control"] == "no-store"
-    assert response.json() == {
-        "services": {
-            "os": "http://192.168.130.22",
-            "hub": "https://example.com/hub",
-        }
-    }
-
-    endpoints_path.write_text('{"services":{"hub":"file:///tmp"}}', encoding="utf-8")
-    invalid = client.get("/config.json")
-    assert invalid.status_code == 500
-    assert invalid.headers["cache-control"] == "no-store"
-    assert "公开端点配置无效" in invalid.json()["detail"]
-
-
 def test_invalid_public_endpoints_fail_during_startup(
     tmp_path: Path, monkeypatch
 ) -> None:

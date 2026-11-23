@@ -16,6 +16,14 @@
     "upgrade": false
   },
   {
+    "name": "public-endpoints",
+    "method": "GET",
+    "uri": "/config.json",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
     "name": "public-version",
     "method": "GET",
     "uri": "/api/version",
@@ -411,6 +419,30 @@
     "name": "agent-board-projects-create",
     "method": "POST",
     "uri": "/api/agent-board/projects",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "agent-board-project-sessions-list",
+    "method": "GET",
+    "uri": "/api/agent-board/projects/7/sessions",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "agent-board-project-sessions-add",
+    "method": "POST",
+    "uri": "/api/agent-board/projects/7/sessions",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "agent-board-project-sessions-remove",
+    "method": "DELETE",
+    "uri": "/api/agent-board/projects/7/sessions/s1",
     "development": "python",
     "runtime": "python",
     "upgrade": false

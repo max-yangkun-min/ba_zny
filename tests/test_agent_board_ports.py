@@ -1061,12 +1061,10 @@ def test_taken_over_human_task_keeps_both_sessions_linked(
     assert latest is not None
     assert latest.session_id == "human-session-2"
 
-    listed = client.get(
-        f"/api/agent-board/projects/{project.id}/sessions",
-        headers=_auth("u1"),
-    )
-    assert listed.status_code == 200
-    links = {item["session_id"]: item for item in listed.json()}
+    links = {
+        link.session_id: link
+        for link in get_agent_board_store().list_sessions(project.id)
+    }
     for session_id in created_sessions:
-        assert links[session_id]["board_task_id"] == task.id
-        assert links[session_id]["board_task_origin_session_id"] == "origin-chat"
+        assert links[session_id].board_task_id == task.id
+        assert links[session_id].board_task_origin_session_id == "origin-chat"

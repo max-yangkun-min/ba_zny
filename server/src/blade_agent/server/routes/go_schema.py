@@ -699,6 +699,13 @@ def get_public_config_asset(
     _go_owned_route()
 
 
+@agent_board_router.get("/projects/{project_id}/sessions")
+async def list_project_sessions(
+    project_id: int, user_id: str = Depends(get_current_user_id),
+):
+    _go_owned_route()
+
+
 @agent_board_router.get("/board-task-summary")
 def get_board_task_summary(
     user_id: str = Depends(get_current_user_id),

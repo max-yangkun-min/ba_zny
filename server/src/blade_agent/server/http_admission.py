@@ -182,7 +182,7 @@ def request_class(scope: Scope) -> str | None:
         return "transport"
     if path == "/api/auth" or path.startswith("/api/auth/"):
         return "auth"
-    if (method == "GET" and path in {"/api/health", "/config.json"}) or path in {
+    if (method == "GET" and path == "/api/health") or path in {
         "/api/version",
         "/health",
         "/healthz",

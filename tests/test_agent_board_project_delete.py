@@ -604,45 +604,6 @@ def test_register_project_session_rebinds_cached_runtime(
     )
 
 
-def test_list_project_sessions_uses_current_session_intent(tmp_path: Path) -> None:
-    client = _make_client(tmp_path)
-    engine = get_engine()
-    engine.session_manager.index.create(
-        session_id="renamed-session",
-        intent="原始名称",
-        user_id="u1",
-        is_persistent=True,
-    )
-    project = get_agent_board_store().create(
-        user_id="u1",
-        name="Rename Session",
-        description="",
-        workspace_path="/root/rename-session",
-        create_mode="local",
-    )
-    get_agent_board_store().add_session(
-        project_id=project.id,
-        session_id="renamed-session",
-        session_type="conversation",
-        label="旧的项目会话标签",
-        solution_id="app-dev",
-        biz_role_id="default",
-    )
-    engine.session_manager.update_intent("renamed-session", "新的对话名称")
-    expected_workspace_path = engine.session_manager.workspace_display_path(
-        "renamed-session"
-    )
-
-    response = client.get(
-        f"/api/agent-board/projects/{project.id}/sessions",
-        headers=_auth(),
-    )
-
-    assert response.status_code == 200
-    assert response.json()[0]["label"] == "新的对话名称"
-    assert response.json()[0]["workspace_path"] == expected_workspace_path
-
-
 def test_remove_project_session_deletes_conversation_and_keeps_files(
     tmp_path: Path,
 ) -> None:

@@ -137,8 +137,8 @@ var routes = []route{
 	{name: "app_channel_ticket", path: "/api/app-channels", methods: []string{http.MethodPost}},
 	{name: "app_channel_connect", path: "/api/app-channels/connect", methods: []string{http.MethodGet}},
 	{name: "app_tools_connect", path: "/api/app-tools/connect", methods: []string{http.MethodGet}},
-	// Engine.IO transport, not an integrable REST API: keep it out of the
-	// generated document the same way the SPA shell is.
+	{path: publicEndpointsPath, methods: []string{http.MethodGet}},
+	// Engine.IO transport stays outside the generated REST document.
 	{path: "/socket.io", acceptTrailingSlash: true, methods: []string{http.MethodGet, http.MethodPost, http.MethodOptions}, templateOwned: true},
 	{path: "/api/plugins/catalog", methods: []string{http.MethodGet}},
 	{path: connectorPackageValidationPath, methods: []string{http.MethodPost}},
@@ -282,6 +282,7 @@ var routes = []route{
 		excludedValues: map[string]map[string]struct{}{
 			"project_id": {"check-path": {}},
 		}},
+	{name: "agent_board_project_sessions", path: agentBoardProjectSessionsPath, methods: []string{http.MethodGet}},
 	{name: "agent_board_members", path: agentBoardMembersPath, methods: []string{http.MethodGet}},
 	{name: "agent_board_favorite", path: agentBoardFavoritePath, methods: []string{http.MethodPut, http.MethodDelete}},
 	{name: "public_config_asset", path: publicConfigAssetPath, methods: []string{http.MethodGet}},
@@ -322,7 +323,7 @@ var routes = []route{
 		templateOwned: true,
 		excludedPrefixes: []string{
 			"/api", "/api-registry", "/frontend_config", "/static", "/socket.io",
-			"/proxy", "/app-proxy", "/ws", "/docs", "/assets", "/openapi.json",
+			"/proxy", "/app-proxy", "/ws", "/docs", "/assets", "/openapi.json", publicEndpointsPath,
 		},
 	},
 }
@@ -1391,6 +1392,8 @@ func Run(args []string) error {
 			activeRoutes[i].handler = agentBoardReadHandler.ListDrafts()
 		case agentBoardProjectPath:
 			activeRoutes[i].handler = agentBoardReadHandler.GetProject()
+		case agentBoardProjectSessionsPath:
+			activeRoutes[i].handler = agentBoardReadHandler.ListProjectSessions()
 		case agentBoardMembersPath:
 			activeRoutes[i].handler = agentBoardReadHandler.ListMembers()
 		case agentBoardFavoritePath:
@@ -1404,6 +1407,8 @@ func Run(args []string) error {
 				continue
 			}
 			activeRoutes[i].handler = adminModelConfigHandler.Handler()
+		case publicEndpointsPath:
+			activeRoutes[i].handler = publicEndpointsHandler(publicEndpointsFile)
 		case runtimeConfigPath:
 			activeRoutes[i].handler = runtimeConfigHandler.Handler()
 		case modelsConfigPath:

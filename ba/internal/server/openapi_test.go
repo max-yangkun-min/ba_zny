@@ -56,15 +56,18 @@ func TestAPIDocumentCoversBothServers(t *testing.T) {
 // another. Go wins for the methods it owns.
 func TestAPIDocumentPrefersGoForSharedPaths(t *testing.T) {
 	paths := documentPaths(t, renderAPIDocument(t, false))
-	operations, ok := paths["/api/sessions"]
-	if !ok {
-		t.Fatal("/api/sessions missing")
+	for _, path := range []string{"/api/sessions", agentBoardProjectSessionsPath} {
+		operations := paths[path]
+		if get, _ := operations["get"].(map[string]any); get["x-served-by"] != "go" {
+			t.Fatalf("GET %s should be Go, got %v", path, get)
+		}
+		if post, _ := operations["post"].(map[string]any); post["x-served-by"] != "python" {
+			t.Fatalf("POST %s should be Python, got %v", path, post)
+		}
 	}
-	if get, _ := operations["get"].(map[string]any); get["x-served-by"] != "go" {
-		t.Fatalf("GET /api/sessions should be Go, got %v", get["x-served-by"])
-	}
-	if post, _ := operations["post"].(map[string]any); post["x-served-by"] != "python" {
-		t.Fatalf("POST /api/sessions should be Python, got %v", post["x-served-by"])
+	path := agentBoardProjectSessionsPath + "/{session_id}"
+	if del, _ := paths[path]["delete"].(map[string]any); del["x-served-by"] != "python" {
+		t.Fatalf("DELETE %s should be Python, got %v", path, del)
 	}
 }
 
@@ -98,8 +101,10 @@ func TestAPIDocumentExcludesInternalEndpoints(t *testing.T) {
 		}
 		t.Fatalf("internal endpoint leaked into the document: %s", path)
 	}
-	if _, ok := paths["/metrics"]; ok {
-		t.Fatal("/metrics is marked internal and must not be documented")
+	for _, path := range []string{"/metrics", "/config.json"} {
+		if _, ok := paths[path]; ok {
+			t.Fatalf("%s must stay outside the integration document", path)
+		}
 	}
 }
 

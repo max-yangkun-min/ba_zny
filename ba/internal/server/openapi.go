@@ -66,7 +66,7 @@ func openAPIRoutes(publicSharing bool) []route {
 	merged := mergedNginxRoutes()
 	kept := make([]route, 0, len(merged))
 	for _, candidate := range merged {
-		if candidate.templateOwned || candidate.internal {
+		if candidate.templateOwned || candidate.internal || candidate.path == publicEndpointsPath {
 			continue
 		}
 		if candidate.publicSharing && !publicSharing {

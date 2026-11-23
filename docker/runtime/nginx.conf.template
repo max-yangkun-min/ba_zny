@@ -304,7 +304,6 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
         location ^~ /proxy/ { proxy_pass http://blade_agent_go; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /app-proxy/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /ws/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
-        location = /config.json { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         # `/openapi.json` 由 Go 在请求时生成（#4443）：它合并 Go 与 Python 两侧
         # 路由并遵守公开分享这类启动期开关。这里必须显式指向 Go——精确匹配优先于
         # `blade-agent-go-routes.conf` 里的正则 location，留着指 uvicorn 的话

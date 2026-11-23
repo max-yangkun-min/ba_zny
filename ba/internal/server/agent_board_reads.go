@@ -15,12 +15,13 @@ import (
 // handler owns authentication, project membership and the exact JSON shape, and
 // calls no Python endpoint. Writes still live in Python.
 const (
-	agentBoardProjectsPath  = "/api/agent-board/projects"
-	agentBoardFavoritesPath = "/api/agent-board/projects/favorites"
-	agentBoardProjectPath   = "/api/agent-board/projects/{project_id}"
-	agentBoardMembersPath   = "/api/agent-board/projects/{project_id}/members"
-	agentBoardFavoritePath  = "/api/agent-board/projects/{project_id}/favorite"
-	agentBoardDraftsPath    = "/api/agent-board/drafts"
+	agentBoardProjectsPath        = "/api/agent-board/projects"
+	agentBoardFavoritesPath       = "/api/agent-board/projects/favorites"
+	agentBoardProjectPath         = "/api/agent-board/projects/{project_id}"
+	agentBoardProjectSessionsPath = "/api/agent-board/projects/{project_id}/sessions"
+	agentBoardMembersPath         = "/api/agent-board/projects/{project_id}/members"
+	agentBoardFavoritePath        = "/api/agent-board/projects/{project_id}/favorite"
+	agentBoardDraftsPath          = "/api/agent-board/drafts"
 )
 
 type AgentBoardReadHandler struct {
@@ -103,6 +104,32 @@ func (h *AgentBoardReadHandler) GetProject() http.Handler {
 			return
 		}
 		writeAgentBoardJSON(w, http.StatusOK, project)
+	})
+}
+
+// ListProjectSessions serves GET /api/agent-board/projects/{project_id}/sessions.
+func (h *AgentBoardReadHandler) ListProjectSessions() http.Handler {
+	return h.withUser(func(w http.ResponseWriter, r *http.Request, userID string) {
+		projectID, ok := agentBoardProjectID(w, r)
+		if !ok {
+			return
+		}
+		ctx := r.Context()
+		project, err := h.store.GetForMember(ctx, projectID, userID)
+		if err != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "agent board storage is unavailable")
+			return
+		}
+		if project == nil {
+			writeJSONError(w, http.StatusNotFound, "项目不存在")
+			return
+		}
+		links, err := h.store.ListProjectSessions(ctx, *project)
+		if err != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "agent board storage is unavailable")
+			return
+		}
+		writeAgentBoardJSON(w, http.StatusOK, links)
 	})
 }
 

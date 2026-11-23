@@ -1631,67 +1631,6 @@ class RegisterSessionRequest(BaseModel):
     biz_role_id: str = ""
 
 
-@router.get("/projects/{project_id}/sessions")
-async def list_project_sessions(
-    project_id: int, user_id: str = Depends(get_current_user_id)
-):
-    return await asyncio.to_thread(_collect_project_sessions, project_id, user_id)
-
-
-def _collect_project_sessions(project_id: int, user_id: str) -> list[dict]:
-    project = _get_project_or_404(project_id, user_id)
-    store = get_agent_board_store()
-    engine = get_engine()
-    user_db = get_user_db()
-
-    sessions = store.list_sessions(project_id)
-    linked_by_id = {
-        session.session_id: engine.session_manager.index.get(session.session_id)
-        for session in sessions
-    }
-    owners_by_id = user_db.get_by_ids(
-        {
-            linked.user_id
-            for linked in linked_by_id.values()
-            if linked is not None and linked.user_id is not None
-        }
-    )
-
-    result = []
-    for session in sessions:
-        data = asdict(session)
-        linked_session = linked_by_id[session.session_id]
-        intent = (linked_session.intent or "").strip() if linked_session else ""
-        if intent:
-            data["label"] = intent
-        if linked_session:
-            try:
-                workspace_path = engine.session_manager.workspace_display_path(
-                    session.session_id
-                )
-            except Exception:
-                workspace_path = project.workspace_path
-        else:
-            workspace_path = None
-        data["workspace_path"] = workspace_path
-        data["workspace_mode"] = (
-            "git_worktree"
-            if workspace_path
-            and workspace_path.startswith(
-                f"/root/.blade/worktrees/{project_id}/sessions/"
-            )
-            else "shared_workspace"
-        )
-        data["is_headless"] = bool(linked_session.is_headless) if linked_session else False
-        owner_id = linked_session.user_id if linked_session else None
-        data["owner_user_id"] = owner_id
-        owner = owners_by_id.get(owner_id) if owner_id is not None else None
-        data["owner_username"] = owner.username if owner else None
-        data["owner_display_name"] = owner.display_name if owner else None
-        result.append(data)
-    return result
-
-
 @router.post("/projects/{project_id}/sessions")
 async def register_project_session(
     project_id: int,

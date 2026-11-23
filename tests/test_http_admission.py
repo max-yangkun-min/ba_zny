@@ -307,8 +307,6 @@ async def test_docker_health_uses_bounded_control_capacity(tmp_path, monkeypatch
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:
             assert (await client.get("/api/health")).json()["status"] == "ok"
-            assert (await client.get("/config.json")).status_code == 200
-            assert (await client.post("/config.json")).status_code == 429
             assert (await client.get("/api/health/runtime")).status_code == 429
             assert (await client.post("/api/health")).status_code == 429
             control = pools.begin("control", "other")
@@ -341,8 +339,6 @@ async def test_docker_health_uses_bounded_control_capacity(tmp_path, monkeypatch
     ("method", "path", "expected"),
     [
         ("GET", "/api/health", "control"),
-        ("GET", "/config.json", "control"),
-        ("POST", "/config.json", "ordinary"),
         ("POST", "/api/health", "ordinary"),
         ("GET", "/api/health/runtime", "ordinary"),
         ("POST", "/api/browser-extension/sessions/s1/stop", "control"),

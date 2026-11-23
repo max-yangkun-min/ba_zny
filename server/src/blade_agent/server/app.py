@@ -95,7 +95,6 @@ from .routes import (
     chat_groups,
     daemon,
     env,
-    endpoints,
     extension_auth,
     extension_chat,
     feedback,
@@ -1041,7 +1040,6 @@ def create_app(
     app.include_router(config.router)
     from .routes import media
     app.include_router(media.router)
-    app.include_router(endpoints.router)
     app.include_router(health.router)
     app.include_router(internal_runner.router)
     from .runner_input import router as runner_input_router
