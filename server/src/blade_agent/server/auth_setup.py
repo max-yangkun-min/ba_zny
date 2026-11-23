@@ -90,6 +90,7 @@ _verify_provision_lock = threading.Lock()
 
 _PROVISION_CACHE_TTL_SECONDS = 300.0
 _PROVISION_CACHE_MAX_ENTRIES = 4096
+_POSTGRES_PROVISION_BUDGET_SECONDS = 3.0
 
 ProvisionFingerprint = tuple[str, str, str | None, str | None]
 
@@ -255,7 +256,7 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
             work.exception()
 
     async def _provision_postgres(self, claims: CasdoorClaims, fingerprint: ProvisionFingerprint | None) -> User:
-        deadline = asyncio.get_running_loop().time() + 0.5
+        deadline = asyncio.get_running_loop().time() + _POSTGRES_PROVISION_BUDGET_SECONDS
         try:
             async with asyncio.timeout_at(deadline):
                 while not self._closed:
@@ -273,23 +274,33 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
                     except HTTPException:
                         pass
         except TimeoutError as exc:
+            logger.warning("auth provision unavailable reason=postgres_request_timeout")
             raise HTTPException(503, "user database is busy", headers={"Retry-After": "1"}) from exc
         raise HTTPException(503, "user database is busy", headers={"Retry-After": "1"})
 
     async def _run_postgres_provision(
         self, claims: CasdoorClaims, fingerprint: ProvisionFingerprint | None, deadline: float,
     ) -> User:
+        loop = asyncio.get_running_loop()
         acquired = False
         try:
             async with asyncio.timeout_at(deadline):
                 await self._pg_slots.acquire()
                 acquired = True
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise TimeoutError
             if self._closed:
                 raise HTTPException(503, "user database is busy", headers={"Retry-After": "1"})
-            user = await asyncio.get_running_loop().run_in_executor(self._executor, self._provision_user_sync, claims)
+            user = await loop.run_in_executor(
+                self._executor, self._provision_user_sync, claims,
+                time.monotonic() + remaining, None, remaining,
+            )
             self.cache.put(fingerprint, user)
             return user
         except (TimeoutError, UserProvisionBusy) as exc:
+            reason = "postgres_database_busy" if isinstance(exc, UserProvisionBusy) else "postgres_admission_timeout"
+            logger.warning("auth provision unavailable reason=%s", reason)
             raise HTTPException(503, "user database is busy", headers={"Retry-After": "1"}) from exc
         finally:
             if acquired:
