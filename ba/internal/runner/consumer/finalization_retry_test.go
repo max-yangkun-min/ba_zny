@@ -250,3 +250,97 @@ func TestFinalizationRetryLease(t *testing.T) {
 		})
 	}
 }
+
+func TestDrainDefersMemoryWithoutBlockingOtherPhases(t *testing.T) {
+	for _, name := range []string{"sqlite", "postgres"} {
+		t.Run(name, func(t *testing.T) {
+			var c Consumer
+			if name == "postgres" {
+				c = pgFixture(t)
+			} else {
+				c, _ = fixture(t)
+			}
+			if _, err := c.DB.Exec(`INSERT INTO session_event_progress VALUES('s1',0,0,0,'','')`); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Unix(100, 0)
+			for _, id := range []string{"waiting", "saved"} {
+				payload, _ := json.Marshal(Finalization{SessionID: "s1", RunID: id, Task: "memory"})
+				result := ""
+				if id == "saved" {
+					result = "{}"
+				}
+				if _, err := c.DB.Exec(`INSERT INTO session_pending_finalization(session_id,run_id,payload,result) VALUES ('s1',`+c.bind(1)+`,`+c.bind(2)+`,`+c.bind(3)+`)`, id, string(payload), result); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := c.DB.Exec(`INSERT INTO session_finalization_retry(session_id,run_id,task,next_attempt_at) VALUES ('s1',`+c.bind(1)+`,`+c.bind(2)+`,`+c.bind(3)+`)`, id, map[string]string{"waiting": "", "saved": "memory"}[id], now.Add(time.Hour).UnixMilli()); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			ctx := context.Background()
+			newFinalizer := func() *Finalizer {
+				return &Finalizer{Consumer: c, Now: func() time.Time { return now }}
+			}
+			f := newFinalizer()
+			calls, applied := 0, 0
+			f.Generate = func(_ context.Context, job Finalization) (FinalizationResult, error) {
+				if job.RunID != "waiting" {
+					t.Errorf("regenerated saved result for %s", job.RunID)
+				}
+				calls++
+				if calls == 1 {
+					return FinalizationResult{}, ErrFinalizationDeferred
+				}
+				return FinalizationResult{}, nil
+			}
+			f.ApplyTx = func(context.Context, *sql.Tx, Finalization, FinalizationResult) error {
+				applied++
+				return nil
+			}
+			if err := f.Drain(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if calls != 1 || applied != 1 {
+				t.Fatalf("initial sweep: generate=%d apply=%d", calls, applied)
+			}
+			var attempts int
+			var next int64
+			var category string
+			if err := c.DB.QueryRow(`SELECT attempts,next_attempt_at,error_category FROM session_finalization_retry WHERE run_id='waiting' AND task='memory'`).Scan(&attempts, &next, &category); err != nil {
+				t.Fatal(err)
+			}
+			if attempts != 0 || next != now.Add(30*time.Second).UnixMilli() || category != "" {
+				t.Fatalf("deferred retry: attempts=%d next=%d category=%q", attempts, next, category)
+			}
+
+			// If the cooling job reaches Process, decoding this payload fails.
+			var payload string
+			if err := c.DB.QueryRow(`SELECT payload FROM session_pending_finalization WHERE run_id='waiting'`).Scan(&payload); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.DB.Exec(`UPDATE session_pending_finalization SET payload='broken' WHERE run_id='waiting'`); err != nil {
+				t.Fatal(err)
+			}
+			restarted := newFinalizer()
+			restarted.Generate, restarted.ApplyTx = f.Generate, f.ApplyTx
+			now = now.Add(2 * time.Second)
+			if err := restarted.Drain(ctx); err != nil {
+				t.Fatalf("cooling job reached Process: %v", err)
+			}
+			if _, err := c.DB.Exec(`UPDATE session_pending_finalization SET payload=`+c.bind(1)+` WHERE run_id='waiting'`, payload); err != nil {
+				t.Fatal(err)
+			}
+			if err := restarted.Process(ctx, "s1", "waiting"); !errors.Is(err, ErrFinalizationDeferred) {
+				t.Fatalf("explicit processing bypassed cooldown: %v", err)
+			}
+			now = time.UnixMilli(next)
+			if err := restarted.Drain(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if calls != 2 || applied != 2 {
+				t.Fatalf("due sweep: generate=%d apply=%d", calls, applied)
+			}
+		})
+	}
+}

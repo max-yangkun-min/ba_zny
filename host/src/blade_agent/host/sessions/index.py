@@ -766,6 +766,16 @@ class SessionIndex:
             rows = s.execute(stmt).all()
         return [_row_to_info(row, legacy_checker=self._legacy_checker) for row in rows]
 
+    def list_running_for_reaper(self) -> list[tuple[str, datetime]]:
+        """Return IDs and activity timestamps, including scheduled sessions."""
+        stmt = sa.select(SessionRow.id, SessionRow.updated_at).where(
+            SessionRow.status == SessionStatus.RUNNING.value,
+            *self._build_filters(include_scheduled=True),
+        )
+        with self._sessionmaker() as session:
+            rows = session.execute(stmt).all()
+        return [(session_id, datetime.fromisoformat(updated_at)) for session_id, updated_at in rows]
+
     def count(
         self,
         user_id: str | None = None,

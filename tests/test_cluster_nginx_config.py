@@ -709,7 +709,11 @@ def test_runtime_nginx_keeps_token_affinity_for_http_workers() -> None:
     状态迁进 Go 或落库后才可删。
     """
     template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
-    assert "map $cookie_blade_token $blade_agent_worker_hash {" in template
+    assert re.search(
+        r'map \$cookie_blade_token \$blade_agent_worker_hash\s*\{\s*'
+        r'""\s+\$request_id;\s*default\s+\$cookie_blade_token;\s*\}',
+        template,
+    )
     assert "hash $blade_agent_worker_hash consistent;" in template
 
 

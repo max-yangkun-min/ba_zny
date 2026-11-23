@@ -8,6 +8,8 @@ from datetime import datetime, timedelta, timezone
 import logging
 from typing import Any
 
+from blade_agent.host.worker_roles import is_daemon_worker, is_multi_worker
+
 log = logging.getLogger(__name__)
 
 MAX_PARENT_DEPTH = 3
@@ -95,15 +97,23 @@ async def reap_runaway_sessions(engine: Any, *, now: datetime | None = None) -> 
     index = getattr(getattr(engine, "session_manager", None), "index", None)
     if index is None:
         return 0
+
     def find_targets() -> dict[str, str]:
+        list_running = getattr(index, "list_running_for_reaper", None)
+        if callable(list_running):
+            running = list_running()
+        else:
+            running = [
+                (item.id, item.updated_at)
+                for item in index.list(include_scheduled=True)
+                if getattr(item.status, "value", item.status) == "running"
+            ]
         targets: dict[str, str] = {}
-        for item in index.list(include_scheduled=True):
-            if getattr(item.status, "value", item.status) != "running":
-                continue
-            if _utc(current) - _utc(item.updated_at) >= CHAT_IDLE_TIMEOUT:
-                targets[item.id] = "运行时间超过 2 小时且长时间无交互"
-            if session_depth(index, item.id) > MAX_PARENT_DEPTH:
-                targets[item.id] = "会话链深度超过 3 层"
+        for session_id, updated_at in running:
+            if _utc(current) - _utc(updated_at) >= CHAT_IDLE_TIMEOUT:
+                targets[session_id] = "运行时间超过 2 小时且长时间无交互"
+            if session_depth(index, session_id) > MAX_PARENT_DEPTH:
+                targets[session_id] = "会话链深度超过 3 层"
         return targets
 
     targets = await asyncio.to_thread(find_targets)
@@ -125,6 +135,8 @@ async def reap_runaway_sessions(engine: Any, *, now: datetime | None = None) -> 
 
 async def reap_runaway_sessions_loop(engine: Any) -> None:
     """Keep ordinary session reclamation independent of application schedulers."""
+    if is_multi_worker() and not is_daemon_worker():
+        return
     while True:
         try:
             await reap_runaway_sessions(engine)

@@ -196,6 +196,62 @@ async def test_recent_creation_history_does_not_reject_or_stop_sessions():
     assert await reap_runaway_sessions(engine, now=now) == 0
 
 
+def test_reaper_query_includes_only_running_writable_sessions(tmp_path):
+    from sqlalchemy import update
+
+    from blade_agent.host.db_models import ScheduledSessionRow
+    from blade_agent.host.sessions.index import SessionIndex
+
+    index = SessionIndex(tmp_path)
+    for session_id in ("ordinary", "scheduled", "child", "readonly", "completed"):
+        index.create(session_id, session_id)
+    updated_at = datetime(2026, 9, 3, tzinfo=timezone.utc)
+    with index._sessionmaker.begin() as session:
+        session.execute(update(SessionRow).where(SessionRow.id != "completed").values(
+            status="running", updated_at=updated_at.isoformat(),
+        ))
+        session.execute(update(SessionRow).where(SessionRow.id == "completed").values(status="completed"))
+        session.add(ScheduledSessionRow(session_id="scheduled", task_id="task", context_json="{}"))
+        session.execute(update(SessionRow).where(SessionRow.id == "child").values(
+            parent_session_id="ordinary", subagent_name="child",
+        ))
+        session.execute(update(SessionRow).where(SessionRow.id == "readonly").values(
+            parent_session_id="ordinary", subagent_name="readonly",
+            subagent_create_request_id="request", subagent_readonly=True,
+        ))
+
+    def check_legacy_layout(_):
+        pytest.fail("reaper must not check the session directory layout")
+
+    index.set_legacy_checker(check_legacy_layout)
+    assert dict(index.list_running_for_reaper()) == dict.fromkeys(
+        ("ordinary", "scheduled", "child"), updated_at,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("multi_worker", "daemon_worker"), [(False, False), (True, True), (True, False)])
+async def test_reaper_loop_runs_only_in_the_owning_worker(monkeypatch, multi_worker, daemon_worker):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from blade_agent.server import session_guards
+
+    monkeypatch.setattr(session_guards, "is_multi_worker", lambda: multi_worker)
+    monkeypatch.setattr(session_guards, "is_daemon_worker", lambda: daemon_worker)
+    reap = AsyncMock(side_effect=asyncio.CancelledError)
+    monkeypatch.setattr(session_guards, "reap_runaway_sessions", reap)
+
+    engine = object()
+    if not multi_worker or daemon_worker:
+        with pytest.raises(asyncio.CancelledError):
+            await session_guards.reap_runaway_sessions_loop(engine)
+        reap.assert_awaited_once_with(engine)
+    else:
+        await session_guards.reap_runaway_sessions_loop(engine)
+        reap.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_capacity_storage_errors_are_friendly_and_cleanup_does_not_fail_completed_turn(user_db, monkeypatch):
     from sqlalchemy.exc import OperationalError

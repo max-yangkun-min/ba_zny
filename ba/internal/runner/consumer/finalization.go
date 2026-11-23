@@ -462,7 +462,31 @@ func (f *Finalizer) Drain(ctx context.Context) error {
 	defer f.drainMu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	rows, err := f.DB.QueryContext(ctx, `SELECT session_id,run_id FROM session_pending_finalization ORDER BY session_id,run_id`)
+	// A memory retry row can only be created after entering the final phase,
+	// so its deadline can be checked without touching the payload. For older
+	// rows with only a default retry, the payload distinguishes a default
+	// job from a memory job that has never been claimed.
+	// A saved result is always eligible for applying effects.
+	task := `CASE WHEN json_valid(p.payload) THEN json_extract(p.payload,'$.task') END`
+	if f.Postgres {
+		task = `CASE WHEN p.payload IS JSON OBJECT THEN p.payload::json->>'task' END`
+	}
+	rows, err := f.DB.QueryContext(ctx, `SELECT p.session_id,p.run_id
+		FROM session_pending_finalization p
+		WHERE p.result<>'' OR NOT EXISTS (
+			SELECT 1 FROM session_finalization_retry r
+			WHERE r.session_id=p.session_id AND r.run_id=p.run_id
+				AND CASE
+					WHEN r.next_attempt_at<=`+f.bind(1)+` THEN FALSE
+					WHEN r.task='memory' THEN TRUE
+					WHEN EXISTS (
+						SELECT 1 FROM session_finalization_retry m
+						WHERE m.session_id=p.session_id AND m.run_id=p.run_id AND m.task='memory'
+					) THEN FALSE
+					ELSE r.task=COALESCE(`+task+`,'')
+				END
+		)
+		ORDER BY p.session_id,p.run_id`, f.now().UnixMilli())
 	if err != nil {
 		return err
 	}

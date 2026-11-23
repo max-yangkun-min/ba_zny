@@ -135,8 +135,9 @@ http {
     # 故意不配 max_fails：worker 退出时保持 hash ring 稳定，由 entrypoint 带
     # 退避拉起。摘除节点会触发大规模 rehash，把长连接打散、制造热点，
     # 比短暂 5xx 的代价更大。
+    # 无 Cookie 的请求按 request ID 分散，避免统一反代的源 IP 把流量集中到一个 worker。
     map $cookie_blade_token $blade_agent_worker_hash {
-        "" $remote_addr;
+        "" $request_id;
         default $cookie_blade_token;
     }
 
@@ -219,9 +220,8 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
         }
         # 浏览器插件通道：连接表 (user_id -> BrowserClient) 是 BrowserChannelManager
         # 的进程内状态，且没有跨 worker 转发。插件的 WebSocket 与沙盒里 blade
-        # browser 发来的命令都不带 blade_token，hash key 落到 $remote_addr——一个是
-        # 用户浏览器的公网 IP，一个是沙盒容器 IP，8 worker 下约 7/8 的概率分到不同
-        # 进程，于是命令那一侧查不到连接，恒报「用户的浏览器插件未连接」(#2958)。
+        # browser 发来的命令都不带 blade_token，经 HTTP worker 池可能落到不同进程，
+        # 命令那一侧就查不到连接，报「用户的浏览器插件未连接」(#2958)。
         #
         # daemon 当年必须做应用层转发，是因为 daemon RPC 从业务逻辑内部发起、没有
         # 独立 URL（见 daemon_forward.py）。插件连接状态与命令入口都是确定路径，nginx

@@ -15,6 +15,8 @@ type FinalizationFailure struct {
 
 func (e *FinalizationFailure) Error() string { return "finalization: " + e.Category }
 
+const finalizationDeferredDelay = 30 * time.Second
+
 func finalizationRetryDelay(attempts int, retryable bool) time.Duration {
 	if !retryable {
 		return time.Hour
@@ -44,14 +46,26 @@ func (f *Finalizer) claimGeneration(ctx context.Context, job Finalization, paylo
 			return 0, 0, err
 		}
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO session_finalization_retry(session_id,run_id,task) SELECT session_id,run_id,`+f.bind(1)+` FROM session_pending_finalization WHERE session_id=`+f.bind(2)+` AND run_id=`+f.bind(3)+` AND payload=`+f.bind(4)+` AND result='' ON CONFLICT(session_id,run_id,task) DO NOTHING`, job.Task, job.SessionID, job.RunID, payload)
-	if err != nil {
-		return 0, 0, err
-	}
+	insert := `INSERT INTO session_finalization_retry(session_id,run_id,task) `
+	conflict := ` ON CONFLICT(session_id,run_id,task) DO NOTHING`
 	now := f.now().UnixMilli()
 	lease := now + (11 * time.Minute).Milliseconds()
+	update := `UPDATE session_finalization_retry SET next_attempt_at=` + f.bind(1) + ` WHERE session_id=` + f.bind(2) + ` AND run_id=` + f.bind(3) + ` AND task=` + f.bind(4) + ` AND next_attempt_at<=` + f.bind(5)
 	var attempts int
-	err = tx.QueryRowContext(ctx, `UPDATE session_finalization_retry SET next_attempt_at=`+f.bind(1)+` WHERE session_id=`+f.bind(2)+` AND run_id=`+f.bind(3)+` AND task=`+f.bind(4)+` AND next_attempt_at<=`+f.bind(5)+` AND EXISTS (SELECT 1 FROM session_pending_finalization p WHERE p.session_id=session_finalization_retry.session_id AND p.run_id=session_finalization_retry.run_id AND p.payload=`+f.bind(6)+` AND p.result='') RETURNING attempts`, lease, job.SessionID, job.RunID, job.Task, now, payload).Scan(&attempts)
+	if f.Postgres {
+		// The pending row is locked and the source was checked above.
+		_, err = tx.ExecContext(ctx, insert+`VALUES ($1,$2,$3)`+conflict, job.SessionID, job.RunID, job.Task)
+		if err != nil {
+			return 0, 0, err
+		}
+		err = tx.QueryRowContext(ctx, update+` RETURNING attempts`, lease, job.SessionID, job.RunID, job.Task, now).Scan(&attempts)
+	} else {
+		_, err = tx.ExecContext(ctx, insert+`SELECT session_id,run_id,? FROM session_pending_finalization WHERE session_id=? AND run_id=? AND payload=? AND result=''`+conflict, job.Task, job.SessionID, job.RunID, payload)
+		if err != nil {
+			return 0, 0, err
+		}
+		err = tx.QueryRowContext(ctx, update+` AND EXISTS (SELECT 1 FROM session_pending_finalization p WHERE p.session_id=session_finalization_retry.session_id AND p.run_id=session_finalization_retry.run_id AND p.payload=? AND p.result='') RETURNING attempts`, lease, job.SessionID, job.RunID, job.Task, now, payload).Scan(&attempts)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, 0, ErrFinalizationDeferred
 	}
@@ -80,7 +94,7 @@ func (f *Finalizer) recordGenerationFailure(job Finalization, attempts int, leas
 	}
 	next := f.now().Add(finalizationRetryDelay(attempts+1, retryable)).UnixMilli()
 	if errors.Is(failure, ErrFinalizationDeferred) {
-		category, next = "", 0
+		category, next = "", f.now().Add(finalizationDeferredDelay).UnixMilli()
 		attempts--
 	}
 	_, err := f.DB.ExecContext(ctx, `UPDATE session_finalization_retry SET attempts=`+f.bind(1)+`,next_attempt_at=`+f.bind(2)+`,error_category=`+f.bind(3)+` WHERE session_id=`+f.bind(4)+` AND run_id=`+f.bind(5)+` AND task=`+f.bind(6)+` AND next_attempt_at=`+f.bind(7), attempts+1, next, category, job.SessionID, job.RunID, job.Task, lease)
