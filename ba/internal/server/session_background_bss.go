@@ -11,7 +11,9 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
 	"github.com/blade-hq/blade-agent/ba/internal/sandboxcluster"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 // Resolve once per control request, without creating or waking a sandbox. Every
@@ -41,6 +43,9 @@ func backgroundBSSCommand(db *sql.DB, postgres bool, user string, task *runner.B
 				container = task.SandboxID
 			} else {
 				state, err := sandboxcluster.Lookup(ctx, route, subject, "default")
+				if task != nil && status.Code(err) == codes.NotFound {
+					return "", runner.ErrBackgroundSandboxGone
+				}
 				if err != nil {
 					return "", err
 				}

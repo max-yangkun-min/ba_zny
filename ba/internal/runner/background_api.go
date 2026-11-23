@@ -401,6 +401,10 @@ func (s BackgroundService) Detail(ctx context.Context, id string, tail int, debu
 	return value, ctx.Err()
 }
 func backgroundQuote(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
+
+// ErrBackgroundSandboxGone means the sandbox lifecycle lookup confirmed absence.
+var ErrBackgroundSandboxGone = errors.New("background sandbox is gone")
+
 func (s BackgroundService) probe(ctx context.Context, snap backgroundSnapshot, sig string) string {
 	if snap.PGID == 0 {
 		return "mismatch"
@@ -427,6 +431,9 @@ if sig:
 print('match')
 PY`, snap.PGID, backgroundQuote(pattern), backgroundQuote(sig))
 	output, err := s.Command(ctx, script)
+	if errors.Is(err, ErrBackgroundSandboxGone) {
+		return "mismatch"
+	}
 	if err != nil {
 		return "unknown"
 	}

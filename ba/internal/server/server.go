@@ -1512,7 +1512,7 @@ func Run(args []string) error {
 		platformRouter, consoleAuth, sessionOwner))
 	runnerMux.HandleFunc("POST /api/internal/runner/plugins/publish", pluginInternal.publish)
 	maintenanceQuery := retainedRunnerMaintenance{Fallback: retainedWorker, Key: serviceKey}
-	runnerFinalizer := NewRunnerFinalizerWithQuery(runnerConsumer, runnerWrites, runnerQuery)
+	runnerFinalizer := NewRunnerFinalizerWithQuery(runnerConsumer, runnerWrites, runnerQuery, backgroundHandler.taskCommand)
 	runnerFinalizer.AfterCommit = runnerFinalizationNotifier(runnerConsumer, socketGateway.EmitRoom)
 	maintenanceDriver := RegisterRunnerMaintenanceHandlers(runnerMux, runnerConsumer, runnerWrites, runnerFinalizer)
 	defer maintenanceDriver.Close()

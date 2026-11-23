@@ -702,7 +702,7 @@ func (q failingFinalizationQuery) GenerateFinalization(context.Context, any, any
 func TestFinalizationQueryErrorClassification(t *testing.T) {
 	c, writes := finalizationFixture(t)
 	t.Run("deferred-409", func(t *testing.T) {
-		f := NewRunnerFinalizerWithQuery(c, writes, failingFinalizationQuery{&serverapi.StatusError{Code: 409, Body: `{"detail":"idle wait"}`}})
+		f := NewRunnerFinalizerWithQuery(c, writes, failingFinalizationQuery{&serverapi.StatusError{Code: 409, Body: `{"detail":"idle wait"}`}}, nil)
 		_, err := f.Generate(context.Background(), consumer.Finalization{SessionID: "s1"})
 		if !errors.Is(err, ErrMemoryNotReady) || !errors.Is(err, consumer.ErrFinalizationDeferred) {
 			t.Fatalf("expected ErrMemoryNotReady / ErrFinalizationDeferred, got %v", err)
@@ -730,7 +730,7 @@ func TestFinalizationQueryErrorClassification(t *testing.T) {
 		{"plain_504", 504, `{"detail":"Finalization generation timed out"}`, "timeout", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := NewRunnerFinalizerWithQuery(c, writes, failingFinalizationQuery{&serverapi.StatusError{Code: tc.code, Body: tc.body}})
+			f := NewRunnerFinalizerWithQuery(c, writes, failingFinalizationQuery{&serverapi.StatusError{Code: tc.code, Body: tc.body}}, nil)
 			_, err := f.Generate(context.Background(), consumer.Finalization{SessionID: "s1"})
 			var classified *consumer.FinalizationFailure
 			if !errors.As(err, &classified) || classified.Category != tc.category || classified.Retryable != tc.retryable {

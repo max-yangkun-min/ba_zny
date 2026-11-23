@@ -1268,6 +1268,8 @@ func historyError(w http.ResponseWriter, err error) {
 	status := http.StatusInternalServerError
 	message := "Unable to read session history"
 	switch {
+	case errors.Is(err, errSessionUserHomeUnavailable):
+		status, message = http.StatusServiceUnavailable, errSessionUserHomeUnavailable.Error()
 	case errors.Is(err, ErrHistorySessionID):
 		status, message = http.StatusBadRequest, "invalid session id"
 	case errors.Is(err, os.ErrNotExist), errors.Is(err, sessions.ErrNotRegular):

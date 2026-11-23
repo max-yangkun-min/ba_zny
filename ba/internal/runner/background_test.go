@@ -188,3 +188,53 @@ func TestBackgroundObservationUsesRemoteFilesAndKeepsUnreachableUnknown(t *testi
 		t.Fatalf("local mount failure destroyed the task index: %v", err)
 	}
 }
+
+func TestPendingBackgroundChecksWrapperForTaskWithoutSandboxBinding(t *testing.T) {
+	workspace, task := backgroundFileFixture(t)
+	dir := filepath.Join(task.HostRoot, task.TaskID)
+	if err := os.Remove(filepath.Join(dir, "result.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pgid"), []byte("123"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, output string
+		publish      bool
+		err          error
+		pending      bool
+	}{
+		{name: "exited", output: "mismatch"},
+		{name: "missing sandbox", err: ErrBackgroundSandboxGone},
+		{name: "live", output: "match", pending: true},
+		{name: "finished while probing", output: "mismatch", publish: true, pending: true},
+		{name: "unreachable", err: errors.New("BSS unavailable"), pending: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pending, err := HasPendingBackground(context.Background(), workspace, task.SessionID, func(indexed BackgroundTask) BackgroundCommand {
+				if indexed.RunNonce != task.RunNonce {
+					t.Fatalf("wrong task: %+v", indexed)
+				}
+				return func(_ context.Context, cmd string) (string, error) {
+					if !strings.Contains(cmd, "bg-123 nonce") {
+						t.Fatalf("probe missing wrapper identity: %s", cmd)
+					}
+					if tc.publish {
+						if err := os.WriteFile(filepath.Join(dir, "result.json"), []byte(`{"run_nonce":"nonce","exit_code":0}`), 0600); err != nil {
+							t.Fatal(err)
+						}
+						t.Cleanup(func() {
+							if err := os.Remove(filepath.Join(dir, "result.json")); err != nil {
+								t.Error(err)
+							}
+						})
+					}
+					return tc.output, tc.err
+				}
+			})
+			if err != nil || pending != tc.pending {
+				t.Fatalf("pending=%v, err=%v, want pending=%v", pending, err, tc.pending)
+			}
+		})
+	}
+}

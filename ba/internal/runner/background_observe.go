@@ -65,8 +65,18 @@ func ObserveBackgroundTask(ctx context.Context, task BackgroundTask, command Bac
 		snap.Result = nil
 	}
 	snap.setStatus("unknown", now)
-	if verifyProcess && !snap.terminal() && snap.PGID != 0 && task.SandboxID != "" && command != nil {
+	if verifyProcess && !snap.terminal() && snap.PGID != 0 && command != nil {
 		probe := (BackgroundService{Command: command}).probe(ctx, snap, "")
+		if ctx.Err() != nil {
+			return BackgroundCompletion{}, false, ctx.Err()
+		}
+		if probe == "mismatch" {
+			// The wrapper may have published its result as it exited.
+			fresh, marked, readErr := readLocal()
+			if readErr == nil {
+				snap, notified = fresh, marked
+			}
+		}
 		snap.setStatus(probe, now)
 	}
 	completion := BackgroundCompletion{Task: task, Status: snap.Status, FailureReason: snap.Failure}

@@ -51,6 +51,7 @@ _PLATFORM_SESSION_ID = ".warmup"
 
 
 _USER_HOME_FAIL_TTL = 30.0
+_USER_HOME_REQUEST_TIMEOUT = 1.5
 _USER_HOME_RETRY_DELAYS = (0.2, 0.5)
 _user_home_fail_cache: dict[str, float] = {}
 _user_home_cache_lock = threading.Lock()
@@ -72,7 +73,7 @@ def _blade_os_http_client(base_url: str, service_token: str) -> Any:
                 {"Authorization": f"Bearer {service_token}"} if service_token else {}
             )
             _blade_os_client = httpx.Client(
-                base_url=base_url, timeout=5, headers=headers, trust_env=False,
+                base_url=base_url, timeout=_USER_HOME_REQUEST_TIMEOUT, headers=headers, trust_env=False,
                 verify=httpx.create_ssl_context(trust_env=True)
             )
         return _blade_os_client
@@ -84,14 +85,10 @@ def _resolve_user_home_uncached(
     try:
         client = _blade_os_http_client(base_url, service_token)
         for retry_delay in (*_USER_HOME_RETRY_DELAYS, None):
-            try:
-                resp = client.get(f"/api/v1/internal/resolve-user?sub={user_id}")
-            except Exception:
-                if retry_delay is None:
-                    raise
-                time.sleep(retry_delay)
-                continue
-            if not (resp.status_code == 404 or resp.status_code >= 500):
+            resp = client.get("/api/v1/internal/resolve-user", params={"sub": user_id})
+            # A new account may briefly be missing. Retrying a slow or
+            # overloaded service in the same request compounds the outage.
+            if resp.status_code != 404:
                 break
             if retry_delay is None:
                 break
@@ -144,7 +141,7 @@ def _resolve_user_home_host_path(session: Any | None) -> Path | None:
 
     with _user_home_cache_lock:
         if result is None:
-            _user_home_fail_cache[user_id] = now + _USER_HOME_FAIL_TTL
+            _user_home_fail_cache[user_id] = time.monotonic() + _USER_HOME_FAIL_TTL
         else:
             _user_home_fail_cache.pop(user_id, None)
     if result is None:

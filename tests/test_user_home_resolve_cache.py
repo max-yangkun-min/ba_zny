@@ -9,6 +9,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import blade_agent.host._engine_runtime as rt
+import httpx
 import pytest
 
 
@@ -69,7 +70,7 @@ def test_transient_not_found_is_retried(monkeypatch, tmp_path):
     sleeps: list[float] = []
 
     class FakeClient:
-        def get(self, _path):
+        def get(self, _path, *, params):
             return responses.pop(0)
 
     user_home = tmp_path / "7"
@@ -111,3 +112,19 @@ def test_bss_user_home_requires_os_and_oauth_binding(monkeypatch):
     monkeypatch.setenv("BLADE_SERVICE_OS_URL", "http://blade-os")
     with pytest.raises(rt.UserHomeUnavailableError, match="OAuth 绑定"):
         engine._resolve_user_home_host_path(SimpleNamespace(user_id="ba-local"))
+
+
+@pytest.mark.parametrize("failure", [httpx.ReadTimeout("slow"), httpx.Response(503)])
+def test_upstream_failure_is_not_retried(monkeypatch, failure):
+    calls = []
+
+    def get(path, *, params):
+        calls.append((path, params))
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+
+    monkeypatch.setattr(rt, "_blade_os_http_client", lambda *_: SimpleNamespace(get=get))
+
+    assert rt._resolve_user_home_uncached("subject", "http://blade-os", "") is None
+    assert calls == [("/api/v1/internal/resolve-user", {"sub": "subject"})]

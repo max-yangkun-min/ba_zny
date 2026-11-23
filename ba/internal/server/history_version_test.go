@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
@@ -188,5 +189,42 @@ func TestSessionVersionPathResolverRejectsUnsafeIDsAndReaderErrors(t *testing.T)
 	}
 	if _, err := resolver.Resolve(context.Background(), "safe"); err == nil || !errors.Is(err, reader.err) {
 		t.Fatalf("reader err=%v, want wrapped database error", err)
+	}
+}
+
+func TestHistoryVersionBladeOSFailureIsRetryableAndCooledDown(t *testing.T) {
+	var calls, status atomic.Int32
+	status.Store(http.StatusServiceUnavailable)
+	osServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		code := int(status.Load())
+		w.WriteHeader(code)
+		if code == http.StatusOK {
+			_, _ = w.Write([]byte(`{"user_id":42}`))
+		}
+	}))
+	defer osServer.Close()
+	reader := &fakeSessionOwnerReader{sessions: map[string]*sessions.Session{
+		"s1": {ID: "s1", UserID: sessionUserID("owner")},
+	}}
+	resolver, err := newSessionVersionPathResolverWithOptions(reader, t.TempDir(), sessionVersionResolverOptions{OSBaseURL: osServer.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		_, err := resolver.Resolve(context.Background(), "s1")
+		w := httptest.NewRecorder()
+		historyError(w, err)
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("history status = %d, error = %v", w.Code, err)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("Blade OS called %d times during cooldown", calls.Load())
+	}
+	delete(resolver.retryAfter, "owner")
+	status.Store(http.StatusOK)
+	if got, err := resolver.ResolveUserID(context.Background(), "owner"); got != "42" || err != nil {
+		t.Fatalf("resolution after cooldown = %q, %v", got, err)
 	}
 }

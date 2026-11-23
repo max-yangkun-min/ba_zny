@@ -20,6 +20,8 @@ import (
 
 var localUserHomeSafeRE = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
 
+var errSessionUserHomeUnavailable = errors.New("Blade OS user lookup is unavailable")
+
 const defaultUserFilesRoot = "/opt/box/files/users"
 
 type sessionOwnerReader interface {
@@ -46,6 +48,7 @@ type sessionVersionPathResolver struct {
 
 	mu          sync.Mutex
 	resolvedIDs map[string]string
+	retryAfter  map[string]time.Time
 }
 
 func (r *sessionVersionPathResolver) usesBladeOS() bool {
@@ -93,7 +96,7 @@ func newSessionVersionPathResolverWithOptions(
 	}
 	httpClient := options.HTTPClient
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 5 * time.Second}
+		httpClient = &http.Client{Timeout: 1500 * time.Millisecond}
 	}
 	return &sessionVersionPathResolver{
 		reader:         reader,
@@ -103,6 +106,7 @@ func newSessionVersionPathResolverWithOptions(
 		osServiceToken: strings.TrimSpace(options.OSServiceToken),
 		httpClient:     httpClient,
 		resolvedIDs:    make(map[string]string),
+		retryAfter:     make(map[string]time.Time),
 	}, nil
 }
 
@@ -158,14 +162,32 @@ func (r *sessionVersionPathResolver) ResolveUserID(ctx context.Context, ownerID 
 	if r.osBaseURL == nil || sessioncap.SessionID(ownerID) != "" {
 		return ownerID, nil
 	}
-	if osID, ok := r.cachedOSUserID(ownerID); ok {
+	r.mu.Lock()
+	osID, cached := r.resolvedIDs[ownerID]
+	coolingDown := time.Now().Before(r.retryAfter[ownerID])
+	r.mu.Unlock()
+	if cached {
 		return osID, nil
 	}
-	osID, err := r.resolveOSUserID(ctx, ownerID)
-	if err != nil {
-		return "", err
+	if coolingDown {
+		return "", errSessionUserHomeUnavailable
 	}
-	r.cacheOSUserID(ownerID, osID)
+	osID, err := r.resolveOSUserID(ctx, ownerID)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err != nil {
+		// Another request may have resolved this owner while this one failed.
+		if id, ok := r.resolvedIDs[ownerID]; ok {
+			return id, nil
+		}
+		r.retryAfter[ownerID] = time.Now().Add(2 * time.Second)
+		return "", fmt.Errorf("%w: %v", errSessionUserHomeUnavailable, err)
+	}
+	delete(r.retryAfter, ownerID)
+	r.resolvedIDs[ownerID] = osID
 	return osID, nil
 }
 
@@ -176,19 +198,6 @@ func localUserHomeName(userID string) string {
 		return "anon"
 	}
 	return name
-}
-
-func (r *sessionVersionPathResolver) cachedOSUserID(ownerID string) (string, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	id, ok := r.resolvedIDs[ownerID]
-	return id, ok
-}
-
-func (r *sessionVersionPathResolver) cacheOSUserID(ownerID, osID string) {
-	r.mu.Lock()
-	r.resolvedIDs[ownerID] = osID
-	r.mu.Unlock()
 }
 
 func (r *sessionVersionPathResolver) resolveOSUserID(ctx context.Context, ownerID string) (string, error) {
