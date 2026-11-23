@@ -6,19 +6,13 @@
 
 from __future__ import annotations
 
-import asyncio
-import contextvars
 import json
 import secrets
 import threading
 import uuid
-from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from functools import partial
 from pathlib import Path
-from typing import ParamSpec, TypeVar
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -31,20 +25,6 @@ KEY_PREFIX = "dk_"
 KEY_HEX_LEN = 8
 ID_PREFIX = "dmi_"
 PREF_KEY = "daemon.key"
-
-
-_DAEMON_STORE_WRITES = ThreadPoolExecutor(max_workers=1, thread_name_prefix="daemon-store")
-
-
-_P = ParamSpec("_P")
-_T = TypeVar("_T")
-
-
-async def run_daemon_store_write(
-    func: Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs
-) -> _T:
-    call = partial(contextvars.copy_context().run, func, *args, **kwargs)
-    return await asyncio.get_running_loop().run_in_executor(_DAEMON_STORE_WRITES, call)
 
 
 def _now_iso() -> str:
@@ -179,27 +159,6 @@ class DaemonStore:
 
     def revoke_key(self, user_id: str) -> None:
         self._user_db.set_preference(user_id, PREF_KEY, "")
-
-    def verify_key(self, key: str) -> tuple[str, str] | None:
-        """验证 key，返回 (user_id, key) 或 None。
-
-        遍历所有用户的 daemon.key preference 匹配。
-        生产环境应加索引或缓存优化。
-        """
-        if not key.startswith(KEY_PREFIX):
-            return None
-        with self._session() as s:
-            from .db_models import UserPreference
-            row = s.execute(
-                sa.select(UserPreference.user_id).where(
-                    UserPreference.key == PREF_KEY,
-                    UserPreference.value == key,
-                )
-            ).first()
-        if row is None:
-            return None
-        return (str(row[0]), key)
-
 
     def upsert_instance(
         self,
@@ -346,59 +305,5 @@ class DaemonStore:
                 sa.update(DaemonInstanceRow)
                 .where(DaemonInstanceRow.id == instance_id)
                 .values(last_seen_at=_now_iso())
-            )
-            s.commit()
-
-    def sync_agent_runtimes(self, instance_id: str, runtimes: list[dict]) -> None:
-        """同步 daemon 当前发现的运行时；缺席的旧运行时标记为 unavailable。"""
-        normalized: dict[str, dict] = {}
-        for runtime in runtimes:
-            if not isinstance(runtime, dict):
-                continue
-            runtime_id = str(runtime.get("id") or "").strip()
-            provider = str(runtime.get("provider") or "").strip()
-            if not runtime_id or not provider:
-                continue
-            capabilities = runtime.get("capabilities")
-            if not isinstance(capabilities, dict):
-                capabilities = {}
-            normalized[runtime_id] = {
-                "id": runtime_id,
-                "provider": provider,
-                "protocol": str(runtime.get("protocol") or "").strip(),
-                "display_name": str(runtime.get("display_name") or provider).strip(),
-                "version": str(runtime.get("version") or "").strip(),
-                "status": str(runtime.get("status") or "ready").strip(),
-                "capabilities": {
-                    str(key): bool(value) for key, value in capabilities.items()
-                },
-                "diagnostic": str(runtime.get("diagnostic") or "").strip() or None,
-            }
-
-        with self._lock, self._session() as s:
-            row = s.execute(
-                sa.select(DaemonInstanceRow.agent_runtimes).where(
-                    DaemonInstanceRow.id == instance_id
-                )
-            ).first()
-            if row is None:
-                return
-            try:
-                previous = json.loads(row[0]) if row[0] else []
-            except (json.JSONDecodeError, TypeError):
-                previous = []
-            if not isinstance(previous, list):
-                previous = []
-            merged: dict[str, dict] = {}
-            for runtime in previous:
-                if isinstance(runtime, dict) and runtime.get("id"):
-                    old = dict(runtime)
-                    old["status"] = "unavailable"
-                    merged[str(old["id"])] = old
-            merged.update(normalized)
-            s.execute(
-                sa.update(DaemonInstanceRow)
-                .where(DaemonInstanceRow.id == instance_id)
-                .values(agent_runtimes=json.dumps(list(merged.values()), ensure_ascii=False))
             )
             s.commit()

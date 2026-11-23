@@ -57,7 +57,7 @@ func TestProductionRunnerQueriesUseSinglePrivateListener(t *testing.T) {
 	internalMux.Handle("/api/internal/runner/", runnerServiceAuth(key, runnerMux))
 	upstream, _ := url.Parse(worker.URL)
 	public := routerWithRoutesPolicy(nil, httputil.NewSingleHostReverseProxy(upstream), false)
-	handler := gatewayListenerHandler(loopbackMCPHandler(internalMux), public)
+	handler := gatewayListenerHandler(loopbackMCPHandler(internalMux), public, true)
 	gateway := httptest.NewServer(handler)
 	defer gateway.Close()
 	client, err := serverapi.NewGateway(gateway.URL, key)

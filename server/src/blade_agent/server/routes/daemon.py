@@ -11,15 +11,14 @@ import json
 import re
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from blade_agent.server import deps
-from blade_agent.server.daemon_store import DaemonStore, run_daemon_store_write
+from blade_agent.server.daemon_store import DaemonStore
 from blade_agent.server.daemon_registry import DaemonDisconnected, DaemonRegistry, DaemonVersionError
 from blade_agent.server.session_computer_store import SessionComputerStore
-from blade_agent.server.auth_setup import authenticate_request
 
 router = APIRouter(prefix="/api/daemon", tags=["daemon"])
 
@@ -137,35 +136,34 @@ async def _to_response(  # noqa: ANN001
 ) -> DaemonInstanceResponse:
     if online is None:
         online = await registry.is_online_async(inst.id)
-    conn = registry.get(inst.id)
     return DaemonInstanceResponse(
         id=inst.id,
         machine_id=inst.machine_id,
         label=inst.label,
-        hostname=conn.hostname if conn else inst.hostname,
+        hostname=inst.hostname,
         os=inst.os,
         arch=inst.arch,
-        blade_home=conn.blade_home if conn else inst.blade_home,
-        workspace=conn.workspace if conn else inst.workspace,
+        blade_home=inst.blade_home,
+        workspace=inst.workspace,
         online=online,
         allowed_paths=inst.allowed_paths,
         agent_runtimes=inst.agent_runtimes,
-        daemon_version=(conn.daemon_version if conn else inst.daemon_version) or "legacy",
+        daemon_version=inst.daemon_version or "legacy",
         created_at=inst.created_at,
         last_seen_at=inst.last_seen_at,
     )
 
 
-def _owned_online_instance(
+async def _owned_online_instance(
     instance_id: str,
     user_id: str,
     store: DaemonStore,
     registry: DaemonRegistry,
 ):  # noqa: ANN001
-    inst = store.get_instance(instance_id)
+    inst = await asyncio.to_thread(store.get_instance, instance_id)
     if inst is None or inst.user_id != user_id:
         raise HTTPException(404, "daemon instance not found")
-    if not registry.is_online(instance_id):
+    if not await registry.is_online_async(instance_id):
         raise HTTPException(409, "该 daemon 当前离线")
     return inst
 
@@ -286,7 +284,7 @@ async def update_instance(
         await asyncio.to_thread(
             store.update_allowed_paths, instance_id, user_id, body.allowed_paths
         )
-        await registry.send_config_update(instance_id, body.allowed_paths)
+        await registry.send_config_update(instance_id)
 
     updated = await asyncio.to_thread(store.get_instance, instance_id)
     if updated is None:
@@ -295,18 +293,18 @@ async def update_instance(
 
 
 @router.delete("/instances/{instance_id}", status_code=204)
-def delete_instance(
+async def delete_instance(
     instance_id: str,
     user_id: str = Depends(deps.get_current_user_id),
     store: DaemonStore = Depends(deps.get_daemon_store),
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
     computer_store: SessionComputerStore = Depends(deps.get_session_computer_store),
 ) -> None:
-    if registry.is_online(instance_id):
+    if await registry.is_online_async(instance_id):
         raise HTTPException(409, "daemon 在线时不能删除，请先停止 daemon 进程")
-    if not store.delete_instance(instance_id, user_id):
+    if not await asyncio.to_thread(store.delete_instance, instance_id, user_id):
         raise HTTPException(404, "daemon instance not found")
-    computer_store.delete_by_daemon(instance_id)
+    await asyncio.to_thread(computer_store.delete_by_daemon, instance_id)
 
 
 @router.post("/instances/{instance_id}/runtime-inventory")
@@ -320,7 +318,7 @@ async def refresh_runtime_inventory(
     inst = await asyncio.to_thread(store.get_instance, instance_id)
     if inst is None or inst.user_id != user_id:
         raise HTTPException(404, "daemon instance not found")
-    if not registry.is_online(instance_id):
+    if not await registry.is_online_async(instance_id):
         raise HTTPException(409, "该 daemon 当前离线")
     try:
         response = await registry.send_request(
@@ -331,8 +329,6 @@ async def refresh_runtime_inventory(
 
     result = response.get("result") if isinstance(response, dict) else None
     runtimes = result.get("runtimes") if isinstance(result, dict) else None
-    if isinstance(runtimes, list):
-        await run_daemon_store_write(store.sync_agent_runtimes, instance_id, runtimes)
     return {"ok": True, "runtimes": runtimes if isinstance(runtimes, list) else []}
 
 
@@ -343,7 +339,7 @@ async def list_cli_sessions(
     store: DaemonStore = Depends(deps.get_daemon_store),
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
 ) -> TerminalSessionListResponse:
-    inst = _owned_online_instance(instance_id, user_id, store, registry)
+    inst = await _owned_online_instance(instance_id, user_id, store, registry)
     try:
         result = _rpc_result(await registry.send_request(
             instance_id,
@@ -459,7 +455,7 @@ async def _roam_exec(
     timeout: int = 30,
     check: bool = True,
 ) -> dict:
-    _owned_online_instance(instance_id, user_id, store, registry)
+    await _owned_online_instance(instance_id, user_id, store, registry)
     try:
         execution_id = uuid.uuid4().hex
         await registry.send_request(instance_id, "prepare_execution", {"execution_id": execution_id}, timeout=10)
@@ -560,7 +556,7 @@ async def create_cli_session(
     store: DaemonStore = Depends(deps.get_daemon_store),
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
 ) -> TerminalSessionCreateResponse:
-    inst = _owned_online_instance(instance_id, user_id, store, registry)
+    inst = await _owned_online_instance(instance_id, user_id, store, registry)
     runtime_id = body.runtime_id.strip()
     if not _runtime_available(inst, runtime_id):
         raise HTTPException(400, "该智能体当前不可用")
@@ -598,7 +594,7 @@ async def send_cli_session_input(
     store: DaemonStore = Depends(deps.get_daemon_store),
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
 ) -> dict:
-    _owned_online_instance(instance_id, user_id, store, registry)
+    await _owned_online_instance(instance_id, user_id, store, registry)
     try:
         result = _rpc_result(await registry.send_request(
             instance_id,
@@ -620,7 +616,7 @@ async def poll_cli_session(
     store: DaemonStore = Depends(deps.get_daemon_store),
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
 ) -> TerminalSessionPollResponse:
-    _owned_online_instance(instance_id, user_id, store, registry)
+    await _owned_online_instance(instance_id, user_id, store, registry)
     try:
         result = _rpc_result(await registry.send_request(
             instance_id,
@@ -642,7 +638,7 @@ async def resize_cli_session(
     store: DaemonStore = Depends(deps.get_daemon_store),
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
 ) -> dict:
-    _owned_online_instance(instance_id, user_id, store, registry)
+    await _owned_online_instance(instance_id, user_id, store, registry)
     try:
         result = _rpc_result(await registry.send_request(
             instance_id,
@@ -663,7 +659,7 @@ async def stop_cli_session(
     store: DaemonStore = Depends(deps.get_daemon_store),
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
 ) -> None:
-    _owned_online_instance(instance_id, user_id, store, registry)
+    await _owned_online_instance(instance_id, user_id, store, registry)
     try:
         _rpc_result(await registry.send_request(
             instance_id,
@@ -673,85 +669,6 @@ async def stop_cli_session(
         ))
     except DaemonVersionError as exc:
         raise HTTPException(409, str(exc)) from exc
-
-
-@router.websocket("/instances/{instance_id}/cli-sessions/{session_id}/stream")
-async def stream_cli_session(websocket: WebSocket, instance_id: str, session_id: str) -> None:
-    try:
-        auth = await authenticate_request(websocket, allow_query_token=True)  # type: ignore[arg-type]
-    except HTTPException as exc:
-        await websocket.close(code=1008, reason=str(exc.detail))
-        return
-
-    store = deps.get_daemon_store()
-    registry = deps.get_daemon_registry()
-    try:
-        _owned_online_instance(instance_id, auth.user_id, store, registry)
-    except HTTPException as exc:
-        await websocket.close(code=1008, reason=str(exc.detail))
-        return
-
-    await websocket.accept()
-    await registry.subscribe_terminal(instance_id, session_id, websocket)
-    try:
-        snapshot = _rpc_result(await registry.send_request(
-            instance_id,
-            "terminal_session_poll",
-            {"session_id": session_id, "offset": 0},
-            timeout=10,
-        ))
-        await websocket.send_json({
-            "type": "terminal_snapshot",
-            "session_id": session_id,
-            **snapshot,
-        })
-        while True:
-            message = await websocket.receive_json()
-            if not isinstance(message, dict):
-                continue
-            msg_type = message.get("type")
-            if msg_type == "input":
-                await _send_terminal_stream_command(
-                    registry, instance_id, "terminal_input", session_id,
-                    {"data": str(message.get("data") or "")},
-                )
-            elif msg_type == "resize":
-                await _send_terminal_stream_command(
-                    registry, instance_id, "terminal_resize", session_id,
-                    {"rows": int(message.get("rows") or 30), "cols": int(message.get("cols") or 100)},
-                )
-            elif msg_type in {"detach", "close"}:
-                break
-    except WebSocketDisconnect:
-        pass
-    except (DaemonVersionError, DaemonDisconnected) as exc:
-        try:
-            await websocket.send_json({"type": "terminal_error", "session_id": session_id, "error": str(exc)})
-        except Exception:
-            pass
-    except Exception as exc:
-        try:
-            await websocket.send_json({"type": "terminal_error", "session_id": session_id, "error": str(exc)})
-        except Exception:
-            pass
-    finally:
-        await registry.unsubscribe_terminal(instance_id, session_id, websocket)
-
-
-async def _send_terminal_stream_command(
-    registry: DaemonRegistry,
-    instance_id: str,
-    method: str,
-    session_id: str,
-    params: dict,
-) -> None:
-    conn = registry.get(instance_id)
-    if conn is None:
-        raise DaemonDisconnected(f"daemon {instance_id} not connected")
-    await conn.send_json({
-        "type": method,
-        "params": {"session_id": session_id, **params},
-    })
 
 
 def _binary_checksum(path: Path) -> str | None:
@@ -797,7 +714,7 @@ async def check_upgrade(
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
 ) -> UpgradeCheckResponse:
     """问那台电脑现在跑的是什么，和服务端提供的比一比。"""
-    _owned_online_instance(instance_id, user_id, store, registry)
+    await _owned_online_instance(instance_id, user_id, store, registry)
     try:
         probe = _rpc_result(
             await registry.send_request(instance_id, "upgrade_probe", {}, timeout=20)
@@ -857,7 +774,7 @@ async def apply_upgrade(
 
     新版本先连上、老版本再退出，所以 RPC 返回时交接已经完成，不必等它重连。
     """
-    _owned_online_instance(instance_id, user_id, store, registry)
+    await _owned_online_instance(instance_id, user_id, store, registry)
     probe = _rpc_result(
         await registry.send_request(instance_id, "upgrade_probe", {}, timeout=20)
     )

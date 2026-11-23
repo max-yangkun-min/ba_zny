@@ -80,7 +80,7 @@ func TestPrivateQueryProxyKeepsCapabilitiesAndGoCallsAtTheirAuthority(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/internal/runner/prepare?value=%2F&raw=a;b", "/internal/runner/session-maintenance", "/internal/daemon/rpc"} {
+	for _, path := range []string{"/internal/runner/prepare?value=%2F&raw=a;b", "/internal/runner/session-maintenance"} {
 		w := httptest.NewRecorder()
 		request := httptest.NewRequest("POST", path, strings.NewReader("{}"))
 		request.Header.Set("Authorization", "Bearer service-key")
@@ -97,7 +97,7 @@ func TestPrivateQueryProxyKeepsCapabilitiesAndGoCallsAtTheirAuthority(t *testing
 	if err = gateway.post(context.Background(), "/api/internal/runner/plugins/list", nil, &out); err != nil {
 		t.Fatal(err)
 	}
-	if pooled.Load() != 1 || stable.Load() != 2 || goCalls.Load() != 1 {
+	if pooled.Load() != 1 || stable.Load() != 1 || goCalls.Load() != 1 {
 		t.Fatalf("pooled=%d stable=%d go=%d", pooled.Load(), stable.Load(), goCalls.Load())
 	}
 }

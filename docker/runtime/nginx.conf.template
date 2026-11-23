@@ -141,9 +141,7 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
         keepalive 32;
     }
 
-    # daemon 连接固定在专属 worker 上：连接表是进程内的，分散到多个 worker
-    # 会让其他 worker 判定 daemon 离线。客户端（blade-cli）指数退避重连
-    # （1s→60s 封顶），所以这个 worker 重启后 daemon 会自动恢复。
+    # Both sides of a computer file transfer share a Python worker.
     upstream blade_agent_daemon_worker {
         server 127.0.0.1:${BLADE_AGENT_DAEMON_WORKER_PORT};
         keepalive 32;
@@ -206,20 +204,7 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
         location = /api/internal { return 404; }
         location ^~ /api/internal/ { return 404; }
         location = /internal { return 404; }
-        # 多 worker 之间的 daemon 转发端点只在容器内可达。
         location ^~ /internal/ { return 404; }
-        location = /ws/daemon {
-            proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
-            include /etc/nginx/blade-agent-proxy.conf;
-        }
-        # 手机板块的设备列表读的是**在线状态**，而 DaemonRegistry 是进程内的
-        # 连接表：`online_ids_async()` 查本地连接表，只有本进程持有那条 WebSocket
-        # 时才知道它在线。手机连接钉在 daemon worker 上，所以这条也必须跟它落
-        # 在同一个进程，否则每台连着的手机都会被报成离线（#2958 同一类问题）。
-        location = /api/phone/devices {
-            proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
-            include /etc/nginx/blade-agent-proxy.conf;
-        }
         # The auth SDK consumes OAuth state in the process that issued it.
         location = /api/auth/login {
             proxy_pass http://blade_agent_uvicorn;
@@ -250,9 +235,8 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
         # rule below excludes /api(?:/|$) for exactly that reason.
         # Install scripts are piped into a shell and downloads are executed as
         # binaries. Their bytes must stay raw even when an outer proxy requests
-        # compression. Keep this exception ahead of the Go route regexes only
-        # while no /api/daemon route has been migrated to Go.
-        location ^~ /api/daemon/ {
+        # compression. The terminal WebSocket regex must take precedence.
+        location /api/daemon/ {
             gzip off;
             proxy_set_header Accept-Encoding "";
             proxy_pass ${BLADE_AGENT_API_UPSTREAM};
@@ -281,7 +265,7 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
         # location for them, so this line is the whole switch.
         location ^~ /proxy/ { proxy_pass http://blade_agent_go; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /app-proxy/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
-        location ^~ /ws/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        location /ws/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         # `/openapi.json` 由 Go 在请求时生成（#4443）：它合并 Go 与 Python 两侧
         # 路由并遵守公开分享这类启动期开关。这里必须显式指向 Go——精确匹配优先于
         # `blade-agent-go-routes.conf` 里的正则 location，留着指 uvicorn 的话

@@ -18,3 +18,10 @@ type TCPFrame[T any] struct {
 	Code   string `json:"code,omitempty"`
 	Data   string `json:"data_base64,omitempty"`
 }
+
+// WSRequest calls a method on the daemon's outbound WebSocket connection.
+type WSRequest[T any] struct {
+	ID     string `json:"id"`
+	Method string `json:"method"`
+	Params T      `json:"params"`
+}

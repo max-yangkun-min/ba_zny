@@ -220,6 +220,14 @@ func (b *Budgets) Handler(next http.Handler) http.Handler {
 	})
 }
 
+// ReleaseAfterUpgrade releases the HTTP reservation when a handler takes
+// ownership of the upgraded socket.
+func ReleaseAfterUpgrade(ctx context.Context) {
+	if lease, ok := ctx.Value(requestKey{}).(*requestLease); ok {
+		lease.close()
+	}
+}
+
 // AdmitVerifiedUser is invoked only after the existing whoami response has been
 // validated. Repeated consumers of one request context share one reservation.
 func AdmitVerifiedUser(ctx context.Context, userID string) bool {

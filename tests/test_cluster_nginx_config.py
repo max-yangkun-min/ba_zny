@@ -641,18 +641,17 @@ def test_runtime_nginx_browser_channel_upgrade() -> None:
     assert "proxy_read_timeout 3600s;" in proxy
 
 
-def test_runtime_nginx_pins_the_phone_device_list_to_the_daemon_worker() -> None:
-    """手机在线状态来自进程内的 DaemonRegistry，不是数据库。
-
-    `list_devices()` 用 `online_ids_async()` 查本进程的连接表；手机连接钉在
-    daemon worker 上，这条列表就必须跟它落在同一个进程，否则每台连着的手机都
-    会被报成离线——不报错，只是状态错。
-    """
+def test_runtime_nginx_daemon_websocket_and_raw_downloads() -> None:
     template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
-    marker = "location = /api/phone/devices "
-    assert marker in template, "/api/phone/devices 必须是精确匹配，否则会被 /api/ 前缀接走"
-    location = template.split(marker, 1)[1].split("\n        }", 1)[0]
-    assert "${BLADE_AGENT_DAEMON_UPSTREAM}" in location
+    raw = _location_block(template, "location /api/daemon/ {")
+    assert "gzip off;" in raw
+    assert 'proxy_set_header Accept-Encoding "";' in raw
+    assert "location = /ws/daemon" not in template
+    routes = RUNTIME_GO_ROUTES.read_text(encoding="utf-8")
+    for route in ("^/ws/daemon/?$", "^/api/daemon/instances/[^/]+/cli-sessions/[^/]+/stream/?$"):
+        location = _location_block(routes, f"location ~ {route} {{")
+        assert "proxy_pass $ba_get;" in location
+        assert "include /etc/nginx/blade-agent-proxy.conf;" in location
 
 
 def test_runtime_nginx_drops_retired_phone_routes() -> None:

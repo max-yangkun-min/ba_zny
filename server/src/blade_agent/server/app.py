@@ -21,7 +21,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers
-from starlette.websockets import WebSocket
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.staticfiles import NotModifiedResponse
@@ -55,8 +54,6 @@ from .deps import (
     get_background_sessions,
     get_api_key_last_used_buffer,
     get_api_key_store,
-    get_daemon_store,
-    get_daemon_registry,
     get_computer_transfer_store,
     get_engine,
     get_payload_log_store,
@@ -146,8 +143,8 @@ from .routes import (
 )
 from .browser import routes as browser_routes
 from .observability import run_event_loop_lag_monitor, start_pyroscope_from_env
+from . import daemon_capture, daemon_forward
 from .daemon_registry import DaemonDisconnected, DaemonVersionError
-from .socketio_daemon import daemon_websocket_handler
 from .socketio_handlers import register_handlers
 from .platform_config_fanout import (
     PlatformConfigReloadPayload,
@@ -1177,51 +1174,22 @@ def create_app(
     app.include_router(system_info.router)
     app.include_router(browser_routes.router)
 
-    @app.websocket("/ws/daemon")
-    async def ws_daemon(websocket: WebSocket) -> None:
-        await daemon_websocket_handler(
-            websocket,
-            daemon_registry=get_daemon_registry(),
-            daemon_store=get_daemon_store(),
-        )
+    app.include_router(daemon_capture.router)
 
-    @app.post("/internal/daemon/rpc", include_in_schema=False)
-    async def internal_daemon_rpc(payload: dict) -> JSONResponse:
-        registry = get_daemon_registry()
-        daemon_id = str(payload.get("daemon_id") or "")
-        method = str(payload.get("method") or "")
-        if not daemon_id or not method:
-            return JSONResponse(
-                status_code=400, content={"detail": "daemon_id and method are required"}
-            )
-        params = payload.get("params")
-        try:
-            timeout = float(payload.get("timeout", 120))
-        except (TypeError, ValueError):
-            return JSONResponse(
-                status_code=400, content={"detail": "timeout must be a number"}
-            )
-        try:
-            result = await registry.send_request(
-                daemon_id, method, params, timeout=timeout
-            )
-        except DaemonVersionError as exc:
-            return JSONResponse(status_code=410, content={"detail": str(exc)})
-        except DaemonDisconnected as exc:
-            return JSONResponse(status_code=409, content={"detail": str(exc)})
-        except TimeoutError as exc:
-            return JSONResponse(status_code=504, content={"detail": str(exc)})
-        return JSONResponse({"result": result})
+    async def daemon_rpc_error(_request: Request, exc: Exception) -> JSONResponse:
+        statuses = {
+            DaemonDisconnected: 409,
+            DaemonVersionError: 410,
+            daemon_forward.DaemonForwardUnavailable: 503,
+            daemon_forward.DaemonForwardTimeout: 504,
+        }
+        return JSONResponse({"detail": str(exc)}, status_code=statuses[type(exc)])
 
-    @app.get("/internal/daemon/online", include_in_schema=False)
-    async def internal_daemon_online(daemon_id: str) -> JSONResponse:
-        return JSONResponse({"online": get_daemon_registry().is_online(daemon_id)})
-
-    @app.get("/internal/daemon/online-batch", include_in_schema=False)
-    async def internal_daemon_online_batch(daemon_ids: str) -> JSONResponse:
-        registry = get_daemon_registry()
-        ids = [item for item in daemon_ids.split(",") if item]
-        return JSONResponse({"online": {i: registry.is_online(i) for i in ids}})
+    for error in (
+        DaemonDisconnected, DaemonVersionError,
+        daemon_forward.DaemonForwardUnavailable, daemon_forward.DaemonForwardTimeout,
+    ):
+        app.add_exception_handler(error, daemon_rpc_error)
 
     @app.post("/internal/platform-config/reload", include_in_schema=False)
     async def internal_platform_config_reload(

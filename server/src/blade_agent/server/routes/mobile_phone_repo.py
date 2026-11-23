@@ -115,9 +115,11 @@ async def get_phone_key(
 async def reset_phone_key(
     auth: AuthenticatedUser = Depends(get_current_auth),
     daemon_store: DaemonStore = Depends(get_daemon_store),
+    registry: DaemonRegistry = Depends(get_daemon_registry),
 ) -> dict:
-    """换一把新 daemon key：已连接的手机/电脑在下次重连时被拒。"""
+    """换一把新 daemon key，并断开使用旧密钥的设备。"""
     key = await run_in_threadpool(daemon_store.generate_key, auth.user_id)
+    await registry.disconnect_user_daemons(auth.user_id, reason="daemon key rotated")
     return {"key": key}
 
 
@@ -125,9 +127,11 @@ async def reset_phone_key(
 async def revoke_phone_key(
     auth: AuthenticatedUser = Depends(get_current_auth),
     daemon_store: DaemonStore = Depends(get_daemon_store),
+    registry: DaemonRegistry = Depends(get_daemon_registry),
 ) -> dict:
-    """作废 daemon key：已经连着的设备在下次重连时被拒；记录保留。"""
+    """作废 daemon key 并断开使用该密钥的设备，保留设备记录。"""
     await run_in_threadpool(daemon_store.revoke_key, auth.user_id)
+    await registry.disconnect_user_daemons(auth.user_id, reason="daemon key revoked")
     return {"ok": True}
 
 
@@ -139,7 +143,7 @@ async def remove_device(
     registry: DaemonRegistry = Depends(get_daemon_registry),
 ) -> dict:
     """移除一台手机（os=android 的 daemon instance）。在线时不能删。"""
-    if registry.is_online(phone_id):
+    if await registry.is_online_async(phone_id):
         raise HTTPException(409, "手机在线时不能移除，请先断开连接")
     removed = await run_in_threadpool(daemon_store.delete_instance, phone_id, auth.user_id)
     if not removed:

@@ -126,6 +126,8 @@ var routes = []route{
 	{path: packActionPath, methods: []string{http.MethodPost}},
 	{path: subaccountsPath, methods: []string{http.MethodGet, http.MethodPost}},
 	{path: subaccountCredentialPath, methods: []string{http.MethodPost}},
+	{path: daemonWSPath, methods: []string{http.MethodGet}},
+	{path: daemonTerminalPath, methods: []string{http.MethodGet}},
 	{path: browserWSPath, methods: []string{http.MethodGet}},
 	{path: browserCommandPath, methods: []string{http.MethodPost}},
 	{path: browserStatusPath, methods: []string{http.MethodGet}},
@@ -606,9 +608,10 @@ func routerWithRoutesPolicy(table []route, fallback *httputil.ReverseProxy, publ
 	return routerWithSessionAdmission(table, fallback, publicSharingDisabled)
 }
 
-func gatewayListenerHandler(internal, public http.Handler) http.Handler {
+func gatewayListenerHandler(internal, public http.Handler, daemonInternalOnListener bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/internal/plugin-config/state" || strings.HasPrefix(r.URL.Path, "/api/internal/session-mcp/") || strings.HasPrefix(r.URL.Path, "/api/internal/runner/") {
+		if daemonInternalOnListener && strings.HasPrefix(r.URL.Path, "/internal/daemon/") ||
+			r.URL.Path == "/api/internal/plugin-config/state" || strings.HasPrefix(r.URL.Path, "/api/internal/session-mcp/") || strings.HasPrefix(r.URL.Path, "/api/internal/runner/") {
 			internal.ServeHTTP(w, r)
 			return
 		}
@@ -979,6 +982,11 @@ func Run(args []string) error {
 		publicConfigAssets = bladeauth.NewAssetClient(oauthConfig.OAuth, nil)
 	}
 	publicConfigHandler := NewPublicConfigHandler(publicConfigAssets)
+	daemons := &daemonChannel{
+		ctx: ctx, db: database, keyIdentity: chain.browserIdentity, checkKey: chain.checkLocalRevocation,
+		userIdentity: chain.ResolveUserID, capture: runnerQuery.DeliverDaemonCapture,
+		connections: make(map[string]*daemonConnection),
+	}
 	browserChannel := newBrowserChannel(ctx, database, chain.browserIdentity)
 	browserHandler := newSessionBrowser()
 	configureSessionBrowser(browserHandler, database, driver == sessions.PostgreSQL, publicConfigHandler, runnerQuery)
@@ -1261,6 +1269,10 @@ func Run(args []string) error {
 			activeRoutes[i].handler = originHTTP
 		case backgroundPath, backgroundPath + "/{task_id}", backgroundPath + "/{task_id}/stop":
 			activeRoutes[i].handler = auth.RequireOwnedSession(authClient, database, backgroundHandler)
+		case daemonWSPath:
+			activeRoutes[i].handler = http.HandlerFunc(daemons.websocket)
+		case daemonTerminalPath:
+			activeRoutes[i].handler = http.HandlerFunc(daemons.terminal)
 		case browserWSPath:
 			activeRoutes[i].handler = http.HandlerFunc(browserChannel.websocket)
 		case browserCommandPath:
@@ -1594,6 +1606,7 @@ func Run(args []string) error {
 		return err
 	}
 	internalMux := http.NewServeMux()
+	internalMux.Handle("/internal/daemon/", runnerServiceAuth(serviceKey, daemons.internal()))
 	internalMux.Handle("/internal/", runnerServiceAuth(serviceKey, pythonQueries))
 	internalMux.HandleFunc("/api/internal/plugin-config/state", pluginConfigHTTP.activation)
 	internalMux.Handle("/api/internal/session-mcp/", sessionmcp.DiscoveryHandler(appToolConnector(appTools, sessionmcp.HTTPConnector)))
@@ -1605,9 +1618,13 @@ func Run(args []string) error {
 			subagentWriteGuard(sessionReader, routerWithSessionAdmission(activeRoutes, fallback, !publicSharingEnabled)),
 		),
 	))))
+	// The container uses one loopback listener behind nginx. Development keeps
+	// its public listener separate from the 18021 internal listener.
+	host, _, _ := net.SplitHostPort(*listen)
+	daemonInternalOnListener := *internalListen == "" && net.ParseIP(host).IsLoopback()
 	srv := &http.Server{
 		Addr:              *listen,
-		Handler:           gatewayListenerHandler(internalHandler, publicHandler),
+		Handler:           gatewayListenerHandler(internalHandler, publicHandler, daemonInternalOnListener),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errCh := make(chan error, 3)

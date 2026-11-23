@@ -246,11 +246,23 @@ func openAPIOperation(rawPath, method string, params []string, source string) ma
 			"default": map[string]string{"description": "错误响应；具体状态码由该处理函数决定"},
 		},
 	}
-	if rawPath == browserWSPath {
+	switch rawPath {
+	case browserWSPath:
 		operation["description"] = "WebSocket。连接后 10 秒内发送含 type=auth、token、client_id 的 JSON 消息。认证成功后服务端返回 auth_ok。"
+	case daemonWSPath:
+		operation["description"] = "Daemon WebSocket。使用设备 key 查询参数或 Authorization Bearer API key 鉴权。machine_id 查询参数用于注册设备。"
+		operation["parameters"] = []map[string]any{
+			{"name": "key", "in": "query", "required": false, "schema": map[string]string{"type": "string"}},
+			{"name": "machine_id", "in": "query", "required": true, "schema": map[string]string{"type": "string"}},
+		}
+	case daemonTerminalPath:
+		operation["description"] = "设备终端 WebSocket。认证后接收快照和终端事件，并可发送输入和窗口大小。"
+	}
+	if rawPath == browserWSPath || rawPath == daemonWSPath || rawPath == daemonTerminalPath {
 		operation["responses"] = map[string]any{
 			"101": map[string]string{"description": "Switching Protocols"},
 			"400": map[string]string{"description": "WebSocket upgrade required"},
+			"403": map[string]string{"description": "WebSocket access denied"},
 		}
 	}
 	if len(params) > 0 {

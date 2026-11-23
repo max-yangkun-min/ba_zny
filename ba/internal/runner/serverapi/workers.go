@@ -103,8 +103,8 @@ func (p *workerPool) pick() *url.URL { return p.urls[(p.next.Add(1)-1)%uint64(le
 // memory, so creating a run and polling it must land on the same process.
 func (p *workerPool) affinity() *url.URL { return p.urls[0] }
 
-// PythonHandler serves only the authenticated private gateway. Device/replay
-// callbacks stay on the existing capability worker; stateless queries use the pool.
+// PythonHandler serves only the authenticated private gateway. Maintenance
+// stays on the existing capability worker; stateless queries use the pool.
 func (c *Client) PythonHandler(retainedWorker string) (http.Handler, error) {
 	retained, err := New(retainedWorker, c.key)
 	if err != nil {
@@ -129,7 +129,7 @@ func (c *Client) PythonHandler(retainedWorker string) (http.Handler, error) {
 		r.SetXForwarded()
 	}, Transport: c.http.Transport, FlushInterval: -1}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/internal/daemon/") || r.URL.Path == "/internal/runner/session-maintenance" {
+		if r.URL.Path == "/internal/runner/session-maintenance" {
 			stable.ServeHTTP(w, r)
 			return
 		}

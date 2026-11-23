@@ -910,3 +910,14 @@ func (c *Client) PrepareHooks(ctx context.Context, lookup Lookup) ([]json.RawMes
 	}, &value)
 	return value.Configs, err
 }
+
+// DeliverDaemonCapture sends a daemon event to the Python session computer
+// permission check and Socket.IO room publisher.
+func (c *Client) DeliverDaemonCapture(ctx context.Context, daemonID, userID string, event json.RawMessage) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var result struct{}
+	return c.post(ctx, "/internal/daemon-capture", map[string]any{
+		"daemon_id": daemonID, "user_id": userID, "event": event,
+	}, &result)
+}

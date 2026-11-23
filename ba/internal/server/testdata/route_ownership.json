@@ -296,6 +296,54 @@
     "upgrade": false
   },
   {
+    "name": "daemon-channel",
+    "method": "GET",
+    "uri": "/ws/daemon",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": true
+  },
+  {
+    "name": "daemon-terminal",
+    "method": "GET",
+    "uri": "/api/daemon/instances/dmi_test/cli-sessions/term_test/stream",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": true
+  },
+  {
+    "name": "daemon-terminal-management",
+    "method": "GET",
+    "uri": "/api/daemon/instances/dmi_test/cli-sessions",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "daemon-phone-list",
+    "method": "GET",
+    "uri": "/api/phone/devices",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "daemon-rpc-private",
+    "method": "POST",
+    "uri": "/internal/daemon/rpc",
+    "development": "blocked",
+    "runtime": "blocked",
+    "upgrade": false
+  },
+  {
+    "name": "daemon-capture-private",
+    "method": "POST",
+    "uri": "/internal/daemon-capture",
+    "development": "blocked",
+    "runtime": "blocked",
+    "upgrade": false
+  },
+  {
     "name": "browser-channel-ws",
     "method": "GET",
     "uri": "/api/browser/ws",

@@ -42,6 +42,8 @@ func TestAPIDocumentCoversBothServers(t *testing.T) {
 		"/api/solutions":             "python",
 		"/api/daemon/instances":      "python",
 		browserWSPath:                "go",
+		daemonWSPath:                 "go",
+		daemonTerminalPath:           "go",
 		browserStatusPath:            "go",
 		browserClientsPath:           "go",
 		"/api/browser/extension.zip": "python",
@@ -53,6 +55,13 @@ func TestAPIDocumentCoversBothServers(t *testing.T) {
 		get, _ := operations["get"].(map[string]any)
 		if get["x-served-by"] != wantSource {
 			t.Fatalf("%s should be served by %s, got %v", path, wantSource, get["x-served-by"])
+		}
+	}
+	for _, path := range []string{daemonWSPath, daemonTerminalPath} {
+		operation := paths[path]["get"].(map[string]any)
+		responses := operation["responses"].(map[string]any)
+		if responses["101"] == nil || responses["200"] != nil {
+			t.Fatalf("invalid WebSocket operation for %s: %v", path, operation)
 		}
 	}
 	command, _ := paths[browserCommandPath]["post"].(map[string]any)

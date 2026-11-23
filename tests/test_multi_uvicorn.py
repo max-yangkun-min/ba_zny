@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -10,8 +11,10 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from blade_agent.server import daemon_forward
+from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.backend_marker import BackendMarker, backend_name, worker_id
 from blade_agent.server.daemon_registry import DaemonDisconnected, DaemonRegistry, DaemonVersionError
+from blade_agent.server.routes import mobile_phone_repo
 from blade_agent.server.http_admission import (
     _DEFAULT_LIMITS,
     HTTPBudgets,
@@ -265,16 +268,11 @@ _ORIGINAL_ASYNC_CLIENT = httpx.AsyncClient
 
 
 def patch_async_client(monkeypatch: pytest.MonkeyPatch, transport: httpx.MockTransport) -> None:
-    """让被导入方用 mock transport 的 client。
-
-    daemon_forward 直接 import httpx，所以不能替换 httpx.AsyncClient——
-    那会连我们自己的构造也替换掉，形成递归。这里换成包一层原始实现。
-    """
-
     def factory(**kwargs: object) -> httpx.AsyncClient:
         return _ORIGINAL_ASYNC_CLIENT(**{"transport": transport, **kwargs})  # type: ignore[arg-type]
 
-    monkeypatch.setattr(daemon_forward.httpx, "AsyncClient", factory)
+    monkeypatch.setattr(daemon_forward, "internal_async_client", factory)
+    monkeypatch.setattr(daemon_forward.service_auth, "_load_or_create_key", lambda: b"x" * 32)
 
 
 def test_forwarding_is_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -298,7 +296,7 @@ def test_http_worker_forwards_when_configured(monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.mark.asyncio
-async def test_send_request_forwards_to_the_daemon_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_send_request_always_uses_the_go_daemon_owner(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon-worker")
     monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
     seen: dict[str, object] = {}
@@ -306,6 +304,7 @@ async def test_send_request_forwards_to_the_daemon_worker(monkeypatch: pytest.Mo
     def handler(request: httpx.Request) -> httpx.Response:
         seen["url"] = str(request.url)
         seen["body"] = json.loads(request.content)
+        seen["auth"] = request.headers["Authorization"]
         return httpx.Response(200, json={"result": {"ok": True, "value": 7}})
 
     transport = httpx.MockTransport(handler)
@@ -313,7 +312,8 @@ async def test_send_request_forwards_to_the_daemon_worker(monkeypatch: pytest.Mo
 
     result = await DaemonRegistry().send_request("d-1", "prepare_execution", {"a": 1}, timeout=30)
     assert result == {"ok": True, "value": 7}
-    assert seen["url"] == "http://daemon-worker/internal/daemon/rpc"
+    assert seen["url"] == "http://127.0.0.1:18021/internal/daemon/rpc"
+    assert seen["auth"] == "Bearer " + (b"x" * 32).hex()
     assert seen["body"] == {
         "daemon_id": "d-1",
         "method": "prepare_execution",
@@ -323,10 +323,11 @@ async def test_send_request_forwards_to_the_daemon_worker(monkeypatch: pytest.Mo
 
 
 @pytest.mark.asyncio
-async def test_send_request_keeps_the_local_error_without_forwarding(
+async def test_send_request_keeps_disconnected_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("BLADE_AGENT_DAEMON_WORKER_URL", raising=False)
+    patch_async_client(monkeypatch, httpx.MockTransport(lambda _: httpx.Response(409)))
     with pytest.raises(DaemonDisconnected):
         await DaemonRegistry().send_request("d-missing", "noop")
 
@@ -370,30 +371,7 @@ async def test_unreachable_daemon_worker_is_reported_as_unavailable(
 
 
 @pytest.mark.asyncio
-async def test_is_online_async_checks_local_first(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon-worker")
-    monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
-    called = False
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal called
-        called = True
-        return httpx.Response(200, json={"online": False})
-
-    transport = httpx.MockTransport(handler)
-    patch_async_client(monkeypatch, transport)
-
-    registry = DaemonRegistry()
-    registry._connections["local"] = object()
-    assert await registry.is_online_async("local") is True
-    assert called is False
-
-    assert await registry.is_online_async("remote") is False
-    assert called is True
-
-
-@pytest.mark.asyncio
-async def test_online_probe_failure_reads_as_offline(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_online_probe_failure_keeps_unavailable_distinct_from_offline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon-worker")
     monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
 
@@ -403,7 +381,8 @@ async def test_online_probe_failure_reads_as_offline(monkeypatch: pytest.MonkeyP
     transport = httpx.MockTransport(raise_connect)
     patch_async_client(monkeypatch, transport)
     registry = DaemonRegistry()
-    assert await registry.is_online_async("d-1") is False
+    with pytest.raises(daemon_forward.DaemonForwardUnavailable):
+        await registry.is_online_async("d-1")
 
 
 @pytest.mark.asyncio
@@ -435,26 +414,33 @@ async def test_online_ids_async_probes_everything_in_one_request(
 
 
 @pytest.mark.asyncio
-async def test_online_ids_async_short_circuits_local_connections(
+async def test_mobile_phone_list_uses_go_batch_online_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon-worker")
-    monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
-    seen: list[httpx.Request] = []
+    def device(daemon_id: str, os_name: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            id=daemon_id, os=os_name, label=daemon_id, machine_id=daemon_id, arch="arm64",
+            hostname=None, daemon_version=None, created_at="now", last_seen_at="now",
+        )
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return httpx.Response(200, json={"online": {"d-2": True}})
+    def list_instances(user_id: str) -> list[SimpleNamespace]:
+        assert user_id == "owner"
+        return [device("online", "Android"), device("computer", "linux"), device("offline", "android")]
 
-    patch_async_client(monkeypatch, httpx.MockTransport(handler))
-    registry = DaemonRegistry()
-    registry._connections["local"] = object()
+    def batch_online(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/internal/daemon/online-batch"
+        assert request.url.params["daemon_ids"] == "online,offline"
+        return httpx.Response(200, json={"online": {"online": True, "offline": False}})
 
-    result = await registry.online_ids_async(["local", "d-2"])
-
-    assert result == {"local": True, "d-2": True}
-    assert len(seen) == 1
-    assert seen[0].url.params["daemon_ids"] == "d-2"
+    patch_async_client(monkeypatch, httpx.MockTransport(batch_online))
+    result = await mobile_phone_repo.list_devices(
+        AuthenticatedUser(user_id="owner", username="owner", avatar_url=None),
+        SimpleNamespace(list_instances=list_instances),
+        DaemonRegistry(),
+    )
+    assert [(phone["id"], phone["online"]) for phone in result["phones"]] == [
+        ("online", True), ("offline", False),
+    ]
 
 
 @pytest.mark.asyncio

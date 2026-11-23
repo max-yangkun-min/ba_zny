@@ -10724,7 +10724,7 @@
   },
   "/api/phone/key": {
    "delete": {
-    "description": "作废 daemon key：已经连着的设备在下次重连时被拒；记录保留。",
+    "description": "作废 daemon key 并断开使用该密钥的设备，保留设备记录。",
     "operationId": "revoke_phone_key_api_phone_key_delete",
     "responses": {
      "200": {
@@ -10770,7 +10770,7 @@
   },
   "/api/phone/key/reset": {
    "post": {
-    "description": "换一把新 daemon key：已连接的手机/电脑在下次重连时被拒。",
+    "description": "换一把新 daemon key，并断开使用旧密钥的设备。",
     "operationId": "reset_phone_key_api_phone_key_reset_post",
     "responses": {
      "200": {
