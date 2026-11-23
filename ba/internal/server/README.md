@@ -10,7 +10,8 @@
 - 正式单容器：`docker/runtime/nginx.conf.template` 先匹配生成的 Go location；
   方法不匹配或未迁移 API 交给运行时选择的 Python worker pool。Socket.IO
   走 Go gateway；普通执行/队列由 Go 处理，保留产品事件交给 Python。
-  browser/native 连接和回放任务走现有专用 daemon capability worker。
+  浏览器插件的 WebSocket、命令和状态共用 Go gateway 的连接表，插件 ZIP 由 Python 打包。
+  Native daemon 连接和回放任务走专用 daemon capability worker。
 - 开发：`start_server.sh` 启动公网 Go 8020，通过 `--dev-fallback` 把未接管请求
   交给 Python 18020。Go 内部服务 18021 不等于公网入口。
 

@@ -144,7 +144,6 @@ from .routes import (
     user_profile,
     user_preferences,
 )
-from .browser import BrowserChannelManager
 from .browser import routes as browser_routes
 from .observability import run_event_loop_lag_monitor, start_pyroscope_from_env
 from .daemon_registry import DaemonDisconnected, DaemonVersionError
@@ -1076,6 +1075,7 @@ def create_app(
     app.include_router(go_schema.router)
     app.include_router(go_schema.search_router)
     app.include_router(go_schema.browser_router)
+    app.include_router(go_schema.browser_channel_router)
     app.include_router(go_schema.user_settings_router)
     app.include_router(go_schema.public_config_router)
     app.include_router(go_schema.agent_board_router)
@@ -1267,8 +1267,6 @@ def create_app(
         methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         include_in_schema=False,
     )
-
-    app.state.browser_manager = BrowserChannelManager()
 
     app.mount("/static", _CachedStaticFiles(directory=str(static_dir)), name="static")
 

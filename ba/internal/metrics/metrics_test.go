@@ -664,12 +664,6 @@ func TestMethodLabelKeepsStandardMethods(t *testing.T) {
 
 // TestWorkerMetricsURLsIncludeTheDaemonWorker pins that the daemon worker is
 // scraped in multi-worker deployments.
-//
-// nginx pins /api/browser/{ws,command,status} to that process because the
-// extension connection table is process-local state (#2958). Leaving it out of
-// the scrape would drop exactly the traffic centralisation made single-homed:
-// its request counts, latencies and admission rejections would be missing from
-// the aggregated endpoint, and a failure on that path would be invisible.
 func TestWorkerMetricsURLsIncludeTheDaemonWorker(t *testing.T) {
 	got := WorkerMetricsURLs("127.0.0.1", "18020", 4)
 	want := []string{

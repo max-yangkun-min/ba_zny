@@ -296,6 +296,46 @@
     "upgrade": false
   },
   {
+    "name": "browser-channel-ws",
+    "method": "GET",
+    "uri": "/api/browser/ws",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": true
+  },
+  {
+    "name": "browser-channel-command",
+    "method": "POST",
+    "uri": "/api/browser/command",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "browser-channel-status",
+    "method": "GET",
+    "uri": "/api/browser/status?session_id=s1",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "browser-channel-clients",
+    "method": "GET",
+    "uri": "/api/browser/clients",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "browser-channel-download",
+    "method": "GET",
+    "uri": "/api/browser/extension.zip",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
     "name": "browser-health",
     "method": "GET",
     "uri": "/api/sessions/s1/browser/health",

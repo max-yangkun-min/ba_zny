@@ -126,6 +126,10 @@ var routes = []route{
 	{path: packActionPath, methods: []string{http.MethodPost}},
 	{path: subaccountsPath, methods: []string{http.MethodGet, http.MethodPost}},
 	{path: subaccountCredentialPath, methods: []string{http.MethodPost}},
+	{path: browserWSPath, methods: []string{http.MethodGet}},
+	{path: browserCommandPath, methods: []string{http.MethodPost}},
+	{path: browserStatusPath, methods: []string{http.MethodGet}},
+	{path: browserClientsPath, methods: []string{http.MethodGet}},
 	{path: browserPath + "health", methods: []string{http.MethodGet}},
 	{path: browserPath + "capability", methods: []string{http.MethodGet}},
 	{path: browserPath + "tabs", methods: []string{http.MethodGet, http.MethodPost}},
@@ -975,6 +979,7 @@ func Run(args []string) error {
 		publicConfigAssets = bladeauth.NewAssetClient(oauthConfig.OAuth, nil)
 	}
 	publicConfigHandler := NewPublicConfigHandler(publicConfigAssets)
+	browserChannel := newBrowserChannel(ctx, database, chain.browserIdentity)
 	browserHandler := newSessionBrowser()
 	configureSessionBrowser(browserHandler, database, driver == sessions.PostgreSQL, publicConfigHandler, runnerQuery)
 	sessionReader := sessions.NewReader(database, driver)
@@ -1256,6 +1261,12 @@ func Run(args []string) error {
 			activeRoutes[i].handler = originHTTP
 		case backgroundPath, backgroundPath + "/{task_id}", backgroundPath + "/{task_id}/stop":
 			activeRoutes[i].handler = auth.RequireOwnedSession(authClient, database, backgroundHandler)
+		case browserWSPath:
+			activeRoutes[i].handler = http.HandlerFunc(browserChannel.websocket)
+		case browserCommandPath:
+			activeRoutes[i].handler = auth.RequireAuthenticated(authClient, http.HandlerFunc(browserChannel.command))
+		case browserStatusPath, browserClientsPath:
+			activeRoutes[i].handler = auth.RequireAuthenticated(authClient, http.HandlerFunc(browserChannel.status))
 		case browserPath + "capability", browserPath + "health", browserPath + "tabs", browserPath + "tabs/{tab_id}", browserPath + "tabs/{tab_id}/{op}", browserPath + "manual-control/{op}":
 			activeRoutes[i].handler = auth.RequireOwnedSession(authClient, database, browserHandler)
 		case browserPath + "stream":

@@ -1,8 +1,7 @@
-"""Typed refresh overload survives HTTP and accepted WebSocket boundaries."""
+"""Typed refresh overload survives HTTP boundaries."""
 
 import pytest
 from fastapi.testclient import TestClient
-from starlette.websockets import WebSocketDisconnect
 
 from blade_agent.server import api_key_middleware
 from blade_agent.server.app import create_app
@@ -56,24 +55,3 @@ def test_resolver_http_keeps_overload_distinct_from_invalid_credentials(
             "retry-after" in response.headers["access-control-expose-headers"].lower()
         )
         assert "set-cookie" not in response.headers
-
-
-@pytest.mark.parametrize("busy", [True, False], ids=["busy", "invalid"])
-def test_accepted_browser_websocket_uses_temporary_close_without_http_response(
-    protocol_app, monkeypatch, busy
-):
-    async def verify(token):
-        if busy:
-            raise AuthRefreshBusy()
-        raise InvalidTokenError("invalid fixture token")
-
-    monkeypatch.setattr(api_key_middleware, "verify_and_provision", verify)
-    with TestClient(protocol_app) as client:
-        with client.websocket_connect("/api/browser/ws") as ws:
-            ws.send_json(
-                {"type": "auth", "token": "sk-blade-v3-fixture", "client_id": "fixture"}
-            )
-            with pytest.raises(WebSocketDisconnect) as error:
-                ws.receive_json()
-    assert error.value.code == (1013 if busy else 1008)
-    assert ("busy" if busy else "invalid api key") in error.value.reason

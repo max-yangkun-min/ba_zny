@@ -330,12 +330,8 @@ func PythonMetricsURL(host string, port string) string {
 // entrypoint already sets.
 //
 // The daemon worker on internalPort-1 is scraped too, but only when the
-// entrypoint actually started one (workers > 1). It no longer serves just
-// WebSockets: nginx pins /api/browser/{ws,command,status} to it, because the
-// extension connection table is process-local state (#2958). Leaving it out
-// would drop exactly the traffic that centralisation made single-homed — its
-// request counts, latencies and admission rejections — and a failure on that
-// path would be invisible on the aggregated endpoint.
+// entrypoint actually started one (workers > 1). It serves the daemon
+// WebSocket and HTTP routes that access the process-local daemon registry.
 func WorkerMetricsURLs(host, internalPort string, workers int) []string {
 	base, err := strconv.Atoi(strings.TrimSpace(internalPort))
 	if err != nil || base <= 0 {

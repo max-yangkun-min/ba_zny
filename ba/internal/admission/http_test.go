@@ -183,6 +183,7 @@ func TestControlAndTransportShapesAreExact(t *testing.T) {
 		{"POST", "/api/browser-extension/sessions/s/stop", 1}, {"GET", "/api/browser-extension/sessions/s/stop", 0},
 		{"POST", "/api/sessions/s/background-tasks/t/stop", 1}, {"DELETE", "/api/sessions/s/computers/c/exec/e", 1},
 		{"GET", "/api/sessions/s/browser/stream", 2},
+		{"GET", "/api/browser/ws", 2}, {"POST", "/api/browser/command", 0},
 		{"GET", "/api/app-tools/connect", 2}, {"GET", "/api/app-tools/connect/", 2},
 		{"POST", "/api/app-tools/connect", 0}, {"GET", "/api/app-tools/connect/extra", 0},
 		{"POST", "/api/sessions/s/browser/stream", 0}, {"GET", "/api/sessions/s/browser/stream/extra", 0},

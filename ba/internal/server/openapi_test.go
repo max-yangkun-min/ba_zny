@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -37,9 +38,13 @@ func documentPaths(t *testing.T, document map[string]any) map[string]map[string]
 func TestAPIDocumentCoversBothServers(t *testing.T) {
 	paths := documentPaths(t, renderAPIDocument(t, false))
 	for path, wantSource := range map[string]string{
-		"/api/search":           "go",
-		"/api/solutions":        "python",
-		"/api/daemon/instances": "python",
+		"/api/search":                "go",
+		"/api/solutions":             "python",
+		"/api/daemon/instances":      "python",
+		browserWSPath:                "go",
+		browserStatusPath:            "go",
+		browserClientsPath:           "go",
+		"/api/browser/extension.zip": "python",
 	} {
 		operations, ok := paths[path]
 		if !ok {
@@ -49,6 +54,14 @@ func TestAPIDocumentCoversBothServers(t *testing.T) {
 		if get["x-served-by"] != wantSource {
 			t.Fatalf("%s should be served by %s, got %v", path, wantSource, get["x-served-by"])
 		}
+	}
+	command, _ := paths[browserCommandPath]["post"].(map[string]any)
+	if command["x-served-by"] != "go" || command["requestBody"] == nil {
+		t.Fatalf("Go browser command lost its request schema: %v", command)
+	}
+	status, _ := paths[browserStatusPath]["get"].(map[string]any)
+	if !strings.Contains(fmt.Sprint(status["parameters"]), "session_id") {
+		t.Fatalf("Go browser status lost its session query parameter: %v", status)
 	}
 }
 

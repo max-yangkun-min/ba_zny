@@ -212,45 +212,11 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
             proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
             include /etc/nginx/blade-agent-proxy.conf;
         }
-        # 浏览器插件通道：连接表 (user_id -> BrowserClient) 是 BrowserChannelManager
-        # 的进程内状态，且没有跨 worker 转发。插件的 WebSocket 与沙盒里 blade
-        # browser 发来的命令都不带 blade_token，经 HTTP worker 池可能落到不同进程，
-        # 命令那一侧就查不到连接，报「用户的浏览器插件未连接」(#2958)。
-        #
-        # daemon 当年必须做应用层转发，是因为 daemon RPC 从业务逻辑内部发起、没有
-        # 独立 URL（见 daemon_forward.py）。插件连接状态与命令入口都是确定路径，nginx
-        # 钉住即可，不需要再造一套转发和在线状态同步。
-        #
-        # 用精确匹配：它优先于 /api/ 前缀，也优先于 go-routes 里的正则 location。
-        # 复用 daemon worker——它本来就是跨进程连接的单点持有者，且不在
-        # blade_agent_http_workers 池里，不接普通 API 流量。单 worker 部署时
-        # BLADE_AGENT_DAEMON_UPSTREAM 就是原来的 upstream，行为不变。
-        #
-        # extension.zip 是静态下载，不碰连接表，继续走 /api/ 分流。
-        location = /api/browser/ws {
-            proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
-            include /etc/nginx/blade-agent-proxy.conf;
-        }
         # 手机板块的设备列表读的是**在线状态**，而 DaemonRegistry 是进程内的
         # 连接表：`online_ids_async()` 查本地连接表，只有本进程持有那条 WebSocket
         # 时才知道它在线。手机连接钉在 daemon worker 上，所以这条也必须跟它落
         # 在同一个进程，否则每台连着的手机都会被报成离线（#2958 同一类问题）。
-        #
-        # 它与 `/api/browser/{command,status,clients}` 一起保留，等 daemon 连接表
-        # 整体进 Go 后一起删（#4438）。
         location = /api/phone/devices {
-            proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
-            include /etc/nginx/blade-agent-proxy.conf;
-        }
-        location = /api/browser/command {
-            proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
-            include /etc/nginx/blade-agent-proxy.conf;
-        }
-        location = /api/browser/status {
-            proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
-            include /etc/nginx/blade-agent-proxy.conf;
-        }
-        location = /api/browser/clients {
             proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
             include /etc/nginx/blade-agent-proxy.conf;
         }

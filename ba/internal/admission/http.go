@@ -163,7 +163,7 @@ func requestGroup(r *http.Request) int {
 // of owner-routing configuration or caller-supplied Upgrade headers.
 func IsAgentTransport(r *http.Request) bool {
 	path := strings.TrimRight(r.URL.Path, "/")
-	if path == "/api/app-tools/connect" || path == "/api/app-channels/connect" {
+	if path == "/api/app-tools/connect" || path == "/api/app-channels/connect" || path == "/api/browser/ws" {
 		return r.Method == http.MethodGet
 	}
 	if path == "/socket.io" {

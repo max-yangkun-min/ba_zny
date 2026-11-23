@@ -630,47 +630,15 @@ def test_runtime_restarts_http_worker_and_stops_its_replacement(tmp_path: Path) 
             process.communicate(timeout=5)
 
 
-BROWSER_CHANNEL_LOCATIONS = (
-    "/api/browser/ws",
-    "/api/browser/command",
-    "/api/browser/status",
-    "/api/browser/clients",
-)
-
-
-@pytest.mark.parametrize("path", BROWSER_CHANNEL_LOCATIONS)
-def test_runtime_nginx_pins_the_browser_channel_to_one_worker(path: str) -> None:
-    """插件连接表是进程内状态，所有入口必须落在同一个 worker 上。
-
-    插件的 WebSocket 与沙盒里 blade browser 发来的命令都不带 blade_token，
-    hash key 落到 $remote_addr——一个是用户浏览器公网 IP，一个是沙盒容器 IP，
-    多 worker 下几乎必然分到不同进程，命令那侧查不到连接，恒报「插件未连接」
-    （#2958）。少钉一个入口就等于没修。
-    """
-    template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
-    marker = f"location = {path} "
-    assert marker in template, f"{path} 必须是精确匹配 location，否则会被 /api/ 前缀接走"
-    location = template.split(marker, 1)[1].split("\n        }", 1)[0]
-    assert "${BLADE_AGENT_DAEMON_UPSTREAM}" in location
-    assert "blade_agent_daemon_worker" not in location
-    assert "blade-agent-proxy.conf" in location, "WebSocket 升级头来自这个 include"
-
-
-def test_browser_channel_and_daemon_ws_share_one_upstream() -> None:
-    """插件入口与 /ws/daemon 必须解析到同一个 upstream 变量。
-
-    分别钉到不同 worker 等于没钉：连接表还是跨不过进程。
-    """
-    template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
-    upstreams = set()
-    for path in ("/ws/daemon", *BROWSER_CHANNEL_LOCATIONS):
-        location = template.split(f"location = {path} ", 1)[1].split("\n        }", 1)[0]
-        upstreams.update(
-            line.split("proxy_pass", 1)[1].strip().rstrip(";")
-            for line in location.splitlines()
-            if "proxy_pass" in line
-        )
-    assert upstreams == {"${BLADE_AGENT_DAEMON_UPSTREAM}"}, upstreams
+def test_runtime_nginx_browser_channel_upgrade() -> None:
+    routes = RUNTIME_GO_ROUTES.read_text(encoding="utf-8")
+    location = _location_block(routes, "location ~ ^/api/browser/ws/?$ {")
+    assert "include /etc/nginx/blade-agent-proxy.conf;" in location
+    proxy = RUNTIME_PROXY_CONFIG.read_text(encoding="utf-8")
+    assert "proxy_http_version 1.1;" in proxy
+    assert "proxy_set_header Upgrade $http_upgrade;" in proxy
+    assert "proxy_set_header Connection $connection_upgrade;" in proxy
+    assert "proxy_read_timeout 3600s;" in proxy
 
 
 def test_runtime_nginx_pins_the_phone_device_list_to_the_daemon_worker() -> None:

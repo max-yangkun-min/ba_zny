@@ -23,6 +23,7 @@ router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 search_router = APIRouter(tags=["search"])
 public_router = APIRouter(tags=["share"])
 browser_router = APIRouter(prefix="/api/sessions", tags=["session-browser"])
+browser_channel_router = APIRouter(prefix="/api/browser", tags=["browser"])
 user_settings_router = APIRouter(tags=["user-settings"])
 public_config_router = APIRouter(tags=["config"])
 agent_board_router = APIRouter(prefix="/api/agent-board", tags=["agent-board"])
@@ -734,6 +735,36 @@ def get_board_task_summary(
     user_id: str = Depends(get_current_user_id),
 ) -> BoardTaskSummary:
     """Task counts per board column for every project visible to the caller."""
+    _go_owned_route()
+
+
+class BrowserCommand(BaseModel):
+    session_id: str
+    action: str
+    args: dict[str, Any] = Field(default_factory=dict)
+
+
+@browser_channel_router.post("/command")
+async def post_browser_command(
+    payload: BrowserCommand,
+    user_id: str = Depends(get_current_user_id),
+) -> dict[str, Any]:
+    _go_owned_route()
+
+
+@browser_channel_router.get("/status")
+async def get_browser_status(
+    session_id: str = Query(...),
+    user_id: str = Depends(get_current_user_id),
+) -> dict[str, Any]:
+    _go_owned_route()
+
+
+@browser_channel_router.get("/clients")
+async def get_browser_clients(
+    user_id: str = Depends(get_current_user_id),
+) -> dict[str, Any]:
+    """返回当前用户的插件连接状态，供桌面端安装引导使用。"""
     _go_owned_route()
 
 
