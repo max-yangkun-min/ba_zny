@@ -116,6 +116,27 @@ var (
 		Help:      "Outcome of fetching the Python /metrics body folded into this endpoint.",
 	}, []string{"result"})
 
+	packFnEngineState = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Subsystem: subsystemGo,
+		Name:      "packfn_engine_state",
+		Help:      "1 for the current state of the pack function engine (compiling, ready, failed).",
+	}, []string{"state"})
+
+	packFnEngineCompiles = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Subsystem: subsystemGo,
+		Name:      "packfn_engine_compiles_total",
+		Help:      "Finished pack function engine compilations by result and disk cache outcome.",
+	}, []string{"result", "cache"})
+
+	packFnEngineCompileSeconds = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Subsystem: subsystemGo,
+		Name:      "packfn_engine_compile_seconds",
+		Help:      "Seconds spent by the last finished pack function engine compilation.",
+	})
+
 	mergedScrapeDuration = prometheus.NewHistogram(prometheus.HistogramOpts{
 		Namespace: namespace,
 		Subsystem: subsystemGo,
@@ -145,7 +166,27 @@ func init() {
 		dbPoolWaitSecondsTotal,
 		mergedScrapeTotal,
 		mergedScrapeDuration,
+		packFnEngineState,
+		packFnEngineCompiles,
+		packFnEngineCompileSeconds,
 	)
+}
+
+// ObservePackFnEngine records a pack function engine state change. cache and
+// elapsed describe a finished compilation and are ignored while compiling.
+func ObservePackFnEngine(state, cache string, elapsed time.Duration) {
+	for _, s := range []string{"compiling", "ready", "failed"} {
+		value := 0.0
+		if s == state {
+			value = 1
+		}
+		packFnEngineState.WithLabelValues(s).Set(value)
+	}
+	if state == "compiling" {
+		return
+	}
+	packFnEngineCompiles.WithLabelValues(state, cache).Inc()
+	packFnEngineCompileSeconds.Set(elapsed.Seconds())
 }
 
 // ObserveAdmissionRejection records one rejected reservation.

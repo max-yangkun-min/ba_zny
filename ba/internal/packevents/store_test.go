@@ -542,3 +542,48 @@ func TestInactiveStyleEventsAndRetainedRoutes(t *testing.T) {
 		})
 	}
 }
+
+func TestPlanKeepsEventPendingUntilEngineReady(t *testing.T) {
+	for _, pg := range []bool{false, true} {
+		t.Run(fmt.Sprint(pg), func(t *testing.T) {
+			s, _, _ := fixture(t, pg, 50, 6)
+			ctx := context.Background()
+			e := admit(t, s, "cold", "1234")
+			calls := 0
+			runFunction = func(context.Context, string, json.RawMessage, packfn.Limits) (json.RawMessage, error) {
+				calls++
+				return nil, fmt.Errorf("%w: compile failed", packfn.ErrNotReady)
+			}
+			t.Cleanup(func() { runFunction = packfn.Run })
+			for range 2 {
+				if err := s.Plan(ctx, e, nil); !errors.Is(err, packfn.ErrNotReady) {
+					t.Fatalf("plan while compiling: %v", err)
+				}
+			}
+			current, err := s.Get(ctx, e.User, e.Pack, e.ID)
+			if err != nil || current.Status != "pending" || current.Planned || current.Reason != "" {
+				t.Fatalf("event changed while engine not ready: %+v %v", current, err)
+			}
+			for _, table := range []string{"pack_delivery", "pack_route", "pack_daily_limit", "pack_tag_limit"} {
+				var n int
+				if err = s.DB.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&n); err != nil || n != 0 {
+					t.Fatalf("%s reserved while engine not ready: %d %v", table, n, err)
+				}
+			}
+			if calls != 2 {
+				t.Fatalf("function calls: %d", calls)
+			}
+			runFunction = packfn.Run
+			planned := mustPlan(t, s, e, nil)
+			again := mustPlan(t, s, planned, nil)
+			ds, err := s.Deliveries(ctx, again)
+			if err != nil || again.Status != "pending" || !again.Planned || len(ds) != 1 {
+				t.Fatalf("after engine ready: %+v %+v %v", again, ds, err)
+			}
+			var wakeups int
+			if err = s.DB.QueryRow(`SELECT wakeups FROM pack_daily_limit`).Scan(&wakeups); err != nil || wakeups != 1 {
+				t.Fatalf("charged %d times: %v", wakeups, err)
+			}
+		})
+	}
+}

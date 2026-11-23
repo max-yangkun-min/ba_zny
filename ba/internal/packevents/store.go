@@ -171,6 +171,9 @@ func (s Store) finish(ctx context.Context, q packstate.SQL, e Event, status, rea
 	return err
 }
 
+// runFunction is replaced in tests to simulate an engine that is not ready.
+var runFunction = packfn.Run
+
 type Decision struct {
 	Match   *bool          `json:"match"`
 	Tag     string         `json:"tag"`
@@ -229,7 +232,11 @@ func (s Store) Plan(ctx context.Context, event Event, history func(context.Conte
 			if json.Unmarshal(trigger.Deliver, &rule) != nil || rule.Busy != "queue" || (rule.Missing != "create" && rule.Missing != "drop") {
 				return s.finish(ctx, q, e, "failed", "触发器的投递设置无效")
 			}
-			raw, runErr := packfn.Run(ctx, p.Files[trigger.Function], input, packfn.Limits{})
+			raw, runErr := runFunction(ctx, p.Files[trigger.Function], input, packfn.Limits{})
+			if errors.Is(runErr, packfn.ErrNotReady) {
+				// Roll back and keep the event pending; the next scan retries it.
+				return runErr
+			}
 			if runErr != nil {
 				return s.finish(ctx, q, e, "failed", "触发条件执行失败: "+runErr.Error())
 			}

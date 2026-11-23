@@ -16,6 +16,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/packevents"
+	"github.com/blade-hq/blade-agent/ba/internal/packfn"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 )
 
@@ -79,8 +80,18 @@ func (s *packEventService) scan(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	waiting := 0
+	defer func() {
+		if waiting > 0 {
+			log.Printf("pack event planning waits for the function engine: events=%d error=%v", waiting, packfn.Status().Err)
+		}
+	}()
 	for _, e := range events {
 		if err = s.store.Plan(ctx, e, s.history); err != nil {
+			if errors.Is(err, packfn.ErrNotReady) {
+				waiting++
+				continue
+			}
 			log.Printf("pack event planning deferred: event=%s error=%v", e.ID, err)
 			continue
 		}

@@ -941,9 +941,10 @@ func Run(args []string) error {
 		return err
 	}
 	packHTTP := &packHandler{store: packStore, auth: authClient, admin: consoleHandler}
-	if err = packfn.Warmup(ctx); err != nil {
-		return fmt.Errorf("prepare pack functions: %w", err)
-	}
+	// Compile in the background: a cold compile can outlast the startup wait under
+	// CPU pressure, and only pack event planning needs the engine (#4700).
+	packfn.SetCacheDir(filepath.Join(configuration.Workspace, ".packfn-cache"))
+	packfn.Start()
 	packEventStore := packevents.Store{Store: packstate.Store{DB: database, Postgres: driver == sessions.PostgreSQL, Packs: packStore}}
 	packEventHTTP := &packEventService{store: packEventStore, auth: authClient}
 	packRecordStore := packrecords.Store{Store: packEventStore.Store}

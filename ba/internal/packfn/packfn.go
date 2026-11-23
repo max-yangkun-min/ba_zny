@@ -6,14 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	quickjs "github.com/aperturerobotics/go-quickjs-wasi-reactor"
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
 	"github.com/tetratelabs/wazero/experimental"
-	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 )
 
 const (
@@ -35,42 +33,6 @@ var ErrMemoryLimit = errors.New("packfn: memory limit exceeded")
 type engine struct {
 	runtime wazero.Runtime
 	module  wazero.CompiledModule
-	err     error
-}
-
-var (
-	startEngine sync.Once
-	engineReady = make(chan struct{})
-	shared      engine
-)
-
-// Warmup compiles the embedded engine once, without executing package code.
-// Call at startup to keep cold compilation out of the first invocation's budget.
-// Compilation continues if this caller cancels; later callers share its result.
-func Warmup(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	startEngine.Do(func() {
-		go func() {
-			defer close(engineReady)
-			setup := context.Background()
-			shared.runtime = wazero.NewRuntimeWithConfig(setup,
-				wazero.NewRuntimeConfig().WithCloseOnContextDone(true))
-			if _, shared.err = wasi_snapshot_preview1.Instantiate(setup, shared.runtime); shared.err == nil {
-				shared.module, shared.err = shared.runtime.CompileModule(setup, quickjs.QuickJSWASM)
-			}
-			if shared.err != nil {
-				_ = shared.runtime.Close(setup)
-			}
-		}()
-	})
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-engineReady:
-		return shared.err
-	}
 }
 
 // Run invokes the default export of an ES module: export default function(input) {...}.
@@ -88,12 +50,23 @@ func Run(ctx context.Context, src string, input json.RawMessage, limits Limits) 
 	if limits.Timeout < 0 || limits.MemoryBytes > 1<<32 {
 		return nil, errors.New("packfn: invalid limits")
 	}
-	ctx, cancel := context.WithTimeout(ctx, limits.Timeout)
-	defer cancel()
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err = Warmup(ctx); err != nil {
+	shared := current.Load()
+	if shared == nil {
+		// Never spend the script budget, or hold the caller's transaction, on
+		// compilation. The caller retries later through its own queue.
+		Start()
+		return nil, notReady()
+	}
+	return run(ctx, shared, src, input, limits)
+}
+
+func run(ctx context.Context, shared *engine, src string, input json.RawMessage, limits Limits) (output json.RawMessage, err error) {
+	ctx, cancel := context.WithTimeout(ctx, limits.Timeout)
+	defer cancel()
+	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
 	if !json.Valid(input) {

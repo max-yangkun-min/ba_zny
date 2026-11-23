@@ -5,10 +5,9 @@ It has no event, session, database, Python, or runner dependency. Event routing
 and its business output validation belong to the caller (task 5).
 
 ```go
-// At service startup, compile the embedded engine once.
-if err := packfn.Warmup(ctx); err != nil {
-    return err
-}
+// At service startup: compile in the background, reusing compiled code on disk.
+packfn.SetCacheDir(filepath.Join(workspace, ".packfn-cache"))
+packfn.Start()
 
 output, err := packfn.Run(ctx, `
 export default function(input) {
@@ -22,9 +21,8 @@ top-level await, circular values, and BigInt output return errors. Imported host
 modules are unavailable. Each call creates and discards its entire WASM instance,
 including after failure; globals never survive into another call.
 
-Zero limit fields mean 100ms and 32 MiB. The timeout also covers waiting for cold
-compilation; call `Warmup` first to avoid a first-call deadline during compilation.
-Parent cancellation/deadlines take precedence. Errors from cancellation support
+Zero limit fields mean 100ms and 32 MiB. Parent cancellation/deadlines take
+precedence. Errors from cancellation support
 `errors.Is(err, context.Canceled/DeadlineExceeded)`; memory failures support
 `errors.Is(err, packfn.ErrMemoryLimit)`. There is no alternate engine or retry.
 This is a cancellation deadline, not a hard real-time wall-clock guarantee:
@@ -43,6 +41,35 @@ Only the QuickJS core runtime/context is initialized. `qjs_init_argv`, the modul
 loader, std/os modules, helpers, and Go callbacks are never installed. WASI uses
 empty defaults: no mounts, environment, inherited streams, real clocks, or sockets.
 
+## Engine startup and compile cache (#4700)
+
+Compiling the embedded engine to machine code took long enough under CPU
+pressure that a blocking warmup kept the gateway from listening before the
+startup script gave up, and the container restarted into the same compile
+(#4700). So compilation never blocks startup or a call:
+
+- `Start` compiles in the background and returns at once. `Warmup` waits and is
+  meant for tests and tools.
+- `Run` never waits for compilation. Before the engine is ready it returns
+  `ErrNotReady` (wrapping the last compile error, if any) and restarts a failed
+  compile at most every 30 seconds. `ErrNotReady` is not a script failure: the
+  caller must keep the work and retry. Pack event planning rolls back and leaves
+  the event pending for the next scan, so nothing is skipped, marked failed,
+  delivered twice, or charged. The 100ms budget therefore covers only the script.
+- `SetCacheDir` enables wazero's file cache. Entries are keyed by wazero version,
+  module, OS/architecture and CPU features, so stale or foreign entries are
+  ignored or replaced, and writes are atomic. If the directory cannot be created,
+  read, or written, compilation falls back to memory only (`cache=fallback`)
+  and the gateway keeps serving. The wazero v1.12 checksum covers machine code
+  but not function offsets, so a cached engine must pass a one-call self-test
+  before it is published; a failure also falls back to memory. A damaged entry
+  can leave one unreleased code mapping per process (a wazero limitation).
+- `Status` and the `blade_agent_go_packfn_engine_*` metrics report the state,
+  the last compile duration, the cache outcome (`hit`/`miss`/`fallback`/
+  `disabled`) and the last error; each change is also logged. wazero does not
+  report hits, so `hit` means no new entry was written; instances sharing the
+  directory can make a hit look like a miss.
+
 ## Dependency choice (2026-11-06)
 
 | Candidate | License / embedded WASM | Assessment |
@@ -60,7 +87,7 @@ are retained in `THIRD_PARTY_NOTICES.md`.
 
 Both modules contain everything required in the Go module cache. Build and
 execution require no C compiler, WASI SDK, external JS binary, downloaded WASM,
-filesystem compilation cache, or runtime network access. Rebuilding the upstream
+or runtime network access. The filesystem compilation cache is optional. Rebuilding the upstream
 WASM itself uses its separate source build script; ordinary BA builds embed the
 checked, pinned module artifact.
 
