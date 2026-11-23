@@ -24,6 +24,7 @@ public_router = APIRouter(tags=["share"])
 browser_router = APIRouter(prefix="/api/sessions", tags=["session-browser"])
 browser_channel_router = APIRouter(prefix="/api/browser", tags=["browser"])
 user_settings_router = APIRouter(tags=["user-settings"])
+phone_router = APIRouter(tags=["phone"])
 public_config_router = APIRouter(tags=["config"])
 agent_board_router = APIRouter(prefix="/api/agent-board", tags=["agent-board"])
 
@@ -829,4 +830,34 @@ async def stop_background_task(
     debug: bool = False,
     user_id: str = Depends(get_current_user_id),
 ):
+    _go_owned_route()
+
+
+class PhoneDevice(BaseModel):
+    id: str
+    label: str
+    machine_id: str
+    os: str
+    arch: str | None
+    hostname: str | None
+    daemon_version: str | None
+    created_at: str
+    last_seen_at: str | None
+    online: bool
+
+
+class PhoneDeviceList(BaseModel):
+    phones: list[PhoneDevice]
+
+
+@phone_router.get(
+    "/api/phone/devices",
+    response_model=PhoneDeviceList,
+    responses={
+        503: {"description": "Phone device storage is unavailable"},
+        504: {"description": "Phone device storage query timed out"},
+    },
+)
+async def list_devices(user_id: str = Depends(get_current_user_id)) -> PhoneDeviceList:
+    """列出当前账号的 Android 设备及其连接状态。"""
     _go_owned_route()

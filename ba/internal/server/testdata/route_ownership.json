@@ -323,6 +323,38 @@
     "name": "daemon-phone-list",
     "method": "GET",
     "uri": "/api/phone/devices",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "phone-device-post-fallback",
+    "method": "POST",
+    "uri": "/api/phone/devices",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "phone-device-delete",
+    "method": "DELETE",
+    "uri": "/api/phone/devices/dmi_test",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "phone-key-reset",
+    "method": "POST",
+    "uri": "/api/phone/key/reset",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "phone-key-revoke",
+    "method": "DELETE",
+    "uri": "/api/phone/key",
     "development": "python",
     "runtime": "python",
     "upgrade": false

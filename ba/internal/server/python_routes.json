@@ -10655,20 +10655,24 @@
   },
   "/api/phone/devices": {
    "get": {
-    "description": "账号级手机列表：os=android 的 daemon instance。\n\n手机复用 daemon_instances（与电脑同表），这里按 os=android 过滤；在线状态\n就是 daemon 连接状态——只有「连着/断开」一个灯，不再有「沙盒 adb 能不能用」。",
+    "description": "列出当前账号的 Android 设备及其连接状态。",
     "operationId": "list_devices_api_phone_devices_get",
     "responses": {
      "200": {
       "content": {
        "application/json": {
         "schema": {
-         "additionalProperties": true,
-         "title": "Response List Devices Api Phone Devices Get",
-         "type": "object"
+         "$ref": "#/components/schemas/PhoneDeviceList"
         }
        }
       },
       "description": "Successful Response"
+     },
+     "503": {
+      "description": "Phone device storage is unavailable"
+     },
+     "504": {
+      "description": "Phone device storage query timed out"
      }
     },
     "summary": "List Devices",
@@ -32191,6 +32195,108 @@
     }
    },
    "title": "PhoneConnectorConfig",
+   "type": "object"
+  },
+  "PhoneDevice": {
+   "properties": {
+    "arch": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Arch"
+    },
+    "created_at": {
+     "title": "Created At",
+     "type": "string"
+    },
+    "daemon_version": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Daemon Version"
+    },
+    "hostname": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Hostname"
+    },
+    "id": {
+     "title": "Id",
+     "type": "string"
+    },
+    "label": {
+     "title": "Label",
+     "type": "string"
+    },
+    "last_seen_at": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Last Seen At"
+    },
+    "machine_id": {
+     "title": "Machine Id",
+     "type": "string"
+    },
+    "online": {
+     "title": "Online",
+     "type": "boolean"
+    },
+    "os": {
+     "title": "Os",
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "label",
+    "machine_id",
+    "os",
+    "arch",
+    "hostname",
+    "daemon_version",
+    "created_at",
+    "last_seen_at",
+    "online"
+   ],
+   "title": "PhoneDevice",
+   "type": "object"
+  },
+  "PhoneDeviceList": {
+   "properties": {
+    "phones": {
+     "items": {
+      "$ref": "#/components/schemas/PhoneDevice"
+     },
+     "title": "Phones",
+     "type": "array"
+    }
+   },
+   "required": [
+    "phones"
+   ],
+   "title": "PhoneDeviceList",
    "type": "object"
   },
   "PinSessionRequest": {

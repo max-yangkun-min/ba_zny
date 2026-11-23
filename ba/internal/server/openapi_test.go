@@ -41,6 +41,8 @@ func TestAPIDocumentCoversBothServers(t *testing.T) {
 		"/api/search":                "go",
 		"/api/solutions":             "python",
 		"/api/daemon/instances":      "python",
+		phoneDevicesPath:             "go",
+		"/api/phone/key":             "python",
 		browserWSPath:                "go",
 		daemonWSPath:                 "go",
 		daemonTerminalPath:           "go",
@@ -62,6 +64,20 @@ func TestAPIDocumentCoversBothServers(t *testing.T) {
 		responses := operation["responses"].(map[string]any)
 		if responses["101"] == nil || responses["200"] != nil {
 			t.Fatalf("invalid WebSocket operation for %s: %v", path, operation)
+		}
+	}
+	phone := paths[phoneDevicesPath]["get"].(map[string]any)
+	phoneResponses := phone["responses"].(map[string]any)
+	if !strings.Contains(fmt.Sprint(phoneResponses["200"]), "#/components/schemas/PhoneDeviceList") ||
+		phoneResponses["503"] == nil || phoneResponses["504"] == nil {
+		t.Fatalf("phone list lost its response contract: %v", phoneResponses)
+	}
+	for path, method := range map[string]string{
+		"/api/phone/devices/{phone_id}": "delete", "/api/phone/key/reset": "post", "/api/phone/key": "delete",
+	} {
+		op, _ := paths[path][method].(map[string]any)
+		if op["x-served-by"] != "python" {
+			t.Fatalf("%s %s should be Python, got %v", method, path, op)
 		}
 	}
 	command, _ := paths[browserCommandPath]["post"].(map[string]any)

@@ -1067,6 +1067,7 @@ def create_app(
     app.include_router(go_schema.user_settings_router)
     app.include_router(go_schema.public_config_router)
     app.include_router(go_schema.agent_board_router)
+    app.include_router(go_schema.phone_router)
     if os.environ.get("BLADE_PUBLIC_SHARING", "").lower() == "true":
         app.include_router(go_schema.public_router)
     app.include_router(app_cli.router)

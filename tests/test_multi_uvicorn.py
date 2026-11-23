@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -11,10 +10,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from blade_agent.server import daemon_forward
-from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.backend_marker import BackendMarker, backend_name, worker_id
 from blade_agent.server.daemon_registry import DaemonDisconnected, DaemonRegistry, DaemonVersionError
-from blade_agent.server.routes import mobile_phone_repo
 from blade_agent.server.http_admission import (
     _DEFAULT_LIMITS,
     HTTPBudgets,
@@ -411,36 +408,6 @@ async def test_online_ids_async_probes_everything_in_one_request(
     assert len(seen) == 1
     assert seen[0].url.path == "/internal/daemon/online-batch"
     assert seen[0].url.params["daemon_ids"] == "d-1,d-2,d-3"
-
-
-@pytest.mark.asyncio
-async def test_mobile_phone_list_uses_go_batch_online_status(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def device(daemon_id: str, os_name: str) -> SimpleNamespace:
-        return SimpleNamespace(
-            id=daemon_id, os=os_name, label=daemon_id, machine_id=daemon_id, arch="arm64",
-            hostname=None, daemon_version=None, created_at="now", last_seen_at="now",
-        )
-
-    def list_instances(user_id: str) -> list[SimpleNamespace]:
-        assert user_id == "owner"
-        return [device("online", "Android"), device("computer", "linux"), device("offline", "android")]
-
-    def batch_online(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/internal/daemon/online-batch"
-        assert request.url.params["daemon_ids"] == "online,offline"
-        return httpx.Response(200, json={"online": {"online": True, "offline": False}})
-
-    patch_async_client(monkeypatch, httpx.MockTransport(batch_online))
-    result = await mobile_phone_repo.list_devices(
-        AuthenticatedUser(user_id="owner", username="owner", avatar_url=None),
-        SimpleNamespace(list_instances=list_instances),
-        DaemonRegistry(),
-    )
-    assert [(phone["id"], phone["online"]) for phone in result["phones"]] == [
-        ("online", True), ("offline", False),
-    ]
 
 
 @pytest.mark.asyncio

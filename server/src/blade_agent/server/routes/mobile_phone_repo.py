@@ -1,8 +1,8 @@
 """手机接入：账号级设备管理与连接器分发。
 
 手机复用 daemon 体系：它是一台 ``os=android`` 的 daemon 设备，与电脑同表
-（``daemon_instances``）、共用一把 ``dk_`` daemon key。本模块只负责两项账号级的
-事：列出「手机」板块的设备（按 os=android 过滤），以及分发手机连接器 APK。
+（``daemon_instances``）、共用一把 ``dk_`` daemon key。本模块只负责账号级的
+事：管理手机接入密钥与设备，以及分发手机连接器 APK。手机列表由 Go 提供。
 
 会话级能力（会话里启用哪台手机、画面推流）不再单开一套手机表/隧道：手机和电脑
 一样走 daemon 的会话接口。旧的 remote-adb 隧道（``/api/mobile/hub``）、``pk_``
@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -20,8 +19,8 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from blade_agent.server.auth_setup import AuthenticatedUser
-from blade_agent.server.daemon_store import DaemonInstance, DaemonStore
 from blade_agent.server.daemon_registry import DaemonRegistry
+from blade_agent.server.daemon_store import DaemonStore
 from blade_agent.server.deps import (
     get_current_auth,
     get_daemon_registry,
@@ -33,60 +32,8 @@ from blade_agent.server.phone_connector_config import PhoneConnectorSettingsStor
 router = APIRouter(tags=["phone"])
 
 
-# ----------------------------------------------------------------- 视图
-
-
-def _phone_view(instance: DaemonInstance, *, online: bool) -> dict:
-    """把一台 os=android 的 daemon instance 渲染成手机板块的条目。
-
-    手机复用 daemon_instances，所以它和电脑一样有 machine_id/os/arch/label；
-    唯一的状态是「连着/断开」（online），没有 adb 概念。
-    """
-    return {
-        "id": instance.id,
-        "label": instance.label,
-        "machine_id": instance.machine_id,
-        "os": instance.os,
-        "arch": instance.arch,
-        "hostname": instance.hostname,
-        "daemon_version": instance.daemon_version,
-        "created_at": instance.created_at,
-        "last_seen_at": instance.last_seen_at,
-        "online": online,
-    }
-
-
-def _is_phone(instance: DaemonInstance) -> bool:
-    return str(instance.os or "").lower().startswith("android")
-
-
 class EnableRequest(BaseModel):
     enabled: bool
-
-
-# ----------------------------------------------------------------- 账号级
-
-
-@router.get("/api/phone/devices")
-async def list_devices(
-    auth: AuthenticatedUser = Depends(get_current_auth),
-    daemon_store: DaemonStore = Depends(get_daemon_store),
-    registry: DaemonRegistry = Depends(get_daemon_registry),
-) -> dict:
-    """账号级手机列表：os=android 的 daemon instance。
-
-    手机复用 daemon_instances（与电脑同表），这里按 os=android 过滤；在线状态
-    就是 daemon 连接状态——只有「连着/断开」一个灯，不再有「沙盒 adb 能不能用」。
-    """
-    instances = await asyncio.to_thread(daemon_store.list_instances, auth.user_id)
-    phones = [inst for inst in instances if _is_phone(inst)]
-    online = await registry.online_ids_async([inst.id for inst in phones])
-    return {
-        "phones": [
-            _phone_view(inst, online=online.get(inst.id, False))
-            for inst in phones
-        ]
-    }
 
 
 @router.get("/api/phone/key")

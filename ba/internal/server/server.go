@@ -128,6 +128,7 @@ var routes = []route{
 	{path: subaccountCredentialPath, methods: []string{http.MethodPost}},
 	{path: daemonWSPath, methods: []string{http.MethodGet}},
 	{path: daemonTerminalPath, methods: []string{http.MethodGet}},
+	{path: phoneDevicesPath, methods: []string{http.MethodGet}},
 	{path: browserWSPath, methods: []string{http.MethodGet}},
 	{path: browserCommandPath, methods: []string{http.MethodPost}},
 	{path: browserStatusPath, methods: []string{http.MethodGet}},
@@ -1273,6 +1274,8 @@ func Run(args []string) error {
 			activeRoutes[i].handler = http.HandlerFunc(daemons.websocket)
 		case daemonTerminalPath:
 			activeRoutes[i].handler = http.HandlerFunc(daemons.terminal)
+		case phoneDevicesPath:
+			activeRoutes[i].handler = auth.RequireAuthenticated(authClient, http.HandlerFunc(daemons.phoneDevices))
 		case browserWSPath:
 			activeRoutes[i].handler = http.HandlerFunc(browserChannel.websocket)
 		case browserCommandPath:

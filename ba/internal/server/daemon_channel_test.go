@@ -14,6 +14,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/host/users"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
@@ -86,6 +87,7 @@ func newDaemonChannelFixture(t *testing.T, store *users.Store) daemonChannelFixt
 	public := routerWithRoutes([]route{
 		{path: daemonWSPath, methods: []string{http.MethodGet}, handler: http.HandlerFunc(channel.websocket)},
 		{path: daemonTerminalPath, methods: []string{http.MethodGet}, handler: http.HandlerFunc(channel.terminal)},
+		{path: phoneDevicesPath, methods: []string{http.MethodGet}, handler: auth.RequireAuthenticated(auth.NewClient(chain), http.HandlerFunc(channel.phoneDevices))},
 	}, nil)
 	internal := http.NewServeMux()
 	internal.Handle("/internal/daemon/", runnerServiceAuth(key, channel.internal()))
@@ -183,6 +185,27 @@ func testDaemonRegistration(t *testing.T, store *users.Store) {
 		res.Body.Close()
 	}
 	old, id := f.connect(t, testDaemonKey, "machine", "office/mac")
+	assertPhoneOnline := func(want bool) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, phoneDevicesPath, nil)
+		req.Header.Set("Authorization", "Bearer "+browserTestPAT)
+		res := httptest.NewRecorder()
+		f.handler.ServeHTTP(res, req)
+		assertDaemonStatus(t, res, http.StatusOK)
+		var list struct {
+			Phones []phoneDevice
+		}
+		if err := json.Unmarshal(res.Body.Bytes(), &list); err != nil {
+			t.Fatal(err)
+		}
+		for _, phone := range list.Phones {
+			if phone.ID == id && phone.Online == want {
+				return
+			}
+		}
+		t.Fatalf("phone %s online=%v missing from %s", id, want, res.Body)
+	}
+	assertPhoneOnline(true)
 	var label string
 	if err := f.db.QueryRow("SELECT label FROM daemon_instances WHERE id=$1", id).Scan(&label); err != nil || label != "office-mac" {
 		t.Fatalf("registration label: %q, %v", label, err)
@@ -246,6 +269,7 @@ func testDaemonRegistration(t *testing.T, store *users.Store) {
 	if f.connection(id) != nil || f.connection(patID) == nil {
 		t.Fatal("incorrect connections after revocation")
 	}
+	assertPhoneOnline(false)
 	if _, err := f.db.Exec("UPDATE user_api_keys SET revoked_at='now' WHERE id='daemon-pat'"); err != nil {
 		t.Fatal(err)
 	}
