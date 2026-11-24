@@ -11,7 +11,6 @@ from types import SimpleNamespace
 import pytest
 import sqlalchemy as sa
 
-from blade_agent.host import worker_roles
 from blade_agent.host.memory.service import MemoryService
 from blade_agent.server import runner_lifecycle as lifecycle
 
@@ -153,132 +152,48 @@ async def test_sqlite_live_and_recovery_settlements_share_write_lock(lifecycle_d
         assert conn.execute(sa.text("SELECT state FROM session_run_waiters")).scalar_one() == "settled"
 
 
-@pytest.fixture
-def preparation_clock(monkeypatch):
-    """Advance only the real prepare_once poll clock, never asyncio's clock."""
-    clock = SimpleNamespace(elapsed=0.0, polls=0, on_poll=lambda: None)
-    def sleep(seconds):
-        clock.elapsed = round(clock.elapsed + seconds, 5)
-        clock.polls += 1
-        assert clock.polls <= 102
-        clock.on_poll()
-    monkeypatch.setattr(worker_roles, "time", SimpleNamespace(
-        monotonic=lambda: clock.elapsed, time=lambda: 123.0, sleep=sleep,
-    ))
-    return clock
-
-
 @pytest.mark.asyncio
-async def test_schema_timeout_preserves_preparation_error(tmp_path, monkeypatch, preparation_clock):
-    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "1")
-    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
-    failure = OSError("schema database unavailable")
-    calls = []
-    def prepare():
-        calls.append("schema")
-        raise failure
-    with pytest.raises(OSError, match="schema database unavailable") as caught:
-        await lifecycle.prepare_runner_schema(tmp_path, prepare)
-    assert caught.value is failure
-    assert calls == ["schema"]
-    assert not (tmp_path / ".blade" / "ready-runner-event-schema-v1.json").exists()
-
-
-@pytest.mark.asyncio
-async def test_schema_waits_for_primary_marker_without_local_prepare(tmp_path, monkeypatch, preparation_clock):
-    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "1")
-    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
-    calls = []
-    def primary_prepares():
-        monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "0")
-        try:
-            worker_roles.prepare_once(workspace_root=tmp_path, key="runner-event-schema-v1",
-                                      prepare=lambda: calls.append("primary"))
-        finally:
-            monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "1")
-    preparation_clock.on_poll = primary_prepares
-    await lifecycle.prepare_runner_schema(tmp_path, lambda: calls.append("http"))
-    await lifecycle.prepare_runner_schema(tmp_path, lambda: calls.append("http-restart"))
-    assert calls == ["primary"]
-    assert preparation_clock.polls == 1
-    marker = json.loads((tmp_path / ".blade" / "ready-runner-event-schema-v1.json").read_text())
-    assert marker["key"] == "runner-event-schema-v1"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("primary", [True, False], ids=["primary", "http-timeout"])
-async def test_lifecycle_schema_preparation_keeps_recovery_owned_by_primary(
-    tmp_path, monkeypatch, preparation_clock, primary,
-):
+@pytest.mark.parametrize("primary", [True, False], ids=["primary-restart", "peer"])
+async def test_lifecycle_keeps_recovery_owned_by_primary(monkeypatch, primary):
     monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "0" if primary else "1")
     monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
     calls, ready_polls = [], []
-    def request_sync(operation):
-        calls.append(operation)
+    ready = primary
+
     async def request(operation, **kwargs):
+        nonlocal ready
         calls.append(operation)
-        return {"ready": calls.count("maintenance/status") >= 3}
+        if operation == "maintenance/prepare":
+            ready = False
+        elif operation == "maintenance/recover-replays":
+            assert not ready
+        elif operation == "maintenance/activate":
+            ready = True
+        return {"ready": ready}
+
     async def sleep(seconds):
+        nonlocal ready
         ready_polls.append(seconds)
+        ready = True
+
     async def interrupt(*args, **kwargs):
+        assert not ready
         calls.append("interrupt")
+
     monkeypatch.setattr(lifecycle.asyncio, "sleep", sleep)
     monkeypatch.setattr(lifecycle, "interrupt_waited_runs", interrupt)
     owner = lifecycle.RunnerLifecycle(SimpleNamespace(
-        client=SimpleNamespace(request=request, request_sync=request_sync),
-        engine=SimpleNamespace(session_manager=SimpleNamespace(workspace=tmp_path)),
-        db=None, redis=None, history_path=None,
+        client=SimpleNamespace(request=request), db=None, redis=None, history_path=None,
     ))
     await owner.prepare()
-    assert calls[:2] == ["maintenance/status", "maintenance/prepare" if primary else "maintenance/prepare-schema"]
-    assert calls[2:] == (["interrupt", "maintenance/recover-replays", "maintenance/activate"]
-                         if primary else ["maintenance/status", "maintenance/status"])
-    assert ready_polls == ([] if primary else [0.1])
-    assert preparation_clock.polls == (0 if primary else 100)
-
-
-@pytest.mark.asyncio
-async def test_schema_timeout_peer_can_arrive_after_primary_activation(
-    tmp_path, monkeypatch, preparation_clock,
-):
-    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "1")
-    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
-    loop = asyncio.get_running_loop()
-    peer_waiting, send_peer = asyncio.Event(), threading.Event()
-    ready = False
-    operations = []
-    def request_sync(operation):
-        nonlocal ready
-        operations.append(operation)
-        loop.call_soon_threadsafe(peer_waiting.set)
-        assert send_peer.wait(3)
-        if operation == "maintenance/prepare":
-            ready = False
-        else:
-            assert operation == "maintenance/prepare-schema"
-    async def request(operation, **kwargs):
-        assert operation == "maintenance/status"
-        if operations:
-            assert ready, "late HTTP preparation reset primary recovery readiness"
-        return {"ready": ready}
-    owner = lifecycle.RunnerLifecycle(SimpleNamespace(
-        client=SimpleNamespace(request=request, request_sync=request_sync),
-        engine=SimpleNamespace(session_manager=SimpleNamespace(workspace=tmp_path)),
-    ))
-    peer = asyncio.create_task(owner.prepare())
-    try:
-        await asyncio.wait_for(peer_waiting.wait(), 3)
-        assert preparation_clock.elapsed == worker_roles.DEFAULT_WAIT_SECONDS
-        with monkeypatch.context() as primary:
-            primary.setenv("BLADE_AGENT_WORKER_ID", "0")
-            await lifecycle.prepare_runner_schema(tmp_path, lambda: None)
-        assert (tmp_path / ".blade" / "ready-runner-event-schema-v1.json").exists()
-        ready = True
-    finally:
-        send_peer.set()
-        await asyncio.wait_for(peer, 3)
+    if primary:
+        assert calls == ["maintenance/status", "maintenance/prepare", "interrupt",
+                         "maintenance/recover-replays", "maintenance/activate"]
+        assert ready_polls == []
+    else:
+        assert calls == ["maintenance/status"] * 3
+        assert ready_polls == [0.1]
     assert ready
-    assert operations == ["maintenance/prepare-schema"]
 
 
 @pytest.mark.asyncio
@@ -338,28 +253,6 @@ async def test_vector_progress_survives_failure_and_repeated_drain(lifecycle_db,
     with lifecycle_db.connect() as conn:
         assert conn.execute(sa.text("SELECT mem0_id FROM memories")).scalar_one() == "vector-1"
         assert conn.execute(sa.text("SELECT COUNT(*) FROM memories")).scalar_one() == 1
-
-
-@pytest.mark.process
-def test_prepare_once_across_primary_and_http_processes(tmp_path):
-    import subprocess
-    import sys
-    script = """
-import asyncio
-from pathlib import Path
-import sys
-from blade_agent.server.runner_lifecycle import prepare_runner_schema
-root = Path(sys.argv[1])
-def prepare():
-    with (root / 'schema-calls').open('a') as stream:
-        stream.write('prepared\\n')
-asyncio.run(prepare_runner_schema(root, prepare))
-"""
-    env = dict(os.environ, BLADE_AGENT_WORKER_ID="0", BLADE_AGENT_PYTHON_WORKERS="2")
-    subprocess.run([sys.executable, "-c", script, str(tmp_path)], env=env, check=True, timeout=15)
-    env["BLADE_AGENT_WORKER_ID"] = "1"
-    subprocess.run([sys.executable, "-c", script, str(tmp_path)], env=env, check=True, timeout=15)
-    assert (tmp_path / "schema-calls").read_text().splitlines() == ["prepared"]
 
 
 class FinalizationVectorClient(MemoryService):

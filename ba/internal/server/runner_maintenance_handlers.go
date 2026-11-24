@@ -32,16 +32,12 @@ func RegisterRunnerMaintenanceHandlers(mux *http.ServeMux, c consumer.Consumer, 
 	var ready atomic.Bool
 	driver := &RunnerMaintenanceDriver{activated: make(chan struct{}), ready: ready.Load, consume: func(ctx context.Context) error { return c.Run(ctx, writes.Queue) }, finalize: finalizer.Drain}
 
-	prepareSchema := func(ctx context.Context, reset bool) error {
+	register("prepare", func(context.Context) error {
 		maintenanceMu.Lock()
 		defer maintenanceMu.Unlock()
-		if reset {
-			ready.Store(false)
-		}
-		return c.EnsureSchema(ctx)
-	}
-	register("prepare", func(ctx context.Context) error { return prepareSchema(ctx, true) })
-	register("prepare-schema", func(ctx context.Context) error { return prepareSchema(ctx, false) })
+		ready.Store(false)
+		return nil
+	})
 	register("activate", func(context.Context) error { ready.Store(true); driver.Activate(); return nil })
 	mux.HandleFunc("POST /api/internal/runner/maintenance/status", func(w http.ResponseWriter, r *http.Request) {
 		writeHistoryJSON(w, http.StatusOK, map[string]any{"ready": ready.Load()})

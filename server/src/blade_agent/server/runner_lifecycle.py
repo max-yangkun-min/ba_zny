@@ -12,7 +12,7 @@ from typing import Any
 import sqlalchemy as sa
 
 from blade_agent.host._async_io import run_async_cancellation_safe, run_sync_cancellation_safe
-from blade_agent.host.worker_roles import is_primary_worker, prepare_once
+from blade_agent.host.worker_roles import is_primary_worker
 
 from .runner_dispatch import ChatInput, RunTicket, _LogTail, deliver_run, prepare_run_delivery, stop_run
 from blade_agent.host.runner_port import RunDeliveryRejected, RunRejectedError
@@ -22,13 +22,6 @@ from .internal_http import internal_async_client
 def require_primary_worker() -> None:
     if not is_primary_worker():
         raise RuntimeError("runner global maintenance belongs to the primary worker")
-
-
-async def prepare_runner_schema(workspace: Path, prepare: Callable[[], None]) -> None:
-    """Prepare through Go, retaining prepare_once's bounded local fallback."""
-    def single_point() -> None:
-        prepare_once(workspace_root=workspace, key="runner-event-schema-v1", prepare=prepare)
-    await run_sync_cancellation_safe(single_point)
 
 
 async def run_primary_worker_unit(work: Callable[[], Any]) -> Any:
@@ -381,17 +374,12 @@ class RunnerLifecycle:
     async def prepare(self) -> None:
         client = self.adapter.client
         await self._wait_go_available()
-        owns_recovery = is_primary_worker()
-        prepare_operation = "prepare" if owns_recovery else "prepare-schema"
-        await prepare_runner_schema(
-            self.adapter.engine.session_manager.workspace,
-            lambda: client.request_sync("maintenance/" + prepare_operation),
-        )
-        if not owns_recovery:
+        if not is_primary_worker():
             async with asyncio.timeout(300):
                 while not (await client.request("maintenance/status")).get("ready"):
                     await asyncio.sleep(0.1)
             return
+        await client.request("maintenance/prepare")
         from .runner_business import interrupt_business
         await interrupt_waited_runs(
             self.adapter.db, self.adapter.redis, self.adapter.history_path, interrupt_business,

@@ -781,6 +781,11 @@ func Run(args []string) error {
 		return fmt.Errorf("open database %s: %w", db.RedactURL(configuration.DatabaseURL), err)
 	}
 	defer database.Close()
+	isPostgres := strings.HasPrefix(configuration.DatabaseURL, "postgres")
+	runnerConsumer := NewRunnerConsumer(database, configuration.Workspace, isPostgres)
+	if err := runnerConsumer.EnsureSchema(ctx); err != nil {
+		return fmt.Errorf("prepare runner maintenance schema: %w", err)
+	}
 	go diag.WatchDBPool(ctx, database, "sessions")
 	go metrics.WatchDBPool(ctx, database, "sessions")
 	pythonPort := os.Getenv("BLADE_AGENT_INTERNAL_PORT")
@@ -798,7 +803,7 @@ func Run(args []string) error {
 		return err
 	}
 	driver := sessions.SQLite
-	if strings.HasPrefix(configuration.DatabaseURL, "postgres") {
+	if isPostgres {
 		driver = sessions.PostgreSQL
 	}
 	serviceKey, err := serviceauth.LoadOrCreate(configuration.Workspace)
@@ -1539,7 +1544,7 @@ func Run(args []string) error {
 	wakeChatQueue := func(ctx context.Context, sid string) error {
 		return runnerQueue.Client.Publish(ctx, "runner:queue-pending", sid).Err()
 	}
-	runnerConsumer := WithRunnerQueueSettlement(NewRunnerConsumer(database, configuration.Workspace, driver == sessions.PostgreSQL), socketGateway.EmitRoom)
+	runnerConsumer = WithRunnerQueueSettlement(runnerConsumer, socketGateway.EmitRoom)
 	runnerConsumer = withSubagentNotifications(runnerConsumer, wakeChatQueue)
 	boardUpdate := func(ctx context.Context, sid, rid string, ended bool) error {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
