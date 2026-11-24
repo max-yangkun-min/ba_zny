@@ -171,6 +171,73 @@ class ChatGroupAssetRow(Base):
     updated_at = sa.Column(sa.Text, nullable=False)
 
 
+# Gateway-owned tables are registered here because fresh SQLite databases
+# create the current metadata before stamping the Alembic head.
+sa.Table(
+    "session_history_projection",
+    Base.metadata,
+    sa.Column("session_id", sa.Text, sa.ForeignKey("sessions.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("parse_version", sa.Integer, nullable=False),
+    sa.Column("file_identity", sa.Text, nullable=False),
+    sa.Column("file_size", sa.BigInteger, nullable=False),
+    sa.Column("file_mtime_ns", sa.BigInteger, nullable=False),
+    sa.Column("file_ctime_ns", sa.BigInteger, nullable=False),
+    sa.Column("valid_prefix_offset", sa.BigInteger, nullable=False),
+    sa.Column("valid_prefix_line", sa.BigInteger, nullable=False),
+    sa.Column("prefix_head_sha256", sa.Text, nullable=False),
+    sa.Column("prefix_tail_sha256", sa.Text, nullable=False),
+    sa.Column("last_log_seq", sa.Text, nullable=False),
+    sa.Column("epoch", sa.Text, nullable=False),
+    sa.Column("import_boundary_log_seq", sa.Text, nullable=False),
+    sa.Column("active_branch_tip", sa.Text, nullable=False, server_default=""),
+    sa.Column("active_plan_entry_id", sa.Text, nullable=False, server_default=""),
+    sa.Column("active_plan_offset", sa.BigInteger, nullable=False, server_default=sa.text("-1")),
+    sa.Column("active_plan_line", sa.BigInteger, nullable=False, server_default=sa.text("0")),
+    sa.Column("active_plan_len", sa.Integer, nullable=False, server_default=sa.text("0")),
+    sa.Column("active_plan_json", sa.Text),
+    sa.Column("message_error", sa.Text, nullable=False, server_default=""),
+    sa.Column("message_tip", sa.Text, nullable=False, server_default=""),
+    sa.Column("partial_tail", sa.Integer, nullable=False, server_default=sa.text("0")),
+    sa.Column("strict_error", sa.Text, nullable=False, server_default=""),
+    sa.Column("updated_at", sa.Text, nullable=False),
+    sa.Column("state_revision", sa.BigInteger, nullable=False, server_default=sa.text("1")),
+)
+
+sa.Table(
+    "session_request_evidence",
+    Base.metadata,
+    sa.Column(
+        "session_id", sa.Text,
+        sa.ForeignKey("session_history_projection.session_id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    sa.Column("client_request_id", sa.Text, primary_key=True),
+    sa.Column("evidence_json", sa.Text, nullable=False),
+)
+
+sa.Table(
+    "session_history_query_refs",
+    Base.metadata,
+    sa.Column(
+        "session_id", sa.Text,
+        sa.ForeignKey("session_history_projection.session_id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    sa.Column("ref_kind", sa.Text, primary_key=True),
+    sa.Column("ref_key", sa.Text, primary_key=True),
+    sa.Column("line_seq", sa.BigInteger, primary_key=True),
+    sa.Column("byte_offset", sa.BigInteger, nullable=False),
+    sa.Column("byte_len", sa.Integer, nullable=False),
+    sa.Column("is_recovery", sa.Integer, nullable=False, server_default=sa.text("0")),
+    sa.Column("response_group", sa.Integer, nullable=False),
+    sa.Column("response_order", sa.BigInteger, nullable=False),
+    sa.Column("run_id", sa.Text, nullable=False),
+    sa.Column("input_run_id", sa.Text, nullable=False),
+    sa.Column("is_answer", sa.Integer, nullable=False),
+    sa.Column("links_answers", sa.Integer, nullable=False),
+)
+
+
 class SessionSearchDocumentRow(Base):
     """Derived, rebuildable conversation search projection."""
 

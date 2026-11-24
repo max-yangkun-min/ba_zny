@@ -1063,6 +1063,9 @@ func Run(args []string) error {
 	fileHistoryLoader := NewFileHistoryLoader(configuration.Workspace).
 		WithVersionPathResolver(versionResolver.Resolve).
 		WithSessionIndex(sessionReader)
+	projection := sessions.NewHistoryProjection(database)
+	fileHistoryLoader.Projection = projection
+	sessionHandler.historyProjection = projection
 	historyHandler, err := NewHistoryHandler(fileHistoryLoader, projector)
 	if err != nil {
 		return fmt.Errorf("configure history handler: %w", err)

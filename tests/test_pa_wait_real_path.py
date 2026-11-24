@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import sys
 
 import httpx
@@ -21,6 +22,12 @@ pytestmark = [pytest.mark.process, pytest.mark.asyncio]
 
 async def test_pa_event_releases_native_wait(tmp_path, replay_public_binary):  # noqa: F811
     await run_pa_path(tmp_path, replay_public_binary, 'pa-wait-real-path.ts')
+    if not os.environ.get('BLADE_TEST_POSTGRES_URL'):
+        with sqlite3.connect(tmp_path / 'workspace' / '.sessions.db') as conn:
+            row = conn.execute(
+                'SELECT count(*) FROM session_request_evidence WHERE session_id = ?', ('pa-wait01',),
+            ).fetchone()
+        assert row[0] > 0
 
 
 async def test_pa_session_continuity_real_path(tmp_path, replay_public_binary):  # noqa: F811

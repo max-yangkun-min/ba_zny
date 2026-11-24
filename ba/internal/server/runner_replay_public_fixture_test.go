@@ -437,9 +437,13 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": row.ID, "status": row.Status, "replay_state": row.ReplayState, "viewer_role": "owner"})
 	})
+	historyLoader := NewFileHistoryLoader(workspace)
+	if paWaitFixture() {
+		historyLoader.Projection = sessions.NewHistoryProjection(db)
+	}
 	public.HandleFunc("GET /api/sessions/{session_id}/history", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Has("request_id") {
-			handler, err := NewHistoryHandler(NewFileHistoryLoader(workspace), nil)
+			handler, err := NewHistoryHandler(historyLoader, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -3,8 +3,8 @@ package sessions
 import (
 	"bufio"
 	"bytes"
-	"container/list"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,11 +43,9 @@ type messageRecord struct {
 }
 
 type messageIndex struct {
-	version                                messageVersion
 	offset                                 int64 // End of the last newline, even when the final record is readable.
 	line                                   int
 	records                                []messageRecord
-	bytes                                  int
 	nodes, annotations, inputs, recoveries []int
 	byRun, byTool, answers                 map[string][]int
 	rank                                   map[int]int
@@ -56,15 +54,11 @@ type messageIndex struct {
 	liveErr                                error
 }
 
-type messageCacheEntry struct {
-	path  string
-	index *messageIndex
-}
-
 type messageFlightKey struct {
 	path        string
 	version     messageVersion
 	full, owner bool
+	projection  *sql.DB
 }
 
 type messageFlight struct {
@@ -76,21 +70,16 @@ type messageFlight struct {
 	err      error
 }
 
-type messageCacheState struct {
+var messageHistoryFlights = struct {
 	sync.Mutex
-	lru     list.List
-	indexes map[string]*list.Element
 	flights map[messageFlightKey]*messageFlight
-	bytes   int
-}
-
-var messageHistoryCache = messageCacheState{indexes: make(map[string]*list.Element), flights: make(map[messageFlightKey]*messageFlight)}
+}{flights: make(map[messageFlightKey]*messageFlight)}
 
 func joinMessageFlight(ctx context.Context, key messageFlightKey, work func(context.Context, *messageFlight)) (*messageFlight, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	c := &messageHistoryCache
+	c := &messageHistoryFlights
 	c.Lock()
 	flight := c.flights[key]
 	if flight == nil {
@@ -103,9 +92,6 @@ func joinMessageFlight(ctx context.Context, key messageFlightKey, work func(cont
 			c.Lock()
 			if c.flights[key] == flight {
 				delete(c.flights, key)
-				if flight.err == nil && flight.index != nil {
-					c.storeIndex(key.path, flight.index)
-				}
 			}
 			close(flight.done)
 			c.Unlock()
@@ -125,34 +111,6 @@ func joinMessageFlight(ctx context.Context, key messageFlightKey, work func(cont
 		return nil, ctx.Err()
 	case <-flight.done:
 		return flight, flight.err
-	}
-}
-
-const (
-	messageHistoryCacheBytes    = 256 << 20
-	messageHistoryCacheSessions = 512
-)
-
-func (c *messageCacheState) storeIndex(path string, index *messageIndex) {
-	if index.bytes > messageHistoryCacheBytes {
-		return
-	}
-	if old := c.indexes[path]; old != nil {
-		previous := old.Value.(messageCacheEntry).index
-		if previous.version.identity == index.version.identity && previous.version.modified > index.version.modified {
-			return
-		}
-		c.bytes -= previous.bytes
-		c.lru.Remove(old)
-	}
-	c.indexes[path] = c.lru.PushFront(messageCacheEntry{path, index})
-	c.bytes += index.bytes
-	for c.bytes > messageHistoryCacheBytes || c.lru.Len() > messageHistoryCacheSessions {
-		last := c.lru.Back()
-		item := last.Value.(messageCacheEntry)
-		c.bytes -= item.index.bytes
-		delete(c.indexes, item.path)
-		c.lru.Remove(last)
 	}
 }
 
@@ -349,26 +307,8 @@ func messageToolReferences(message []byte, fields map[string]json.RawMessage, us
 	return ids
 }
 
-func (r messageRecord) size() int {
-	n := 256 + len(r.id) + len(r.parent) + len(r.kind) + len(r.target) + len(r.inputRun) + len(r.run) + len(r.role) + len(r.dataTool)
-	for _, tool := range r.tools {
-		n += 32 + len(tool)
-	}
-	return n
-}
-
-func buildMessageIndex(ctx context.Context, f *os.File, version messageVersion, prior *messageIndex) (*messageIndex, error) {
-	index := &messageIndex{version: version}
-	if prior != nil && version.identity == prior.version.identity && version.size > prior.version.size {
-		index.offset, index.line = prior.offset, prior.line
-		index.records = slices.Clone(prior.records)
-		index.bytes = prior.bytes
-		if n := len(index.records); n > 0 && index.records[n-1].offset >= index.offset {
-			index.bytes -= index.records[n-1].size()
-			index.records[n-1] = messageRecord{}
-			index.records = index.records[:n-1]
-		}
-	}
+func buildMessageIndex(ctx context.Context, f *os.File, version messageVersion) (*messageIndex, error) {
+	index := &messageIndex{}
 	err := scanJournalLines(ctx, f, index.offset, version.size, index.line, func(raw []byte, pos messagePosition) error {
 		committed := raw[len(raw)-1] == '\n'
 		if !utf8.Valid(raw) {
@@ -383,7 +323,6 @@ func buildMessageIndex(ctx context.Context, f *os.File, version messageVersion, 
 		record, ok, err := parseMessageRecord(raw, pos)
 		if ok {
 			index.records = append(index.records, record)
-			index.bytes += record.size()
 		}
 		if !committed {
 			index.liveErr = err
@@ -504,12 +443,7 @@ func (index *messageIndex) finish(ctx context.Context) error {
 		if record.id != "" {
 			byID[record.id] = i
 		}
-		switch {
-		case record.kind == "rewind_marker":
-			tip = record.target
-		case record.kind != "session_header" && record.id != "" && !record.inactive:
-			tip = record.id
-		}
+		tip = messageIndexTip(tip, record)
 	}
 	index.rank = make(map[int]int)
 	for tip != "" {
@@ -586,7 +520,7 @@ func decodeMessageEntry(raw []byte, pos messagePosition) (Entry, bool, error) {
 }
 
 // ReadMessageHistory shares index builds and full responses for the same
-// version. Only offset metadata persists beyond an in-flight wave.
+// version. Results are released after the in-flight wave.
 func ReadMessageHistory(ctx context.Context, workspace, id string, q MessageHistoryQuery, owner bool, encode func(Entry, bool) ([]byte, error)) (response [][]byte, err error) {
 	if err = validateHistorySessionID(id); err != nil {
 		return nil, err
@@ -640,31 +574,12 @@ func readMessageHistoryVersion(ctx context.Context, workspace, id string, q Mess
 }
 
 func loadMessageIndex(ctx context.Context, workspace, id, path string, version messageVersion) (*messageIndex, error) {
-	cache := &messageHistoryCache
-	cache.Lock()
-	var prior *messageIndex
-	if item := cache.indexes[path]; item != nil {
-		cache.lru.MoveToFront(item)
-		prior = item.Value.(messageCacheEntry).index
-	}
-	cache.Unlock()
-	if prior != nil && prior.version == version {
-		return prior, nil
-	}
 	flight, err := joinMessageFlight(ctx, messageFlightKey{path: path, version: version}, func(shared context.Context, flight *messageFlight) {
-		cache.Lock()
-		if item := cache.indexes[path]; item != nil && item.Value.(messageCacheEntry).index.version == version {
-			flight.index = item.Value.(messageCacheEntry).index
-		}
-		cache.Unlock()
-		if flight.index != nil {
-			return
-		}
 		flight.err = withMessageJournal(shared, workspace, id, func(file *os.File, _ historyOpenFunc, current messageVersion) error {
 			if !versionIncludes(current, version) {
 				return ErrPathChanged
 			}
-			index, scanErr := buildMessageIndex(shared, file, version, prior)
+			index, scanErr := buildMessageIndex(shared, file, version)
 			current, err := messageJournalVersion(file)
 			if err != nil {
 				return err
@@ -690,6 +605,10 @@ func (index *messageIndex) read(ctx context.Context, f *os.File, open historyOpe
 	if err != nil {
 		return nil, err
 	}
+	return index.readSelected(ctx, f, open, nodes, annotations, recovery, encode)
+}
+
+func (index *messageIndex) readSelected(ctx context.Context, f *os.File, open historyOpenFunc, nodes, annotations, recovery []int, encode func(Entry, bool) ([]byte, error)) ([][]byte, error) {
 	result := make([][]byte, 0, len(nodes)+len(annotations)+len(recovery))
 	var buffer []byte
 	for group, records := range [][]int{nodes, recovery, annotations} {

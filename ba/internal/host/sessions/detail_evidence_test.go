@@ -188,7 +188,7 @@ func TestRequestEvidenceSnapshotAfterAppendAndTruncate(t *testing.T) {
 	if err := errors.Join(err, f.Close()); err != nil {
 		t.Fatal(err)
 	}
-	prefix, err := readRequestEvidenceIndex(t.Context(), workspace, "s", beforeAppend, nil)
+	prefix, err := readRequestEvidenceIndex(t.Context(), workspace, "s", beforeAppend)
 	if err != nil || len(prefix.requests) != 0 {
 		t.Fatalf("frozen prefix: %v, %v", prefix, err)
 	}
@@ -196,66 +196,11 @@ func TestRequestEvidenceSnapshotAfterAppendAndTruncate(t *testing.T) {
 	if err := os.Truncate(path, int64(len(header))); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readRequestEvidenceIndex(t.Context(), workspace, "s", beforeTruncate, prefix); !errors.Is(err, ErrPathChanged) {
+	if _, err := readRequestEvidenceIndex(t.Context(), workspace, "s", beforeTruncate); !errors.Is(err, ErrPathChanged) {
 		t.Fatalf("stale snapshot error: %v", err)
 	}
 	e, err := ReadRequestEvidenceContextAt(t.Context(), workspace, "s", "input")
 	if err != nil || e.Status != "not_found" {
 		t.Fatalf("reopened evidence: %v, %v", e, err)
-	}
-}
-
-type evidenceWaitContext struct {
-	context.Context
-	waiting chan struct{}
-}
-
-func (c evidenceWaitContext) Done() <-chan struct{} {
-	close(c.waiting)
-	return c.Context.Done()
-}
-
-func TestRequestEvidenceFlightCancellation(t *testing.T) {
-	key := requestEvidenceFlightKey{path: t.TempDir()}
-	stopped := make(chan struct{})
-	read := func(ctx context.Context, _ *requestEvidenceIndex) (*requestEvidenceIndex, error) {
-		<-ctx.Done()
-		close(stopped)
-		return nil, ctx.Err()
-	}
-	start := func() (context.CancelFunc, <-chan error) {
-		ctx, cancel := context.WithCancel(t.Context())
-		t.Cleanup(cancel)
-		waiting, done := make(chan struct{}), make(chan error, 1)
-		go func() {
-			_, err := joinRequestEvidenceFlight(evidenceWaitContext{ctx, waiting}, key, read)
-			done <- err
-		}()
-		select {
-		case <-waiting:
-		case <-time.After(time.Second):
-			t.Fatal("request did not join the shared read")
-		}
-		return cancel, done
-	}
-	first, firstDone := start()
-	second, secondDone := start()
-	first()
-	if err := <-firstDone; !errors.Is(err, context.Canceled) {
-		t.Fatalf("first request: %v", err)
-	}
-	select {
-	case <-stopped:
-		t.Fatal("canceling one request stopped the shared read")
-	default:
-	}
-	second()
-	if err := <-secondDone; !errors.Is(err, context.Canceled) {
-		t.Fatalf("second request: %v", err)
-	}
-	select {
-	case <-stopped:
-	case <-time.After(time.Second):
-		t.Fatal("shared read survived all requests")
 	}
 }

@@ -42,6 +42,7 @@ var errMetadataNotRegular = errors.New("session metadata is not a regular file")
 // containing <session-id>/.blade metadata and history files.
 type SessionHandler struct {
 	reader                   *sessions.Reader
+	historyProjection        *sessions.HistoryProjection
 	authClient               *auth.Client
 	workspace                string
 	solutionMetadataResolver SolutionMetadataResolver
@@ -517,7 +518,7 @@ func (h *SessionHandler) serveDetail(w http.ResponseWriter, r *http.Request, id 
 	}
 	payload := h.sessionPayload(*session, userID, true, projectWorkspace, ports)
 	if session.UserID != nil && *session.UserID == userID {
-		tip, latest, readErr := sessions.ReadSessionActivePlanAt(ctx, h.workspace, id)
+		tip, latest, readErr := h.historyProjection.ActivePlan(ctx, h.workspace, id)
 		if ctx.Err() != nil {
 			return
 		}

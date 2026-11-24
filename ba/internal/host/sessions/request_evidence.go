@@ -2,59 +2,21 @@ package sessions
 
 import (
 	"bytes"
-	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
-	"maps"
 	"os"
-	"path/filepath"
 	"strings"
-	"sync"
 	"unicode/utf8"
 )
 
-const (
-	requestEvidenceCacheBytes    = 32 << 20
-	requestEvidenceCacheSessions = 512
-)
-
 type requestEvidenceIndex struct {
-	version    messageVersion
-	offset     int64
-	readRecord bool
-	requests   map[string]RequestEvidence
-	bytes      int
-}
-
-type requestEvidenceCacheEntry struct {
-	path  string
-	index *requestEvidenceIndex
-}
-
-type requestEvidenceFlightKey struct {
-	path    string
-	version messageVersion
-}
-
-type requestEvidenceFlight struct {
-	done    chan struct{}
-	cancel  context.CancelFunc
-	waiters int
-	index   *requestEvidenceIndex
-	err     error
-}
-
-var requestEvidenceCache = struct {
-	sync.Mutex
-	lru     list.List
-	entries map[string]*list.Element
-	flights map[requestEvidenceFlightKey]*requestEvidenceFlight
-	bytes   int
-}{
-	entries: make(map[string]*list.Element),
-	flights: make(map[requestEvidenceFlightKey]*requestEvidenceFlight),
+	version                  messageVersion
+	offset                   int64
+	readRecord               bool
+	requests                 map[string]RequestEvidence
+	lastSeq, epoch, boundary uint64
 }
 
 // ReadRequestEvidenceAt requires an existing, complete root journal.
@@ -71,7 +33,7 @@ func ReadRequestEvidenceContextAt(ctx context.Context, workspace, sessionID, req
 		var index *requestEvidenceIndex
 		err := withMessageJournal(ctx, workspace, sessionID, func(_ *os.File, _ historyOpenFunc, version messageVersion) error {
 			var err error
-			index, err = loadRequestEvidenceIndex(ctx, workspace, sessionID, version)
+			index, err = readRequestEvidenceIndex(ctx, workspace, sessionID, version)
 			return err
 		})
 		if ctx.Err() != nil {
@@ -93,97 +55,8 @@ func ReadRequestEvidenceContextAt(ctx context.Context, workspace, sessionID, req
 	}
 }
 
-func loadRequestEvidenceIndex(ctx context.Context, workspace, id string, version messageVersion) (*requestEvidenceIndex, error) {
-	key := requestEvidenceFlightKey{filepath.Join(workspace, id), version}
-	return joinRequestEvidenceFlight(ctx, key, func(ctx context.Context, prior *requestEvidenceIndex) (*requestEvidenceIndex, error) {
-		return readRequestEvidenceIndex(ctx, workspace, id, version, prior)
-	})
-}
-
-func joinRequestEvidenceFlight(ctx context.Context, key requestEvidenceFlightKey, read func(context.Context, *requestEvidenceIndex) (*requestEvidenceIndex, error)) (*requestEvidenceIndex, error) {
-	cache := &requestEvidenceCache
-	cache.Lock()
-	var prior *requestEvidenceIndex
-	if item := cache.entries[key.path]; item != nil {
-		cache.lru.MoveToFront(item)
-		prior = item.Value.(requestEvidenceCacheEntry).index
-		if prior.version == key.version {
-			cache.Unlock()
-			return prior, nil
-		}
-	}
-	flight := cache.flights[key]
-	if flight == nil {
-		shared, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		flight = &requestEvidenceFlight{done: make(chan struct{}), cancel: cancel}
-		cache.flights[key] = flight
-		go func() {
-			defer cancel()
-			flight.index, flight.err = read(shared, prior)
-			cache.Lock()
-			if cache.flights[key] == flight {
-				delete(cache.flights, key)
-				if flight.err == nil {
-					storeRequestEvidenceIndex(key.path, flight.index)
-				}
-			}
-			close(flight.done)
-			cache.Unlock()
-		}()
-	}
-	flight.waiters++
-	cache.Unlock()
-
-	select {
-	case <-ctx.Done():
-		cache.Lock()
-		flight.waiters--
-		if flight.waiters == 0 && cache.flights[key] == flight {
-			delete(cache.flights, key)
-			flight.cancel()
-		}
-		cache.Unlock()
-		return nil, ctx.Err()
-	case <-flight.done:
-		return flight.index, flight.err
-	}
-}
-
-// The caller holds requestEvidenceCache's lock.
-func storeRequestEvidenceIndex(path string, index *requestEvidenceIndex) {
-	cache := &requestEvidenceCache
-	if old := cache.entries[path]; old != nil {
-		previous := old.Value.(requestEvidenceCacheEntry).index
-		if previous.version.identity == index.version.identity &&
-			(previous.version.modified > index.version.modified || previous.version.changed > index.version.changed) {
-			return
-		}
-		cache.bytes -= previous.bytes
-		cache.lru.Remove(old)
-		delete(cache.entries, path)
-	}
-	if index.bytes > requestEvidenceCacheBytes {
-		return
-	}
-	cache.entries[path] = cache.lru.PushFront(requestEvidenceCacheEntry{path, index})
-	cache.bytes += index.bytes
-	for cache.bytes > requestEvidenceCacheBytes || cache.lru.Len() > requestEvidenceCacheSessions {
-		last := cache.lru.Back()
-		item := last.Value.(requestEvidenceCacheEntry)
-		cache.bytes -= item.index.bytes
-		delete(cache.entries, item.path)
-		cache.lru.Remove(last)
-	}
-}
-
-func readRequestEvidenceIndex(ctx context.Context, workspace, id string, version messageVersion, prior *requestEvidenceIndex) (*requestEvidenceIndex, error) {
+func readRequestEvidenceIndex(ctx context.Context, workspace, id string, version messageVersion) (*requestEvidenceIndex, error) {
 	index := &requestEvidenceIndex{version: version, requests: make(map[string]RequestEvidence)}
-	// A growing journal keeps its committed prefix. Rewrites that replace the
-	// journal or shrink it require a fresh validation starting at byte zero.
-	if prior != nil && versionIncludes(version, prior.version) && version.modified >= prior.version.modified {
-		index.offset, index.readRecord, index.bytes = prior.offset, prior.readRecord, prior.bytes
-		index.requests = maps.Clone(prior.requests)
-	}
 	scanErr := ErrPathChanged
 	err := withMessageJournal(ctx, workspace, id, func(f *os.File, _ historyOpenFunc, current messageVersion) error {
 		if versionIncludes(current, version) {
@@ -198,7 +71,7 @@ func readRequestEvidenceIndex(ctx context.Context, workspace, id string, version
 		return nil, ctx.Err()
 	}
 	// Reopen to detect replacement as well as truncation during the scan.
-	// A failed or changing snapshot must never seed the cache.
+	// A failed or changing snapshot cannot provide request evidence.
 	stable := false
 	err = withMessageJournal(ctx, workspace, id, func(_ *os.File, _ historyOpenFunc, current messageVersion) error {
 		stable = current == version || scanErr == nil && versionIncludes(current, version)
@@ -256,6 +129,7 @@ func (index *requestEvidenceIndex) addRecord(line []byte, sessionID string) erro
 	var fields struct {
 		LogSeq         json.RawMessage `json:"log_seq"`
 		Kind           json.RawMessage `json:"kind"`
+		Epoch          json.RawMessage `json:"epoch"`
 		Boundary       bool            `json:"import_boundary"`
 		ID             json.RawMessage `json:"id"`
 		Message        evidenceMessage `json:"message"`
@@ -282,9 +156,17 @@ func (index *requestEvidenceIndex) addRecord(line []byte, sessionID string) erro
 	if kind == "" {
 		return errors.New("request history record has no kind")
 	}
-	if kind == "truncate" && fields.Boundary {
-		index.requests = make(map[string]RequestEvidence)
-		index.bytes = 0
+	var seq uint64
+	_ = json.Unmarshal(fields.LogSeq, &seq)
+	index.lastSeq = max(index.lastSeq, seq)
+	if kind == "truncate" {
+		var epoch uint64
+		_ = json.Unmarshal(fields.Epoch, &epoch)
+		index.epoch = max(index.epoch, epoch)
+		if fields.Boundary {
+			index.requests = make(map[string]RequestEvidence)
+			index.boundary = seq
+		}
 	}
 	rejected := kind == "run_end" && fields.PreLLMRejected && fields.Outcome == "failed"
 	switch {
@@ -319,13 +201,8 @@ func (index *requestEvidenceIndex) addRecord(line []byte, sessionID string) erro
 		_ = json.Unmarshal(fields.RunID, &run)
 	}
 
-	result, exists := index.requests[id]
-	if exists {
-		index.bytes -= len(result.ExecutionID)
-	} else {
-		result.RequestID = id
-		index.bytes += 128 + len(id)
-	}
+	result := index.requests[id]
+	result.RequestID = id
 	if run == "" || (!rejected && recordID == "") || result.Status == "unknown" || result.ExecutionID != "" && result.ExecutionID != run {
 		result.Status = "unknown"
 		result.Reason = "request_identity_incomplete_or_conflicting"
@@ -336,7 +213,6 @@ func (index *requestEvidenceIndex) addRecord(line []byte, sessionID string) erro
 		result.ExecutionID = run
 		result.PreLLMRejected = result.PreLLMRejected || rejected
 	}
-	index.bytes += len(result.ExecutionID)
 	index.requests[id] = result
 	return nil
 }

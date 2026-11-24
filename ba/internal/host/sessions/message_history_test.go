@@ -1,7 +1,6 @@
 package sessions
 
 import (
-	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -88,12 +87,6 @@ func TestMessageHistoryIndexUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRead(inputs, "message/replaced/false")
-	messageHistoryCache.Lock()
-	cached := messageHistoryCache.indexes[root].Value.(messageCacheEntry).index
-	messageHistoryCache.Unlock()
-	if cached.version.modified != oldTime.UnixNano() {
-		t.Fatal("replacement with an older mtime was not cached")
-	}
 
 	write(path, `{"kind":"message","id":"modified","message":{"role":"tool"}}`+"\n")
 	if err := os.Chtimes(path, oldTime, oldTime); err != nil {
@@ -128,9 +121,9 @@ func TestMessageFlightCancellation(t *testing.T) {
 	second := request(ctx2)
 	deadline := time.Now().Add(time.Second)
 	for {
-		messageHistoryCache.Lock()
-		refs := messageHistoryCache.flights[key].refs
-		messageHistoryCache.Unlock()
+		messageHistoryFlights.Lock()
+		refs := messageHistoryFlights.flights[key].refs
+		messageHistoryFlights.Unlock()
 		if refs == 2 {
 			break
 		}
@@ -239,35 +232,5 @@ func TestMessageHistoryRetriesConcurrentTruncate(t *testing.T) {
 	})
 	if err != nil || reads != 2 || len(result) != 1 || string(result[0]) != "c" {
 		t.Fatalf("retry result = %q, reads = %d, err = %v", result, reads, err)
-	}
-}
-
-func TestMessageCacheRetainsLargeMultiSessionWorkingSet(t *testing.T) {
-	cache := messageCacheState{
-		indexes: make(map[string]*list.Element),
-		flights: make(map[messageFlightKey]*messageFlight),
-	}
-	sample := messageRecord{id: "msg-0001", parent: "msg-0000", kind: "message", inputRun: "ex_1234567890", role: "user"}
-	perSession := 10_000 * sample.size()
-	for i := range 25 {
-		path := fmt.Sprintf("/w/s-%02d", i)
-		cache.storeIndex(path, &messageIndex{
-			version: messageVersion{identity: path, size: 100 << 20, modified: 1},
-			bytes:   perSession,
-		})
-	}
-	if got := len(cache.indexes); got != 25 {
-		t.Fatalf("retained sessions = %d, want 25 (bytes=%d, cap=%d)", got, cache.bytes, messageHistoryCacheBytes)
-	}
-	// Exceeding the byte cap still evicts the oldest entries.
-	cache.storeIndex("/w/huge", &messageIndex{
-		version: messageVersion{identity: "huge", size: 1, modified: 1},
-		bytes:   messageHistoryCacheBytes - perSession + 1,
-	})
-	if cache.bytes > messageHistoryCacheBytes {
-		t.Fatalf("cache bytes %d exceeded cap %d", cache.bytes, messageHistoryCacheBytes)
-	}
-	if _, ok := cache.indexes["/w/s-00"]; ok {
-		t.Fatal("expected oldest session /w/s-00 to be evicted when cap exceeded")
 	}
 }

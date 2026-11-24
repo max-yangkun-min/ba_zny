@@ -194,6 +194,7 @@ type messageHistoryLoader interface {
 // <workspace>/<session-id>/.blade/history/session.jsonl.
 type FileHistoryLoader struct {
 	Workspace           string
+	Projection          *sessions.HistoryProjection
 	RuntimeRoot         string
 	VersionPathResolver func(context.Context, string) (string, error)
 	// SessionIndex is optional for fixture callers.  Production supplies the
@@ -270,7 +271,7 @@ func (l FileHistoryLoader) RunResult(ctx context.Context, sessionID, runID strin
 }
 
 func (l FileHistoryLoader) ReadMessages(ctx context.Context, sessionID string, query sessions.MessageHistoryQuery, owner bool, encode func(sessions.Entry, bool) ([]byte, error)) ([][]byte, error) {
-	response, err := sessions.ReadMessageHistory(ctx, l.Workspace, sessionID, query, owner, encode)
+	response, err := l.Projection.ReadMessages(ctx, l.Workspace, sessionID, query, owner, encode)
 	if err != nil && ctx.Err() == nil {
 		err = l.mapReadError(ctx, sessionID, err)
 	}
@@ -1089,7 +1090,7 @@ func (l FileHistoryLoader) RequestEvidence(ctx context.Context, sessionID, reque
 	if err := l.WorkspaceVersion(ctx, sessionID); err != nil {
 		return sessions.RequestEvidence{}, err
 	}
-	return sessions.ReadRequestEvidenceContextAt(ctx, l.Workspace, sessionID, requestID)
+	return l.Projection.RequestEvidence(ctx, l.Workspace, sessionID, requestID)
 }
 
 // History serves GET /api/sessions/{session_id}/history.
