@@ -7,12 +7,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
+from blade_agent.host.db import get_engine as get_db_engine
 from blade_agent.host.solutions import BuiltinSolutionRef, HubSolutionRef
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_engine, get_user_db
 from auth_test_utils import get_current_auth_harness
-from tests.test_memory_service import FakeMem0Client
 
 
 pytestmark = pytest.mark.usefixtures("offline_app_runtime")
@@ -26,7 +27,6 @@ def _make_client(tmp_path: Path) -> TestClient:
     app = create_app(
         workspace=workspace,
 
-        memory_client=FakeMem0Client(),
     )
     return TestClient(app)
 
@@ -147,6 +147,12 @@ class TestUpdateMemory:
         store = get_engine().memory_store
         ids = _seed(store)
 
+        with get_db_engine(tmp_path / "workspace" / ".sessions.db").begin() as conn:
+            conn.execute(
+                text("UPDATE memories SET mem0_id = :legacy WHERE id = :id"),
+                {"legacy": "old-vector", "id": ids[0]},
+            )
+
         resp = client.put(
             f"/api/memories/{ids[0]}",
             json={"content": "更新后内容", "mem0_id": "client-supplied"},
@@ -155,6 +161,7 @@ class TestUpdateMemory:
 
         assert resp.status_code == 200
         assert resp.json()["content"] == "更新后内容"
+        assert resp.json()["mem0_id"] == "old-vector"
 
     def test_update_skill_comment_skill_name_syncs_owner(self, tmp_path: Path):
         client = _make_client(tmp_path)
@@ -308,11 +315,13 @@ class TestCreateMemory:
 
     def test_create_user_isolation(self, tmp_path: Path):
         client = _make_client(tmp_path)
-        client.post(
+        created = client.post(
             "/api/memories",
-            json={"content": "u1 的偏好", "type": "feedback"},
+            json={"content": "u1 的偏好", "type": "feedback", "mem0_id": "client-supplied"},
             headers=_auth("u1"),
         )
+        assert created.status_code == 201
+        assert created.json()["mem0_id"] is None
         u2_list = client.get("/api/memories", headers=_auth("u2"))
         assert u2_list.json()["total"] == 0
 

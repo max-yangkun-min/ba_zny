@@ -13,7 +13,7 @@ from ..topic_assets import TopicAssetSelection, load_topic_asset_directory, reso
 from ..memory import (
     MemoryInjectionCoordinator,
     MemoryStore,
-    MemoryService,
+    LexicalMemoryService,
 )
 from ..paths import with_home_alias
 from ..prompting.assembler import load_context_for_snapshot
@@ -150,7 +150,7 @@ class RuntimeQueryServices:
         sandbox_agents_md_resolver: Callable[[str], Awaitable[str | None]] | None = None,
         browser_capability_resolver: Callable[[str], Awaitable[dict[str, object] | None]] | None = None,
         memory_store: MemoryStore | None = None,
-        memory_service: MemoryService | None = None,
+        memory_service: LexicalMemoryService | None = None,
         session_access_host_resolver: Callable[[str], str | None] | None = None,
         builtin_skills: Sequence[SkillMeta] = (),
         platform_capabilities_resolver: Callable[[str], dict[str, Any]] | None = None,

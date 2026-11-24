@@ -130,7 +130,7 @@ func TestRunnerFinalizationGuardCoversEffectsTransaction(t *testing.T) {
 				}
 				for query, expected := range map[string]int{
 					`SELECT COUNT(*) FROM memories`:                                              memory,
-					`SELECT COUNT(*) FROM session_memory_index_pending`:                          memory,
+					`SELECT COUNT(*) FROM session_memory_index_pending`:                          0,
 					`SELECT COUNT(*) FROM sessions WHERE feedback_eligible_entry_id IS NOT NULL`: feedback,
 					`SELECT COUNT(*) FROM session_pending_finalization`:                          1 - want,
 				} {

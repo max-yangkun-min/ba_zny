@@ -1,8 +1,7 @@
-"""Run a small memory-effect comparison.
+"""Retired memory-effect comparison for the former vector backend.
 
-Usage:
-  uv run python docs/specs/260520-mem0-memory-gateway/memory_effect_eval.py \
-    --embedding-model .blade/memory/models/google/embeddinggemma-300m
+This script is preserved as historical evidence and requires the code and
+dependencies from before the Mem0/Chroma retirement.
 
 The script compares:
 1. mem0 only: add raw conversation snippets into mem0 and search them back.

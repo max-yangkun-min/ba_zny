@@ -1,13 +1,4 @@
 version: 1
-mode: auto
-
-vector:
-  provider: openai_compatible
-  model: text-embedding-v4
-  base_url: https://api.siliconflow.cn/v1
-  api_key_env: SILICONFLOW_API_KEY
-  dims: 1024
-
 lexical:
   tokenizer: simple
   min_score: 0.05

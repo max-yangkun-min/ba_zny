@@ -30,7 +30,6 @@ from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.host.sessions.payload_cleanup import cleanup_loop
 from blade_agent.host.worker_roles import is_primary_worker
 from blade_agent.host._engine_runtime import UserHomeUnavailableError
-from blade_agent.host.memory import Mem0Client
 from blade_agent.host.session_asset_store import SessionAssetStore
 from .env_validation import validate_retired_skill_sources
 from blade_agent.host.service_endpoints import validate_service_endpoints_at_startup
@@ -499,7 +498,6 @@ def _serve_frontend(
 
 def create_app(
     workspace: Path | None = None,
-    memory_client: Mem0Client | None = None,
 ) -> FastAPI:
     """Create and configure the FastAPI + Socket.IO application."""
     app_start = time.perf_counter()
@@ -527,7 +525,7 @@ def create_app(
     load_auth_config()
     validate_service_endpoints_at_startup()
     mark_startup_stage("load_auth_config")
-    init_deps(workspace, memory_client=memory_client)
+    init_deps(workspace)
     mark_startup_stage("init_deps")
     auth = get_auth()
     session_secret = resolve_session_secret(auth.config)
@@ -669,7 +667,6 @@ def create_app(
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
 
-        runner_lifecycle.start()
         try:
             yield
         finally:

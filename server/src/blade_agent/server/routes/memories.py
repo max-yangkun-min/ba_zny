@@ -8,7 +8,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from blade_agent.host.memory import MEMORY_CONTENT_MAX_LENGTH, MemoryServiceError
+from blade_agent.host.memory import MEMORY_CONTENT_MAX_LENGTH
 from blade_agent.host.solutions import (
     SolutionNotFound,
     solution_ref_manifest_id,
@@ -220,39 +220,14 @@ def create_memory(
             owner = user_id
         owner = _validate_biz_role_owner(auth=auth, scope=scope, owner=owner)
     service = _get_memory_service()
-    try:
-        if record_type == "skill_comment":
-            if service is not None:
-                new_id = service.add_skill_comment(
-                    type=body.type,
-                    content=body.content,
-                    source_session=MANUAL_SOURCE_SESSION,
-                    user_id=user_id,
-                    skill_name=owner,
-                    topic=body.topic,
-                    write_reason=body.write_reason,
-                )
-            else:
-                new_id = store.add(
-                    type=body.type,
-                    content=body.content,
-                    source_session=MANUAL_SOURCE_SESSION,
-                    user_id=user_id,
-                    skill_name=owner,
-                    record_type="skill_comment",
-                    scope="skill_comment",
-                    owner=owner,
-                    topic=body.topic,
-                    write_reason=body.write_reason,
-                )
-        elif service is not None:
-            new_id = service.add_memory(
+    if record_type == "skill_comment":
+        if service is not None:
+            new_id = service.add_skill_comment(
                 type=body.type,
                 content=body.content,
                 source_session=MANUAL_SOURCE_SESSION,
                 user_id=user_id,
-                scope=scope,
-                owner=owner,
+                skill_name=owner,
                 topic=body.topic,
                 write_reason=body.write_reason,
             )
@@ -262,16 +237,37 @@ def create_memory(
                 content=body.content,
                 source_session=MANUAL_SOURCE_SESSION,
                 user_id=user_id,
-                skill_name=skill_name or None,
-                record_type=record_type,
-                scope=scope,
+                skill_name=owner,
+                record_type="skill_comment",
+                scope="skill_comment",
                 owner=owner,
                 topic=body.topic,
-                mem0_id=body.mem0_id,
                 write_reason=body.write_reason,
             )
-    except MemoryServiceError as exc:
-        raise HTTPException(502, str(exc)) from exc
+    elif service is not None:
+        new_id = service.add_memory(
+            type=body.type,
+            content=body.content,
+            source_session=MANUAL_SOURCE_SESSION,
+            user_id=user_id,
+            scope=scope,
+            owner=owner,
+            topic=body.topic,
+            write_reason=body.write_reason,
+        )
+    else:
+        new_id = store.add(
+            type=body.type,
+            content=body.content,
+            source_session=MANUAL_SOURCE_SESSION,
+            user_id=user_id,
+            skill_name=skill_name or None,
+            record_type=record_type,
+            scope=scope,
+            owner=owner,
+            topic=body.topic,
+            write_reason=body.write_reason,
+        )
     mem = store.get(new_id, user_id=user_id)
     if mem is None:
         raise HTTPException(500, "Memory created but not retrievable")
@@ -390,15 +386,12 @@ def update_memory(
         update_kwargs["owner"] = next_owner
 
     service = _get_memory_service()
-    try:
-        if service is not None:
-            ok = service.update_memory(memory_id=memory_id, user_id=user_id, **update_kwargs)
-        else:
-            ok = store.update(memory_id, user_id=user_id, **update_kwargs)
-        if not ok:
-            raise HTTPException(404, "Memory not found")
-    except MemoryServiceError as exc:
-        raise HTTPException(502, str(exc)) from exc
+    if service is not None:
+        ok = service.update_memory(memory_id=memory_id, user_id=user_id, **update_kwargs)
+    else:
+        ok = store.update(memory_id, user_id=user_id, **update_kwargs)
+    if not ok:
+        raise HTTPException(404, "Memory not found")
 
     mem = store.get(memory_id, user_id=user_id)
     if mem is None:
@@ -420,19 +413,16 @@ def patch_memory(
 
     if is_owner:
         service = _get_memory_service()
-        try:
-            if service is not None:
-                ok = service.update_memory(
-                    memory_id=memory_id,
-                    user_id=user_id,
-                    disabled=int(body.disabled),
-                )
-            else:
-                ok = store.update(memory_id, user_id=user_id, disabled=int(body.disabled))
-            if not ok:
-                raise HTTPException(404, "Memory not found")
-        except MemoryServiceError as exc:
-            raise HTTPException(502, str(exc)) from exc
+        if service is not None:
+            ok = service.update_memory(
+                memory_id=memory_id,
+                user_id=user_id,
+                disabled=int(body.disabled),
+            )
+        else:
+            ok = store.update(memory_id, user_id=user_id, disabled=int(body.disabled))
+        if not ok:
+            raise HTTPException(404, "Memory not found")
     else:
         store.set_user_override(memory_id, user_id, body.disabled)
 
@@ -449,15 +439,12 @@ def delete_memory(
 ):
     store = _get_memory_store()
     service = _get_memory_service()
-    try:
-        if service is not None:
-            ok = service.delete_memory(memory_id=memory_id, user_id=user_id)
-        else:
-            ok = store.delete(memory_id, user_id=user_id)
-        if not ok:
-            raise HTTPException(404, "Memory not found")
-    except MemoryServiceError as exc:
-        raise HTTPException(502, str(exc)) from exc
+    if service is not None:
+        ok = service.delete_memory(memory_id=memory_id, user_id=user_id)
+    else:
+        ok = store.delete(memory_id, user_id=user_id)
+    if not ok:
+        raise HTTPException(404, "Memory not found")
     return {"ok": True}
 
 

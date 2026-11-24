@@ -1,4 +1,4 @@
-"""Lexical memory retrieval fallback."""
+"""Lexical memory retrieval."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from typing import Any
 
 import jieba
 
-from .service import MemoryService
 from .store import _UNSET, MemoryStore
 
 
@@ -108,29 +107,12 @@ def _tokenize_document_text(text: str) -> list[str]:
     return tokenize_memory_text(text)
 
 
-class LexicalMemoryService(MemoryService):
+class LexicalMemoryService:
     """Coordinates blade-agent memory rows with BM25-like lexical retrieval."""
 
     def __init__(self, *, store: MemoryStore, min_score: float = 0.3) -> None:
         self._store = store
         self._min_score = min_score
-
-    def index_memory(
-        self,
-        *,
-        content: str,
-        source_session: str,
-        user_id: str | None,
-        scope: str,
-        owner: str,
-        topic: str | None,
-        type: str,
-    ) -> str | None:
-        """Canonical SQL rows are already searchable; no external index exists."""
-        return None
-
-    def delete_memory_index(self, index_id: str) -> None:
-        """Lexical retrieval has no external index to clean up."""
 
     def add_memory(
         self,

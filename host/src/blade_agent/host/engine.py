@@ -44,11 +44,7 @@ from .runner_port import RunBusyError, RunRejectedError, RunnerPort, RunnerReque
 from .llm import EngineConfig, PayloadLoggingLLMClient
 from .memory import (
     LexicalMemoryService,
-    Mem0Client,
-    MemoryEngineConfig,
-    MemoryService,
     MemoryStore,
-    create_mem0_client,
     load_memory_backend_config,
 )
 from .orchestrator import (
@@ -113,8 +109,7 @@ class Engine(
         session_manager: SessionManager | None = None,
         tool_registry: ToolRegistry | None = None,
         memory_store: MemoryStore | None = None,
-        memory_service: MemoryService | None = None,
-        memory_client: Mem0Client | None = None,
+        memory_service: LexicalMemoryService | None = None,
         runner: RunnerPort | None = None,
         user_profile_provider: UserProfileProvider | None = None,
         project_title_callbacks: ProjectTitleCallbacks | None = None,
@@ -245,43 +240,14 @@ class Engine(
             self._memory_store = MemoryStore(self._workspace / ".sessions.db")
         self._memory_service = memory_service
         if self._memory_service is None:
-            if memory_client is None:
-                memory_config = load_memory_backend_config(
-                    config.memory_config_path,
-                    workspace=self._workspace,
-                )
-                if memory_config.mode != "lexical" and memory_config.vector_configured:
-                    chroma_path = self._workspace / ".memory" / "chroma"
-                    memory_client = create_mem0_client(
-                        MemoryEngineConfig(
-                            chroma_path=chroma_path,
-                            chroma_collection=memory_config.vector.collection,
-                            llm_model=config.model,
-                            llm_api_key=config.api_key,
-                            llm_base_url=config.base_url,
-                            embedding_provider=memory_config.vector.provider,
-                            embedding_model=memory_config.vector.model,
-                            embedding_base_url=memory_config.vector.base_url,
-                            embedding_api_key=memory_config.vector.resolved_api_key,
-                            embedding_dims=memory_config.vector.dims,
-                        )
-                    )
-                elif memory_config.mode == "vector":
-                    raise RuntimeError(
-                        "memory config mode is vector, but vector.provider/vector.model is missing"
-                    )
-                else:
-                    self._memory_service = LexicalMemoryService(
-                        store=self._memory_store,
-                        min_score=memory_config.lexical.min_score,
-                    )
-            if self._memory_service is None:
-                if memory_client is None:
-                    raise RuntimeError("memory service initialization failed")
-                self._memory_service = MemoryService(
-                    store=self._memory_store,
-                    client=memory_client,
-                )
+            memory_config = load_memory_backend_config(
+                config.memory_config_path,
+                workspace=self._workspace,
+            )
+            self._memory_service = LexicalMemoryService(
+                store=self._memory_store,
+                min_score=memory_config.lexical.min_score,
+            )
         mark_stage("memory")
         self._env_resolver: EnvResolver | None = None
         self._session_api_key_resolver: Callable[[str], str | None] | None = None
@@ -391,7 +357,7 @@ class Engine(
         return self._memory_store
 
     @property
-    def memory_service(self) -> MemoryService | None:
+    def memory_service(self) -> LexicalMemoryService | None:
         return self._memory_service
 
     @property

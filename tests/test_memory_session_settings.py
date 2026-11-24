@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 from auth_test_utils import get_current_auth_harness
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_engine, get_user_db
-from tests.test_memory_service import FakeMem0Client
 
 
 pytestmark = pytest.mark.usefixtures("offline_app_runtime")
@@ -24,7 +23,6 @@ def _client(tmp_path: Path) -> TestClient:
         create_app(
             workspace=workspace,
 
-            memory_client=FakeMem0Client(),
         )
     )
 

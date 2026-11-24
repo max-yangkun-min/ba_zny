@@ -178,7 +178,6 @@ type memoryOperation struct {
 	Topic          *string `json:"topic"`
 	Reason         *string `json:"write_reason"`
 	TargetMemoryID *int64  `json:"target_memory_id"`
-	TargetMem0ID   *string `json:"target_mem0_id,omitempty"`
 	LegacyID       *int64  `json:"legacy_id"`
 }
 
@@ -340,17 +339,6 @@ func newRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 					op.Owner = *op.SkillName
 				}
 			}
-			op.TargetMem0ID = nil
-			if op.Action == "replace" && op.TargetMemoryID != nil {
-				var old sql.NullString
-				err = tx.QueryRowContext(ctx, `SELECT mem0_id FROM memories WHERE id=`+b(1)+` AND scope=`+b(2)+` AND owner=`+b(3), *op.TargetMemoryID, op.Scope, op.Owner).Scan(&old)
-				if err != nil && !errors.Is(err, sql.ErrNoRows) {
-					return err
-				}
-				if old.Valid && old.String != "" {
-					op.TargetMem0ID = &old.String
-				}
-			}
 			var id int64
 			err = tx.QueryRowContext(ctx, `INSERT INTO memories(type,content,source_session,user_id,skill_name,created_at,updated_at,record_type,scope,owner,topic,write_reason) VALUES(`+b(1)+`,`+b(2)+`,`+b(3)+`,`+b(4)+`,`+b(5)+`,`+b(6)+`,`+b(7)+`,`+b(8)+`,`+b(9)+`,`+b(10)+`,`+b(11)+`,`+b(12)+`) RETURNING id`, op.Type, op.Content, job.SessionID, op.UserID, op.SkillName, now, now, recordType, op.Scope, op.Owner, op.Topic, op.Reason).Scan(&id)
 			if err != nil {
@@ -365,12 +353,7 @@ func newRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 					return err
 				}
 			}
-			if recordType == "memory" && op.Action != "legacy_add" {
-				payload, _ := json.Marshal(op)
-				if _, err = tx.ExecContext(ctx, `INSERT INTO session_memory_index_pending(memory_id,payload) VALUES(`+b(1)+`,`+b(2)+`) ON CONFLICT(memory_id) DO NOTHING`, id, string(payload)); err != nil {
-					return err
-				}
-			}
+
 		}
 		return nil
 	}

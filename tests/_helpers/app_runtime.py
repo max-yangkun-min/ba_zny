@@ -50,7 +50,6 @@ def offline_app_runtime(monkeypatch, offline_model_http):
     )
     monkeypatch.setattr(deps, "get_runner_redis", lambda: transport)
     monkeypatch.setattr(RunnerLifecycle, "prepare", AsyncMock())
-    monkeypatch.setattr(RunnerLifecycle, "start", lambda self: None)
     monkeypatch.setattr(RunnerLifecycle, "close", AsyncMock())
 
 

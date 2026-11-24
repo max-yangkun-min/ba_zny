@@ -2,47 +2,15 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from blade_agent.host.memory import (
     LexicalMemoryService,
-    MemoryService,
-    MemoryServiceError,
     MemoryStore,
     load_memory_backend_config,
 )
-from blade_agent.host.memory.service import MemoryEngineConfig, create_mem0_client
 from blade_agent.host.memory.lexical import tokenize_memory_text
-
-
-class FakeMem0Client:
-    def __init__(self) -> None:
-        self.add_calls: list[dict[str, Any]] = []
-        self.search_calls: list[dict[str, Any]] = []
-        self.update_calls: list[dict[str, Any]] = []
-        self.delete_calls: list[str] = []
-
-    def add(self, messages, *, user_id=None, metadata=None, infer=True):
-        self.add_calls.append(
-            {"messages": messages, "user_id": user_id, "metadata": metadata, "infer": infer}
-        )
-        return {"id": f"mem0-{len(self.add_calls)}"}
-
-    def search(self, query, *, user_id=None, filters=None, limit=None, top_k=None):
-        self.search_calls.append(
-            {"query": query, "user_id": user_id, "filters": filters, "limit": limit, "top_k": top_k}
-        )
-        return [{"id": "mem0-1", "memory": "PRD 偏好", "score": 3.0}]
-
-    def update(self, memory_id, data):
-        self.update_calls.append({"memory_id": memory_id, "data": data})
-        return {"id": memory_id, "memory": data}
-
-    def delete(self, memory_id):
-        self.delete_calls.append(memory_id)
-        return {"id": memory_id}
 
 
 def _store() -> MemoryStore:
@@ -85,10 +53,9 @@ def test_memory_store_migrates_anonymous_user_memory_owner_to_empty_string(
     assert row["owner"] == ""
 
 
-def test_memory_service_add_memory_writes_mem0_and_store() -> None:
+def test_memory_service_add_memory_writes_canonical_row() -> None:
     store = _store()
-    client = FakeMem0Client()
-    service = MemoryService(store=store, client=client)
+    service = LexicalMemoryService(store=store)
 
     memory_id = service.add_memory(
         type="feedback",
@@ -103,18 +70,15 @@ def test_memory_service_add_memory_writes_mem0_and_store() -> None:
 
     row = store.get(memory_id, user_id="u1")
     assert row is not None
-    assert row["mem0_id"] == "mem0-1"
+    assert row["mem0_id"] is None
     assert row["record_type"] == "memory"
     assert row["scope"] == "user"
     assert row["owner"] == "u1"
-    assert client.add_calls[0]["metadata"]["topic"] == "prd_structure"
-    assert client.add_calls[0]["infer"] is False
 
 
-def test_memory_service_skill_comment_does_not_write_mem0() -> None:
+def test_memory_service_writes_skill_comment() -> None:
     store = _store()
-    client = FakeMem0Client()
-    service = MemoryService(store=store, client=client)
+    service = LexicalMemoryService(store=store)
 
     comment_id = service.add_skill_comment(
         type="feedback",
@@ -129,13 +93,11 @@ def test_memory_service_skill_comment_does_not_write_mem0() -> None:
     assert row is not None
     assert row["record_type"] == "skill_comment"
     assert row["mem0_id"] is None
-    assert client.add_calls == []
 
 
 def test_memory_service_replace_disables_old_row() -> None:
     store = _store()
-    client = FakeMem0Client()
-    service = MemoryService(store=store, client=client)
+    service = LexicalMemoryService(store=store)
     old_id = service.add_memory(
         type="feedback",
         content="旧偏好",
@@ -162,13 +124,11 @@ def test_memory_service_replace_disables_old_row() -> None:
     assert old_row is not None
     assert old_row["disabled"] == 1
     assert old_row["superseded_by"] == new_id
-    assert client.delete_calls == ["mem0-1"]
 
 
 def test_memory_service_replace_can_supersede_biz_role_memory_from_other_user() -> None:
     store = _store()
-    client = FakeMem0Client()
-    service = MemoryService(store=store, client=client)
+    service = LexicalMemoryService(store=store)
     owner = "solution:dev/biz_role:frontend"
     old_id = service.add_memory(
         type="feedback",
@@ -196,235 +156,25 @@ def test_memory_service_replace_can_supersede_biz_role_memory_from_other_user() 
     assert old_row is not None
     assert old_row["disabled"] == 1
     assert old_row["superseded_by"] == new_id
-    assert client.delete_calls == ["mem0-1"]
-
-
-def test_memory_service_update_and_delete_sync_mem0() -> None:
-    store = _store()
-    client = FakeMem0Client()
-    service = MemoryService(store=store, client=client)
-    memory_id = service.add_memory(
-        type="feedback",
-        content="旧内容",
-        source_session="s1",
-        user_id="u1",
-        scope="user",
-        owner="u1",
-    )
-
-    assert service.update_memory(memory_id=memory_id, user_id="u1", content="新内容")
-    assert client.update_calls == [{"memory_id": "mem0-1", "data": "新内容"}]
-
-    assert service.delete_memory(memory_id=memory_id, user_id="u1")
-    assert client.delete_calls == ["mem0-1"]
-    assert store.get(memory_id, user_id="u1") is None
-
-
-def test_memory_service_delete_survives_mem0_failure() -> None:
-    """向量库删不掉也要把记忆删干净，否则用户点了删除毫无反应。"""
-    store = _store()
-    client = FakeMem0Client()
-    service = MemoryService(store=store, client=client)
-    memory_id = service.add_memory(
-        type="feedback",
-        content="旧内容",
-        source_session="s1",
-        user_id="u1",
-        scope="user",
-        owner="u1",
-    )
-
-    def _boom(memory_id: str) -> None:
-        raise RuntimeError("mem0 unreachable")
-
-    client.delete = _boom  # type: ignore[method-assign]
-
-    assert service.delete_memory(memory_id=memory_id, user_id="u1")
-    assert store.get(memory_id, user_id="u1") is None
-
-
-def test_memory_service_reindexes_when_reenabled() -> None:
-    store = _store()
-    client = FakeMem0Client()
-    service = MemoryService(store=store, client=client)
-    memory_id = service.add_memory(
-        type="feedback",
-        content="旧内容",
-        source_session="s1",
-        user_id="u1",
-        scope="user",
-        owner="u1",
-    )
-
-    assert service.update_memory(memory_id=memory_id, user_id="u1", disabled=1)
-    assert client.delete_calls == ["mem0-1"]
-    assert service.update_memory(memory_id=memory_id, user_id="u1", disabled=0)
-
-    row = store.get(memory_id, user_id="u1")
-    assert row is not None
-    assert row["mem0_id"] == "mem0-2"
-    assert len(client.add_calls) == 2
-
-
-def test_memory_service_does_not_update_mem0_while_disabled() -> None:
-    store = _store()
-    client = FakeMem0Client()
-    service = MemoryService(store=store, client=client)
-    memory_id = service.add_memory(
-        type="feedback",
-        content="旧内容",
-        source_session="s1",
-        user_id="u1",
-        scope="user",
-        owner="u1",
-    )
-
-    assert service.update_memory(memory_id=memory_id, user_id="u1", disabled=1)
-    assert service.update_memory(memory_id=memory_id, user_id="u1", content="禁用后编辑")
-
-    row = store.get(memory_id, user_id="u1")
-    assert row is not None
-    assert row["content"] == "禁用后编辑"
-    assert client.delete_calls == ["mem0-1"]
-    assert client.update_calls == []
-
-
-def test_memory_service_reindexes_when_metadata_changes() -> None:
-    store = _store()
-    client = FakeMem0Client()
-    service = MemoryService(store=store, client=client)
-    memory_id = service.add_memory(
-        type="feedback",
-        content="共享流程",
-        source_session="s1",
-        user_id="u1",
-        scope="user",
-        owner="u1",
-    )
-
-    assert service.update_memory(
-        memory_id=memory_id,
-        user_id="u1",
-        scope="biz_role",
-        owner="solution:dev/biz_role:frontend",
-        topic="review_flow",
-    )
-
-    row = store.get(memory_id, user_id="u1")
-    assert row is not None
-    assert row["mem0_id"] == "mem0-2"
-    assert client.delete_calls == ["mem0-1"]
-    assert client.add_calls[1]["metadata"]["scope"] == "biz_role"
-    assert client.add_calls[1]["metadata"]["owner"] == "solution:dev/biz_role:frontend"
-
-
-def test_memory_service_indexes_when_skill_comment_becomes_memory() -> None:
-    store = _store()
-    client = FakeMem0Client()
-    service = MemoryService(store=store, client=client)
-    memory_id = service.add_skill_comment(
-        type="feedback",
-        content="PRD 开头要写业务背景",
-        source_session="s1",
-        user_id="u1",
-        skill_name="prd",
-    )
-
-    assert service.update_memory(
-        memory_id=memory_id,
-        user_id="u1",
-        skill_name=None,
-        record_type="memory",
-        scope="user",
-        owner="u1",
-    )
-
-    row = store.get(memory_id, user_id="u1")
-    assert row is not None
-    assert row["record_type"] == "memory"
-    assert row["mem0_id"] == "mem0-1"
-    assert client.add_calls[0]["metadata"]["scope"] == "user"
-    assert client.add_calls[0]["metadata"]["owner"] == "u1"
-
-
-def test_memory_service_clears_mem0_id_when_memory_becomes_skill_comment() -> None:
-    store = _store()
-    client = FakeMem0Client()
-    service = MemoryService(store=store, client=client)
-    memory_id = service.add_memory(
-        type="feedback",
-        content="PRD 开头要写业务背景",
-        source_session="s1",
-        user_id="u1",
-        scope="user",
-        owner="u1",
-    )
-
-    assert service.update_memory(
-        memory_id=memory_id,
-        user_id="u1",
-        skill_name="prd",
-        record_type="skill_comment",
-        scope="skill_comment",
-        owner="prd",
-    )
-
-    row = store.get(memory_id, user_id="u1")
-    assert row is not None
-    assert row["record_type"] == "skill_comment"
-    assert row["mem0_id"] is None
-    assert client.delete_calls == ["mem0-1"]
-
-
-def test_memory_service_search_normalizes_chroma_distance() -> None:
-    store = _store()
-    store.add(
-        type="feedback",
-        content="PRD 偏好",
-        source_session="s1",
-        user_id="u1",
-        record_type="memory",
-        scope="user",
-        owner="u1",
-        mem0_id="mem0-1",
-    )
-    service = MemoryService(store=store, client=FakeMem0Client())
-
-    results = service.search_memory(
-        query="PRD",
-        user_id="u1",
-        scope="user",
-        owner="u1",
-    )
-
-    assert results[0]["normalized_score"] == 0.25
-    assert service._client.search_calls[0]["user_id"] is None
-    assert service._client.search_calls[0]["filters"]["user_id"] == "u1"
-    assert service._client.search_calls[0]["top_k"] == 32
 
 
 def test_memory_service_search_preserves_null_user_rows() -> None:
     store = _store()
     store.add(
         type="feedback",
-        content="本地偏好",
+        content="本地用户希望 PRD 先写业务背景。",
+        topic="prd",
         source_session="s1",
         user_id=None,
         record_type="memory",
         scope="user",
         owner="",
-        mem0_id="mem0-1",
     )
-    service = MemoryService(store=store, client=FakeMem0Client())
+    service = LexicalMemoryService(store=store)
 
-    results = service.search_memory(query="本地", user_id=None, scope="user", owner="")
+    results = service.search_memory(query="PRD 业务背景", user_id=None, scope="user", owner="")
 
     assert len(results) == 1
-    assert service._client.search_calls[0]["filters"] == {
-        "record_type": "memory",
-        "scope": "user",
-        "owner": "",
-    }
 
 
 def test_memory_service_search_biz_role_across_users() -> None:
@@ -441,24 +191,22 @@ def test_memory_service_search_biz_role_across_users() -> None:
         record_type="memory",
         scope="biz_role",
         owner=owner,
-        mem0_id="mem0-1",
     )
-    service = MemoryService(store=store, client=FakeMem0Client())
+    service = LexicalMemoryService(store=store)
 
     author_results = service.search_memory(
-        query="规范", user_id="author", scope="biz_role", owner=owner
+        query="角色共享规范", user_id="author", scope="biz_role", owner=owner
     )
     assert len(author_results) == 1
 
-    results = service.search_memory(query="规范", user_id="reader", scope="biz_role", owner=owner)
+    results = service.search_memory(query="角色共享规范", user_id="reader", scope="biz_role", owner=owner)
     assert len(results) == 0
 
     store.set_user_override(memory_id, "reader", False)
     results_after_optin = service.search_memory(
-        query="规范", user_id="reader", scope="biz_role", owner=owner
+        query="角色共享规范", user_id="reader", scope="biz_role", owner=owner
     )
     assert len(results_after_optin) == 1
-    assert "user_id" not in service._client.search_calls[-1]["filters"]
 
 
 def test_empty_lexical_memory_skips_tokenizer_and_sees_new_memory(monkeypatch) -> None:
@@ -660,107 +408,34 @@ def test_lexical_memory_tokenizer_uses_jieba_words() -> None:
     assert "背景" in tokens
 
 
-def test_memory_config_yaml_versioned_auto_vector(tmp_path) -> None:
+@pytest.mark.parametrize(
+    ("mode", "vector"),
+    [
+        ("auto", "{provider: openai_compatible, model: text-embedding-v4, dims: 1024}"),
+        ("vector", "{dims: invalid, api_key_env: MISSING_EMBEDDING_KEY}"),
+        ("vector", "invalid"),
+        ("lexical", "null"),
+    ],
+    ids=["auto", "vector-fields", "vector-section", "lexical"],
+)
+def test_memory_config_uses_lexical_settings(tmp_path, mode, vector) -> None:
     path = tmp_path / "memory.yaml"
     path.write_text(
-        """
-version: 1
-mode: auto
-vector:
-  provider: openai_compatible
-  model: text-embedding-v4
-  base_url: https://example.test/v1
-  api_key_env: TEST_EMBEDDING_KEY
-  dims: 1024
-lexical:
-  tokenizer: simple
-  min_score: 0.2
-""",
+        f"version: 1\nmode: {mode}\nvector: {vector}\nlexical: {{min_score: 0.2}}\n",
         encoding="utf-8",
     )
-
     config = load_memory_backend_config(path, workspace=tmp_path)
-
-    assert config.version == 1
-    assert config.mode == "auto"
-    assert config.vector.provider == "openai_compatible"
-    assert config.vector.model == "text-embedding-v4"
-    assert config.vector.dims == 1024
     assert config.lexical.min_score == 0.2
 
 
-def test_memory_config_defaults_to_lexical_ready_when_yaml_missing(tmp_path) -> None:
+@pytest.mark.parametrize("body", ["lexical: [", "lexical: []", "lexical: {min_score: invalid}"])
+def test_memory_config_still_validates_lexical_settings(tmp_path, body) -> None:
+    path = tmp_path / "memory.yaml"
+    path.write_text(f"version: 1\n{body}\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_memory_backend_config(path, workspace=tmp_path)
+
+
+def test_memory_config_defaults_when_yaml_missing(tmp_path) -> None:
     config = load_memory_backend_config(None, workspace=tmp_path)
-
-    assert config.version == 1
-    assert config.mode == "auto"
-    assert not config.vector_configured
-
-
-def test_create_mem0_client_builds_huggingface_config(monkeypatch, tmp_path) -> None:
-    captured: dict[str, Any] = {}
-    embedding_dir = tmp_path / "embedding-gemma-300m"
-    embedding_dir.mkdir()
-
-    class FakeMemory:
-        @classmethod
-        def from_config(cls, config):
-            captured["config"] = config
-            return FakeMem0Client()
-
-    monkeypatch.setitem(__import__("sys").modules, "mem0", type("M", (), {"Memory": FakeMemory}))
-
-    client = create_mem0_client(
-        MemoryEngineConfig(
-            chroma_path=tmp_path / "chroma",
-            llm_model="deepseek/deepseek-v4-flash",
-            llm_api_key="sk-test",
-            llm_base_url="https://openrouter.ai/api/v1",
-            embedding_model=str(embedding_dir),
-        )
-    )
-
-    assert isinstance(client, FakeMem0Client)
-    assert captured["config"]["vector_store"]["provider"] == "chroma"
-    assert captured["config"]["llm"]["config"]["model"] == "deepseek/deepseek-v4-flash"
-    assert captured["config"]["embedder"]["provider"] == "huggingface"
-    assert captured["config"]["embedder"]["config"]["model"] == str(embedding_dir)
-
-
-def test_create_mem0_client_builds_openai_compatible_embedding_config(monkeypatch, tmp_path) -> None:
-    captured: dict[str, Any] = {}
-
-    class FakeMemory:
-        @classmethod
-        def from_config(cls, config):
-            captured["config"] = config
-            return FakeMem0Client()
-
-    monkeypatch.setitem(__import__("sys").modules, "mem0", type("M", (), {"Memory": FakeMemory}))
-
-    client = create_mem0_client(
-        MemoryEngineConfig(
-            chroma_path=tmp_path / "chroma",
-            embedding_provider="openai_compatible",
-            embedding_model="text-embedding-v4",
-            embedding_base_url="https://example.test/v1",
-            embedding_api_key="sk-embedding",
-            embedding_dims=1024,
-        )
-    )
-
-    assert isinstance(client, FakeMem0Client)
-    assert captured["config"]["embedder"]["provider"] == "openai"
-    assert captured["config"]["embedder"]["config"]["model"] == "text-embedding-v4"
-    assert captured["config"]["embedder"]["config"]["openai_base_url"] == "https://example.test/v1"
-    assert captured["config"]["embedder"]["config"]["api_key"] == "sk-embedding"
-    assert captured["config"]["embedder"]["config"]["embedding_dims"] == 1024
-
-
-def test_create_mem0_client_requires_local_huggingface_model(tmp_path) -> None:
-    with pytest.raises(MemoryServiceError, match="Embedding model is required"):
-        create_mem0_client(
-            MemoryEngineConfig(
-                chroma_path=tmp_path / "chroma",
-            )
-        )
+    assert config.lexical.min_score == 0.05

@@ -105,7 +105,7 @@ async def test_memory_empty_result_marks_query_without_results() -> None:
 @pytest.mark.asyncio
 async def test_memory_failure_is_unavailable_not_empty() -> None:
     async def recall(_ctx: ContextLoadContext) -> dict[str, Any]:
-        raise RuntimeError("mem0 down")
+        raise RuntimeError("memory search unavailable")
 
     result = await load_memory_context(
         _ctx(query="q", services=ContextServices(memory_recall=recall))

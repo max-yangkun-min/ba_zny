@@ -7,16 +7,12 @@ from typing import Any
 
 import pytest
 
-from blade_agent.host.engine import Engine
-from blade_agent.host.llm import EngineConfig
 from blade_agent.host.memory import (
+    LexicalMemoryService,
     MemoryManagerAgent,
     MemoryManagerContext,
-    MemoryService,
     MemoryStore,
 )
-
-from tests.test_memory_service import FakeMem0Client
 
 
 class ToolCallLLM:
@@ -53,8 +49,8 @@ def _agent(llm: ToolCallLLM, store: MemoryStore) -> MemoryManagerAgent:
     return MemoryManagerAgent(llm=llm, service=_service(store), store=store)
 
 
-def _service(store: MemoryStore) -> MemoryService:
-    return MemoryService(store=store, client=FakeMem0Client())
+def _service(store: MemoryStore) -> LexicalMemoryService:
+    return LexicalMemoryService(store=store)
 
 
 def _store() -> MemoryStore:
@@ -296,46 +292,48 @@ async def test_memory_manager_agent_writes_skill_comment_only_for_current_skill(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("offline_model_metadata")
-async def test_engine_finalize_uses_memory_manager_agent_when_service_is_available(
-    tmp_path,
-) -> None:
-    store = _store()
+async def test_runner_finalization_stages_explicit_memory_request(tmp_path, monkeypatch) -> None:
+    from blade_agent.host.engine import Engine
+    from blade_agent.host.llm.config import EngineConfig
+    from blade_agent.server.runner_finalization import generate_finalization
+    from tests._helpers.history import bind_offline_history
+
     llm = ToolCallLLM([
-        _tool_call(
-            "write_memory",
-            {
-                "action": "add",
-                "record_type": "memory",
-                "scope": "user",
-                "owner": "u1",
-                "type": "feedback",
-                "topic": "prd_structure",
-                "content": "用户写 PRD 喜欢先背景再验收标准。",
-                "reason": "用户明确偏好",
-            },
-        ),
+        _tool_call("write_memory", {
+            "action": "add",
+            "record_type": "memory",
+            "scope": "user",
+            "owner": "u1",
+            "type": "feedback",
+            "topic": "prd_structure",
+            "content": "用户写 PRD 喜欢先写业务背景再写验收标准。",
+            "reason": "用户明确偏好",
+        }),
         _tool_call("finish", {"reason": "完成"}, id="call_2"),
     ])
-    engine = Engine(
+    engine = Engine(tmp_path / "workspace", EngineConfig(model_auth_mode="none"), llm_client=llm)
+    bind_offline_history(engine.session_manager, maintenance_owner=engine)
+    sid = engine.create_session("记录偏好", user_id="u1")
+    monkeypatch.setattr(engine, "_get_session_llm", lambda *_: llm)
+    job = {
+        "session_id": sid,
+        "run_id": "r1",
+        "branch_tip": "a1",
+        "task": "memory",
+        "run_end": {"status": "completed", "model": "fake"},
+        "entries": [
+            {"id": "u1", "kind": "message", "loop_name": "root", "log_seq": 2,
+             "message": {"role": "user", "content": "请记住我写 PRD 的偏好，以后先写业务背景再写验收标准。"}},
+            {"id": "a1", "parent_id": "u1", "kind": "message", "loop_name": "root", "log_seq": 3,
+             "message": {"role": "assistant", "content": "以后写 PRD 时会先写业务背景，再写验收标准。"}},
+        ],
+    }
 
-        tmp_path / "workspace",
-        EngineConfig(),
-        llm_client=llm,
-        memory_store=store,
-        memory_service=_service(store),
-    )
+    result = await generate_finalization(engine, job)
 
-    await engine.finalize_pending_memory_extraction(
-        "s1",
-        {
-            "messages": [{"role": "user", "content": "以后 PRD 先写背景。"}],
-            "user_id": "u1",
-            "skill_name": None,
-            "solution_id": None,
-            "biz_role_id": None,
-        },
-    )
-
-    items, _ = store.list_page("u1", record_type="memory", scope="user", owner="u1")
-    assert len(items) == 1
-    assert items[0]["topic"] == "prd_structure"
+    [operation] = result["data"]["memory_operations"]
+    assert operation["action"] == "add"
+    assert operation["topic"] == "prd_structure"
+    assert operation["source_session"] == sid
+    assert operation["user_id"] == "u1"
+    assert engine.memory_store.count() == 0

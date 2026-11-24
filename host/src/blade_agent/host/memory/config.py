@@ -2,35 +2,11 @@
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import yaml
-
-
-MemoryMode = Literal["auto", "vector", "lexical"]
-
-
-@dataclass(frozen=True, slots=True)
-class VectorMemoryConfig:
-    provider: str = ""
-    model: str = ""
-    base_url: str = ""
-    api_key: str = ""
-    api_key_env: str = ""
-    dims: int = 0
-    collection: str = "blade_agent_memory"
-
-    @property
-    def resolved_api_key(self) -> str:
-        if self.api_key:
-            return self.api_key
-        if self.api_key_env:
-            return os.getenv(self.api_key_env, "")
-        return ""
-
 
 @dataclass(frozen=True, slots=True)
 class LexicalMemoryConfig:
@@ -42,13 +18,7 @@ class LexicalMemoryConfig:
 @dataclass(frozen=True, slots=True)
 class MemoryBackendConfig:
     version: int = 1
-    mode: MemoryMode = "auto"
-    vector: VectorMemoryConfig = VectorMemoryConfig()
     lexical: LexicalMemoryConfig = LexicalMemoryConfig()
-
-    @property
-    def vector_configured(self) -> bool:
-        return bool(self.vector.provider and self.vector.model)
 
 
 def default_memory_config_path(workspace: Path) -> Path:
@@ -76,20 +46,10 @@ def load_memory_backend_config(path: str | Path | None, *, workspace: Path) -> M
     if mode not in {"auto", "vector", "lexical"}:
         raise ValueError(f"unsupported memory mode: {mode!r}")
 
-    vector_raw = _mapping(raw.get("vector"))
+    # Legacy auto/vector modes use lexical settings and ignore retired vector options.
     lexical_raw = _mapping(raw.get("lexical"))
     return MemoryBackendConfig(
         version=1,
-        mode=mode,  # type: ignore[arg-type]
-        vector=VectorMemoryConfig(
-            provider=str(vector_raw.get("provider") or ""),
-            model=str(vector_raw.get("model") or ""),
-            base_url=str(vector_raw.get("base_url") or ""),
-            api_key=str(vector_raw.get("api_key") or ""),
-            api_key_env=str(vector_raw.get("api_key_env") or ""),
-            dims=int(vector_raw.get("dims") or 0),
-            collection=str(vector_raw.get("collection") or "blade_agent_memory"),
-        ),
         lexical=LexicalMemoryConfig(
             tokenizer=str(lexical_raw.get("tokenizer") or "simple"),
             min_score=float(lexical_raw.get("min_score") or 0.05),

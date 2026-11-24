@@ -369,7 +369,6 @@ class RunnerLifecycle:
 
     def __init__(self, adapter: Any) -> None:
         self.adapter = adapter
-        self.tasks: list[asyncio.Task[Any]] = []
 
     async def prepare(self) -> None:
         client = self.adapter.client
@@ -414,15 +413,6 @@ class RunnerLifecycle:
                     pass
                 await asyncio.sleep(0.1)
 
-    def start(self) -> None:
-        if self.tasks:
-            return
-        if not is_primary_worker():
-            return
-        self.tasks = [
-            asyncio.create_task(self._memory_indexes(), name="runner-memory-index"),
-        ]
-
     async def _wait_python_ready(self) -> None:
         import httpx
         port = int(os.environ.get("BLADE_AGENT_INTERNAL_PORT", "18020"))
@@ -438,23 +428,5 @@ class RunnerLifecycle:
                     pass
                 await asyncio.sleep(0.1)
 
-    async def _memory_indexes(self) -> None:
-        import logging
-        from .runner_finalization import drain_memory_indexes
-        while True:
-            try:
-                service = self.adapter.engine.memory_service
-                if service is not None:
-                    await drain_memory_indexes(self.adapter.db, service)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logging.getLogger(__name__).exception("runner memory indexing failed; retrying")
-            await asyncio.sleep(10)
-
     async def close(self) -> None:
         await get_owned_run_settlements(self.adapter).close()
-        for task in self.tasks:
-            task.cancel()
-        await asyncio.gather(*self.tasks, return_exceptions=True)
-        self.tasks.clear()

@@ -112,18 +112,8 @@ func TestRunnerFinalizationEvictsLikeMemoryStore(t *testing.T) {
 					if generated != 1 {
 						t.Fatalf("regenerated on retry=%d", generated)
 					}
-					if action == "replace" {
-						var payload string
-						if err := f.DB.QueryRow(`SELECT payload FROM session_memory_index_pending`).Scan(&payload); err != nil {
-							t.Fatal(err)
-						}
-						var op map[string]any
-						if err := json.Unmarshal([]byte(payload), &op); err != nil {
-							t.Fatal(err)
-						}
-						if op["target_mem0_id"] != "vector-0" {
-							t.Fatalf("eviction lost replacement vector cleanup: %s", payload)
-						}
+					if err := f.DB.QueryRow(`SELECT COUNT(*) FROM memories WHERE content='new' AND mem0_id IS NULL`).Scan(&count); err != nil || count != 1 {
+						t.Fatalf("canonical memory count=%d err=%v", count, err)
 					}
 				})
 			}

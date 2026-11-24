@@ -321,7 +321,7 @@ export function MemoriesPage() {
           <div className="mb-6 rounded-lg border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-4 py-3 text-sm">
             <p className="font-medium text-[hsl(var(--swf-warning))]">记忆服务不可用</p>
             <p className="mt-1 text-muted-foreground">
-              请联系管理员检查 mem0、Chroma 和 embedding 模型配置。
+              请联系管理员检查记忆服务。
             </p>
           </div>
         )}

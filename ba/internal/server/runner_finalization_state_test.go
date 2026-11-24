@@ -196,7 +196,7 @@ func TestRunnerMemoryRechecksActiveRunBeforeEffects(t *testing.T) {
 				if tc.next == "unchanged" || tc.next == "manual-compaction" {
 					want = 1
 				}
-				if count != 1+want || indexes != want || disabled != (want == 1) || pending != 0 || generated != 1 {
+				if count != 1+want || indexes != 0 || disabled != (want == 1) || pending != 0 || generated != 1 {
 					t.Fatalf("memories=%d indexes=%d disabled=%v pending=%d generated=%d wantEffects=%d", count, indexes, disabled, pending, generated, want)
 				}
 			})

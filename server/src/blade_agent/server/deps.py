@@ -25,7 +25,6 @@ from blade_agent.host.db import get_host_id
 from blade_agent.host.agent_biz_role import AgentBizRoleStore
 from blade_agent.host.sessions import PayloadLogStore
 from blade_agent.host.sessions.manager import SessionManager
-from blade_agent.host.memory import Mem0Client
 from blade_agent.host.runner_reads import runner_read
 from blade_agent.host.sandbox.shell_env import rewrite_loopback_proxy
 from blade_agent.host.service_endpoints import public_service_url
@@ -379,11 +378,7 @@ def _resolve_engine_default_model(
     )
 
 
-def init_deps(
-    workspace: Path,
-    *,
-    memory_client: Mem0Client | None = None,
-) -> None:
+def init_deps(workspace: Path) -> None:
     global _engine, _user_db, _user_profile_provider, _agent_board_store
     global _chat_room_store, _chat_room_file_store, _feedback_store
     global _runtime_env_store, _session_access_host_store
@@ -473,7 +468,6 @@ def init_deps(
     engine = Engine(
         workspace_path=workspace,
         config=config,
-        memory_client=memory_client,
         user_profile_provider=user_profile_provider,
         project_title_callbacks=_project_title_callbacks(agent_board_store),
         probe_model_service=False,

@@ -7,15 +7,6 @@ from blade_agent.host.memory import MemoryInjectionCoordinator, MemoryStore
 from blade_agent.host.memory.lexical import LexicalMemoryService
 
 
-class FakeSearchService:
-    def search_memory(self, *, query, user_id, scope, owner, limit):
-        if scope == "user":
-            return [{"id": "mem0-user", "score": 0.1, "normalized_score": 0.9}]
-        if scope == "biz_role":
-            return [{"id": "mem0-role", "score": 0.2, "normalized_score": 0.83}]
-        return []
-
-
 def test_skill_comment_injection_can_exclude_general_memory() -> None:
     store = MemoryStore(Path("test.db"), conn=sqlite3.connect(":memory:"))
     store.add("feedback", "通用偏好", "s1", user_id="u1")
@@ -82,7 +73,6 @@ def test_chat_memory_injection_uses_query_for_user_and_biz_role_memory() -> None
         scope="user",
         owner="u1",
         topic="prd",
-        mem0_id="mem0-user",
     )
     role_id = store.add(
         "experience",
@@ -93,7 +83,6 @@ def test_chat_memory_injection_uses_query_for_user_and_biz_role_memory() -> None
         scope="biz_role",
         owner="solution:product/biz_role:frontend",
         topic="frontend_plan",
-        mem0_id="mem0-role",
     )
     store.add(
         "feedback",
@@ -103,9 +92,9 @@ def test_chat_memory_injection_uses_query_for_user_and_biz_role_memory() -> None
         skill_name="skill/a",
     )
 
-    result = MemoryInjectionCoordinator(store, FakeSearchService()).inject_for_chat(
+    result = MemoryInjectionCoordinator(store, LexicalMemoryService(store=store)).inject_for_chat(
         user_id="u1",
-        query="帮我写一个前端 PRD",
+        query="前端 组件拆分 PRD 业务背景",
         biz_role_owner="solution:product/biz_role:frontend",
         update_hit_count=False,
     )
@@ -124,10 +113,9 @@ def test_chat_memory_injection_supports_anonymous_user_memory() -> None:
         scope="user",
         owner="",
         topic="prd",
-        mem0_id="mem0-user",
     )
 
-    result = MemoryInjectionCoordinator(store, FakeSearchService()).inject_for_chat(
+    result = MemoryInjectionCoordinator(store, LexicalMemoryService(store=store)).inject_for_chat(
         user_id=None,
         query="帮我写一个 PRD",
         update_hit_count=False,
@@ -136,8 +124,9 @@ def test_chat_memory_injection_supports_anonymous_user_memory() -> None:
     assert [item["id"] for item in result["injected"]] == [memory_id]
 
 
-def test_chat_memory_injection_accepts_lexical_memory_ids() -> None:
-    store = MemoryStore(Path("test.db"), conn=sqlite3.connect(":memory:"))
+def test_chat_memory_injection_recalls_legacy_rows_by_canonical_id() -> None:
+    conn = sqlite3.connect(":memory:")
+    store = MemoryStore(Path("test.db"), conn=conn)
     memory_id = store.add(
         "feedback",
         "用户希望 PRD 先写业务背景。",
@@ -148,6 +137,9 @@ def test_chat_memory_injection_accepts_lexical_memory_ids() -> None:
         owner="u1",
         topic="prd",
     )
+
+    with conn:
+        conn.execute("UPDATE memories SET mem0_id = ? WHERE id = ?", ("old-vector", memory_id))
 
     result = MemoryInjectionCoordinator(store, LexicalMemoryService(store=store)).inject_for_chat(
         user_id="u1",

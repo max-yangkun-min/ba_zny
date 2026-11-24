@@ -6,7 +6,7 @@ import logging
 from typing import Any, TypedDict
 
 from .relevance import should_keep_memory_candidate
-from .service import MemoryService
+from .lexical import LexicalMemoryService
 from .store import MemoryStore, format_for_injection
 
 logger = logging.getLogger(__name__)
@@ -24,7 +24,7 @@ class InjectionResult(TypedDict):
 class MemoryInjectionCoordinator:
     """Coordinate memory retrieval and injection for chat, skill, and fork paths."""
 
-    def __init__(self, store: MemoryStore, service: MemoryService | None = None) -> None:
+    def __init__(self, store: MemoryStore, service: LexicalMemoryService | None = None) -> None:
         self._store = store
         self._service = service
 
@@ -159,7 +159,7 @@ class MemoryInjectionCoordinator:
             limit=limit,
         )
         result_ids = [
-            str(item.get("memory_id") or item.get("id") or "")
+            str(item["memory_id"])
             for item in results
             if should_keep_memory_candidate(
                 item.get("normalized_score"),
@@ -178,16 +178,11 @@ class MemoryInjectionCoordinator:
             status="active",
             limit=100,
         )
-        rows_by_mem0 = {
-            str(row.get("mem0_id")): row
-            for row in rows
-            if row.get("mem0_id")
-        }
         rows_by_id = {str(row["id"]): row for row in rows}
         return [
-            rows_by_id[result_id] if result_id in rows_by_id else rows_by_mem0[result_id]
+            rows_by_id[result_id]
             for result_id in result_ids
-            if result_id in rows_by_id or result_id in rows_by_mem0
+            if result_id in rows_by_id
         ]
 
     def commit_hit_count(self, result: InjectionResult) -> None:

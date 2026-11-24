@@ -804,10 +804,9 @@ def test_continuation_ignores_frozen_runs_on_abandoned_answer_branch(tmp_path, e
 def test_real_engine_query_service_survives_loop_removal(tmp_path, monkeypatch):
     from blade_agent.host.engine import Engine
     from blade_agent.host.llm import EngineConfig
-    from tests.test_memory_service import FakeMem0Client
 
     engine = Engine( tmp_path / "workspace", EngineConfig(model="test", api_key="unused"),
-                    llm_client=SimpleNamespace(default_model="default-model"), memory_client=FakeMem0Client())
+                    llm_client=SimpleNamespace(default_model="default-model"))
     sequence = 0
     def write(sid, operation, payload):
         nonlocal sequence

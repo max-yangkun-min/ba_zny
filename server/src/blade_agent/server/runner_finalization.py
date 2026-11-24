@@ -14,7 +14,6 @@ from typing import Any, cast
 from fastapi import Request
 
 from blade_agent.host.llm.errors import classify_finalization_llm_error
-from blade_agent.host._async_io import run_sync_cancellation_safe
 from blade_agent.core.protocols.history import HistoryStore
 from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.host._engine_helpers import (
@@ -30,7 +29,7 @@ from blade_agent.host.memory import (
 )
 from blade_agent.host.memory import has_explicit_memory_request
 from blade_agent.host.memory.manager import _decode_tool_call
-from blade_agent.host.memory.service import MemoryService
+from blade_agent.host.memory.lexical import LexicalMemoryService
 from blade_agent.host.sessions.context import ContextBuilder
 from blade_agent.host.solutions import build_biz_role_owner
 
@@ -235,7 +234,7 @@ async def generate_finalization(engine: Any, job: dict[str, Any]) -> dict[str, A
         staged = _StagedMemory()
         query_llm = _MemoryQueryLLM(llm, context)
         manager = _MemoryManager(
-            llm=query_llm, service=cast(MemoryService, staged), store=engine._memory_store,
+            llm=query_llm, service=cast(LexicalMemoryService, staged), store=engine._memory_store,
             config=LLMRequestConfig(extra_headers=build_eval_headers(
                 sid, call_role="meta:memory", user_id=session.user_id)),
         )
@@ -274,87 +273,6 @@ def _unnamed_project(session: Any, sid: str) -> Any:
     store = get_agent_board_store_optional()
     project = store.get_by_session(sid) if store is not None else None
     return project if project is not None and not project.name else None
-
-
-async def drain_memory_indexes(db: Any, service: Any) -> int:
-    """Canonical memory IDs are stable; vector progress is separate from run progress.
-
-    mem0 search only accepts IDs referenced by canonical rows, so a vector add
-    followed by SQL rollback leaves an invisible orphan rather than a second
-    user-visible memory. The external orphan-cleanup failure window needs its
-    own storage fault exercise before S1. Old-vector deletion has durable
-    cleanup progress and starts only after the new index mapping commits.
-    """
-    from .runner_lifecycle import require_primary_worker
-    import sqlalchemy as sa
-    require_primary_worker()
-
-    def drain() -> int:
-        count = 0
-        pending = sa.text("SELECT payload FROM session_memory_index_pending WHERE memory_id=:id")
-        lock_pending = sa.text(pending.text + " FOR UPDATE") if db.dialect.name == "postgresql" else pending
-        memory_row = sa.text("SELECT mem0_id,disabled FROM memories WHERE id=:id")
-        delete_pending = sa.text(
-            "DELETE FROM session_memory_index_pending WHERE memory_id=:id AND payload=:payload"
-        )
-        with db.connect() as conn:
-            ids = conn.execute(sa.text("SELECT memory_id FROM session_memory_index_pending")).scalars().all()
-        for memory_id in ids:
-            params = {"id": memory_id}
-            with db.connect() as conn:
-                payload = conn.execute(pending, params).scalar_one_or_none()
-                if payload is None:
-                    continue
-                op = json.loads(payload)
-                row = conn.execute(memory_row, params).first() if "delete_mem0_id" not in op else None
-
-            if "delete_mem0_id" not in op:
-                mem0_id = None
-                if row is not None and not row.disabled and not row.mem0_id:
-                    mem0_id = service.index_memory(**{key: op.get(key) for key in (
-                        "type", "content", "source_session", "user_id", "scope", "owner", "topic"
-                    )})
-                orphan_id = mem0_id
-                with db.begin() as conn:
-                    current = conn.execute(lock_pending, params).scalar_one_or_none()
-                    if current == payload:
-                        if mem0_id:
-                            indexed = conn.execute(sa.text(
-                                "UPDATE memories SET mem0_id=:mid "
-                                "WHERE id=:id AND NOT disabled AND (mem0_id IS NULL OR mem0_id='') RETURNING id"
-                            ), {**params, "mid": mem0_id}).first()
-                            if indexed is not None:
-                                orphan_id = None
-                        old = op.get("target_mem0_id")
-                        if not old and op.get("target_memory_id") is not None:
-                            old = conn.execute(
-                                sa.text("SELECT mem0_id FROM memories WHERE id=:id"),
-                                {"id": op["target_memory_id"]},
-                            ).scalar_one_or_none()
-                        if old:
-                            next_payload = json.dumps({"delete_mem0_id": old})
-                            conn.execute(sa.text(
-                                "UPDATE session_memory_index_pending SET payload=:next_payload "
-                                "WHERE memory_id=:id AND payload=:payload"
-                            ), {**params, "payload": payload, "next_payload": next_payload})
-                        else:
-                            conn.execute(delete_pending, {**params, "payload": payload})
-                            count += 1
-                    else:
-                        old = None
-                if orphan_id:
-                    service.delete_memory_index(orphan_id)
-                if not old:
-                    continue
-                payload = next_payload
-            else:
-                old = op["delete_mem0_id"]
-            service.delete_memory_index(old)
-            with db.begin() as conn:
-                conn.execute(delete_pending, {**params, "payload": payload})
-            count += 1
-        return count
-    return await run_sync_cancellation_safe(drain)
 
 
 logger = logging.getLogger(__name__)

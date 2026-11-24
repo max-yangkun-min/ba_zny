@@ -9,7 +9,7 @@ from typing import Any
 from blade_agent.core.protocols.llm import LLMClient
 from blade_agent.core.runtime.types import LLMRequestConfig
 
-from .service import MemoryService
+from .lexical import LexicalMemoryService
 from .store import MEMORY_CONTENT_MAX_LENGTH, MemoryStore
 from .transcript import memory_message
 
@@ -96,7 +96,7 @@ class MemoryManagerAgent:
         self,
         *,
         llm: LLMClient,
-        service: MemoryService,
+        service: LexicalMemoryService,
         store: MemoryStore,
         config: LLMRequestConfig | None = None,
         max_tool_calls: int = _MAX_TOOL_CALLS,

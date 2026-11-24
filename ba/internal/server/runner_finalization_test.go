@@ -421,6 +421,9 @@ func TestRunnerFinalizationSkipsAbandonedBranch(t *testing.T) {
 func TestPostgresRunnerFinalizationAtomicEffects(t *testing.T) {
 	c, writes := finalizationFixtureDB(t, true)
 	ctx := context.Background()
+	if _, err := c.DB.Exec(`INSERT INTO session_memory_index_pending(memory_id,payload) VALUES(99,'{"delete_mem0_id":"old-vector"}')`); err != nil {
+		t.Fatal(err)
+	}
 	appendFinalizationRun(t, c, "r1", true)
 	if err := c.Consume(ctx, "s1"); err != nil {
 		t.Fatal(err)
@@ -459,6 +462,10 @@ func TestPostgresRunnerFinalizationAtomicEffects(t *testing.T) {
 	}
 	if err := c.DB.QueryRow(`SELECT COUNT(*) FROM session_memory_index_pending`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("vector jobs: %d %v", count, err)
+	}
+	var payload string
+	if err := c.DB.QueryRow(`SELECT payload FROM session_memory_index_pending WHERE memory_id=99`).Scan(&payload); err != nil || payload != `{"delete_mem0_id":"old-vector"}` {
+		t.Fatalf("legacy vector job: %q %v", payload, err)
 	}
 	if generated != 1 {
 		t.Fatalf("generated=%d", generated)

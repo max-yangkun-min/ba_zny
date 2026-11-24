@@ -56,30 +56,16 @@ async def test_finalization_disconnect_cancels_inflight_generation():
 
 
 @pytest.mark.asyncio
-async def test_python_close_cancels_memory_index_task(monkeypatch):
-    monkeypatch.setattr(lifecycle, "is_primary_worker", lambda: True)
-    started = asyncio.Event()
-    cancelled = asyncio.Event()
+async def test_python_close_releases_owned_run_settlements(monkeypatch):
+    adapter = SimpleNamespace()
+    settlements = SimpleNamespace(close=AsyncMock())
+    lookup = Mock(return_value=settlements)
+    monkeypatch.setattr(lifecycle, "get_owned_run_settlements", lookup)
 
-    async def memory_indexes():
-        started.set()
-        try:
-            await asyncio.Future()
-        finally:
-            cancelled.set()
+    await lifecycle.RunnerLifecycle(adapter).close()
 
-    client = SimpleNamespace(request=AsyncMock())
-    owner = lifecycle.RunnerLifecycle(SimpleNamespace(client=client))
-    monkeypatch.setattr(owner, "_memory_indexes", memory_indexes)
-    owner.start()
-    original = tuple(owner.tasks)
-    owner.start()
-    assert tuple(owner.tasks) == original
-    await asyncio.wait_for(started.wait(), 2)
-    await owner.close()
-    assert cancelled.is_set() and not owner.tasks
-    assert all(task.done() for task in original)
-    client.request.assert_not_awaited()
+    lookup.assert_called_once_with(adapter)
+    settlements.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio

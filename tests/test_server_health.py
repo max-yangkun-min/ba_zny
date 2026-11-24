@@ -42,7 +42,6 @@ def offline_runner_boundary(monkeypatch):
     monkeypatch.setattr(deps, "get_runner_adapter", lambda: adapter)
     prepare, close = AsyncMock(), AsyncMock()
     monkeypatch.setattr(RunnerLifecycle, "prepare", prepare)
-    monkeypatch.setattr(RunnerLifecycle, "start", lambda self: None)
     monkeypatch.setattr(RunnerLifecycle, "close", close)
     yield SimpleNamespace(prepare=prepare, close=close, transport=transport, client=client)
 

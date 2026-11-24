@@ -470,7 +470,6 @@ async def test_topic_query_context_survives_python_loop_removal(topic, tmp_path)
         load_topic_asset_references,
     )
     from blade_agent.host.prompting.types import ContextLoadContext, Present
-    from tests.test_memory_service import FakeMem0Client
 
     manager, _ = topic
     engine = Engine(
@@ -478,7 +477,6 @@ async def test_topic_query_context_survives_python_loop_removal(topic, tmp_path)
         manager.workspace,
         EngineConfig(model="test-model", api_key="unused"),
         llm_client=_QueuedLLM([]),
-        memory_client=FakeMem0Client(),
     )
     assert not hasattr(engine, "_chat_orchestrator")
     services = engine.runtime_services._build_context_services(

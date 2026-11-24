@@ -247,9 +247,7 @@ class TestUserOverride:
 
     def test_author_disable_overrides_others_opt_in(self, memory_store: MemoryStore):
         """作者把共享记忆本身禁用后，别人之前记的"我要订阅"覆盖不能把它救活——
-        作者禁用是撤回信号，个人化覆盖只在作者没禁用的前提下才生效（见 #1677
-        review：mem0 语义检索场景下作者禁用会删向量，否则召回候选里会出现一条
-        没有向量的行）。"""
+        作者禁用是撤回信号，个人化覆盖只在作者没禁用的前提下才生效。"""
         mid = self._add_shared(memory_store, owner_user_id="author")
         memory_store.set_user_override(mid, "viewer", False)
 

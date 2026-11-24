@@ -138,10 +138,7 @@ def _override_alias_and_expr(user_id: str | None) -> tuple[Any, Any]:
 
     四层优先级（从高到低）：
     1. 作者把共享记忆本身禁用了（``MemoryRow.disabled`` 为真）——这是作者
-       撤回/暂停这条团队知识的信号，任何人的个人化覆盖都不能把它救活。这也
-       跟 mem0 语义检索保持一致：作者禁用时 ``MemoryService.update_memory``
-       会删掉对应向量，如果允许别人的 override 把它标成"有效"，召回候选里
-       会出现一条没有向量的行，语义搜索永远搜不到，行为不一致（见 review）。
+       撤回/暂停这条团队知识的信号，任何人的个人化覆盖都不能把它救活。
     2. 走到这一步说明 ``MemoryRow.disabled`` 为假（作者没禁用）。有 override
        就用 override.disabled——我自己明确设过（订阅/取消订阅）就以我设的
        为准；
@@ -208,7 +205,6 @@ class MemoryStore:
         scope: str | None = None,
         owner: str | None = None,
         topic: str | None = None,
-        mem0_id: str | None = None,
         write_reason: str | None = None,
     ) -> int:
         now = datetime.now(timezone.utc).isoformat()
@@ -228,7 +224,6 @@ class MemoryStore:
                     scope=effective_scope,
                     owner=effective_owner,
                     topic=topic,
-                    mem0_id=mem0_id,
                     write_reason=write_reason,
                 )
             )
@@ -609,7 +604,6 @@ class MemoryStore:
         scope: str | None = None,
         owner: str | None = None,
         topic: str | None = None,
-        mem0_id: str | None | _Sentinel = _UNSET,
         write_reason: str | None = None,
     ) -> bool:
         """Update memory fields. All writes are scoped to user_id.
@@ -635,8 +629,6 @@ class MemoryStore:
         ):
             if value is not None:
                 values[field] = value
-        if not isinstance(mem0_id, _Sentinel):
-            values["mem0_id"] = mem0_id
         if not values:
             return False
         values["updated_at"] = datetime.now(timezone.utc).isoformat()

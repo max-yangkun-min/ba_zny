@@ -38,7 +38,6 @@ from blade_agent.core.events import Event
 from blade_agent.host.runner_port import RunResult, RunState, RunTicket
 from unittest.mock import AsyncMock, Mock
 
-from tests.test_memory_service import FakeMem0Client
 from tests._helpers import make_skill_disk_path
 
 
@@ -117,10 +116,13 @@ def _attach_runner(engine, *, result=None):
     return runner
 
 
-def _new_engine(tmp_path, *, runtime=None, memory=False):
-    return Engine( tmp_path / "workspace", EngineConfig(model="engine-model", model_auth_mode="none", supports_vision=False),
-                  llm_client=_StubLLM(), execution_runtime=runtime,
-                  memory_client=FakeMem0Client() if memory else None)
+def _new_engine(tmp_path, *, runtime=None):
+    return Engine(
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model", model_auth_mode="none", supports_vision=False),
+        llm_client=_StubLLM(),
+        execution_runtime=runtime,
+    )
 
 
 async def _child_spec(engine, session_id, monkeypatch, *, prompt="处理日志"):
@@ -283,7 +285,7 @@ async def test_batch_runtime_instructions_reach_root_snapshot_and_child(monkeypa
 
 @pytest.mark.asyncio
 async def test_engine_assembles_services_and_delegates_chat(tmp_path):
-    engine = _new_engine(tmp_path, memory=True)
+    engine = _new_engine(tmp_path)
     session_id = engine.create_session("intent")
     runner = _attach_runner(engine)
     result = await engine.chat(session_id, "hello", model_override="chat-model")
@@ -305,7 +307,6 @@ async def test_engine_chat_falls_back_from_unavailable_session_model(
         tmp_path / "workspace",
         EngineConfig(model="default-model"),
         llm_client=_StubLLM(),
-        memory_client=FakeMem0Client(),
     )
     resolved: list[tuple[str, str | None]] = []
 
@@ -360,7 +361,6 @@ def test_engine_wraps_llm_with_tracing_client_when_provider_available(
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),
-        memory_client=FakeMem0Client(),
     )
 
     assert isinstance(engine._llm, TracingLLMClient)
@@ -427,7 +427,7 @@ async def test_engine_routes_askuser_answer_to_runner_answer_before_observation(
 @pytest.mark.asyncio
 async def test_runner_finalization_stages_followup_and_memory_with_source_context(monkeypatch, tmp_path):
     from blade_agent.server import runner_finalization as finalization
-    engine = _new_engine(tmp_path, memory=True)
+    engine = _new_engine(tmp_path)
     sid = engine.create_session("")
     source = _finalization_job(engine, sid)
     captured = {}
@@ -938,7 +938,7 @@ async def test_engine_background_callback_never_starts_a_duplicate_run(monkeypat
 async def test_background_finalization_respects_memory_review_gate(monkeypatch, tmp_path):
     from datetime import datetime, timezone
     from blade_agent.server import runner_finalization as finalization
-    engine = _new_engine(tmp_path, memory=True)
+    engine = _new_engine(tmp_path)
     sid = engine.create_session("intent")
     source = _finalization_job(engine, sid, task="memory")
     source["run_spec"]["start_reason"] = "background-completion"
