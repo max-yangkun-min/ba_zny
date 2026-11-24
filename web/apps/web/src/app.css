@@ -6,6 +6,7 @@
 @import "@blade-hq/ui/styles/document.css";
 @import "@blade-hq/ui/styles/theme.css";
 @import "./hover-row.css";
+@import "@blade-hq/agent-react/chat.css";
 @plugin "@tailwindcss/typography";
 @source "./agent";
 @source "../../../packages/agent-react/src";
