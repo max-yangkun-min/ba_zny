@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	historyProjectionParseVersion = 1
+	historyProjectionParseVersion = 2
 	historyHeadBytes              = 4096
 	historyTailBytes              = 65536
 )

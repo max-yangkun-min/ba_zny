@@ -27,19 +27,44 @@ func readHistoryAtWithOptions(workspace, sessionID string, includeSubagents bool
 		return openRelativeAt(historyFD, relative)
 	}
 	listSubagents := func() ([]string, error) {
-		dirFD, err := openDirectoryAt(historyFD, subagentsDir)
-		if err != nil {
-			return nil, err
-		}
-		file := os.NewFile(uintptr(dirFD), "subagents")
-		if file == nil {
-			_ = unix.Close(dirFD)
-			return nil, os.ErrInvalid
-		}
-		defer file.Close()
-		return file.Readdirnames(-1)
+		return listSubagentHistoryNames(historyFD)
 	}
 	return readHistoryWithOpenersWithOptions(open, listSubagents, includeSubagents, rootEntries, userOnly...)
+}
+
+func listSubagentHistoryNames(historyFD int) ([]string, error) {
+	dirFD, err := openDirectoryAt(historyFD, subagentsDir)
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(dirFD), subagentsDir)
+	if file == nil {
+		_ = unix.Close(dirFD)
+		return nil, os.ErrInvalid
+	}
+	defer file.Close()
+	return file.Readdirnames(-1)
+}
+
+func hasSubagentLogs(workspace, sessionID string) (bool, error) {
+	fd, err := openSessionHistoryDirectory(workspace, sessionID)
+	if err != nil {
+		return false, err
+	}
+	defer unix.Close(fd)
+	names, err := listSubagentHistoryNames(fd)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, name := range names {
+		if subagentLogID(name) != "" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func readRootEntriesAfterAt(workspace, sessionID string, offset int64, line uint64, identity string, materialize bool) ([]Entry, int64, uint64, string, error) {

@@ -544,6 +544,18 @@ func validateHistorySessionID(sessionID string) error {
 type historyOpenFunc func(string) (*os.File, error)
 type historyListFunc func() ([]string, error)
 
+func subagentLogID(name string) string {
+	name, ok := strings.CutPrefix(name, "agent-")
+	if !ok {
+		return ""
+	}
+	id, ok := strings.CutSuffix(name, ".jsonl")
+	if !ok {
+		return ""
+	}
+	return id
+}
+
 func readHistoryWithOpeners(open historyOpenFunc, listSubagents historyListFunc) (History, error) {
 	return readHistoryWithOpenersWithOptions(open, listSubagents, true, nil)
 }
@@ -586,10 +598,7 @@ func readHistoryWithOpenersWithOptions(open historyOpenFunc, listSubagents histo
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		if !strings.HasPrefix(name, "agent-") || !strings.HasSuffix(name, ".jsonl") {
-			continue
-		}
-		id := strings.TrimSuffix(strings.TrimPrefix(name, "agent-"), ".jsonl")
+		id := subagentLogID(name)
 		if id == "" {
 			continue
 		}

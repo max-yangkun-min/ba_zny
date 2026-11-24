@@ -186,6 +186,10 @@ type runResultLoader interface {
 	RunResult(context.Context, string, string) (*sessions.Entry, error)
 }
 
+type toolBridgeHistoryLoader interface {
+	ReadRootToolBridgeEntries(context.Context, string) ([]sessions.Entry, bool, error)
+}
+
 type messageHistoryLoader interface {
 	ReadMessages(context.Context, string, sessions.MessageHistoryQuery, bool, func(sessions.Entry, bool) ([]byte, error)) ([][]byte, error)
 }
@@ -274,11 +278,22 @@ func (l FileHistoryLoader) RunResult(ctx context.Context, sessionID, runID strin
 	if _, err := historyRoot(l.Workspace, sessionID); err != nil {
 		return nil, err
 	}
-	entry, err := sessions.ReadRunResultAt(l.Workspace, sessionID, runID)
+	entry, err := l.Projection.ReadRunResult(ctx, l.Workspace, sessionID, runID)
 	if err != nil {
 		return nil, l.mapReadError(ctx, sessionID, err)
 	}
 	return entry, nil
+}
+
+func (l FileHistoryLoader) ReadRootToolBridgeEntries(ctx context.Context, sessionID string) ([]sessions.Entry, bool, error) {
+	if _, err := historyRoot(l.Workspace, sessionID); err != nil {
+		return nil, false, err
+	}
+	entries, fallback, err := l.Projection.ReadRootToolBridgeEntries(ctx, l.Workspace, sessionID)
+	if err != nil {
+		return nil, false, l.mapReadError(ctx, sessionID, err)
+	}
+	return entries, fallback, nil
 }
 
 func (l FileHistoryLoader) ReadMessages(ctx context.Context, sessionID string, query sessions.MessageHistoryQuery, owner bool, encode func(sessions.Entry, bool) ([]byte, error)) ([][]byte, error) {
@@ -1031,16 +1046,40 @@ type HistoricalCommand struct {
 
 // TurnCommands serves GET /api/sessions/{session_id}/turn-commands.
 func (h *HistoryHandler) TurnCommands(w http.ResponseWriter, r *http.Request) {
-	snapshot, ok := h.loadAllowLegacyWithChildren(w, r)
-	if !ok {
+	id := sessionIDFromRequest(r)
+	if id == "" {
+		historyError(w, ErrHistorySessionID)
 		return
 	}
-	branch, err := branchEntries(snapshot.Entries, snapshot.ActiveBranch)
-	if err != nil {
-		historyError(w, err)
-		return
+	var entries []sessions.Entry
+	fallback := true
+	if loader, ok := h.loader.(toolBridgeHistoryLoader); ok {
+		var err error
+		entries, fallback, err = loader.ReadRootToolBridgeEntries(r.Context(), id)
+		if r.Context().Err() != nil {
+			return
+		}
+		if errors.Is(err, sessions.ErrLegacySessionLayout) {
+			writeHistoryJSON(w, http.StatusOK, []HistoricalCommand{})
+			return
+		}
+		if err != nil {
+			historyError(w, err)
+			return
+		}
 	}
-	entries := visibleEntries(snapshot.allNodeEntries(), branch)
+	if fallback {
+		snapshot, ok := h.loadAllowLegacyWithChildren(w, r)
+		if !ok {
+			return
+		}
+		branch, err := branchEntries(snapshot.Entries, snapshot.ActiveBranch)
+		if err != nil {
+			historyError(w, err)
+			return
+		}
+		entries = visibleEntries(snapshot.allNodeEntries(), branch)
+	}
 	commands := make([]HistoricalCommand, 0)
 	for _, entry := range entries {
 		if entry.Kind != "tool_bridge" {

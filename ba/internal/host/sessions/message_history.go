@@ -36,10 +36,10 @@ type messagePosition struct {
 
 type messageRecord struct {
 	messagePosition
-	id, parent, kind, target      string
-	inputRun, run, role, dataTool string
-	tools                         []string
-	inactive, recovery, rootPlan  bool
+	id, parent, kind, target                string
+	inputRun, run, role, dataTool           string
+	tools                                   []string
+	inactive, recovery, rootPlan, childLoop bool
 }
 
 type messageIndex struct {
@@ -47,6 +47,7 @@ type messageIndex struct {
 	line                                   int
 	records                                []messageRecord
 	nodes, annotations, inputs, recoveries []int
+	runEnds                                []int
 	byRun, byTool, answers                 map[string][]int
 	rank                                   map[int]int
 	activeBranch                           string
@@ -210,11 +211,17 @@ func parseMessageRecord(raw []byte, pos messagePosition) (messageRecord, bool, e
 	var record messageRecord
 	var message, data []byte
 	var loop string
-	legacy := false
-	if raw[0] != '{' || !json.Valid(raw) {
+	var fields map[string]json.RawMessage
+	legacy := raw[0] != '{' || !json.Valid(raw)
+	if !legacy {
+		var duplicate bool
+		fields, duplicate = objectFieldViews(raw)
+		legacy = duplicate || hasFieldAlias(fields, "log_seq", "id", "parent_id", "kind", "target_id",
+			"loop_name", "input_run_id", "run_id", "activate_branch", "model_recovery_from", "message", "data")
+	}
+	if legacy {
 		// Keep the exceptional legacy parser as the authority for malformed lines
 		// and non-finite values. Its copies are released before scanning again.
-		legacy = true
 		entry, ok, err := decodeHistoryLine(raw, pos.line)
 		if !ok || err != nil {
 			return record, ok, err
@@ -229,7 +236,6 @@ func parseMessageRecord(raw []byte, pos messagePosition) (messageRecord, bool, e
 		_ = json.Unmarshal(entry.Extra["model_recovery_from"], &previous)
 		record.recovery = record.kind == "run_start" && previous != ""
 	} else {
-		fields, _ := objectFieldViews(raw)
 		if err := validateStoredLogSeq(fields["log_seq"]); err != nil {
 			return record, false, fmt.Errorf("history line %d: %w", pos.line+1, err)
 		}
@@ -237,9 +243,7 @@ func parseMessageRecord(raw []byte, pos messagePosition) (messageRecord, bool, e
 		_ = json.Unmarshal(fields["parent_id"], &record.parent)
 		_ = json.Unmarshal(fields["kind"], &record.kind)
 		_ = json.Unmarshal(fields["target_id"], &record.target)
-		if record.kind == "plan_update" {
-			_ = json.Unmarshal(fields["loop_name"], &loop)
-		}
+		_ = json.Unmarshal(fields["loop_name"], &loop)
 		_ = json.Unmarshal(fields["input_run_id"], &record.inputRun)
 		_ = json.Unmarshal(fields["run_id"], &record.run)
 		var active *bool
@@ -251,7 +255,8 @@ func parseMessageRecord(raw []byte, pos messagePosition) (messageRecord, bool, e
 		record.recovery = record.kind == "run_start" && previous != ""
 		message, data = fields["message"], fields["data"]
 	}
-	record.rootPlan = record.kind == "plan_update" && (loop == "" || loop == "root")
+	record.childLoop = loop != "" && loop != "root"
+	record.rootPlan = record.kind == "plan_update" && !record.childLoop
 	record.messagePosition = pos
 	// Inspect only the small reference fields on ordinary records. The old
 	// typed filter remains authoritative for duplicate keys and case aliases.
@@ -471,6 +476,9 @@ func (index *messageIndex) finish(ctx context.Context) error {
 		}
 		if r.recovery {
 			index.recoveries = append(index.recoveries, i)
+		}
+		if r.kind == "run_end" && r.run != "" {
+			index.runEnds = append(index.runEnds, i)
 		}
 	}
 	for _, group := range [][]int{index.nodes, index.annotations} {

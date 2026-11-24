@@ -168,6 +168,13 @@ func messageIndexTip(tip string, r messageRecord) string {
 
 func projectionRefs(index *messageIndex, delta bool) []historyProjectionRef {
 	var refs []historyProjectionRef
+	for _, i := range index.runEnds {
+		r := index.records[i]
+		refs = append(refs, historyProjectionRef{
+			messagePosition: r.messagePosition, kind: "run_end", key: r.run, run: r.run, group: 3, order: r.line,
+		})
+	}
+	hasBridgeFallback := false
 	for group, records := range [][]int{index.nodes, index.recoveries, index.annotations} {
 		for order, i := range records {
 			r := index.records[i]
@@ -206,6 +213,13 @@ func projectionRefs(index *messageIndex, delta bool) []historyProjectionRef {
 				add("tool", r.dataTool, group == 0 && slices.Contains(r.tools, r.dataTool))
 			}
 			if group == 0 {
+				if r.kind == "tool_bridge" {
+					add("tool_bridge", "", false)
+				}
+				if r.childLoop && !hasBridgeFallback {
+					add("tool_bridge_fallback", "", false)
+					hasBridgeFallback = true
+				}
 				for i, tool := range r.tools {
 					if tool != r.dataTool && slices.Index(r.tools, tool) == i {
 						add("tool", tool, true)

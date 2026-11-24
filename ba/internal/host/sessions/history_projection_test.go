@@ -28,6 +28,29 @@ func openProjectionTestDB(t *testing.T, file string) *sql.DB {
 	return database
 }
 
+func initProjectionTestDB(t *testing.T, database *sql.DB) {
+	t.Helper()
+	migration, err := os.ReadFile("../../../../server/alembic/versions/e74c92b1a603_session_history_projection.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ddl := regexp.MustCompile(`(?s)CREATE TABLE [^"]+`).FindAll(migration, -1)
+	if len(ddl) != 3 {
+		t.Fatalf("migration table count = %d", len(ddl))
+	}
+	if _, err := database.Exec("CREATE TABLE sessions (id TEXT PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec("INSERT INTO sessions VALUES ('s')"); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range ddl {
+		if _, err := database.Exec(string(query)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestHistoryProjectionJournalChanges(t *testing.T) {
 	workspace := t.TempDir()
 	path := filepath.Join(workspace, "s", ".blade", "history", "session.jsonl")
@@ -38,22 +61,7 @@ func TestHistoryProjectionJournalChanges(t *testing.T) {
 	}
 	file := filepath.Join(workspace, "projection.db")
 	database := openProjectionTestDB(t, file)
-	migration, err := os.ReadFile("../../../../server/alembic/versions/e74c92b1a603_session_history_projection.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ddl := regexp.MustCompile(`(?s)CREATE TABLE [^"]+`).FindAll(migration, -1)
-	if len(ddl) != 3 {
-		t.Fatalf("migration table count = %d", len(ddl))
-	}
-	if _, err := database.Exec("CREATE TABLE sessions (id TEXT PRIMARY KEY); INSERT INTO sessions VALUES ('s')"); err != nil {
-		t.Fatal(err)
-	}
-	for _, query := range ddl {
-		if _, err := database.Exec(string(query)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	initProjectionTestDB(t, database)
 	p := NewHistoryProjection(database)
 	ctx := t.Context()
 	write := func(data string, appendOnly bool) {

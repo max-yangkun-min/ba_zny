@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+	"unicode/utf8"
 )
 
 type HistoryProjection struct {
@@ -24,6 +26,118 @@ func NewHistoryProjection(db *sql.DB) *HistoryProjection {
 
 var errProjectionUnavailable = errors.New("history projection unavailable")
 
+// ReadRunResult reads the most recent durable outcome, including inactive branches.
+func (p *HistoryProjection) ReadRunResult(ctx context.Context, workspace, id, runID string) (result *Entry, err error) {
+	if p == nil || runID == "" {
+		return ReadRunResultAt(workspace, id, runID)
+	}
+	err = p.withSnapshot(ctx, workspace, id, nil, true, func(f *os.File, _ historyOpenFunc, state historyProjectionState) error {
+		result = nil
+		if state.partialTail != 0 || state.messageError != "" {
+			return errProjectionUnavailable
+		}
+		var pos messagePosition
+		err := p.db.QueryRowContext(ctx, `SELECT line_seq, byte_offset, byte_len FROM session_history_query_refs
+WHERE session_id=$1 AND ref_kind='run_end' AND ref_key=$2 ORDER BY line_seq DESC LIMIT 1`, id, runID).
+			Scan(&pos.line, &pos.offset, &pos.length)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return projectionDBError(id, err)
+		}
+		raw, err := readProjectionRecord(ctx, f, pos)
+		if err != nil {
+			return err
+		}
+		if !utf8.Valid(raw) {
+			return ErrPathChanged
+		}
+		entry, ok, err := decodeHistoryLine(raw, 0)
+		var recordedRun string
+		if err != nil || !ok || entry.Kind != "run_end" ||
+			json.Unmarshal(entry.Extra["run_id"], &recordedRun) != nil || recordedRun != runID {
+			return ErrPathChanged
+		}
+		// Imported records can escape the run ID or kind. The backward reader
+		// requires both literals to be present.
+		if !lineMayMatchRunEnd(raw, []byte(runID)) {
+			return errProjectionUnavailable
+		}
+		result = &entry
+		return nil
+	})
+	if errors.Is(err, errProjectionUnavailable) {
+		return ReadRunResultAt(workspace, id, runID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// ReadRootToolBridgeEntries reads active-branch commands when root refs suffice.
+func (p *HistoryProjection) ReadRootToolBridgeEntries(ctx context.Context, workspace, id string) (entries []Entry, fallback bool, err error) {
+	err = p.withSnapshot(ctx, workspace, id, nil, true, func(f *os.File, open historyOpenFunc, state historyProjectionState) error {
+		entries, fallback = nil, false
+		if state.partialTail != 0 || state.messageError != "" {
+			return errProjectionUnavailable
+		}
+		err := p.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM session_history_query_refs
+WHERE session_id=$1 AND ref_kind='tool_bridge_fallback' AND ref_key='')`, id).Scan(&fallback)
+		if err != nil {
+			return projectionDBError(id, err)
+		}
+		if fallback {
+			return nil
+		}
+		// ReadHistoryAt opens every child journal even when the root branch
+		// doesn't display it. Preserve errors from unreadable child history.
+		fallback, err = hasSubagentLogs(workspace, id)
+		if fallback || err != nil {
+			fallback = true
+			return nil
+		}
+		rows, err := p.db.QueryContext(ctx, `SELECT line_seq, byte_offset, byte_len FROM session_history_query_refs
+WHERE session_id=$1 AND ref_kind='tool_bridge' AND ref_key='' ORDER BY response_order, line_seq`, id)
+		if err != nil {
+			return projectionDBError(id, err)
+		}
+		defer rows.Close()
+		materialize := false
+		for rows.Next() {
+			var pos messagePosition
+			if err := rows.Scan(&pos.line, &pos.offset, &pos.length); err != nil {
+				return projectionDBError(id, err)
+			}
+			raw, err := readProjectionRecord(ctx, f, pos)
+			if err != nil {
+				return err
+			}
+			entry, ok, err := decodeMessageEntry(raw, pos)
+			if err != nil || !ok || entry.Kind != "tool_bridge" {
+				return ErrPathChanged
+			}
+			entries = append(entries, entry)
+			materialize = materialize || bytes.Contains(raw, []byte(fileRefPrefix))
+		}
+		if err := rows.Err(); err != nil {
+			return projectionDBError(id, err)
+		}
+		if materialize {
+			return materializeExternalEntriesWithOpener(open, entries)
+		}
+		return nil
+	})
+	if errors.Is(err, errProjectionUnavailable) {
+		return nil, true, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return entries, fallback, nil
+}
+
 func (p *HistoryProjection) withSnapshot(ctx context.Context, workspace, id string, request *string, readRefs bool, read func(*os.File, historyOpenFunc, historyProjectionState) error) error {
 	if p == nil {
 		return errProjectionUnavailable
@@ -32,7 +146,9 @@ func (p *HistoryProjection) withSnapshot(ctx context.Context, workspace, id stri
 		return err
 	}
 	for attempt := 0; attempt < 3; attempt++ {
+		opened := false
 		err := withMessageJournal(ctx, workspace, id, func(f *os.File, open historyOpenFunc, version messageVersion) error {
+			opened = true
 			state, err := loadProjectionSnapshot(ctx, p.db, id, request)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return projectionDBError(id, err)
@@ -49,7 +165,7 @@ func (p *HistoryProjection) withSnapshot(ctx context.Context, workspace, id stri
 				if err != nil {
 					return projectionDBError(id, err)
 				}
-				if state.version != version {
+				if state.version != version || state.parseVersion != historyProjectionParseVersion {
 					return ErrPathChanged
 				}
 			}
@@ -72,6 +188,10 @@ func (p *HistoryProjection) withSnapshot(ctx context.Context, workspace, id stri
 			}
 			return readErr
 		})
+		if err == nil && attempt > 0 && !opened {
+			// A retry must not return data filled by an invalidated snapshot.
+			return errProjectionUnavailable
+		}
 		if !errors.Is(err, ErrPathChanged) {
 			return err
 		}

@@ -117,45 +117,25 @@ func (b *ContentBlock) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+type contentBlockFields ContentBlock
+
+type contentBlockWire struct {
+	contentBlockFields
+	Content pythonValue `json:"content"`
+}
+
+func (b ContentBlock) wire(inTurn bool) contentBlockWire {
+	content := b.Content
+	if !b.contentSet && content == nil {
+		content = ""
+	}
+	// The previous encoder reused contentRaw only when its bytes already
+	// matched the current encoding. Content retains decoded number spellings.
+	return contentBlockWire{contentBlockFields(b), pythonValue{value: content, inTurn: inTurn}}
+}
+
 func (b ContentBlock) MarshalJSON() ([]byte, error) {
-	type wire ContentBlock
-	x := wire(b)
-	if b.contentSet && b.contentRaw != nil {
-		fields := map[string]json.RawMessage{}
-		raw, err := json.Marshal(x)
-		if err != nil {
-			return nil, err
-		}
-		if err = json.Unmarshal(raw, &fields); err != nil {
-			return nil, err
-		}
-		current, err := marshalPythonValue(b.Content)
-		if err != nil {
-			return nil, err
-		}
-		if bytes.Equal(current, b.contentRaw) {
-			fields["content"] = b.contentRaw
-		} else {
-			fields["content"] = current
-		}
-		return json.Marshal(fields)
-	}
-	if !b.contentSet && b.Content == nil {
-		b.Content = ""
-	}
-	raw, err := json.Marshal(x)
-	if err != nil {
-		return nil, err
-	}
-	fields := map[string]json.RawMessage{}
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return nil, err
-	}
-	fields["content"], err = marshalPythonValue(b.Content)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(fields)
+	return json.Marshal(b.wire(false))
 }
 
 type PendingQuestionRef struct {
@@ -210,28 +190,30 @@ type WorkflowStepProjection struct {
 	LogSeq *int `json:"log_seq"`
 }
 
+type toolCallFields ToolCallProjection
+
+type toolCallWire struct {
+	toolCallFields
+	Result   pythonValue `json:"result"`
+	Evidence any         `json:"evidence,omitempty"`
+}
+
+func (t ToolCallProjection) wire(inTurn bool) toolCallWire {
+	if t.Status == "" {
+		t.Status = ToolPending
+	}
+	if t.SubagentRuns == nil {
+		t.SubagentRuns = []RunTiming{}
+	}
+	evidence := t.Evidence
+	if inTurn && evidence != nil {
+		evidence = turnEvidence{evidence}
+	}
+	return toolCallWire{toolCallFields(t), pythonValue{value: t.Result, inTurn: inTurn}, evidence}
+}
+
 func (t ToolCallProjection) MarshalJSON() ([]byte, error) {
-	type wire ToolCallProjection
-	x := wire(t)
-	if x.Status == "" {
-		x.Status = ToolPending
-	}
-	if x.SubagentRuns == nil {
-		x.SubagentRuns = []RunTiming{}
-	}
-	raw, err := json.Marshal(x)
-	if err != nil {
-		return nil, err
-	}
-	fields := map[string]json.RawMessage{}
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return nil, err
-	}
-	fields["result"], err = marshalPythonValue(t.Result)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(fields)
+	return json.Marshal(t.wire(false))
 }
 
 func (t *ToolCallProjection) UnmarshalJSON(data []byte) error {
@@ -277,7 +259,7 @@ func (p PostChatFollowup) MarshalJSON() ([]byte, error) {
 	if x.FeedbackScope == "" {
 		x.FeedbackScope = "latest_result"
 	}
-	return marshalPythonValue(x)
+	return json.Marshal(x)
 }
 
 type TurnProjection struct {
@@ -353,50 +335,98 @@ func (t *TurnProjection) UnmarshalJSON(data []byte) error {
 }
 
 func (t TurnProjection) MarshalJSON() ([]byte, error) {
-	type wire TurnProjection
-	x := wire(t)
-	if x.Kind == "" {
-		x.Kind = KindMessage
+	type fields TurnProjection
+	if t.Kind == "" {
+		t.Kind = KindMessage
 	}
-	if x.Blocks == nil {
-		x.Blocks = []ContentBlock{}
+	blocks := make([]contentBlockWire, len(t.Blocks))
+	for i, block := range t.Blocks {
+		blocks[i] = block.wire(true)
 	}
-	if x.ToolCalls == nil {
-		x.ToolCalls = []ToolCallProjection{}
+	tools := make([]toolCallWire, len(t.ToolCalls))
+	for i, tool := range t.ToolCalls {
+		tools[i] = tool.wire(true)
 	}
-	fields := map[string]json.RawMessage{}
-	raw, err := marshalPythonValue(x)
+	out := struct {
+		fields
+		Blocks               []contentBlockWire `json:"blocks"`
+		ToolCalls            []toolCallWire     `json:"tool_calls"`
+		FirstTokenDeliveryMS json.RawMessage    `json:"first_token_delivery_ms"`
+		SavedRatio           json.RawMessage    `json:"saved_ratio"`
+		Usage                pythonValue        `json:"usage"`
+		ContextContent       pythonValue        `json:"context_content"`
+		Sources              pythonValue        `json:"sources"`
+		Refs                 *pythonValue       `json:"refs,omitempty"`
+		ContextAttachments   *pythonValue       `json:"context_attachments,omitempty"`
+		ArchivedFiles        pythonValue        `json:"archived_files"`
+		ArchivedToolCalls    pythonValue        `json:"archived_tool_calls"`
+	}{
+		fields:               fields(t),
+		Blocks:               blocks,
+		ToolCalls:            tools,
+		FirstTokenDeliveryMS: projectionFloat(t.FirstTokenDeliveryMS, t.firstTokenDeliveryRaw),
+		SavedRatio:           projectionFloat(t.SavedRatio, t.savedRatioRaw),
+		Usage:                pythonValue{value: t.Usage},
+		ContextContent:       pythonValue{value: t.ContextContent},
+		Sources:              pythonValue{value: t.Sources},
+		ArchivedFiles:        pythonValue{value: t.ArchivedFiles},
+		ArchivedToolCalls:    pythonValue{value: t.ArchivedToolCalls},
+	}
+	if len(t.Refs) != 0 {
+		out.Refs = &pythonValue{value: t.Refs}
+	}
+	if len(t.ContextAttachments) != 0 {
+		out.ContextAttachments = &pythonValue{value: t.ContextAttachments}
+	}
+	return json.Marshal(out)
+}
+
+func projectionFloat(value *float64, raw json.RawMessage) json.RawMessage {
+	if value == nil {
+		return nil
+	}
+	if sameNumber(value, raw) {
+		return raw
+	}
+	return json.RawMessage(pycompat.FloatJSON(*value))
+}
+
+type pythonValue struct {
+	value  any
+	inTurn bool
+}
+
+func (v pythonValue) MarshalJSON() ([]byte, error) {
+	raw, err := marshalPythonValue(v.value)
+	if err == nil && v.inTurn {
+		return normalizeTurnSurrogates(raw)
+	}
+	return raw, err
+}
+
+// Tool evidence uses the Go JSON number representation, including in turns.
+type turnEvidence struct{ value any }
+
+func (v turnEvidence) MarshalJSON() ([]byte, error) {
+	raw, err := json.Marshal(v.value)
 	if err != nil {
 		return nil, err
 	}
-	if err = json.Unmarshal(raw, &fields); err != nil {
+	return normalizeTurnSurrogates(raw)
+}
+
+// Standalone blocks and calls preserve lone surrogate escapes. Nested in a
+// turn, the former JSON round trip replaced them with U+FFFD. Only values
+// that can contain such escapes need that decoding step.
+func normalizeTurnSurrogates(raw []byte) ([]byte, error) {
+	if !bytes.Contains(raw, []byte(`\ud`)) && !bytes.Contains(raw, []byte(`\uD`)) {
+		return raw, nil
+	}
+	var value any
+	if err := decodeUseNumber(raw, &value); err != nil {
 		return nil, err
 	}
-	if len(t.firstTokenDeliveryRaw) > 0 && sameNumber(t.FirstTokenDeliveryMS, t.firstTokenDeliveryRaw) {
-		fields["first_token_delivery_ms"] = t.firstTokenDeliveryRaw
-	}
-	if len(t.savedRatioRaw) > 0 && sameNumber(t.SavedRatio, t.savedRatioRaw) {
-		fields["saved_ratio"] = t.savedRatioRaw
-	}
-	if t.FirstTokenDeliveryMS != nil && (len(t.firstTokenDeliveryRaw) == 0 || !sameNumber(t.FirstTokenDeliveryMS, t.firstTokenDeliveryRaw)) {
-		fields["first_token_delivery_ms"] = json.RawMessage(pycompat.FloatJSON(*t.FirstTokenDeliveryMS))
-	}
-	if t.SavedRatio != nil && (len(t.savedRatioRaw) == 0 || !sameNumber(t.SavedRatio, t.savedRatioRaw)) {
-		fields["saved_ratio"] = json.RawMessage(pycompat.FloatJSON(*t.SavedRatio))
-	}
-	openValues := map[string]any{
-		"usage": t.Usage, "context_content": t.ContextContent,
-		"sources": t.Sources, "archived_files": t.ArchivedFiles,
-		"archived_tool_calls": t.ArchivedToolCalls,
-	}
-	for key, value := range openValues {
-		encoded, err := marshalPythonValue(value)
-		if err != nil {
-			return nil, err
-		}
-		fields[key] = encoded
-	}
-	return json.Marshal(fields)
+	return json.Marshal(value)
 }
 
 func sameNumber(v *float64, raw json.RawMessage) bool {
