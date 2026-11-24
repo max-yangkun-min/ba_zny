@@ -111,17 +111,16 @@ func (s *packEventService) scan(ctx context.Context) error {
 func (s *packEventService) run(ctx context.Context) error {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	for ctx.Err() == nil {
-		if err := s.scan(ctx); err != nil && ctx.Err() == nil {
-			log.Printf("pack events scan: %v", err)
-		}
+	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
+			if err := s.scan(ctx); err != nil && ctx.Err() == nil {
+				log.Printf("pack events scan: %v", err)
+			}
 		}
 	}
-	return ctx.Err()
 }
 
 // Validate queued pack origins at the retained business preparation boundary as

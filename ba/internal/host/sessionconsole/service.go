@@ -68,9 +68,6 @@ func (s *Service) Run(ctx context.Context) {
 		s.closed = true
 		s.store.close()
 	}()
-	resourceDone := make(chan struct{})
-	go func() { defer close(resourceDone); s.sampleLoop(ctx) }()
-	defer func() { <-resourceDone }()
 	timer := time.NewTicker(refreshInterval)
 	defer timer.Stop()
 	for {
@@ -99,8 +96,12 @@ func (s *Service) refreshIfStale(ctx context.Context) {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 	if !s.closed && ctx.Err() == nil && time.Since(s.refreshedAt) >= refreshInterval {
-		s.refresh(ctx)
 		s.refreshedAt = time.Now()
+		s.sample(ctx)
+		s.refresh(ctx)
+		if ctx.Err() != nil {
+			s.refreshedAt = time.Time{}
+		}
 	}
 }
 
@@ -490,41 +491,34 @@ func (s *Service) CheckNode(node string) error {
 	return nil
 }
 
-func (s *Service) sampleLoop(ctx context.Context) {
-	timer := time.NewTicker(5 * time.Second)
-	defer timer.Stop()
-	for {
-		if s.sampler != nil {
-			sampleCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-			containers, err := s.sampler.Collect(sampleCtx)
-			cancel()
-			var owners map[string]sandboxOwner
-			if err == nil {
-				namesCtx, namesCancel := context.WithTimeout(ctx, time.Second)
-				owners = s.sandboxNames(namesCtx, containers)
-				namesCancel()
-			}
-			s.mu.Lock()
-			if err != nil && !s.resourcesError && ctx.Err() == nil {
-				slog.Warn("session console Docker sampling failed", "error", err)
-			}
-			s.resourcesError = err != nil
-			if err == nil {
-				s.containers = containers
-				s.sandboxOwners = owners
-				s.resourceAt = time.Now().UTC()
-			}
-			s.mu.Unlock()
-		} else {
-			s.mu.Lock()
-			s.resourcesError = true
-			s.mu.Unlock()
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		}
+// sample runs under refreshMu so a cold read publishes resources and their
+// series together with the first business snapshot.
+func (s *Service) sample(ctx context.Context) {
+	if s.sampler == nil {
+		s.mu.Lock()
+		s.resourcesError = true
+		s.mu.Unlock()
+		return
+	}
+	sampleCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	containers, err := s.sampler.Collect(sampleCtx)
+	cancel()
+	var owners map[string]sandboxOwner
+	if err == nil {
+		namesCtx, namesCancel := context.WithTimeout(ctx, time.Second)
+		owners = s.sandboxNames(namesCtx, containers)
+		namesCancel()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil && !s.resourcesError && ctx.Err() == nil {
+		slog.Warn("session console sandbox sampling failed", "error", err)
+	}
+	s.resourcesError = err != nil
+	if err == nil {
+		s.containers = containers
+		s.sandboxOwners = owners
+		s.resourceAt = time.Now().UTC()
 	}
 }
 

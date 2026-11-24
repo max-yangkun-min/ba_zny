@@ -39,7 +39,7 @@ func TestGoMaintenanceActivationOutlivesCallerAndClosesAllUnits(t *testing.T) {
 			d.Activate()
 			d.Activate()
 			seen := map[string]bool{}
-			deadline := time.NewTimer(2 * time.Second)
+			deadline := time.NewTimer(6 * time.Second)
 			defer deadline.Stop()
 			for len(seen) < 4 {
 				select {
@@ -97,7 +97,7 @@ func TestConsumerContinuesAfterActivationHTTPReturns(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("activation: %s", response.Body.String())
 	}
-	timeout := time.NewTimer(2 * time.Second)
+	timeout := time.NewTimer(6 * time.Second)
 	defer timeout.Stop()
 	poll := time.NewTicker(10 * time.Millisecond)
 	defer poll.Stop()

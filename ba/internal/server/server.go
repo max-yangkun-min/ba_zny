@@ -852,12 +852,6 @@ func Run(args []string) error {
 		// Native development has no /app volume; keep its keys in this workspace.
 		secretsDir, controlDir = filepath.Join(configuration.Workspace, ".plugin-secrets"), filepath.Join(configuration.Workspace, ".plugin-control")
 	}
-	// Schema is owned by Python and may not exist yet on a fresh deployment.
-	// The marker and deletes share one transaction, so a failure retries on
-	// the next start instead of blocking the gateway.
-	if err := pluginconfig.PurgeLegacyMail(ctx, database); err != nil {
-		log.Printf("legacy mail cleanup deferred: %v", err)
-	}
 	pluginConfigStore, pluginConfigErr := pluginconfig.New(ctx, database, secretsDir, controlDir)
 	if pluginConfigErr != nil {
 		log.Printf("plugin config unavailable: %v", pluginConfigErr)
@@ -978,10 +972,8 @@ func Run(args []string) error {
 		return err
 	}
 	packHTTP := &packHandler{store: packStore, auth: authClient, admin: consoleHandler}
-	// Compile in the background: a cold compile can outlast the startup wait under
-	// CPU pressure, and only pack event planning needs the engine (#4700).
+	// Pack event planning starts compilation on the first function call.
 	packfn.SetCacheDir(filepath.Join(configuration.Workspace, ".packfn-cache"))
-	packfn.Start()
 	packEventStore := packevents.Store{Store: packstate.Store{DB: database, Postgres: driver == sessions.PostgreSQL, Packs: packStore}}
 	packEventHTTP := &packEventService{store: packEventStore, auth: authClient}
 	packRecordStore := packrecords.Store{Store: packEventStore.Store}
@@ -1016,10 +1008,10 @@ func Run(args []string) error {
 		connections: make(map[string]*daemonConnection),
 	}
 	transferStore := &computerTransferStore{
-		root:    filepath.Join(configuration.Workspace, ".transfers"),
-		entries: make(map[string]*computerTransfer),
+		root:     filepath.Join(configuration.Workspace, ".transfers"),
+		lifetime: ctx,
+		entries:  make(map[string]*computerTransfer),
 	}
-	go transferStore.maintain(ctx)
 	transfers := &computerTransfers{store: transferStore, daemons: daemons}
 	sessionTransfers := auth.RequireAuthenticated(authClient, http.HandlerFunc(transfers.session))
 	browserChannel := newBrowserChannel(ctx, database, chain.browserIdentity)

@@ -283,7 +283,7 @@ func (h *computerTransfers) create(w http.ResponseWriter, r *http.Request, c tra
 		writeDetailError(w, 400, "文件大小不能为负数")
 		return
 	}
-	t, createErr := h.store.create(r.PathValue("session_id"), user, c.id, *input.Direction, native, size, input.SHA256)
+	t, createErr := h.store.create(r.Context(), r.PathValue("session_id"), user, c.id, *input.Direction, native, size, input.SHA256)
 	if createErr != nil {
 		writeDetailError(w, transferSpoolError.status, transferSpoolError.message)
 		return
@@ -310,10 +310,6 @@ func (h *computerTransfers) session(w http.ResponseWriter, r *http.Request) {
 	c, err := h.operable(r.Context(), r.PathValue("session_id"), user, r.PathValue("computer_ref"))
 	if err != nil {
 		writeDetailError(w, err.status, err.message)
-		return
-	}
-	if !h.store.ready.Load() {
-		writeDetailError(w, transferSpoolError.status, transferSpoolError.message)
 		return
 	}
 	id := r.PathValue("transfer_id")

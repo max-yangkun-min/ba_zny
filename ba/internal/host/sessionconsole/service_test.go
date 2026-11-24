@@ -203,22 +203,36 @@ func TestCatalogIncludesLocalSessionsWithoutLease(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(historyDir, "session.jsonl"), make([]byte, 2<<20), 0600); err != nil {
 		t.Fatal(err)
 	}
-	collector, err := New(db, workspace, "node", nil, nil)
+	samples := 0
+	collector, err := New(db, workspace, "node", samplerFunc(func(context.Context) ([]sandboxmetrics.Container, error) {
+		samples++
+		return []sandboxmetrics.Container{{
+			SessionID: "live",
+			Sample:    sandboxmetrics.Sample{ID: "sandbox", SampledAt: time.Now(), State: "running"},
+		}}, nil
+	}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer collector.store.close()
-	collector.resourcesError = true
 	if _, err = db.Exec(`INSERT INTO llm_call_metrics VALUES('call','remote',?,600,NULL,'node',3000)`, time.Now().UTC().Format(timeFormat)); err != nil {
 		t.Fatal(err)
 	}
-	collector.refresh(context.Background())
+	collector.Read(context.Background())
+	key := hash("node\x00live")
+	if series, ok := collector.Series(key); !ok || len(series["sandbox"]) != 1 {
+		t.Fatalf("first read did not publish sandbox series: %v, %v", series, ok)
+	}
+	collector.Read(context.Background())
+	if samples != 1 {
+		t.Fatalf("repeated reads sampled %d times", samples)
+	}
 	view := collector.View(Options{AllUsers: true})
 	if view.Totals.Rate == nil || *view.Totals.Rate != 200 || view.Totals.DecodeSamples != 1 {
 		t.Fatalf("uncatalogued call lost decode counters: %+v", view.Totals)
 	}
-	if view.Status != "resources_unavailable" || view.Backfilling == 0 {
-		t.Fatalf("backfill hid Docker failure: %+v", view)
+	if view.Backfilling == 0 || view.Resources["sandbox"].ID != "sandbox" {
+		t.Fatalf("first view lost backfill state or sandbox resources: %+v", view)
 	}
 
 }
@@ -227,4 +241,10 @@ type activityFunc func(context.Context, []string) (map[string]bool, error)
 
 func (f activityFunc) ActiveSessions(ctx context.Context, ids []string) (map[string]bool, error) {
 	return f(ctx, ids)
+}
+
+type samplerFunc func(context.Context) ([]sandboxmetrics.Container, error)
+
+func (f samplerFunc) Collect(ctx context.Context) ([]sandboxmetrics.Container, error) {
+	return f(ctx)
 }

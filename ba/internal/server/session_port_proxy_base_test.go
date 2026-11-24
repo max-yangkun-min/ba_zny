@@ -611,3 +611,40 @@ func TestRootPreviewPublishedOriginPriority(t *testing.T) {
 		t.Fatalf("unknown origin used plaintext listener: %v %v", failed, err)
 	}
 }
+
+func TestRootPreviewRebindBackoffResetsAfterRecovery(t *testing.T) {
+	manager, _, port := rootPreviewFixture(t, func(http.ResponseWriter, *http.Request) {})
+	addr := ":" + strconv.Itoa(port)
+	busy, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	now := time.Now()
+	reconcile := func(at time.Time) error {
+		t.Helper()
+		failures, err := manager.reconcile(context.Background(), true, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return failures[port]
+	}
+	for _, delay := range []time.Duration{2, 4, 8, 16, 30, 30} {
+		if err := reconcile(now); err == nil {
+			t.Fatal("occupied port reported as restored")
+		}
+		next := now.Add(delay * time.Second)
+		if retry := manager.retries[port]; !retry.next.Equal(next) {
+			t.Fatalf("retry after %v, want %v seconds", retry.next.Sub(now), delay)
+		}
+		if err := reconcile(next.Add(-time.Millisecond)); err == nil || !manager.retries[port].next.Equal(next) {
+			t.Fatal("port retried before its deadline")
+		}
+		now = next
+	}
+	busy.Close()
+	if err := reconcile(now); err != nil || manager.listeners[port] == nil || len(manager.retries) != 0 {
+		t.Fatalf("port did not recover and reset: %v", err)
+	}
+
+}

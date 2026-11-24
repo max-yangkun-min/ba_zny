@@ -48,22 +48,35 @@ func (d *RunnerMaintenanceDriver) Start(parent context.Context) {
 		for _, unit := range []struct {
 			name     string
 			interval time.Duration
+			first    time.Duration
 			work     func(context.Context) error
 		}{
-			{"consume", 5 * time.Second, d.consume}, {"tick", 5 * time.Second, d.tick}, {"finalize", 2 * time.Second, d.finalize},
-			{"dispatch", 5 * time.Second, d.dispatch},
-			{"pack events", time.Second, d.packEvents}, {"background", 2 * time.Second, d.background},
+			{"consume", 5 * time.Second, 0, d.consume},
+			{"tick", 5 * time.Second, 3 * time.Second, d.tick},
+			{"finalize", 2 * time.Second, 2 * time.Second, d.finalize},
+			{"dispatch", 5 * time.Second, 0, d.dispatch},
+			{"pack events", time.Second, 0, d.packEvents},
+			{"background", 2 * time.Second, 3500 * time.Millisecond, d.background},
 		} {
 			if unit.work == nil {
 				continue
 			}
 			workers.Add(1)
-			go func() { defer workers.Done(); d.repeat(ctx, unit.name, unit.interval, unit.work) }()
+			go func() { defer workers.Done(); d.repeat(ctx, unit.name, unit.interval, unit.first, unit.work) }()
 		}
 		workers.Wait()
 	}()
 }
-func (d *RunnerMaintenanceDriver) repeat(ctx context.Context, name string, interval time.Duration, work func(context.Context) error) {
+func (d *RunnerMaintenanceDriver) repeat(ctx context.Context, name string, interval, first time.Duration, work func(context.Context) error) {
+	if first > 0 {
+		timer := time.NewTimer(first)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {

@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -66,10 +65,12 @@ func (t *computerTransfer) verify() (bool, error) {
 }
 
 type computerTransferStore struct {
-	root    string
-	ready   atomic.Bool
-	mu      sync.Mutex
-	entries map[string]*computerTransfer
+	root     string
+	lifetime context.Context
+	initMu   sync.Mutex
+	ready    bool
+	mu       sync.Mutex
+	entries  map[string]*computerTransfer
 }
 
 func (s *computerTransferStore) open(ctx context.Context) error {
@@ -91,7 +92,6 @@ func (s *computerTransferStore) open(ctx context.Context) error {
 			}
 		}
 		if errors.Is(err, io.EOF) {
-			s.ready.Store(true)
 			return nil
 		}
 		if err != nil {
@@ -104,23 +104,36 @@ func (s *computerTransferStore) open(ctx context.Context) error {
 func (s *computerTransferStore) maintain(ctx context.Context) {
 	ticker := time.NewTicker(10 * time.Minute)
 	defer ticker.Stop()
-	for ctx.Err() == nil {
-		if !s.ready.Load() {
-			if err := s.open(ctx); err != nil && ctx.Err() == nil {
-				slog.Warn("transfer spool unavailable", "error", err)
-			}
-		} else {
-			s.sweep(ctx, time.Now())
-		}
+	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			s.sweep(ctx, time.Now())
 		}
 	}
 }
 
-func (s *computerTransferStore) create(session, user, daemon, direction, remotePath string, size int64, checksum string) (*computerTransfer, error) {
+func (s *computerTransferStore) prepare(ctx context.Context) error {
+	s.initMu.Lock()
+	defer s.initMu.Unlock()
+	if s.ready {
+		return ctx.Err()
+	}
+	if err := s.open(ctx); err != nil {
+		return err
+	}
+	s.ready = true
+	if s.lifetime != nil {
+		go s.maintain(s.lifetime)
+	}
+	return nil
+}
+
+func (s *computerTransferStore) create(ctx context.Context, session, user, daemon, direction, remotePath string, size int64, checksum string) (*computerTransfer, error) {
+	if err := s.prepare(ctx); err != nil {
+		return nil, err
+	}
 	id := "tr_" + hex.EncodeToString(randomTransferBytes(12))
 	f, err := os.CreateTemp(s.root, id+"-")
 	if err != nil {

@@ -655,7 +655,7 @@ func TestPreparedSteerDispatchesDuringRunAndRecoversWithSameIdentity(t *testing.
 
 func TestQueueNotificationBypassesBlockedGlobalScan(t *testing.T) {
 	d, _ := dispatchFixture(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
 	defer cancel()
 	if _, err := d.business.store.DB.Exec(`INSERT INTO sessions(id,user_id) VALUES('s2','u')`); err != nil {
 		t.Fatal(err)

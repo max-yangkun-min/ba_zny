@@ -727,7 +727,6 @@ func (d *queueDispatcher) run(ctx context.Context) error {
 			}
 		}()
 	}
-	launch("", func() error { return d.scan(ctx) })
 	for {
 		select {
 		case <-ctx.Done():

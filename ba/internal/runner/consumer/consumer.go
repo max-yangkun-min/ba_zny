@@ -332,11 +332,16 @@ func (c Consumer) Reconcile(ctx context.Context) error {
 // Run consumes Redis notifications as hints. Periodic reconciliation covers
 // lost notifications, stream trimming, Redis outages and server restarts.
 func (c Consumer) Run(ctx context.Context, r runner.Redis) error {
-	if err := c.Reconcile(ctx); err != nil {
-		c.report(err)
+	// Listen immediately; the first reconciliation also covers events persisted
+	// before Redis registered this subscription.
+	timer := time.NewTimer(4 * time.Second)
+	defer timer.Stop()
+	reconcile := func() {
+		timer.Reset(time.Minute)
+		if err := c.Reconcile(ctx); err != nil {
+			c.report(err)
+		}
 	}
-	ticker := time.NewTicker(time.Minute)
-	defer ticker.Stop()
 	for ctx.Err() == nil {
 		sub := r.Client.Subscribe(ctx, "runner:events")
 		if _, err := sub.Receive(ctx); err != nil {
@@ -344,10 +349,8 @@ func (c Consumer) Run(ctx context.Context, r runner.Redis) error {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-ticker.C:
-				if err := c.Reconcile(ctx); err != nil {
-					c.report(err)
-				}
+			case <-timer.C:
+				reconcile()
 			case <-time.After(5 * time.Second):
 			}
 			continue
@@ -359,10 +362,8 @@ func (c Consumer) Run(ctx context.Context, r runner.Redis) error {
 			case <-ctx.Done():
 				sub.Close()
 				return ctx.Err()
-			case <-ticker.C:
-				if err := c.Reconcile(ctx); err != nil {
-					c.report(err)
-				}
+			case <-timer.C:
+				reconcile()
 			case msg, ok := <-channel:
 				if !ok {
 					connected = false

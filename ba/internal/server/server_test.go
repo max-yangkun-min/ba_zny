@@ -1397,3 +1397,15 @@ func TestPrepareConfigDoesNotOwnPluginActivation(t *testing.T) {
 		}
 	}
 }
+
+// The packfn package exercises lazy compilation itself. Guard the gateway
+// assembly against putting eager compilation back on the startup path.
+func TestGatewayStartupDoesNotPrewarmPackFunctions(t *testing.T) {
+	source, err := os.ReadFile("server.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if regexp.MustCompile(`packfn\.(Start|Warmup)\s*\(`).Match(source) {
+		t.Fatal("gateway startup must leave QuickJS compilation to the first Pack function call")
+	}
+}

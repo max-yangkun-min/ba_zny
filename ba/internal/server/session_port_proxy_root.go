@@ -30,6 +30,13 @@ type rootPreviewBinding struct {
 	user, session string
 	origin        string
 }
+type rootPreviewRetry struct {
+	binding rootPreviewBinding
+	err     error
+	delay   time.Duration
+	next    time.Time
+}
+
 type rootPreviewListener struct {
 	binding     rootPreviewBinding
 	server      *http.Server
@@ -45,12 +52,13 @@ type rootPreviewPorts struct {
 	workspace     string
 	mu            sync.Mutex
 	listeners     map[int]*rootPreviewListener
+	retries       map[int]rootPreviewRetry
 	closed        bool
 	endpointsPath string
 }
 
 func newRootPreviewPorts(proxy *SandboxPortProxy, workspace string) *rootPreviewPorts {
-	return &rootPreviewPorts{proxy: proxy, workspace: workspace, listeners: map[int]*rootPreviewListener{}, endpointsPath: "/etc/blade/endpoints.json"}
+	return &rootPreviewPorts{proxy: proxy, workspace: workspace, listeners: map[int]*rootPreviewListener{}, retries: map[int]rootPreviewRetry{}, endpointsPath: "/etc/blade/endpoints.json"}
 }
 func rootPreviewEnabled() bool { return !auth.HasPreviewDomain() }
 
@@ -131,6 +139,10 @@ func previewOrigin(raw string) string {
 // Synchronize leased listeners independently: an occupied port cannot take down
 // unrelated previews or the gateway. Callers inspect only their own port error.
 func (m *rootPreviewPorts) sync(ctx context.Context) (map[int]error, error) {
+	return m.reconcile(ctx, false, time.Now())
+}
+
+func (m *rootPreviewPorts) reconcile(ctx context.Context, background bool, now time.Time) (map[int]error, error) {
 	if !rootPreviewEnabled() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -139,6 +151,7 @@ func (m *rootPreviewPorts) sync(ctx context.Context) (map[int]error, error) {
 			_ = current.server.Close()
 			delete(m.listeners, port)
 		}
+		clear(m.retries)
 		return map[int]error{}, nil
 	}
 	bindings, err := m.bindings(ctx)
@@ -163,19 +176,44 @@ func (m *rootPreviewPorts) sync(ctx context.Context) (map[int]error, error) {
 			delete(m.listeners, port)
 		}
 	}
+	for port, retry := range m.retries {
+		if b, ok := desired[port]; !ok || b != retry.binding {
+			delete(m.retries, port)
+		}
+	}
 	failures := map[int]error{}
+	deferred := func(b rootPreviewBinding) bool {
+		return background && m.listeners[b.port] == nil && now.Before(m.retries[b.port].next)
+	}
+	recordFailure := func(b rootPreviewBinding, err error) {
+		failures[b.port] = err
+		retry := m.retries[b.port]
+		retry.binding = b
+		if retry.err == nil || retry.err.Error() != err.Error() {
+			retry.delay = 2 * time.Second
+		} else {
+			retry.delay = min(2*retry.delay, 30*time.Second)
+		}
+		retry.err = err
+		retry.next = now.Add(retry.delay)
+		m.retries[b.port] = retry
+	}
 	var certificate *tls.Certificate
 	var certificateErr error
 	for _, b := range desired {
-		if strings.HasPrefix(b.origin, "https://") {
+		if !deferred(b) && strings.HasPrefix(b.origin, "https://") {
 			certificate, certificateErr = previewTLSCertificate()
 			break
 		}
 	}
 	for port, b := range desired {
+		if deferred(b) {
+			failures[port] = m.retries[port].err
+			continue
+		}
 		current := m.listeners[port]
 		if b.origin == "" {
-			failures[port] = errPreviewOrigin
+			recordFailure(b, errPreviewOrigin)
 			continue
 		}
 		secure := strings.HasPrefix(b.origin, "https://")
@@ -195,7 +233,7 @@ func (m *rootPreviewPorts) sync(ctx context.Context) (map[int]error, error) {
 					current.tlsWarning = issue.Error()
 					continue
 				}
-				failures[port] = issue
+				recordFailure(b, issue)
 				if current != nil {
 					current.cancel()
 					_ = current.server.Close()
@@ -209,11 +247,12 @@ func (m *rootPreviewPorts) sync(ctx context.Context) (map[int]error, error) {
 			}
 		}
 		if current != nil {
+			delete(m.retries, port)
 			continue
 		}
 		listener, err := net.Listen("tcp", ":"+strconv.Itoa(port))
 		if err != nil {
-			failures[port] = err
+			recordFailure(b, err)
 			continue
 		}
 		life, cancel := context.WithCancel(context.Background())
@@ -224,6 +263,7 @@ func (m *rootPreviewPorts) sync(ctx context.Context) (map[int]error, error) {
 			origin, _ := url.Parse(b.origin)
 			listener = tls.NewListener(listener, entry.tlsConfig(origin.Hostname()))
 		}
+		delete(m.retries, port)
 		m.listeners[port] = entry
 		go func() {
 			if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -268,7 +308,7 @@ func (m *rootPreviewPorts) Run(ctx context.Context) {
 	defer m.Close()
 	lastError := ""
 	for {
-		failures, err := m.sync(ctx)
+		failures, err := m.reconcile(ctx, true, time.Now())
 		currentError := ""
 		if err != nil {
 			currentError = err.Error()

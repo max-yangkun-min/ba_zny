@@ -50,9 +50,6 @@ func newTransferFixture(t *testing.T) transferFixture {
 		}
 	}
 	store := &computerTransferStore{root: t.TempDir(), entries: make(map[string]*computerTransfer)}
-	if err := store.open(context.Background()); err != nil {
-		t.Fatal(err)
-	}
 	handlers := &computerTransfers{store: store, daemons: f.daemonChannel}
 	client := auth.NewClient(newLocalAuthChain(browserTestVerifier{}, users, nil, "blade_session"))
 	var active []route
@@ -279,17 +276,26 @@ func TestComputerTransferSpoolConcurrency(t *testing.T) {
 	if err := os.WriteFile(orphan, []byte("orphan"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.open(ctx); err != nil {
-		t.Fatal(err)
+	h := computerTransfers{store: s}
+	oldTicket := httptest.NewRecorder()
+	request := httptest.NewRequest("GET", "/tr_orphan?token=expired", nil)
+	request.SetPathValue("transfer_id", "tr_orphan")
+	h.ticket(oldTicket, request)
+	assertDaemonStatus(t, oldTicket, 404)
+	if _, err := os.Stat(orphan); err != nil {
+		t.Fatalf("old ticket triggered spool cleanup: %v", err)
 	}
-	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
-		t.Fatalf("startup left an orphan: %v", err)
-	}
-
-	entry, err := s.create("session", "user", "daemon", "push", "file", 1, "")
+	entry, err := s.create(ctx, "session", "user", "daemon", "push", "file", 1, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := os.Stat(entry.path); err != nil {
+		t.Fatalf("first create lost its spool file: %v", err)
+	}
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Fatalf("first create left an orphan: %v", err)
+	}
+
 	entry.mu.Lock()
 	entry.touched = time.Now().Add(-2 * transferIdle)
 	s.sweep(ctx, time.Now()) // The entry is busy, even though the clock says it is old.
@@ -297,7 +303,6 @@ func TestComputerTransferSpoolConcurrency(t *testing.T) {
 		t.Fatal("sweep removed an active transfer")
 	}
 	entry.mu.Unlock()
-	h := computerTransfers{store: s}
 	status := httptest.NewRecorder()
 	h.operate(status, httptest.NewRequest("GET", "/transfers/"+entry.response.ID, nil), entry, false)
 	s.sweep(ctx, time.Now())
@@ -312,7 +317,7 @@ func TestComputerTransferSpoolConcurrency(t *testing.T) {
 	if _, err := os.Stat(entry.path); !os.IsNotExist(err) {
 		t.Fatalf("swept transfer left a spool file: %v", err)
 	}
-	entry, err = s.create("session", "user", "daemon", "push", "file", 1, "")
+	entry, err = s.create(ctx, "session", "user", "daemon", "push", "file", 1, "")
 	if err != nil {
 		t.Fatal(err)
 	}
