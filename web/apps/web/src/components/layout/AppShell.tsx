@@ -18,6 +18,7 @@ import {
 } from "@blade-hq/ui/composites/resizable"
 import { PanelSeparator, safeLayoutStorage } from "./ResizeHandle"
 import { useLiveLocation } from "./RouteTransition"
+import { PlanPanelHost } from "@/agent/chat-host/ChatHostProvider"
 import { CenterPanel } from "./CenterPanel"
 import { RightPanel } from "./RightPanel"
 import { SessionTitleBar } from "./SessionTitleBar"
@@ -210,7 +211,9 @@ export function AppShell() {
           {chatHeader}
           <div className="min-h-0 flex-1">
             {rightCollapsed ? (
-              <CenterPanel />
+              <PlanPanelHost>
+                <CenterPanel />
+              </PlanPanelHost>
             ) : (
               <RightPanel
                 compactLayout
@@ -238,7 +241,9 @@ export function AppShell() {
             <div className="flex h-full min-h-0 flex-col">
               {chatHeader}
               <div className="min-h-0 flex-1">
-                <CenterPanel />
+                <PlanPanelHost>
+                  <CenterPanel />
+                </PlanPanelHost>
               </div>
             </div>
           </ResizablePanel>

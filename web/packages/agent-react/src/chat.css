@@ -188,6 +188,40 @@
   overflow: hidden;
 }
 
+.blade-plan-header-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.blade-plan-header-row > .blade-plan-header {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+
+.blade-plan-header-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: .5rem;
+  padding-inline-end: .8rem;
+}
+
+.blade-plan-header-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: .3rem;
+  border-radius: 6px;
+  color: hsl(var(--foreground));
+}
+
+.blade-plan-header-toggle:hover {
+  background: hsl(var(--muted) / .55);
+}
+
 .blade-plan-header {
   display: flex;
   align-items: center;
@@ -228,13 +262,61 @@
 }
 
 .blade-plan-count progress {
+  display: block;
   width: 100%;
+  min-width: 4.5rem;
   height: 4px;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background: hsl(var(--muted));
   accent-color: hsl(var(--primary));
+}
+
+.blade-plan-count progress::-webkit-progress-bar {
+  background: hsl(var(--muted));
+  border-radius: 999px;
+}
+
+.blade-plan-count progress::-webkit-progress-value {
+  background: hsl(var(--primary));
+  border-radius: 999px;
+  transition: width .2s ease;
+}
+
+.blade-plan-count progress::-moz-progress-bar {
+  background: hsl(var(--primary));
+  border-radius: 999px;
+}
+
+[data-blade-plan-embedded] > .blade-chat-plan[data-plan-surface-slot] {
+  padding: 0;
+}
+
+[data-blade-plan-embedded] > .blade-chat-plan[data-plan-surface-slot] > .blade-plan-surface {
+  border: 0;
+  border-radius: 27px 27px 0 0;
+  background: transparent;
+}
+
+[data-blade-plan-embedded="merged"] > .blade-chat-plan[data-plan-surface-slot] > .blade-plan-surface {
+  border-radius: 0;
+}
+
+[data-blade-plan-embedded] > .blade-chat-plan[data-plan-surface-slot] > .blade-plan-surface > .blade-plan-header,
+[data-blade-plan-embedded] > .blade-chat-plan[data-plan-surface-slot] > .blade-plan-surface > .blade-plan-header-row > .blade-plan-header {
+  padding: .7rem 1rem;
+}
+
+[data-blade-plan-embedded] > .blade-chat-plan[data-plan-surface-slot] > .blade-plan-surface > .blade-plan-header-row > .blade-plan-header-actions {
+  padding-inline-end: 1rem;
 }
 
 .blade-plan-inline {
   max-height: min(14rem, 30vh);
+  min-height: 0;
   display: flex;
   border-top: 1px solid hsl(var(--border));
 }
@@ -258,6 +340,7 @@
 .blade-plan-dialog::backdrop { background: rgb(0 0 0 / .5); }
 .blade-plan-dialog-header {
   display: flex;
+  flex-shrink: 0;
   justify-content: space-between;
   align-items: center;
   padding: .7rem 1rem;
@@ -270,6 +353,7 @@
 .blade-plan-loading { display: block; min-height: 5rem; padding: 1rem; }
 .blade-plan-approval {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   flex-wrap: wrap;
   gap: .6rem;
@@ -278,19 +362,25 @@
   font-size: .8rem;
 }
 
-.blade-plan-approval button {
+.blade-plan-approval button,
+.blade-plan-approve-btn {
   background: hsl(var(--primary));
   color: hsl(var(--primary-foreground));
   border-radius: 7px;
   padding: .4rem .7rem;
+  font-size: .8rem;
   font-weight: 600;
+  white-space: nowrap;
 }
 
-.blade-plan-approval button:disabled { opacity: .55; }
+.blade-plan-approval button:disabled,
+.blade-plan-approve-btn:disabled { opacity: .55; }
 .blade-plan-approval [role="alert"] { color: hsl(var(--destructive)); }
 
 .blade-plan-scroll {
+  flex: 1;
   min-height: 0;
+  min-width: 0;
   width: 100%;
   overflow: auto;
   background: hsl(var(--background));
@@ -303,9 +393,29 @@
   background-size: 16px 16px;
 }
 
+.blade-plan-canvas[data-layout="grid"] {
+  width: 100%;
+  min-height: 100%;
+  padding: 12px;
+}
+
 .blade-plan-edges, .blade-plan-nodes, .blade-plan-stage, .blade-plan-node { position: absolute; }
 .blade-plan-nodes { inset: 0; margin: 0; padding: 0; list-style: none; pointer-events: none; }
 .blade-plan-node { inset: 0 auto auto 0; transition: transform .3s ease; pointer-events: auto; }
+.blade-plan-canvas[data-layout="grid"] .blade-plan-nodes {
+  position: static;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+  gap: 10px;
+}
+.blade-plan-canvas[data-layout="grid"] .blade-plan-node {
+  position: static;
+  inset: auto;
+}
+.blade-plan-canvas[data-layout="grid"] .blade-plan-node-body {
+  height: auto;
+  overflow: visible;
+}
 .blade-plan-stage { background: hsl(var(--muted) / .5); border: 1px dashed hsl(var(--border)); border-radius: 12px; }
 .blade-plan-edge, .blade-plan-flow { fill: none; stroke: hsl(var(--muted-foreground)); stroke-width: 1.5px; }
 .blade-plan-flow { stroke: hsl(var(--primary)); stroke-width: 2.5px; stroke-dasharray: 8 15; animation: blade-plan-flow 1.4s linear infinite; }

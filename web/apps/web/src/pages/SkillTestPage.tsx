@@ -16,6 +16,7 @@ import {
 import { PanelSeparator, useCollapsiblePanel } from "@/components/layout/ResizeHandle"
 import { FileTree } from "../components/workspace/FileTree"
 import { RightPanel } from "../components/layout/RightPanel"
+import { PlanPanelHost } from "@/agent/chat-host/ChatHostProvider"
 import { CenterPanel } from "../components/layout/CenterPanel"
 import { queryKeys } from "@/lib/query-keys"
 
@@ -139,7 +140,9 @@ export function SkillTestPage() {
           </ResizablePanel>
           <PanelSeparator disableDoubleClick />
           <ResizablePanel style={{ overflow: "hidden" }} defaultSize="55%" minSize="28%">
-            <CenterPanel chatInputLabel="技能测试对话输入框" />
+            <PlanPanelHost>
+              <CenterPanel chatInputLabel="技能测试对话输入框" />
+            </PlanPanelHost>
           </ResizablePanel>
           <PanelSeparator
             disableDoubleClick

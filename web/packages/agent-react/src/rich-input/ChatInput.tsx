@@ -2177,7 +2177,11 @@ export function ChatInput({
                 </span>
               </div>
             )}
-            {planPanel}
+            {planPanel ? (
+              <div data-blade-plan-embedded={mergesWithPanelAbove ? "merged" : "top"} className="empty:hidden">
+                {planPanel}
+              </div>
+            ) : null}
             {composerAttachments.length > 0 && (
               <ComposerAttachmentViewport className="flex flex-col gap-2 border-b border-[hsl(var(--border))] px-4 py-2">
                 {imageAttachments.length > 0 && (

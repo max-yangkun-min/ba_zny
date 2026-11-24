@@ -121,10 +121,13 @@ export function usePlainFileAreaTab({
   useEffect(() => {
     if (plainActivationRef.current === rightTabActivationId) return
     plainActivationRef.current = rightTabActivationId
-    if (useUiStore.getState().activeRightTab === "preview") {
+    const nextTab = useUiStore.getState().activeRightTab
+    if (nextTab === "preview") {
       setPlanTabActive(false)
+    } else if (nextTab === "situation" && hasPlan) {
+      setPlanTabActive(true)
     }
-  }, [rightTabActivationId])
+  }, [hasPlan, rightTabActivationId])
 
   return { plainTabs, activePlainTab, handlePlainTabSelect }
 }

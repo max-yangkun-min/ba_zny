@@ -90,7 +90,7 @@ export function CurrentPlanPanel({
   if (activePlan) {
     if (hideTodo && activePlan.phase !== "draft") return null
     return (
-      <div part="plan" className={cn("blade-chat-plan has-[.blade-plan-surface]:py-2 empty:hidden", className)}>
+      <div part="plan" data-plan-surface-slot="true" className={cn("blade-chat-plan py-2 empty:hidden", className)}>
         <SessionPlan sessionId={sessionId} readOnly={readOnly} />
       </div>
     )

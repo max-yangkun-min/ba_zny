@@ -76,6 +76,13 @@ export function layoutPlan(nodes: PlanNode[]) {
   }
 }
 
+export function isFlatPlan(nodes: PlanNode[]): boolean {
+  const ids = new Set(nodes.map((node) => node.id))
+  return nodes.every(
+    (node) => !node.parent_id && !(node.depends_on ?? []).some((dependency) => ids.has(dependency)),
+  )
+}
+
 export function shouldAnimatePlanDone(previous: PlanLeafStatus | undefined, status: PlanLeafStatus, historical: boolean) {
   return !historical && previous !== undefined && previous !== "done" && status === "done"
 }
@@ -91,7 +98,7 @@ export function createPlanGraph(React: typeof import("react")) {
   function GraphNode({
     node, status, point, stage, historical, agentActions, animateEntry,
   }: {
-    node: PlanNode; status: PlanLeafStatus; point: Point; stage: boolean
+    node: PlanNode; status: PlanLeafStatus; point?: Point; stage: boolean
     historical: boolean; agentActions?: PlanAgentActions; animateEntry: boolean
   }) {
     const previousStatus = React.useRef<PlanLeafStatus | undefined>(undefined)
@@ -115,7 +122,7 @@ export function createPlanGraph(React: typeof import("react")) {
         data-stage={stage || undefined}
         data-enter={animateEntry || undefined}
         data-agent-running={agentRunning || undefined}
-        style={{ width: WIDTH, height: HEIGHT, transform: `translate(${point.x}px, ${point.y}px)` }}
+        style={point ? { width: WIDTH, height: HEIGHT, transform: `translate(${point.x}px, ${point.y}px)` } : undefined}
       >
         <div className="blade-plan-node-body">
           <div className="blade-plan-node-status">
@@ -138,12 +145,39 @@ export function createPlanGraph(React: typeof import("react")) {
 
   return function PlanGraph({ plan, historical = false, agentActions }: PlanGraphProps) {
     const firstNodes = React.useRef(new Set(plan.nodes.map((node) => node.id)))
-    const { positions, stages, groups, width, height } = React.useMemo(() => layoutPlan(plan.nodes), [plan.nodes])
+    const flat = React.useMemo(() => isFlatPlan(plan.nodes), [plan.nodes])
+    const { positions, stages, groups, width, height } = React.useMemo(
+      () => (flat ? { positions: new Map<string, Point>(), stages: new Map<string, PlanNode[]>(), groups: [], width: 0, height: 0 } : layoutPlan(plan.nodes)),
+      [flat, plan.nodes],
+    )
     const arrowId = React.useId()
     const statuses = new Map(plan.nodes.map((node) => [
       node.id, stages.has(node.id) ? deriveParentStatus(stages.get(node.id) ?? []) : (node.status ?? "pending"),
     ]))
     const live = !historical && plan.phase === "executing"
+
+    if (flat) {
+      return (
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users must be able to scroll the canvas.
+        <section className="blade-plan-scroll" aria-label="计划流程图" tabIndex={0}>
+          <div className="blade-plan-canvas" data-layout="grid" data-live={live || undefined}>
+            <ul className="blade-plan-nodes" aria-label="执行步骤">
+              {plan.nodes.map((node) => (
+                <GraphNode
+                  key={node.id}
+                  node={node}
+                  status={statuses.get(node.id) ?? "pending"}
+                  stage={false}
+                  historical={historical}
+                  agentActions={live ? agentActions : undefined}
+                  animateEntry={!historical && !firstNodes.current.has(node.id)}
+                />
+              ))}
+            </ul>
+          </div>
+        </section>
+      )
+    }
 
     return (
       // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users must be able to scroll the canvas.

@@ -174,8 +174,9 @@ export function RightPanel({
   const hasPhonePreview = usePhoneAvailable(activeSessionId)
 
   const messages = useSessionState(activeSessionId, (state) => state.messages)
+  const activePlan = useSessionState(activeSessionId, (state) => state.activePlan)
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
-  const hasPlan = planMessages.length > 0
+  const hasPlan = Boolean(activePlan) || planMessages.length > 0
   const { agentUsedBrowser, agentBrowserActive } = useAgentMirrorUsage({
     activeSessionId,
     messages,

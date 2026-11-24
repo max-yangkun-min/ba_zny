@@ -2,10 +2,11 @@ import type { AgentSession, PlanDocument, PlanNode, QueuedMessage, SessionQueueS
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import React from "react"
 import { describe, expect, it, vi } from "vitest"
-import { createPlanGraph, layoutPlan } from "../src/chat/plan/PlanGraph"
+import { createPlanGraph, isFlatPlan, layoutPlan } from "../src/chat/plan/PlanGraph"
 import { PlanHistoryCard, SessionPlan } from "../src/chat/plan/PlanSurface"
 import { PlanSummaryCard } from "../src/chat/plan/PlanSummaryCard"
 import { deriveParentStatus, hasRealBranching, selectPlanPresentation } from "../src/chat/plan/presentation"
+import { ChatEnvironmentProvider } from "../src/chat/runtime/environment"
 import { ChatTestProviders, registerFakeSession } from "./chat/test-harness"
 
 const Graph = createPlanGraph(React)
@@ -60,6 +61,25 @@ describe("shared plan presentation", () => {
     expect(groups[0].top + groups[0].height).toBeGreaterThan(positions.get("b")!.y)
   })
 
+  it("renders flat plans without edges or stages as a responsive grid instead of a single narrow column", () => {
+    const flatNodes: PlanNode[] = [
+      { id: "m1", label: "M1 契约层", status: "done" },
+      { id: "m2", label: "M2 物理计算", status: "running" },
+      { id: "m3", label: "M3 图形界面", status: "pending" },
+    ]
+    expect(isFlatPlan(flatNodes)).toBe(true)
+    expect(isFlatPlan(draft.nodes)).toBe(false)
+    expect(isFlatPlan([{ id: "s", label: "阶段" }, { id: "c", label: "子步", parent_id: "s" }])).toBe(false)
+
+    const { container } = render(<Graph plan={{ ...executing, nodes: flatNodes }} />)
+    const canvas = container.querySelector(".blade-plan-canvas")
+    expect(canvas?.getAttribute("data-layout")).toBe("grid")
+    expect(container.querySelector(".blade-plan-edges")).toBeNull()
+    const items = container.querySelectorAll(".blade-plan-node")
+    expect(items).toHaveLength(3)
+    expect((items[0] as HTMLElement).style.transform).toBe("")
+  })
+
   it("draws a new checkmark only after a live node becomes done", () => {
     const done: PlanDocument = { ...executing, nodes: executing.nodes.map((node) => ({ ...node, status: "done" })) }
     const { container, rerender } = render(<Graph plan={done} />)
@@ -112,6 +132,38 @@ describe("shared plan presentation", () => {
     expect(screen.queryByRole("button", { name: "确认并开始执行" })).toBeNull()
     expect(screen.getByText("旧账单整理")).toBeTruthy()
     expect(screen.getByText("旧版工作区计划无历史快照")).toBeTruthy()
+  })
+
+  it("keeps composer plan compact and opens the right panel when host provides openPlanPanel", () => {
+    const openPlanPanel = vi.fn()
+    const fake = registerFakeSession("plan-host-panel", { activePlan: draft })
+    try {
+      const { container, unmount } = render(
+        <ChatTestProviders>
+          <ChatEnvironmentProvider value={{ openPlanPanel }}>
+            <SessionPlan sessionId="plan-host-panel" />
+            <SessionPlan sessionId="plan-host-panel" sidebar />
+          </ChatEnvironmentProvider>
+        </ChatTestProviders>,
+      )
+      try {
+        const surfaces = container.querySelectorAll(".blade-plan-surface")
+        expect(surfaces).toHaveLength(2)
+        expect(surfaces[0].querySelector(".blade-plan-inline")).toBeNull()
+        expect(surfaces[0].querySelector(".blade-plan-header-actions .blade-plan-approve-btn")).not.toBeNull()
+        expect(surfaces[0].querySelector(".blade-plan-header-toggle")).toBeNull()
+        expect(surfaces[0].querySelector(".blade-plan-approval")).toBeNull()
+        expect(surfaces[1].querySelector(".blade-plan-inline")).not.toBeNull()
+        expect(surfaces[1].querySelector(".blade-plan-approval .blade-plan-approve-btn")).not.toBeNull()
+        fireEvent.click(surfaces[0].querySelector(".blade-plan-header")!)
+        expect(openPlanPanel).toHaveBeenCalledExactlyOnceWith("plan-host-panel")
+        expect(surfaces[0].querySelector("dialog")).toBeNull()
+      } finally {
+        unmount()
+      }
+    } finally {
+      fake.dispose()
+    }
   })
 })
 
