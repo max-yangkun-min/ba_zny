@@ -477,6 +477,54 @@ func TestSessionDetailDoesNotProbeHistoryWriter(t *testing.T) {
 	next.Close()
 }
 
+func TestSessionDetailProjectsOnlyTheLatestRootPlan(t *testing.T) {
+	workspace := t.TempDir()
+	root := filepath.Join(workspace, "owned")
+	dir := filepath.Join(root, ".blade", "history")
+	for _, p := range []string{dir, filepath.Join(root, "workspace")} {
+		if err := os.MkdirAll(p, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(dir, "session.jsonl")
+	body := `{"kind":"plan_update","id":"first","data":{"plan_id":"p"}}
+{"kind":"plan_update","id":"nested","parent_id":"first","loop_name":"subagent"}
+`
+	last := `{"kind":"plan_update","id":"latest","parent_id":"nested","data":{"plan_id":""}}`
+	if err := os.WriteFile(path, []byte(body+last), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h := NewSessionHandler(sessionHandlerDB(t), sessionHandlerAuth(t, "u1"), workspace)
+	read := func() map[string]any {
+		t.Helper()
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/sessions/owned", nil))
+		if response.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+		}
+		return decodeSessionHandlerJSON(t, response)
+	}
+	data := read()
+	p, _ := data["active_plan"].(map[string]any)
+	if data["active_branch_tip"] != "nested" || p["plan_id"] != "p" {
+		t.Fatalf("unterminated plan affected detail: %v", data)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteString("\n")
+	closeErr := f.Close()
+	if err != nil || closeErr != nil {
+		t.Fatalf("complete latest row: %v, %v", err, closeErr)
+	}
+	data = read()
+	plan, exists := data["active_plan"]
+	if data["active_branch_tip"] != "latest" || !exists || plan != nil {
+		t.Fatalf("invalid latest root plan did not supersede the previous plan: %v", data)
+	}
+}
+
 func TestSessionHandlerLegacyTemplatePrefixAndResponse(t *testing.T) {
 	db := sessionHandlerDB(t)
 	if _, err := db.Exec(`UPDATE sessions SET solution_identity_json='{"solution_id":"general_chat","source_ref":{"name":"general_chat","source":"builtin"}}' WHERE id='owned'`); err != nil {

@@ -1073,7 +1073,11 @@ func (h *HistoryHandler) RequestEvidence(w http.ResponseWriter, r *http.Request)
 		historyError(w, errors.New("request evidence is unavailable"))
 		return
 	}
-	evidence, err := loader.RequestEvidence(r.Context(), sessionIDFromRequest(r), requestID)
+	ctx := r.Context()
+	evidence, err := loader.RequestEvidence(ctx, sessionIDFromRequest(r), requestID)
+	if ctx.Err() != nil {
+		return
+	}
 	if err != nil {
 		historyError(w, err)
 		return
@@ -1085,7 +1089,7 @@ func (l FileHistoryLoader) RequestEvidence(ctx context.Context, sessionID, reque
 	if err := l.WorkspaceVersion(ctx, sessionID); err != nil {
 		return sessions.RequestEvidence{}, err
 	}
-	return sessions.ReadRequestEvidenceAt(l.Workspace, sessionID, requestID)
+	return sessions.ReadRequestEvidenceContextAt(ctx, l.Workspace, sessionID, requestID)
 }
 
 // History serves GET /api/sessions/{session_id}/history.

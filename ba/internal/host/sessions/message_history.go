@@ -39,7 +39,7 @@ type messageRecord struct {
 	id, parent, kind, target      string
 	inputRun, run, role, dataTool string
 	tools                         []string
-	inactive, recovery            bool
+	inactive, recovery, rootPlan  bool
 }
 
 type messageIndex struct {
@@ -51,6 +51,9 @@ type messageIndex struct {
 	nodes, annotations, inputs, recoveries []int
 	byRun, byTool, answers                 map[string][]int
 	rank                                   map[int]int
+	activeBranch                           string
+	latestPlan                             messagePosition
+	liveErr                                error
 }
 
 type messageCacheEntry struct {
@@ -163,17 +166,25 @@ func withMessageJournal(ctx context.Context, workspace, id string, read func(*os
 			return err
 		}
 		defer f.Close()
-		info, err := f.Stat()
+		version, err := messageJournalVersion(f)
 		if err != nil {
 			return err
 		}
-		identity, err := historyFileIdentity(f, info)
-		if err != nil {
-			return err
-		}
-		_, _, changed, _ := cacheFileSystemIdentity(info)
-		return read(f, open, messageVersion{identity, info.Size(), info.ModTime().UnixNano(), changed})
+		return read(f, open, version)
 	})
+}
+
+func messageJournalVersion(f *os.File) (messageVersion, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return messageVersion{}, err
+	}
+	identity, err := historyFileIdentity(f, info)
+	if err != nil {
+		return messageVersion{}, err
+	}
+	_, _, changed, _ := cacheFileSystemIdentity(info)
+	return messageVersion{identity, info.Size(), info.ModTime().UnixNano(), changed}, nil
 }
 
 func versionIncludes(current, snapshot messageVersion) bool {
@@ -192,9 +203,9 @@ func (r historyContextReader) Read(p []byte) (int, error) {
 	return r.Reader.Read(p[:min(len(p), 64<<10)])
 }
 
-// scanMessageLines keeps only one physical line in memory and freezes the read
+// scanJournalLines keeps only one physical line in memory and freezes the read
 // at the size observed when the journal was opened.
-func scanMessageLines(ctx context.Context, f *os.File, start, end int64, line int, visit func([]byte, messagePosition) error) error {
+func scanJournalLines(ctx context.Context, f *os.File, start, end int64, line int, visit func([]byte, messagePosition) error) error {
 	reader := bufio.NewReaderSize(historyContextReader{ctx, io.NewSectionReader(f, start, end-start)}, 64<<10)
 	var long []byte
 	for start < end {
@@ -220,12 +231,6 @@ func scanMessageLines(ctx context.Context, f *os.File, start, end int64, line in
 		if err == io.EOF && start+int64(len(raw)) != end {
 			return ErrPathChanged
 		}
-		if !utf8.Valid(raw) {
-			if err == io.EOF {
-				return nil
-			}
-			return errors.New("session history is not valid UTF-8")
-		}
 		if err := visit(raw, messagePosition{start, len(raw), line}); err != nil {
 			return err
 		}
@@ -243,6 +248,7 @@ func parseMessageRecord(raw []byte, pos messagePosition) (messageRecord, bool, e
 	}
 	var record messageRecord
 	var message, data []byte
+	var loop string
 	legacy := false
 	if raw[0] != '{' || !json.Valid(raw) {
 		// Keep the exceptional legacy parser as the authority for malformed lines
@@ -253,6 +259,7 @@ func parseMessageRecord(raw []byte, pos messagePosition) (messageRecord, bool, e
 			return record, ok, err
 		}
 		record.id, record.parent, record.kind, record.target = entry.ID, entry.ParentID, entry.Kind, entry.TargetID
+		loop = entry.LoopName
 		record.inactive = entry.ActivateBranch != nil && !*entry.ActivateBranch
 		message, data = entry.Message, entry.Extra["data"]
 		_ = json.Unmarshal(entry.Extra["input_run_id"], &record.inputRun)
@@ -269,6 +276,9 @@ func parseMessageRecord(raw []byte, pos messagePosition) (messageRecord, bool, e
 		_ = json.Unmarshal(fields["parent_id"], &record.parent)
 		_ = json.Unmarshal(fields["kind"], &record.kind)
 		_ = json.Unmarshal(fields["target_id"], &record.target)
+		if record.kind == "plan_update" {
+			_ = json.Unmarshal(fields["loop_name"], &loop)
+		}
 		_ = json.Unmarshal(fields["input_run_id"], &record.inputRun)
 		_ = json.Unmarshal(fields["run_id"], &record.run)
 		var active *bool
@@ -280,6 +290,7 @@ func parseMessageRecord(raw []byte, pos messagePosition) (messageRecord, bool, e
 		record.recovery = record.kind == "run_start" && previous != ""
 		message, data = fields["message"], fields["data"]
 	}
+	record.rootPlan = record.kind == "plan_update" && (loop == "" || loop == "root")
 	record.messagePosition = pos
 	// Inspect only the small reference fields on ordinary records. The old
 	// typed filter remains authoritative for duplicate keys and case aliases.
@@ -355,8 +366,15 @@ func buildMessageIndex(ctx context.Context, f *os.File, version messageVersion, 
 			index.records = index.records[:n-1]
 		}
 	}
-	err := scanMessageLines(ctx, f, index.offset, version.size, index.line, func(raw []byte, pos messagePosition) error {
-		if raw[len(raw)-1] == '\n' {
+	err := scanJournalLines(ctx, f, index.offset, version.size, index.line, func(raw []byte, pos messagePosition) error {
+		committed := raw[len(raw)-1] == '\n'
+		if !utf8.Valid(raw) {
+			if !committed {
+				return nil
+			}
+			return errors.New("session history is not valid UTF-8")
+		}
+		if committed {
 			index.offset, index.line = pos.offset+int64(pos.length), pos.line+1
 		}
 		record, ok, err := parseMessageRecord(raw, pos)
@@ -364,12 +382,107 @@ func buildMessageIndex(ctx context.Context, f *os.File, version messageVersion, 
 			index.records = append(index.records, record)
 			index.bytes += record.size()
 		}
+		if !committed {
+			index.liveErr = err
+			return nil
+		}
 		return err
 	})
 	if err == nil {
-		err = index.finish(ctx)
+		err = index.indexActivePlan(ctx)
+	}
+	if err == nil && index.liveErr == nil {
+		index.liveErr = index.finish(ctx)
+		err = ctx.Err()
 	}
 	return index, err
+}
+
+// indexActivePlan uses only newline-terminated records, as does ReadRootMetadataAt.
+func (index *messageIndex) indexActivePlan(ctx context.Context) error {
+	byID := make(map[string]int, len(index.records))
+	for i, r := range index.records {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if r.offset >= index.offset {
+			break
+		}
+		if r.id != "" {
+			byID[r.id] = i
+		}
+		index.activeBranch = historyBranchTip(index.activeBranch, r.kind, r.id, r.target, r.inactive)
+	}
+	// The old projection stops at a missing parent or a cycle.
+	for id, steps := index.activeBranch, 0; id != "" && steps < len(byID); steps++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		i, ok := byID[id]
+		if !ok {
+			break
+		}
+		r := index.records[i]
+		if r.rootPlan {
+			index.latestPlan = r.messagePosition
+			break
+		}
+		id = r.parent
+	}
+	return nil
+}
+
+func ReadSessionActivePlanAt(ctx context.Context, workspace, id string) (string, *Entry, error) {
+	if err := validateHistorySessionID(id); err != nil {
+		return "", nil, err
+	}
+	for attempt := 0; ; attempt++ {
+		var tip string
+		var plan *Entry
+		err := withMessageJournal(ctx, workspace, id, func(f *os.File, _ historyOpenFunc, version messageVersion) error {
+			index, err := loadMessageIndex(ctx, workspace, id, filepath.Join(workspace, id), version)
+			if err != nil {
+				return err
+			}
+			tip = index.activeBranch
+			pos := index.latestPlan
+			if pos.length == 0 {
+				return nil
+			}
+			raw := make([]byte, pos.length)
+			if _, err := io.ReadFull(historyContextReader{ctx, io.NewSectionReader(f, pos.offset, int64(pos.length))}, raw); err != nil {
+				if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+					return ErrPathChanged
+				}
+				return err
+			}
+			current, err := messageJournalVersion(f)
+			if err != nil {
+				return err
+			}
+			if !versionIncludes(current, version) {
+				return ErrPathChanged
+			}
+			entry, ok, err := decodeMessageEntry(raw, pos)
+			if err != nil {
+				return err
+			}
+			if !ok || !utf8.Valid(raw) || entry.Kind != "plan_update" || (entry.LoopName != "" && entry.LoopName != "root") {
+				return ErrPathChanged
+			}
+			plan = &entry
+			return nil
+		})
+		if ctx.Err() != nil {
+			return "", nil, ctx.Err()
+		}
+		if err != nil && (!errors.Is(err, ErrPathChanged) || attempt == 2) {
+			return "", nil, err
+		}
+		if err == nil {
+			return tip, plan, nil
+		}
+	}
 }
 
 // finish derives search postings in response order. The durable prefix keeps
@@ -493,6 +606,9 @@ func readMessageHistoryVersion(ctx context.Context, workspace, id string, q Mess
 		if err != nil {
 			return err
 		}
+		if index.liveErr != nil {
+			return index.liveErr
+		}
 		if q != (MessageHistoryQuery{}) {
 			response, err = index.read(ctx, f, open, q, encode)
 			return err
@@ -545,9 +661,16 @@ func loadMessageIndex(ctx context.Context, workspace, id, path string, version m
 			if !versionIncludes(current, version) {
 				return ErrPathChanged
 			}
-			index, err := buildMessageIndex(shared, file, version, prior)
+			index, scanErr := buildMessageIndex(shared, file, version, prior)
+			current, err := messageJournalVersion(file)
+			if err != nil {
+				return err
+			}
+			if !versionIncludes(current, version) {
+				return ErrPathChanged
+			}
 			flight.index = index
-			return err
+			return scanErr
 		})
 	})
 	if err != nil {

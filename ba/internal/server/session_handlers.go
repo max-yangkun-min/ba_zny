@@ -517,10 +517,17 @@ func (h *SessionHandler) serveDetail(w http.ResponseWriter, r *http.Request, id 
 	}
 	payload := h.sessionPayload(*session, userID, true, projectWorkspace, ports)
 	if session.UserID != nil && *session.UserID == userID {
-		history, readErr := sessions.ReadRootMetadataAt(h.workspace, id)
+		tip, latest, readErr := sessions.ReadSessionActivePlanAt(ctx, h.workspace, id)
+		if ctx.Err() != nil {
+			return
+		}
 		if readErr == nil {
-			payload["active_plan"] = plan.ActivePlanFromRecords(history.ActiveBranchEntries())
-			payload["active_branch_tip"] = history.ActiveBranch
+			var records []sessions.Entry
+			if latest != nil {
+				records = []sessions.Entry{*latest}
+			}
+			payload["active_plan"] = plan.ActivePlanFromRecords(records)
+			payload["active_branch_tip"] = tip
 		}
 	}
 	if err := h.addDetailMetadata(ctx, payload, *session, userID); err != nil {

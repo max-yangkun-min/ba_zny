@@ -1250,24 +1250,25 @@ func SafePath(root, relative string) (string, error) {
 func HistoryFromEntries(entries []Entry) History {
 	history := History{Entries: entries, Subagents: make(map[string][]Entry)}
 	for _, entry := range entries {
-		if IsDetachedAnnotation(entry.Kind) {
-			continue
-		}
-		switch entry.Kind {
-		case "session_header", "run_start", "step_start", "step_end", "loop_started", "loop_ended", "run_end", "truncate":
-			continue
-		case "rewind_marker":
-			history.ActiveBranch = entry.TargetID
-		default:
-			if entry.ID != "" && entry.ActivateBranch != nil && !*entry.ActivateBranch {
-				continue
-			}
-			if entry.ID != "" {
-				history.ActiveBranch = entry.ID
-			}
-		}
+		history.ActiveBranch = historyBranchTip(history.ActiveBranch, entry.Kind, entry.ID, entry.TargetID, entry.ActivateBranch != nil && !*entry.ActivateBranch)
 	}
 	return history
+}
+
+func historyBranchTip(tip, kind, id, target string, inactive bool) string {
+	if IsDetachedAnnotation(kind) {
+		return tip
+	}
+	switch kind {
+	case "session_header", "run_start", "step_start", "step_end", "loop_started", "loop_ended", "run_end", "truncate":
+	case "rewind_marker":
+		return target
+	default:
+		if id != "" && !inactive {
+			return id
+		}
+	}
+	return tip
 }
 
 // ReadTurnIndexHistoryAt materializes only user speech; tool results and long
