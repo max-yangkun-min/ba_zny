@@ -75,11 +75,16 @@ def test_production_prompt_schedule_survives_upgrade(migration_engine):
     assert store.claim_due("prod-task", due).id == "prod-task"
     assert store.claim_due("prod-task", due) is None
     assert store.get("owner", "prod-task").next_run_at > due
+
+
+def test_schedules_are_restored_after_retirement(migration_engine):
+    engine = migration_engine
+    upgrade(engine, "c4a6d2f81b37")
     # Simulate a deployment that already ran the former destructive retirement.
     with engine.begin() as conn:
         for name in ("scheduled_task_sessions", "scheduled_task_runs", "scheduled_tasks"):
             conn.execute(sa.text(f"DROP TABLE {name}"))
-        conn.execute(sa.text("UPDATE alembic_version SET version_num='c4a6d2f81b37'"))
     upgrade(engine, "head")
     with engine.connect() as conn:
-        assert conn.execute(sa.text("SELECT count(*) FROM scheduled_tasks")).scalar_one() == 0
+        for name in ("scheduled_tasks", "scheduled_task_runs", "scheduled_task_sessions"):
+            assert conn.execute(sa.text(f"SELECT count(*) FROM {name}")).scalar_one() == 0

@@ -14,6 +14,8 @@ from blade_agent.host.db import _alembic_config
 
 
 def seed(connection):
+    connection.exec_driver_sql("CREATE TABLE app_analytics_apps(app_id TEXT PRIMARY KEY, short_id TEXT)")
+    connection.exec_driver_sql("CREATE TABLE agent_board_task(id TEXT PRIMARY KEY, status TEXT)")
     connection.exec_driver_sql("CREATE TABLE users(id TEXT PRIMARY KEY)")
     connection.exec_driver_sql("CREATE TABLE sessions(id TEXT PRIMARY KEY)")
     connection.exec_driver_sql(

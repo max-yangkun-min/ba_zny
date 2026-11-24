@@ -13,7 +13,10 @@ from blade_agent.host.db import _alembic_config
 
 
 def prepare(connection, missing=False):
+    connection.exec_driver_sql("CREATE TABLE app_analytics_apps(app_id TEXT PRIMARY KEY, short_id TEXT)")
+    connection.exec_driver_sql("CREATE TABLE agent_board_task(id TEXT PRIMARY KEY, status TEXT)")
     connection.exec_driver_sql('CREATE TABLE user_preferences(user_id TEXT,"key" TEXT,value TEXT,PRIMARY KEY(user_id,"key"))')
+    connection.exec_driver_sql('CREATE TABLE sessions(id TEXT PRIMARY KEY)')
     if not missing:
         connection.exec_driver_sql('CREATE TABLE pack_version(name TEXT,version TEXT,manifest TEXT,files TEXT,digest TEXT,author_user_id TEXT,created_at TEXT,PRIMARY KEY(name,version))')
         connection.exec_driver_sql('CREATE TABLE pack_install(user_id TEXT,name TEXT,version TEXT,enabled BOOLEAN,source TEXT,updated_at TEXT,PRIMARY KEY(user_id,name))')
@@ -21,7 +24,6 @@ def prepare(connection, missing=False):
         connection.execute(sa.text('INSERT INTO user_preferences VALUES (:user,\'ui.nav_store_group\',\'true\')'), {'user': user})
     if missing:
         connection.exec_driver_sql('CREATE TABLE users(id TEXT PRIMARY KEY)')
-        connection.exec_driver_sql('CREATE TABLE sessions(id TEXT PRIMARY KEY)')
         # This table already existed at the pre-phase1 revision. The real chain
         # now also upgrades its queued input metadata before introducing styles.
         connection.exec_driver_sql('CREATE TABLE queued_chat_messages(id TEXT PRIMARY KEY, session_id TEXT, execution_id TEXT, target_run_id TEXT)')
