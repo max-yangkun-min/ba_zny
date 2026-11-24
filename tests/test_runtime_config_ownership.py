@@ -1,15 +1,13 @@
 """Selected BA/runner deployment settings preserve their current boundaries."""
 
 from pathlib import Path
-import os
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from dotenv import load_dotenv
 
-from blade_agent.server import app as app_module
-from blade_agent.server import runner_client, runner_lifecycle
+from blade_agent.server import runner_client, runner_lifecycle, startup_paths
 
 
 @pytest.mark.parametrize(
@@ -27,7 +25,7 @@ from blade_agent.server import runner_client, runner_lifecycle
 def test_python_workspace_process_dotenv_precedence(
     tmp_path: Path, monkeypatch, process: str | None, dotenv: str, relative: str,
 ) -> None:
-    monkeypatch.setattr(app_module, "_resolve_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(startup_paths, "resolve_repo_root", lambda: tmp_path)
     nested = tmp_path / "nested"
     nested.mkdir()
     monkeypatch.chdir(nested)
@@ -39,18 +37,16 @@ def test_python_workspace_process_dotenv_precedence(
     env_file = tmp_path / ".env"
     env_file.write_text(f"WORKSPACE_PATH={dotenv}\n", encoding="utf-8")
     load_dotenv(env_file)
-    resolved = app_module._resolve_repo_relative_path(
-        os.environ.get("WORKSPACE_PATH"), default_relative="workspace",
-    )
-    assert resolved == tmp_path / relative
+    assert startup_paths.resolve_workspace() == tmp_path / relative
 
 
 @pytest.mark.parametrize("configured", ["absolute", "tilde"])
 def test_python_workspace_expands_existing_path_forms(tmp_path, monkeypatch, configured):
-    monkeypatch.setattr(app_module, "_resolve_repo_root", lambda: tmp_path / "repo")
+    monkeypatch.setattr(startup_paths, "resolve_repo_root", lambda: tmp_path / "repo")
     monkeypatch.setenv("HOME", str(tmp_path))
     raw = str(tmp_path / "workspace") if configured == "absolute" else "~/workspace"
-    assert app_module._resolve_repo_relative_path(raw, default_relative="workspace") == tmp_path / "workspace"
+    monkeypatch.setenv("WORKSPACE_PATH", raw)
+    assert startup_paths.resolve_workspace() == tmp_path / "workspace"
 
 
 @pytest.mark.asyncio

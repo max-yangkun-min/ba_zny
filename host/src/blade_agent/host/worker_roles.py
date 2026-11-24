@@ -194,6 +194,7 @@ def prepare_once(
     prepare: Callable[[], Path | None],
     fingerprint_of: Callable[[], str] | None = None,
     wait_seconds: float = DEFAULT_WAIT_SECONDS,
+    reuse_primary_marker: bool = False,
 ) -> Path | None:
     """Run ``prepare`` on one worker; every worker gets its result.
 
@@ -209,12 +210,18 @@ def prepare_once(
     earlier generation published instead of rebuilding, and makes a changed
     source republish.
 
-    Outside multi-worker deployments ``prepare`` runs directly, so behaviour is
-    what it was before this module existed.
+    With ``reuse_primary_marker``, the primary worker can also reuse a valid
+    marker. By default it prepares the resource again.
     """
     marker = _marker_path(workspace_root, key)
 
-    if is_primary_worker():
+    primary = is_primary_worker()
+    if not primary or reuse_primary_marker:
+        existing = _read_marker(marker)
+        if existing is not None and _marker_satisfies(existing, fingerprint_of):
+            return _result_from_marker(existing)
+
+    if primary:
         result = prepare()
         _publish_marker(
             marker,
@@ -227,10 +234,6 @@ def prepare_once(
             },
         )
         return result
-
-    existing = _read_marker(marker)
-    if existing is not None and _marker_satisfies(existing, fingerprint_of):
-        return _result_from_marker(existing)
 
     deadline = time.monotonic() + wait_seconds
     while time.monotonic() < deadline:

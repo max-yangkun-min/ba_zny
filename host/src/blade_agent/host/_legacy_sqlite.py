@@ -13,7 +13,7 @@ from sqlalchemy.dialects.sqlite import dialect
 from typing import cast
 from . import db_models
 from .container_paths import WORKSPACE_PARENT_PATH
-from .sessions._index_serialization import extract_task_ids as _extract_task_ids
+from .sessions._task_ids import extract_task_ids as _extract_task_ids
 
 logger = logging.getLogger(__name__)
 

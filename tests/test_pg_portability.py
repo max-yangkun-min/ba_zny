@@ -921,6 +921,30 @@ def test_alembic_autogenerate_is_empty_after_upgrade() -> None:
     assert diff == [], f"non-empty autogenerate diff after upgrade head: {diff}"
 
 
+def test_current_pg_schema_skips_advisory_lock_and_upgrade(monkeypatch, tmp_path):
+    import sqlalchemy as sa
+    from alembic import command
+
+    from blade_agent.host import db
+
+    statements = []
+
+    @sa.event.listens_for(sa.engine.Engine, "before_cursor_execute")
+    def capture(_, cursor, statement, parameters, context, executemany):
+        statements.append(statement.lower())
+
+    def unexpected_upgrade(*args):
+        pytest.fail("ran Alembic on a database already at head")
+
+    monkeypatch.setattr(command, "upgrade", unexpected_upgrade)
+    try:
+        db.prepare_business_database(tmp_path / ".sessions.db")
+    finally:
+        sa.event.remove(sa.engine.Engine, "before_cursor_execute", capture)
+    assert sum("select alembic_version.version_num" in sql for sql in statements) == 1
+    assert all("pg_advisory" not in sql for sql in statements)
+
+
 def test_old_sqlite_sessions_db_triggers_warning_when_pg_configured(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

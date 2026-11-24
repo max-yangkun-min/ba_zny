@@ -147,7 +147,7 @@ def sqlite_target_revision() -> str:
     return head
 
 
-def prepare_sqlite_schema(db_path: Path) -> None:
+def prepare_sqlite_schema(db_path: Path, *, reuse_primary_marker: bool = False) -> None:
     """Prepare shared SQLite schema before any store uses it."""
     from alembic import command
     from alembic.autogenerate import compare_metadata
@@ -227,16 +227,19 @@ def prepare_sqlite_schema(db_path: Path) -> None:
             with closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)) as connection:
                 revision = connection.execute(
                     "SELECT version_num FROM alembic_version"
-                ).fetchone()
+                ).fetchall()
         except sqlite3.OperationalError:
             return unreadable_fingerprint()
-        return f"{db_path}:{target}:{revision[0] if revision else ''}"
+        if revision != [(target,)]:
+            return unreadable_fingerprint()
+        return f"{db_path}:{target}:{target}"
 
     prepare_once(
         workspace_root=db_path.parent,
         key="sqlite-alembic-schema",
         prepare=migrate,
         fingerprint_of=fingerprint,
+        reuse_primary_marker=reuse_primary_marker,
     )
 
 
@@ -281,26 +284,31 @@ def _run_alembic_upgrade(url: str) -> None:
     """PG/达梦下 schema 唯一真源是 Alembic。多进程首启空库会并发 CREATE TABLE
     撞车——用 pg_advisory_lock 串行化。"""
     from alembic import command
-    from alembic.config import Config
+    from alembic.migration import MigrationContext
+    from alembic.script import ScriptDirectory
 
-    server_dir = _alembic_dir()
-    cfg = Config(str(server_dir / "alembic.ini"))
-    cfg.set_main_option("script_location", str(server_dir / "alembic"))
-    cfg.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
+    cfg = _alembic_config(url)
+    cfg.attributes["configure_logger"] = True
 
     if not url.startswith("postgresql"):
         command.upgrade(cfg, "head")
         return
 
+    heads = set(ScriptDirectory.from_config(cfg).get_heads())
     lock_engine = create_engine(url, poolclass=NullPool)
     try:
         with lock_engine.connect() as conn:
+            if set(MigrationContext.configure(conn).get_current_heads()) == heads:
+                return
             conn.execute(
                 sa.text("SELECT pg_advisory_lock(:k)"), {"k": _PG_ALEMBIC_LOCK_KEY}
             )
             conn.commit()
             try:
-                command.upgrade(cfg, "head")
+                current_heads = set(MigrationContext.configure(conn).get_current_heads())
+                conn.rollback()  # Release the read transaction before Alembic runs DDL.
+                if current_heads != heads:
+                    command.upgrade(cfg, "head")
             finally:
                 conn.execute(
                     sa.text("SELECT pg_advisory_unlock(:k)"),
@@ -311,21 +319,34 @@ def _run_alembic_upgrade(url: str) -> None:
         lock_engine.dispose()
 
 
+def prepare_business_database(db_path: str | Path) -> None:
+    """Run the standalone startup migration for the configured business database."""
+    _prepare_business_database(db_path, resolve_database_url(db_path), reuse_primary_marker=False)
+
+
+def _prepare_business_database(
+    db_path: str | Path, url: str, *, reuse_primary_marker: bool
+) -> None:
+    if url.startswith("sqlite"):
+        prepare_sqlite_schema(Path(db_path), reuse_primary_marker=reuse_primary_marker)
+        return
+    if Path(db_path).exists():
+        logger.warning(
+            "检测到 %s 已存在，但当前配置了 PostgreSQL(BLADE_AGENT_DATABASE_URL)——"
+            "该文件不会被自动迁移，PG 是全新库起步，旧数据需要另行手动迁移。",
+            db_path,
+        )
+    _run_alembic_upgrade(url)
+
+
 def _get_or_init(db_path: str | Path) -> tuple[Engine, sessionmaker[Session], str]:
     url = resolve_database_url(db_path)
     with _LOCK:
         if url not in _ENGINES:
-            if url.startswith("sqlite"):
-                prepare_sqlite_schema(Path(db_path))
-            elif url not in _PG_MIGRATED:
-                if Path(db_path).exists():
-                    logger.warning(
-                        "检测到 %s 已存在，但当前配置了 PostgreSQL(BLADE_AGENT_DATABASE_URL)——"
-                        "该文件不会被自动迁移，PG 是全新库起步，旧数据需要另行手动迁移。",
-                        db_path,
-                    )
-                _run_alembic_upgrade(url)
-                _PG_MIGRATED.add(url)
+            if url not in _PG_MIGRATED:
+                _prepare_business_database(db_path, url, reuse_primary_marker=True)
+                if not url.startswith("sqlite"):
+                    _PG_MIGRATED.add(url)
             engine = _make_engine(url)
             _ENGINES[url] = engine
             _SESSIONMAKERS[url] = sessionmaker(

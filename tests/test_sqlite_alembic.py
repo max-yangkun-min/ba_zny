@@ -444,6 +444,47 @@ def test_legacy_conflicts_keep_non_authorized_rows_and_report_count(tmp_path, pr
     _assert_no_drift(path)
 
 
+def test_startup_migration_loads_repo_dotenv_without_application_imports(tmp_path, monkeypatch):
+    (tmp_path / ".env").write_text(
+        "WORKSPACE_PATH=mounted%workspace\n"
+        "BLADE_AGENT_DATABASE_URL=postgresql://not-used.invalid/db\n"
+    )
+    monkeypatch.delenv("WORKSPACE_PATH", raising=False)
+    monkeypatch.setenv("BLADE_AGENT_DATABASE_URL", "")
+    script = """
+import sys
+from pathlib import Path
+from blade_agent.server import startup_paths
+
+startup_paths.resolve_repo_root = lambda: Path(sys.argv[1])
+startup_paths.migrate_database()
+for name in sys.modules:
+    assert name != "fastapi", name
+    assert not name.startswith(("blade_agent.host.llm", "blade_agent.server.deps")), name
+    assert "model_catalog" not in name, name
+"""
+    subprocess.run([sys.executable, "-c", script, str(tmp_path)], check=True, timeout=15)
+    _assert_no_drift(tmp_path / "mounted%workspace" / ".sessions.db")
+
+
+@pytest.mark.parametrize("worker_id", ["0", "1"])
+def test_store_reuses_valid_marker_from_startup_migration(tmp_path, monkeypatch, worker_id):
+    path = tmp_path / ".sessions.db"
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
+    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "0")
+    db.prepare_business_database(path)
+    marker = tmp_path / ".blade" / "ready-sqlite-alembic-schema.json"
+    before = marker.read_bytes()
+    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", worker_id)
+
+    def unexpected_upgrade(*args):
+        pytest.fail("store initialization reran Alembic")
+
+    monkeypatch.setattr(command, "upgrade", unexpected_upgrade)
+    db.get_sessionmaker(path)
+    assert marker.read_bytes() == before
+
+
 def test_restored_legacy_database_invalidates_current_ready_marker(
     tmp_path, monkeypatch
 ):

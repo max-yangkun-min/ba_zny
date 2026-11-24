@@ -149,6 +149,7 @@ from .platform_config_fanout import (
     apply_reload as apply_platform_config_reload,
 )
 from .session_service_routes import extract_session_id_from_path
+from .startup_paths import resolve_repo_relative_path, resolve_repo_root, resolve_workspace
 
 logger = logging.getLogger(__name__)
 
@@ -185,24 +186,8 @@ async def _shutdown_active_chats(engine: Any) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def _resolve_repo_root() -> Path:
-    return Path(__file__).resolve().parents[4]
-
-
-def _resolve_repo_relative_path(
-    configured: str | None, *, default_relative: str
-) -> Path:
-    repo_root = _resolve_repo_root()
-    if configured:
-        path = Path(configured).expanduser()
-        if path.is_absolute():
-            return path.resolve()
-        return (repo_root / path).resolve()
-    return (repo_root / default_relative).resolve()
-
-
 def _resolve_server_log_path() -> Path:
-    return _resolve_repo_relative_path(
+    return resolve_repo_relative_path(
         os.environ.get("SERVER_LOG_PATH"),
         default_relative="logs/server.log",
     )
@@ -465,7 +450,7 @@ def _resolve_frontend_dist_dir() -> Path:
     if configured:
         return Path(configured).expanduser().resolve()
 
-    repo_root = _resolve_repo_root()
+    repo_root = resolve_repo_root()
     return repo_root / "web" / "apps" / "web" / "dist"
 
 
@@ -569,10 +554,7 @@ def create_app(
     mark_startup_stage("logging_and_observability")
 
     if workspace is None:
-        workspace = _resolve_repo_relative_path(
-            os.environ.get("WORKSPACE_PATH"),
-            default_relative="workspace",
-        )
+        workspace = resolve_workspace()
     validate_retired_skill_sources()
     mark_startup_stage("resolve_paths")
 
@@ -1114,7 +1096,7 @@ def create_app(
     # This bundled plugin owns the Hub adapter; no store install or data migration.
     import importlib.util
     knowledge_spec = importlib.util.spec_from_file_location(
-        "blade_builtin_knowledge", _resolve_repo_root() / "builtin/plugins/knowledge-library/server.py"
+        "blade_builtin_knowledge", resolve_repo_root() / "builtin/plugins/knowledge-library/server.py"
     )
     assert knowledge_spec is not None and knowledge_spec.loader is not None
     knowledge_plugin = importlib.util.module_from_spec(knowledge_spec)

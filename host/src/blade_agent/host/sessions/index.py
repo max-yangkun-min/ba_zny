@@ -55,11 +55,11 @@ from ._index_serialization import (
     clean_optional as _clean_optional,
     dump_session_env as _dump_session_env,
     escape_like_prefix as _escape_like_prefix,
-    extract_task_ids as _extract_task_ids,
     now as _now,
     row_to_info as _row_to_info,
     row_to_share as _row_to_share,
 )
+from ._task_ids import extract_task_ids as _extract_task_ids
 
 _load_replay_state = _index_serialization.load_replay_state
 _load_session_env = _index_serialization.load_session_env

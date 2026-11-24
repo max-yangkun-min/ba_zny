@@ -144,6 +144,18 @@ sed -e "s/\\${BLADE_AGENT_PORT}/${BLADE_AGENT_PORT}/g" \\
 """,
     )
     _write_executable(
+        bin_dir / "python",
+        """#!/usr/bin/env bash
+[[ "$BLADE_AGENT_WORKER_ID" == 0 && "$1" == "-c" && "$2" == *migrate_database* ]] || exit 64
+trap 'touch "$FAKE_STATE/migration.term"; exit 0' TERM
+touch "$FAKE_STATE/migration.started"
+if [[ -n "${FAKE_HOLD_MIGRATION:-}" ]]; then
+    while [[ ! -f "$FAKE_STATE/migration.release" ]]; do sleep 0.01; done
+fi
+exit "${FAKE_MIGRATION_EXIT_STATUS:-0}"
+""",
+    )
+    _write_executable(
         bin_dir / "nginx",
         """#!/usr/bin/env bash
 for arg in "$@"; do
@@ -165,6 +177,7 @@ while :; do sleep 0.05; done
     _write_executable(
         bin_dir / "uvicorn",
         """#!/usr/bin/env bash
+[[ "${FAKE_EARLY_EXIT:-}" != uvicorn ]] || exit 23
 trap 'echo term >"$FAKE_STATE/uvicorn.term"; exit 0' TERM INT QUIT
 for ((i = 1; i <= $#; i++)); do
     if [[ "${!i}" == "--port" ]]; then
@@ -186,6 +199,7 @@ while :; do sleep 0.05; done
     _write_executable(
         bin_dir / "ba",
         """#!/usr/bin/env bash
+[[ "${FAKE_EARLY_EXIT:-}" != ba ]] || exit 23
 if [[ -n "${FAKE_BA_EXIT_STATUS:-}" ]]; then
     while [[ ! -f "$FAKE_STATE/nginx.ready" ]]; do sleep 0.01; done
     exit "$FAKE_BA_EXIT_STATUS"
@@ -341,6 +355,59 @@ def test_runtime_entrypoint_rejects_reserved_go_port(
         "must differ from Go port 18021" in completed.stderr
         or "must be an integer between 1 and 65535" in completed.stderr
     )
+
+
+@pytest.mark.process
+@pytest.mark.parametrize("outcome", ["success", "failure", "term"])
+def test_runtime_migration_is_a_startup_barrier(tmp_path: Path, outcome: str) -> None:
+    env, state = _fake_runtime_env(tmp_path)
+    env["FAKE_HOLD_MIGRATION"] = "1"
+    if outcome == "failure":
+        env["FAKE_MIGRATION_EXIT_STATUS"] = "42"
+    script = _signal_script(RUNTIME_ENTRYPOINT, tmp_path / "entrypoint.sh", readiness="")
+    process = subprocess.Popen(
+        [str(script)], env=env, start_new_session=True, stderr=subprocess.PIPE, text=True
+    )
+    services = [state / f"{name}.ready" for name in ("ba", "uvicorn", "nginx")]
+    try:
+        _wait_for_files([state / "migration.started"])
+        assert not any(path.exists() for path in services)
+        if outcome != "term":
+            (state / "migration.release").touch()
+        if outcome == "success":
+            _wait_for_files(services)
+        if outcome != "failure":
+            process.terminate()
+        _, stderr = process.communicate(timeout=5)
+        assert process.returncode == (42 if outcome == "failure" else 143), stderr
+        if outcome != "success":
+            assert not any(path.exists() for path in services)
+        if outcome == "term":
+            assert (state / "migration.term").exists()
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate(timeout=5)
+
+
+@pytest.mark.process
+@pytest.mark.parametrize(("child", "service"), [("ba", "Go service"), ("uvicorn", "uvicorn worker 0")])
+def test_runtime_fails_early_when_child_exits_before_listening(
+    tmp_path: Path, child: str, service: str
+) -> None:
+    env, state = _fake_runtime_env(tmp_path)
+    env["FAKE_EARLY_EXIT"] = child
+    script = tmp_path / "entrypoint.sh"
+    body = RUNTIME_ENTRYPOINT.read_text(encoding="utf-8")
+    _write_executable(script, body.replace(
+        '(exec 3<>/dev/tcp/127.0.0.1/"$port") 2>/dev/null',
+        '[[ "$port" == 18021 && -f "$FAKE_STATE/ba.ready" ]]',
+    ))
+    completed = subprocess.run([str(script)], env=env, capture_output=True, text=True, timeout=5)
+    assert completed.returncode == 1
+    assert f"{service} exited before listening" in completed.stderr
+    assert "(exit 23)" in completed.stderr
+    assert not (state / "nginx.ready").exists()
 
 
 @pytest.mark.process

@@ -102,13 +102,14 @@ envsubst '${BLADE_AGENT_PORT} ${BLADE_AGENT_INTERNAL_PORT} ${FRONTEND_DIST_DIR} 
 nginx -t -c "$nginx_config"
 
 uvicorn_pids=()
+migration_pid=""
 go_pid=""
 nginx_pid=""
 requested_exit=0
 
 stop_children() {
     local pid
-    for pid in "${uvicorn_pids[@]}" "$go_pid" "$nginx_pid"; do
+    for pid in "${uvicorn_pids[@]}" "$go_pid" "$nginx_pid" "$migration_pid"; do
         [[ -n "$pid" ]] || continue
         if kill -0 "$pid" 2>/dev/null; then
             kill -TERM "$pid" 2>/dev/null || true
@@ -127,11 +128,41 @@ trap 'handle_signal 143' TERM
 trap 'handle_signal 130' INT
 trap 'handle_signal 131' QUIT
 
+echo "blade-agent entrypoint: preparing business database" >&2
+BLADE_AGENT_WORKER_ID=0 python -c 'from blade_agent.server.startup_paths import migrate_database; migrate_database()' &
+migration_pid=$!
+migration_status=0
+if ((requested_exit == 0)); then
+    wait "$migration_pid" || migration_status=$?
+fi
+if ((requested_exit != 0)); then
+    stop_children
+    wait "$migration_pid" 2>/dev/null || true
+    exit "$requested_exit"
+fi
+migration_pid=""
+if ((migration_status != 0)); then
+    echo "blade-agent entrypoint: database preparation failed (exit $migration_status)" >&2
+    exit "$migration_status"
+fi
+echo "blade-agent entrypoint: business database ready" >&2
+
 wait_for_port() {
     local port="$1"
     local attempts="$2"
-    local i
+    local pid="$3"
+    local service="$4"
+    local i status
     for ((i = 0; i < attempts; i++)); do
+        if ((requested_exit != 0)); then
+            return 1
+        fi
+        if ! kill -0 "$pid" 2>/dev/null; then
+            status=0
+            wait "$pid" || status=$?
+            echo "blade-agent entrypoint: $service exited before listening on $port (exit $status)" >&2
+            return 1
+        fi
         if (exec 3<>/dev/tcp/127.0.0.1/"$port") 2>/dev/null; then
             exec 3>&- 3<&-
             return 0
@@ -175,17 +206,18 @@ for ((i = 0; i < python_workers; i++)); do
     http_worker_pids+=($!)
 done
 
-if ! wait_for_port 18021 120; then
+if ! wait_for_port 18021 120 "$go_pid" "Go service"; then
     echo "blade-agent entrypoint: internal Go service did not become ready" >&2
     stop_children
-    exit 1
+    exit "$((requested_exit == 0 ? 1 : requested_exit))"
 fi
 
-for port in "${worker_ports[@]}"; do
-    if ! wait_for_port "$port" 600; then
+for ((i = 0; i < python_workers; i++)); do
+    port="${worker_ports[i]}"
+    if ! wait_for_port "$port" 600 "${http_worker_pids[i]}" "uvicorn worker $i"; then
         echo "blade-agent entrypoint: uvicorn on $port did not become reachable" >&2
         stop_children
-        exit 1
+        exit "$((requested_exit == 0 ? 1 : requested_exit))"
     fi
 done
 echo "blade-agent entrypoint: all uvicorn workers are reachable" >&2
