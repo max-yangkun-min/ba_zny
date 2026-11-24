@@ -41,9 +41,6 @@ from ..solutions import (
     solution_ref_from_external_id,
 )
 from . import _index_serialization, _index_title
-from ._index_migrations import (
-    migrate_session_solution_identities,
-)
 from ._index_models import (
     ResultFeedback,
     SessionExtraInfo,
@@ -131,17 +128,6 @@ class SessionIndex:
         checker: Callable[[str], bool] | None,
     ) -> None:
         self._legacy_checker = checker
-
-    def migrate_solution_identities(
-        self,
-        resolver: Callable[[str, str | None], SessionSolutionIdentity | None],
-    ) -> None:
-        migrate_session_solution_identities(
-            lock=self._lock,
-            sessionmaker=self._sessionmaker,
-            resolver=resolver,
-        )
-
 
     def create(
         self,

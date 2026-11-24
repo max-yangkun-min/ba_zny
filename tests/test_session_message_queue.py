@@ -17,7 +17,6 @@ from blade_agent.host.sessions.channel_context import ChannelContext
 from blade_agent.server import deps
 from blade_agent.server.session_message_queue import (
     PAUSE_REASON_RUN_UNKNOWN,
-    PAUSE_REASON_SERVER_RESTART,
     PAUSE_REASON_USER_STOP,
     QueueConflict,
     SessionMessageQueueService,
@@ -182,11 +181,7 @@ async def test_queued_channel_context_survives_prewrite_expiry(
     assert manager.read_channel_context(SESSION, "channel-request") == channel_context("重试后的飞书群前文")
     assert manager.consume_channel_context(SESSION, "channel-request") == channel_context("重试后的飞书群前文")
     assert manager.read_channel_context(SESSION, "channel-request") == channel_context("重试后的飞书群前文")
-    service.store.release_claimed(SESSION)
-    assert manager.read_channel_context(SESSION, "channel-request") == channel_context("重试后的飞书群前文")
-    claimed_again = service.store.claim_next(SESSION)
-    assert claimed_again is not None
-    await service.finish_claim(SESSION, claimed_again.id)
+    await service.finish_claim(SESSION, claimed.id)
     assert manager.read_channel_context(SESSION, "channel-request") is None
     manager.write_channel_context(SESSION, "channel-request", channel_context("重试的前文"))
     snapshot = await service.enqueue(
@@ -464,38 +459,6 @@ async def test_pause_only_applies_when_something_is_waiting(
 
 
 @pytest.mark.asyncio
-async def test_restart_recovery_pauses_and_reverts_unconfirmed_deliveries(
-    service: SessionMessageQueueService, store: SessionMessageQueueStore
-) -> None:
-    snapshot = await service.enqueue(SESSION, "B", dispatch=False)
-    item = snapshot.items[0]
-    await service.enqueue(SESSION, "C", dispatch=False)
-    store.deliver(
-        SESSION, item.id, expected_version=item.version, target_run_id="run_A"
-    )
-    claimed = store.claim_next(SESSION)
-    assert claimed is not None
-
-    recovered = await service.recover_after_restart()
-
-    assert recovered == 1
-    snapshot = store.snapshot(SESSION)
-    assert _contents(snapshot) == [("B", "pending"), ("C", "pending")]
-    assert snapshot.paused is True
-    assert snapshot.pause_reason == PAUSE_REASON_SERVER_RESTART
-
-
-@pytest.mark.asyncio
-async def test_finished_claims_are_not_resurrected_after_restart(service, store) -> None:
-    store.enqueue(SESSION, "已经执行的任务")
-    item = store.claim_next(SESSION)
-    assert item is not None
-    store.finish_claim(SESSION, item.id)
-    assert await service.recover_after_restart() == 0
-    assert store.snapshot(SESSION).items == []
-
-
-@pytest.mark.asyncio
 async def test_concurrent_dispatch_waits_for_first_start(service, store) -> None:
     store.enqueue(SESSION, "B")
     store.enqueue(SESSION, "C")
@@ -608,21 +571,6 @@ async def test_runner_receives_only_selected_supplement_with_durable_command_id(
     assert _contents(store.snapshot(SESSION)) == [("普通排队", "pending"), ("补充", "delivering")]
     assert store.item(SESSION, item.id).target_run_id == "run_A"
     assert store.item(SESSION, item.id).status == "delivering"
-
-
-@pytest.mark.asyncio
-async def test_restart_preserves_delivery_to_a_surviving_runner(service, store):
-    snapshot = await service.enqueue(SESSION, "补充", dispatch=False)
-    item = snapshot.items[0]
-    store.deliver(SESSION, item.id, expected_version=item.version, target_run_id="run_A")
-
-    async def active(sid):
-        return True
-
-    service.set_run_active_resolver(active)
-    await service.recover_after_restart()
-    assert store.item(SESSION, item.id).status == "delivering"
-    assert not store.snapshot(SESSION).paused
 
 
 @pytest.mark.asyncio

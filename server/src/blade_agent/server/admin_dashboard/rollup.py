@@ -37,15 +37,11 @@ WINDOW_DAYS = 90
 LIVE_WINDOW_DAYS = 2
 TICK_SECONDS = 60.0
 RECONCILE_SECONDS = 1800.0
-STARTUP_BUDGET_SECONDS = 20.0
-STARTUP_DEADLINE_SECONDS = 30.0
 
 BIN_RATIO = 1.02
 BIN_CAP_MS = 600_000
 _LOG_RATIO = log(BIN_RATIO)
 MAX_BIN = ceil(log(BIN_CAP_MS) / _LOG_RATIO)
-
-_ROWS_PER_BUDGET_CHECK = 4096
 
 
 def should_run_here() -> bool:
@@ -134,12 +130,9 @@ def _session_users(sessionmaker: Any) -> dict[str, str | None]:
 
 
 def _aggregate_window(
-    sessionmaker: Any, start_iso: str, end_iso: str, *, deadline: float | None
-) -> dict[str, DayAggregate] | None:
-    """一趟流式扫描出窗口内每天的调用数、错误数、响应时间分布与去重用户。
-
-    超过 ``deadline``（monotonic 秒）返回 None——部分结果会被丢掉，由下一轮无预算的对账补齐。
-    """
+    sessionmaker: Any, start_iso: str, end_iso: str
+) -> dict[str, DayAggregate]:
+    """一趟流式扫描出窗口内每天的调用数、错误数、响应时间分布与去重用户。"""
 
     users_by_session = _session_users(sessionmaker)
     statement = (
@@ -161,10 +154,7 @@ def _aggregate_window(
     unreadable = 0
     with sessionmaker() as db:
         rows = db.execute(statement).yield_per(1000)
-        for index, (finished_at, session_id, duration_ms, error) in enumerate(rows):
-            if deadline is not None and index % _ROWS_PER_BUDGET_CHECK == 0 and monotonic() > deadline:
-                logger.warning("趋势预聚合回填超出时间上限，已处理 %d 行，交由下一轮对账", index)
-                return None
+        for finished_at, session_id, duration_ms, error in rows:
             day = _local_day(str(finished_at))
             if day is None:
                 unreadable += 1
@@ -323,7 +313,6 @@ def _refresh(
     days: list[str],
     *,
     now: datetime,
-    deadline: float | None,
     prune_before: str | None,
     touch: bool,
 ) -> int:
@@ -331,9 +320,7 @@ def _refresh(
     start = date.fromisoformat(ordered[0])
     start_iso = _day_iso(datetime.combine(start, datetime.min.time(), tzinfo=LOCAL_TZ))
     end_iso = _day_iso(now)
-    aggregates = _aggregate_window(sessionmaker, start_iso, end_iso, deadline=deadline)
-    if aggregates is None:
-        return 0
+    aggregates = _aggregate_window(sessionmaker, start_iso, end_iso)
     return _persist(
         sessionmaker,
         ordered,
@@ -350,39 +337,31 @@ def refresh_live_window(sessionmaker: Any, *, now: datetime | None = None) -> in
     current = now or datetime.now(timezone.utc)
     end = today_local(current)
     days = [(end - timedelta(days=offset)).isoformat() for offset in range(LIVE_WINDOW_DAYS - 1, -1, -1)]
-    return _refresh(sessionmaker, days, now=current, deadline=None, prune_before=None, touch=True)
+    return _refresh(sessionmaker, days, now=current, prune_before=None, touch=True)
 
 
-def reconcile_window(
-    sessionmaker: Any, *, now: datetime | None = None, time_budget_s: float | None = None
-) -> bool:
-    """整个窗口重算 + 清理窗口外的行。返回是否在时间上限内跑完。"""
+def reconcile_window(sessionmaker: Any, *, now: datetime | None = None) -> None:
+    """整个窗口重算 + 清理窗口外的行。"""
 
     current = now or datetime.now(timezone.utc)
     days = window_days(current)
-    deadline = monotonic() + time_budget_s if time_budget_s is not None else None
-    written = _refresh(sessionmaker, days, now=current, deadline=deadline, prune_before=days[0], touch=False)
-    completed = not (deadline is not None and monotonic() > deadline)
+    written = _refresh(sessionmaker, days, now=current, prune_before=days[0], touch=False)
     if written:
         logger.info("运营中心趋势预聚合已刷新 %d 天", written)
-    return completed
 
 
-async def run_rollup_loop(sessionmaker: Any, *, freshly_reconciled: bool) -> None:
-    """后台刷新循环。``freshly_reconciled=False`` 表示启动回填被时间上限截断，先补一轮。"""
-
-    last_reconcile = monotonic() if freshly_reconciled else 0.0
+async def run_rollup_loop(sessionmaker: Any) -> None:
+    last_reconcile: float | None = None
     while True:
-        await asyncio.sleep(TICK_SECONDS)
         try:
-            await asyncio.to_thread(refresh_live_window, sessionmaker)
-            if monotonic() - last_reconcile >= RECONCILE_SECONDS:
+            if last_reconcile is None or monotonic() - last_reconcile >= RECONCILE_SECONDS:
                 await asyncio.to_thread(reconcile_window, sessionmaker)
                 last_reconcile = monotonic()
-        except asyncio.CancelledError:
-            raise
+            else:
+                await asyncio.to_thread(refresh_live_window, sessionmaker)
         except Exception:
             logger.exception("运营中心趋势预聚合刷新失败")
+        await asyncio.sleep(TICK_SECONDS)
 
 
 @dataclass(frozen=True, slots=True)

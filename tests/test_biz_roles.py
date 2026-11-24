@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 from fastapi import HTTPException
 
 from blade_agent.host.sessions.manager import SessionManager
@@ -55,8 +56,8 @@ def test_legacy_solution_manifest_upgrade_handles_yaml_formatting(
         "session-1",
     )
 
-    assert SessionManager._snapshot_manifest_id(tmp_path) == "org-a/product-dev"
-    assert "name: Demo" in manifest_path.read_text(encoding="utf-8")
+    saved = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    assert saved == {"id": "org-a/product-dev", "name": "Demo"}
 
 
 def test_first_user_becomes_bootstrap_admin(user_db: UserDB) -> None:

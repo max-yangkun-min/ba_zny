@@ -48,15 +48,9 @@ from ..container_paths import (
 from ..db_models import SandboxPortPoolRow, SessionRow
 from ..paths import register_user_home_path
 from ..solutions import (
-    BuiltinSolutionRef,
     HubSolutionRef,
     SessionSolutionIdentity,
     SolutionRef,
-    SolutionRefError,
-    hub_solution_ref_from_id,
-    session_solution_identity_from_dict,
-    session_solution_identity_to_dict,
-    solution_ref_from_dict,
     solution_ref_manifest_id,
 )
 
@@ -181,128 +175,6 @@ class SessionManager:
     def set_default_model(self, model: str) -> None:
         """Update the model used by sessions created without an explicit choice."""
         self._default_model = model
-
-    def migrate_solution_identities(
-        self,
-        builtin_names: set[str] | frozenset[str],
-    ) -> None:
-        """One-time migration from legacy IDs and setup files to session identity."""
-        self._index.migrate_solution_identities(
-            lambda session_id, legacy_id: self._resolve_legacy_solution_identity(
-                session_id,
-                legacy_id,
-                builtin_names=builtin_names,
-            )
-        )
-
-    def _resolve_legacy_solution_identity(
-        self,
-        session_id: str,
-        legacy_id: str | None,
-        *,
-        builtin_names: set[str] | frozenset[str],
-    ) -> SessionSolutionIdentity | None:
-        setup_path = self._session_setup_snapshot_path(session_id)
-        setup: dict[str, object] = {}
-        try:
-            raw_setup = json.loads(setup_path.read_text(encoding="utf-8"))
-            if isinstance(raw_setup, dict):
-                setup = raw_setup
-        except (OSError, ValueError):
-            pass
-
-        raw_identity = setup.get("solution_identity")
-        if isinstance(raw_identity, dict):
-            try:
-                return session_solution_identity_from_dict(raw_identity)
-            except SolutionRefError:
-                logger.warning(
-                    "ignoring invalid legacy Solution identity for session %s",
-                    session_id,
-                )
-
-        ref: SolutionRef | None = None
-        raw_ref = setup.get("solution_ref")
-        if isinstance(raw_ref, dict):
-            try:
-                ref = solution_ref_from_dict(raw_ref)
-            except SolutionRefError:
-                logger.warning(
-                    "ignoring invalid legacy solution_ref for session %s",
-                    session_id,
-                )
-        if ref is None:
-            registry_id = setup.get("solution_registry_id")
-            if isinstance(registry_id, str) and registry_id.strip():
-                try:
-                    ref = hub_solution_ref_from_id(registry_id)
-                except SolutionRefError:
-                    logger.warning(
-                        "ignoring invalid legacy Hub coordinate for session %s",
-                        session_id,
-                    )
-        snapshot_dir = self.blade_meta_dir(session_id) / "session-solution"
-        old_source_dir = self.user_workspace(session_id) / "solution_name"
-        if not snapshot_dir.is_dir() and old_source_dir.is_dir():
-            try:
-                shutil.copytree(old_source_dir, snapshot_dir)
-            except OSError:
-                logger.warning(
-                    "failed to preserve legacy Solution source for session %s",
-                    session_id,
-                    exc_info=True,
-                )
-        if ref is None and legacy_id in builtin_names:
-            ref = BuiltinSolutionRef(name=legacy_id)
-
-        if isinstance(ref, HubSolutionRef) and snapshot_dir.is_dir():
-            self.upgrade_legacy_solution_snapshot_manifest(
-                snapshot_dir,
-                ref,
-                session_id,
-            )
-
-        identity = (
-            SessionSolutionIdentity.from_source_ref(ref)
-            if ref is not None
-            else (
-                SessionSolutionIdentity.from_snapshot(snapshot_manifest_id)
-                if (snapshot_manifest_id := self._snapshot_manifest_id(snapshot_dir))
-                else (
-                    SessionSolutionIdentity.from_snapshot(legacy_id)
-                    if legacy_id
-                    else None
-                )
-            )
-        )
-        if setup_path.is_file() and identity is not None:
-            setup["solution_identity"] = session_solution_identity_to_dict(identity)
-            setup.pop("solution_ref", None)
-            setup.pop("solution_registry_id", None)
-            setup.pop("solution_id", None)
-            setup.pop("snapshot_manifest_id", None)
-            try:
-                self.write_session_setup_snapshot(session_id, setup)
-            except OSError:
-                logger.warning(
-                    "failed to rewrite legacy Solution setup for session %s",
-                    session_id,
-                    exc_info=True,
-                )
-        return identity
-
-    @staticmethod
-    def _snapshot_manifest_id(snapshot_dir: Path) -> str | None:
-        try:
-            raw = yaml.safe_load(
-                (snapshot_dir / "solution.yaml").read_text(encoding="utf-8")
-            )
-        except (OSError, yaml.YAMLError):
-            return None
-        if not isinstance(raw, dict):
-            return None
-        value = raw.get("id")
-        return value.strip() if isinstance(value, str) and value.strip() else None
 
     @staticmethod
     def upgrade_legacy_solution_snapshot_manifest(

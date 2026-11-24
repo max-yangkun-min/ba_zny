@@ -60,7 +60,6 @@ from .deps import (
     get_scheduler,
     get_operations_analytics_scheduler,
     get_search_index_runtime,
-    get_session_message_queue,
     set_socketio_server,
     get_user_db,
     init_deps,
@@ -385,7 +384,6 @@ async def _run_analytics_cleanup(
     import asyncio
 
     while True:
-        await asyncio.sleep(interval_seconds)
         try:
             removed = await asyncio.to_thread(get_analytics_store().cleanup_expired)
             if removed:
@@ -394,6 +392,7 @@ async def _run_analytics_cleanup(
             logger.debug(
                 "analytics retention cleanup failed (non-fatal)", exc_info=True
             )
+        await asyncio.sleep(interval_seconds)
 
 
 async def _run_asset_cleanup(
@@ -638,42 +637,11 @@ def create_app(
         runner_lifecycle = RunnerLifecycle(get_runner_adapter())
         await runner_lifecycle.prepare()
         mark_lifespan_stage("runner_recovery")
-        try:
-            restored = 0
-            if is_primary_worker():
-                restored = await get_session_message_queue().recover_after_restart(retained_only=True)
-            if restored:
-                logger.info(
-                    "startup session queue recovery finished: sessions=%d", restored
-                )
-        except Exception:
-            logger.warning(
-                "startup session queue recovery failed (non-fatal)", exc_info=True
-            )
-        mark_lifespan_stage("session_queue_recovery")
         trends_rollup_task: asyncio.Task[None] | None = None
         if admin_trends_rollup.should_run_here():
             trends_sessionmaker = engine.session_manager.index._sessionmaker
-            try:
-                trends_reconciled = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        admin_trends_rollup.reconcile_window,
-                        trends_sessionmaker,
-                        time_budget_s=admin_trends_rollup.STARTUP_BUDGET_SECONDS,
-                    ),
-                    timeout=admin_trends_rollup.STARTUP_DEADLINE_SECONDS,
-                )
-            except TimeoutError:
-                logger.warning(
-                    "运营中心趋势预聚合启动回填超过 %.0f 秒，剩余部分交由后台循环补齐",
-                    admin_trends_rollup.STARTUP_DEADLINE_SECONDS,
-                )
-                trends_reconciled = False
-            mark_lifespan_stage("admin_trends_rollup_backfill")
             trends_rollup_task = asyncio.create_task(
-                admin_trends_rollup.run_rollup_loop(
-                    trends_sessionmaker, freshly_reconciled=trends_reconciled
-                ),
+                admin_trends_rollup.run_rollup_loop(trends_sessionmaker),
                 name="admin-trends-rollup",
             )
         network_startup = asyncio.create_task(engine._network_monitor.start())

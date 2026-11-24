@@ -40,7 +40,6 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from blade_agent.host import db
 from blade_agent.host._async_io import run_async_cancellation_safe, run_sync_cancellation_safe
-from blade_agent.host.db_models import SessionRow
 from blade_agent.host.runner_port import RunAcceptedError, RunDeliveryRejected, RunRejectedError
 
 from .db_models import PreparedChatRequestRow, QueuedChatMessageRow, SessionMessageQueueRow
@@ -57,7 +56,6 @@ ACTIVE_STATUSES = (STATUS_PENDING, STATUS_DELIVERING)
 
 PAUSE_REASON_USER_STOP = "user_stop"
 PAUSE_REASON_RUN_FAILED = "run_failed"
-PAUSE_REASON_SERVER_RESTART = "server_restart"
 PAUSE_REASON_RUN_UNKNOWN = "run_unknown"
 
 class RunStarter(Protocol):
@@ -705,35 +703,6 @@ class SessionMessageQueueStore:
             )
             session.commit()
 
-    def release_claimed(self, session_id: str) -> QueueSnapshot:
-        """把"已领取但运行已经不在"的条目退回等待（进程重启后的恢复）。
-
-        只用于重启恢复：一轮正常收尾时 ``claimed`` 就是这一轮正在执行的那条消息，
-        退回它会重复执行。
-        """
-        now = _now_iso()
-        with self._sessions() as session:
-            self._lock(session, session_id)
-            result = session.execute(
-                sa.update(QueuedChatMessageRow)
-                .where(
-                    QueuedChatMessageRow.session_id == session_id,
-                    QueuedChatMessageRow.status == STATUS_CLAIMED,
-                )
-                .values(
-                    status=STATUS_PENDING,
-                    execution_id=None,
-                    target_run_id=None,
-                    version=QueuedChatMessageRow.version + 1,
-                    updated_at=now,
-                )
-            )
-            if db.rowcount(result) == 0:
-                return self._snapshot(session, session_id)
-            self._bump_revision(session, session_id, now)
-            session.commit()
-            return self._snapshot(session, session_id)
-
     def release_deliveries(self, session_id: str, run_id: str | None) -> QueueSnapshot:
         """运行结束时把未被接收的补充条目退回等待，正文不丢。"""
         now = _now_iso()
@@ -857,25 +826,6 @@ class SessionMessageQueueStore:
             )
             session.commit()
             return db.rowcount(result)
-
-    def recoverable_session_ids(self, *, retained_only: bool = False) -> list[str]:
-        """重启恢复要处理的会话：还有等待中、投递中或已领取的条目。
-
-        已领取也要算进来——进程重启后它的运行已经不存在，不退回去这条消息就永远
-        不会被执行，也不会出现在用户能看到的队列里。
-
-        不按创建进程过滤；保留的电脑/回放调度按真实能力筛选。
-        """
-        with self._sessions() as session:
-            statement = sa.select(QueuedChatMessageRow.session_id).where(
-                QueuedChatMessageRow.status.in_((*ACTIVE_STATUSES, STATUS_CLAIMED))
-            )
-            if retained_only:
-                statement = statement.add_columns(SessionRow.replay_state).outerjoin(SessionRow, SessionRow.id == QueuedChatMessageRow.session_id)
-                rows = session.execute(statement.distinct()).all()
-                return [str(sid) for sid, replay in rows if _is_replay_state(replay)]
-            rows = session.execute(statement.distinct()).all()
-            return [str(row[0]) for row in rows]
 
     def _require_pending(
         self,
@@ -1310,36 +1260,5 @@ class SessionMessageQueueService:
             self.request_dispatch(session_id)
             return
 
-
-    async def recover_after_restart(self, *, retained_only: bool = False) -> int:
-        """服务重启后的恢复：保留等待消息与暂停状态，不自动续跑。
-
-        重启前``delivering``的条目无法确认是否已被接收，退回等待并保持暂停，
-        由用户决定是否继续。
-        """
-        sessions = await asyncio.to_thread(self._store.recoverable_session_ids, retained_only=retained_only)
-        for session_id in sessions:
-            if await self.is_run_active(session_id):
-                continue
-            if self._receipt_reconciler is not None:
-                await self._receipt_reconciler(session_id)
-            await run_sync_cancellation_safe(self._recover_session, session_id)
-        return len(sessions)
-
-    def _recover_session(self, session_id: str) -> None:
-        self._store.release_deliveries(session_id, run_id=None)
-        self._store.release_claimed(session_id)
-        self._store.set_paused(
-            session_id, paused=True, reason=PAUSE_REASON_SERVER_RESTART, only_if_active=True
-        )
-
     async def delete_session_queue(self, session_id: str) -> int:
         return await run_sync_cancellation_safe(self._store.delete_session, session_id)
-
-
-def _is_replay_state(encoded: str | None) -> bool:
-    try:
-        value = json.loads(encoded or "null")
-        return isinstance(value, dict) and value.get("status") == "replay"
-    except (json.JSONDecodeError, TypeError):
-        return False

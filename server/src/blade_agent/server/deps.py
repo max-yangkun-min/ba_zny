@@ -631,10 +631,6 @@ def init_deps(
         )
     )
     mark_stage("store_construct")
-    _migrated_v2 = _api_key_store.revoke_active_v2_keys()
-    if _migrated_v2:
-        logger.info("revoked %d leftover active v2 api key(s) on startup", _migrated_v2)
-    mark_stage("api_key_migration")
     _api_key_last_used_buffer = LastUsedBuffer()
     _scheduled_task_store = ScheduledTaskStore(workspace / ".sessions.db")
     _scheduler = SchedulerService(store=_scheduled_task_store, engine=engine)
@@ -659,12 +655,6 @@ def init_deps(
             )
         ),
     )
-    try:
-        removed_analytics_events = _analytics_store.cleanup_expired()
-        if removed_analytics_events:
-            logger.info("removed %d expired analytics events", removed_analytics_events)
-    except Exception:
-        logger.warning("analytics retention cleanup failed", exc_info=True)
     _publish_service = PublishService(
         engine=engine,
         blade_os_client=BladeOsClient(),

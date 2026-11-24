@@ -360,6 +360,7 @@ class QueuedChatMessageRow(Base):
         sa.Index(
             "idx_queued_chat_messages_session", "session_id", "status", "position"
         ),
+        sa.Index("idx_queued_chat_messages_status_session", "status", "session_id"),
         sa.Index("queued_chat_messages_execution", "session_id", "execution_id"),
         sa.Index("queued_chat_messages_target_run", "session_id", "target_run_id"),
     )

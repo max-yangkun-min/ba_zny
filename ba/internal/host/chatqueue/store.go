@@ -780,7 +780,14 @@ func (s Store) Attempts(ctx context.Context, sid string) ([]Item, error) {
 // RecoverableSessions intentionally has no service URL: persisted work belongs
 // to sessions, never to the process or port that originally received it.
 func (s Store) RecoverableSessions(ctx context.Context) ([]string, error) {
-	rows, e := s.DB.QueryContext(ctx, "SELECT DISTINCT session_id FROM queued_chat_messages WHERE status IN ('pending','delivering','claimed') ORDER BY session_id")
+	rows, e := s.DB.QueryContext(ctx, `SELECT DISTINCT q.session_id
+        FROM queued_chat_messages q
+        WHERE q.status IN ('pending','delivering','claimed')
+          AND (q.status <> 'pending' OR NOT EXISTS (
+              SELECT 1 FROM session_message_queues state
+              WHERE state.session_id = q.session_id AND state.paused
+          ))
+        ORDER BY q.session_id`)
 	if e != nil {
 		return nil, e
 	}

@@ -177,9 +177,6 @@ class Engine(
         self._solution_registry = SolutionRegistry.scan_builtin(
             skill_registry=self._skill_registry,
         )
-        self._session_manager.migrate_solution_identities(
-            self._solution_registry.ids(),
-        )
         mark_stage("solution_registry")
         builtin_skill_sources = tuple(
             meta.source_dir

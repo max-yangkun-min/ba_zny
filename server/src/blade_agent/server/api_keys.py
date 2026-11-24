@@ -391,22 +391,6 @@ class ApiKeyStore:
             if db.rowcount(result) == 0:
                 raise ApiKeyNotFound(key_id)
 
-    def revoke_active_v2_keys(self) -> int:
-        """启动迁移：吊销所有残留的活跃 ``sk-blade-v2-`` key 行。
-
-        v2 已不再签发；遗留行若仍活跃，会被 middleware/socket 的 legacy 分支按 hash
-        放行（绕过验签与过期校验）。启动时一次性吊销，杜绝该旁路。
-        """
-        now = _now().isoformat()
-        with self._lock, self._session() as s:
-            result = s.execute(
-                sa.update(UserApiKey)
-                .where(UserApiKey.revoked_at.is_(None), UserApiKey.key_prefix == "sk-blade-v2-")
-                .values(revoked_at=now)
-            )
-            s.commit()
-            return db.rowcount(result)
-
     def active_v3_records(self) -> list[ApiKeyRecord]:
         """列出所有活跃 v3 key（含 plaintext）。仅供启动清理判定用。"""
         with self._lock, self._session() as s:

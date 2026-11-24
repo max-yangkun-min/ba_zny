@@ -207,8 +207,17 @@ func TestQueueMutationChecksVersionsAndPreservesOtherSessions(t *testing.T) {
 	if _, e = s.Cancel(ctx, "s2", i.ID, nil); !errors.As(e, &conflict) {
 		t.Fatalf("cross-session cancel: %v", e)
 	}
+	// A paused claim still needs reconciliation. A paused pending-only queue does not.
+	for _, sid := range []string{"s1", "s2"} {
+		if _, e = s.Pause(ctx, sid, true, ptr("user_stop"), true); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if _, e = s.Enqueue(ctx, "s3", "ready", nil, nil); e != nil {
+		t.Fatal(e)
+	}
 	sessions, e := s.RecoverableSessions(ctx)
-	if e != nil || len(sessions) != 2 {
+	if e != nil || len(sessions) != 2 || sessions[0] != "s1" || sessions[1] != "s3" {
 		t.Fatalf("%v %v", sessions, e)
 	}
 }
