@@ -15,7 +15,10 @@ import (
 	"unicode/utf8"
 )
 
-const requestEvidenceCacheBytes = 8 << 20
+const (
+	requestEvidenceCacheBytes    = 32 << 20
+	requestEvidenceCacheSessions = 512
+)
 
 type requestEvidenceIndex struct {
 	version    messageVersion
@@ -164,7 +167,7 @@ func storeRequestEvidenceIndex(path string, index *requestEvidenceIndex) {
 	}
 	cache.entries[path] = cache.lru.PushFront(requestEvidenceCacheEntry{path, index})
 	cache.bytes += index.bytes
-	for cache.bytes > requestEvidenceCacheBytes || cache.lru.Len() > 128 {
+	for cache.bytes > requestEvidenceCacheBytes || cache.lru.Len() > requestEvidenceCacheSessions {
 		last := cache.lru.Back()
 		item := last.Value.(requestEvidenceCacheEntry)
 		cache.bytes -= item.index.bytes

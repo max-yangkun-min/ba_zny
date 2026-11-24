@@ -128,10 +128,13 @@ func joinMessageFlight(ctx context.Context, key messageFlightKey, work func(cont
 	}
 }
 
+const (
+	messageHistoryCacheBytes    = 256 << 20
+	messageHistoryCacheSessions = 512
+)
+
 func (c *messageCacheState) storeIndex(path string, index *messageIndex) {
-	const maxBytes = 32 << 20
-	const maxSessions = 128
-	if index.bytes > maxBytes {
+	if index.bytes > messageHistoryCacheBytes {
 		return
 	}
 	if old := c.indexes[path]; old != nil {
@@ -144,7 +147,7 @@ func (c *messageCacheState) storeIndex(path string, index *messageIndex) {
 	}
 	c.indexes[path] = c.lru.PushFront(messageCacheEntry{path, index})
 	c.bytes += index.bytes
-	for c.bytes > maxBytes || c.lru.Len() > maxSessions {
+	for c.bytes > messageHistoryCacheBytes || c.lru.Len() > messageHistoryCacheSessions {
 		last := c.lru.Back()
 		item := last.Value.(messageCacheEntry)
 		c.bytes -= item.index.bytes
@@ -347,7 +350,7 @@ func messageToolReferences(message []byte, fields map[string]json.RawMessage, us
 }
 
 func (r messageRecord) size() int {
-	n := 512 + len(r.id) + len(r.parent) + len(r.kind) + len(r.target) + len(r.inputRun) + len(r.run) + len(r.role) + len(r.dataTool)
+	n := 256 + len(r.id) + len(r.parent) + len(r.kind) + len(r.target) + len(r.inputRun) + len(r.run) + len(r.role) + len(r.dataTool)
 	for _, tool := range r.tools {
 		n += 32 + len(tool)
 	}
