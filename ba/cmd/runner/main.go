@@ -75,6 +75,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	queue.TouchSession = api.TouchSession
 	var instanceID [12]byte
 	if _, err := rand.Read(instanceID[:]); err != nil {
 		return err

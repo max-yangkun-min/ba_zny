@@ -5,15 +5,19 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
-	"github.com/blade-hq/blade-agent/ba/internal/runner/consumer"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/runner"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/consumer"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
 func TestGoMaintenanceActivationOutlivesCallerAndClosesAllUnits(t *testing.T) {
@@ -188,5 +192,152 @@ func TestHistoryWriteRefreshesReconcileCandidate(t *testing.T) {
 				t.Fatalf("reconcile missed the updated terminal session: seq=%d err=%v", seq, err)
 			}
 		})
+	}
+}
+
+func TestDelayedClaimRefreshesReconcileCandidate(t *testing.T) {
+	for _, db := range []string{"sqlite", "postgres"} {
+		for _, reject := range []bool{false, true} {
+			name := "start"
+			if reject {
+				name = "reject"
+			}
+			t.Run(db+"/"+name, func(t *testing.T) {
+				testDelayedClaimReconcile(t, db == "postgres", reject)
+			})
+		}
+	}
+}
+
+func testDelayedClaimReconcile(t *testing.T, pg, reject bool) {
+	ctx := context.Background()
+	c, writes := finalizationFixtureDB(t, pg)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendFinalizationRun(t, c, "old-run", true)
+	check(c.Consume(ctx, "s1"))
+	oldSeq, err := c.ReadProgress(ctx, "s1")
+	check(err)
+
+	// Age the submission timestamp and advance the real reconcile watermark.
+	submitted := time.Now().UTC().Add(-3 * time.Minute)
+	_, err = c.DB.Exec("UPDATE sessions SET updated_at="+sqlBind(pg, 1)+" WHERE id='s1'", submitted.Format(time.RFC3339Nano))
+	check(err)
+	_, err = c.DB.Exec(`INSERT INTO sessions (id,status,updated_at) VALUES ('../silent','completed','2000-01-01T00:00:00Z')`)
+	check(err)
+	queue := writes.Queue
+	check(queue.Init(ctx))
+	const rid = "delayed-run"
+	_, err = queue.SubmitRun(ctx, runner.RunRequest{SessionID: "s1", UserID: "u", RunID: rid, Kind: "start"})
+	check(err)
+	check(c.Reconcile(ctx))
+	var scannedAt string
+	check(c.DB.QueryRow(`SELECT scanned_at FROM session_event_scan WHERE id=1`).Scan(&scannedAt))
+	scanned, err := time.Parse(time.RFC3339Nano, scannedAt)
+	check(err)
+	if !scanned.Add(-time.Minute).After(submitted) {
+		t.Fatalf("submission still inside lookback: %s", scannedAt)
+	}
+
+	var projected []sessions.Entry
+	c.AfterConsume = func(_ context.Context, _ string, entries []sessions.Entry) error {
+		projected = append(projected, entries...)
+		return nil
+	}
+	mux := http.NewServeMux()
+	RegisterRunnerMaintenanceHandlers(mux, c, writes, &consumer.Finalizer{Consumer: c})
+	var unavailable atomic.Bool
+	unavailable.Store(reject)
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if unavailable.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	defer gateway.Close()
+	api, err := serverapi.NewGateway(gateway.URL, make([]byte, 32))
+	check(err)
+	queue.TouchSession = api.TouchSession
+
+	claims, err := queue.ClaimNew(ctx, "runner", 1)
+	check(err)
+	if len(claims) != 1 {
+		t.Fatalf("expected one delivery, got %d", len(claims))
+	}
+	if reject {
+		err := queue.FailClaim(ctx, c.Workspace, claims[0], "prepare_failed")
+		var statusErr *serverapi.StatusError
+		if !errors.Is(err, runner.ErrAdmissionAck) || !errors.As(err, &statusErr) || statusErr.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected retryable refresh failure, got %v", err)
+		}
+		unavailable.Store(false)
+		reclaimed, err := queue.ClaimStale(ctx, "replacement", 0, 1)
+		check(err)
+		if len(reclaimed) != 1 || reclaimed[0].ID != claims[0].ID {
+			t.Fatalf("failed refresh lost the pending delivery: %v", reclaimed)
+		}
+		_, done, err := queue.BeginPreparation(ctx, c.Workspace, reclaimed[0])
+		check(err)
+		if !done {
+			t.Fatal("reclaimed rejection should already be durable")
+		}
+	} else {
+		handle, err := queue.StartClaim(ctx, c.Workspace, "runner", 1, claims[0], json.RawMessage(`{"mode":"executing"}`))
+		check(err)
+		if handle == nil {
+			t.Fatal("delivery was not admitted")
+		}
+		_, err = handle.Append(ctx, sessions.Entry{Kind: "message", ID: "delayed-message", Message: json.RawMessage(`{"role":"assistant","content":"failed"}`)})
+		if err != nil {
+			_ = handle.Close(ctx)
+			t.Fatal(err)
+		}
+		check(handle.EndWithOutcome(ctx, sessions.RunOutcome{Status: "failed"}))
+	}
+
+	root, err := runner.HistoryRoot(c.Workspace, "s1")
+	check(err)
+	check(os.Chtimes(filepath.Join(root, "session.jsonl"), submitted, submitted))
+	var status, updatedAt string
+	check(c.DB.QueryRow(`SELECT status,updated_at FROM sessions WHERE id='s1'`).Scan(&status, &updatedAt))
+	updated, err := time.Parse(time.RFC3339Nano, updatedAt)
+	check(err)
+	progress, err := c.ReadProgress(ctx, "s1")
+	check(err)
+	terminal, err := consumer.ReadRunTerminal(ctx, c.DB, pg, "s1", rid)
+	check(err)
+	if status != "completed" || updated.Before(scanned) || progress != oldSeq || terminal != nil || len(projected) != 0 {
+		t.Fatalf("expected refresh without consumption: %s %s progress=%d terminal=%+v projected=%d", status, updatedAt, progress, terminal, len(projected))
+	}
+
+	history, err := sessions.ReadRootMetadataAt(c.Workspace, "s1")
+	check(err)
+	high := history.Entries[len(history.Entries)-1].LogSeq
+	want := []string{"run_start", "message", "run_end"}
+	if reject {
+		want = []string{"run_start", "run_end"}
+	}
+	check(c.Reconcile(ctx))
+	check(c.Reconcile(ctx))
+	var kinds []string
+	for _, entry := range projected {
+		kinds = append(kinds, entry.Kind)
+		if (entry.Kind == "run_start" || entry.Kind == "run_end") && string(entry.Extra["run_id"]) != `"delayed-run"` {
+			t.Fatalf("unexpected projected run: %+v", entry)
+		}
+	}
+	progress, err = c.ReadProgress(ctx, "s1")
+	check(err)
+	terminal, err = consumer.ReadRunTerminal(ctx, c.DB, pg, "s1", rid)
+	check(err)
+	check(c.DB.QueryRow(`SELECT status FROM sessions WHERE id='s1'`).Scan(&status))
+	if strings.Join(kinds, ",") != strings.Join(want, ",") || status != "failed" ||
+		terminal == nil || terminal.Status != "failed" || terminal.LogSeq != high || progress != high {
+		t.Fatalf("projection differs from durable history: kinds=%v status=%s terminal=%+v progress=%d high=%d", kinds, status, terminal, progress, high)
 	}
 }

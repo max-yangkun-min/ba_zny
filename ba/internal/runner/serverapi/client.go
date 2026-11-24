@@ -270,6 +270,14 @@ func (c *Client) call(ctx context.Context, path string, input, output any) error
 	return c.post(callCtx, "/internal/runner/"+path, input, output)
 }
 
+func (c *Client) TouchSession(ctx context.Context, sessionID string) error {
+	gateway := *c
+	gateway.baseURL = c.pluginURL
+	var response struct{ OK bool }
+	return gateway.post(ctx, "/api/internal/runner/maintenance/consume-session",
+		map[string]any{"session_id": sessionID, "touch_only": true}, &response)
+}
+
 func (c *Client) post(ctx context.Context, path string, input, output any) error {
 	started := time.Now()
 	status := "error"

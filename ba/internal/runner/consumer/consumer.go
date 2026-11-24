@@ -278,19 +278,18 @@ func (c Consumer) Reconcile(ctx context.Context) error {
 		cutoff = started.Add(-24 * time.Hour)
 	}
 	cutoff = cutoff.Add(-time.Minute)
-	rows, err := c.DB.QueryContext(ctx, `SELECT id,status FROM sessions WHERE `+sessions.RecoveryCandidates(c.bind(1)), sessions.RecoveryCutoff(cutoff))
+	rows, err := c.DB.QueryContext(ctx, `SELECT id FROM sessions WHERE `+sessions.RecoveryCandidates(c.bind(1)), sessions.RecoveryCutoff(cutoff))
 	if err != nil {
 		return err
 	}
-	type item struct{ sid, status string }
-	var items []item
+	var ids []string
 	for rows.Next() {
-		var v item
-		if err = rows.Scan(&v.sid, &v.status); err != nil {
+		var sid string
+		if err = rows.Scan(&sid); err != nil {
 			rows.Close()
 			return err
 		}
-		items = append(items, v)
+		ids = append(ids, sid)
 	}
 	err = rows.Err()
 	rows.Close()
@@ -299,28 +298,24 @@ func (c Consumer) Reconcile(ctx context.Context) error {
 	}
 	var work errgroup.Group
 	work.SetLimit(8)
-	scanErrors := make([]error, len(items))
-	for i, v := range items {
+	scanErrors := make([]error, len(ids))
+	for i, sid := range ids {
 		work.Go(func() error {
-			path, err := runner.HistoryRoot(c.Workspace, v.sid)
+			path, err := runner.HistoryRoot(c.Workspace, sid)
 			if err != nil {
-				scanErrors[i] = fmt.Errorf("session %s: %w", v.sid, err)
+				scanErrors[i] = fmt.Errorf("session %s: %w", sid, err)
 				return nil
 			}
-			info, err := os.Stat(filepath.Join(path, "session.jsonl"))
+			_, err = os.Stat(filepath.Join(path, "session.jsonl"))
 			if errors.Is(err, os.ErrNotExist) {
 				return nil
 			}
 			if err != nil {
-				scanErrors[i] = fmt.Errorf("session %s: %w", v.sid, err)
+				scanErrors[i] = fmt.Errorf("session %s: %w", sid, err)
 				return nil
 			}
-			live := v.status == "created" || v.status == "running" || v.status == "waiting_for_input"
-			if !live && info.ModTime().Before(cutoff) {
-				return nil
-			}
-			if err = c.Consume(ctx, v.sid); err != nil {
-				scanErrors[i] = fmt.Errorf("session %s: %w", v.sid, err)
+			if err = c.Consume(ctx, sid); err != nil {
+				scanErrors[i] = fmt.Errorf("session %s: %w", sid, err)
 				return nil
 			}
 			return nil

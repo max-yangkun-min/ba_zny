@@ -284,6 +284,10 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 	}
 	durable = true
 	_ = r.clearPreparationBudget(ownerCtx, claim.Request.RunID)
+	// Retain the delivery until BA can find the durable history without Redis notifications.
+	if err := r.touchBeforeAck(ownerCtx, claim.Request.SessionID); err != nil {
+		return nil, err
+	}
 	// Economic maintenance keeps its delivery pending until the durable end.
 	if !claim.Request.EconomicalCompaction {
 		ackCtx, cancelAck := context.WithTimeout(ownerCtx, time.Second)
@@ -620,6 +624,9 @@ func (h *RunHandle) finishLeaseLost(ctx context.Context, requirePending bool) er
 		}
 	}
 	if h.claimID != "" {
+		if err := h.lease.Redis.touchBeforeAck(ctx, h.lease.SessionID); err != nil {
+			return err
+		}
 		err = ackPendingForConsumer.Run(ctx, h.lease.Redis.Client, []string{pendingRuns}, runnerGroup, h.claimID, h.lease.RunnerID).Err()
 		if err == nil {
 			h.claimID = ""

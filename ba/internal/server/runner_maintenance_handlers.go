@@ -49,11 +49,22 @@ func RegisterRunnerMaintenanceHandlers(mux *http.ServeMux, c consumer.Consumer, 
 	mux.HandleFunc("POST /api/internal/runner/maintenance/consume-session", func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			SessionID string `json:"session_id"`
+			TouchOnly bool   `json:"touch_only"`
 		}
 		if !decodeRunnerRequest(w, r, &request) {
 			return
 		}
-		if err := c.Consume(r.Context(), request.SessionID); err != nil {
+		if request.TouchOnly {
+			now := time.Now().UTC().Format(time.RFC3339Nano)
+			_, err := c.DB.ExecContext(r.Context(), "UPDATE sessions SET updated_at="+sqlBind(c.Postgres, 1)+
+				" WHERE id="+sqlBind(c.Postgres, 2)+" AND status IN ('completed','failed','interrupted')"+
+				" AND (updated_at IS NULL OR updated_at < "+sqlBind(c.Postgres, 3)+")", now, request.SessionID, now)
+			if err != nil {
+				log.Printf("refresh runner reconcile candidate for %s: %v", request.SessionID, err)
+				writeHistoryJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "session refresh unavailable"})
+				return
+			}
+		} else if err := c.Consume(r.Context(), request.SessionID); err != nil {
 			writeRunnerError(w, err)
 			return
 		}

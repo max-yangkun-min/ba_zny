@@ -36,7 +36,10 @@ var ErrQueueFull = errors.New("runner queue is full")
 var ErrLeaseHeld = errors.New("session lease belongs to another runner")
 var ErrUserLimit = errors.New("user has reached the concurrent session limit")
 
-type Redis struct{ Client redis.UniversalClient }
+type Redis struct {
+	Client       redis.UniversalClient
+	TouchSession func(context.Context, string) error
+}
 
 // NewRedisClient applies the bounded connection behavior required by the
 // runner's log-first, best-effort event publication.
@@ -907,7 +910,22 @@ func (r Redis) clearPreparationBudget(ctx context.Context, runID string) error {
 	return r.Client.Del(ctx, preparationBudgetKey(runID)).Err()
 }
 
+func (r Redis) touchBeforeAck(ctx context.Context, sessionID string) error {
+	if r.TouchSession == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if err := r.TouchSession(ctx, sessionID); err != nil {
+		return errors.Join(ErrAdmissionAck, err)
+	}
+	return nil
+}
+
 func (r Redis) ackPreparedClaim(ctx context.Context, claim PendingRun) error {
+	if err := r.touchBeforeAck(ctx, claim.Request.SessionID); err != nil {
+		return err
+	}
 	if err := r.clearPreparationBudget(ctx, claim.Request.RunID); err != nil {
 		return err
 	}
