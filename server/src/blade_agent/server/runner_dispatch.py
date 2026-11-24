@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
 from blade_agent.host.runner_port import RunResult, RunState, RunTicket, RunDeliveryError, RunDeliveryRejected, RunRejectedError
+from blade_agent.host.sessions import SessionStatus
 
 from .runtime_env_crypto import encrypt_runtime_secrets
 from . import service_auth
@@ -91,6 +92,8 @@ async def prepare_run_delivery(
             service_auth._load_or_create_key(), session_id, ticket.run_id,
             runtime_env if runtime_env is not None else {}, registry_token=registry_token,
         )
+        if session.status in (SessionStatus.COMPLETED, SessionStatus.FAILED, SessionStatus.INTERRUPTED):
+            engine.session_manager.index.touch(session_id)
         return ticket, json.dumps(payload, ensure_ascii=False)
 
     return await asyncio.to_thread(prepare)

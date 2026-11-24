@@ -498,6 +498,11 @@ class SessionIndex:
                 raise ValueError("准备期间工作目录或分组已变化，请重新发送消息")
             s.commit()
 
+    def touch(self, session_id: str) -> None:
+        with self._lock, self._sessionmaker() as s:
+            s.execute(sa.update(SessionRow).where(SessionRow.id == session_id).values(updated_at=_now().isoformat()))
+            s.commit()
+
     def update_intent(self, session_id: str, intent: str) -> None:
         with self._lock, self._sessionmaker() as s:
             s.execute(

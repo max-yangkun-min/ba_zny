@@ -52,7 +52,7 @@ async def test_capacity_refusal_never_writes_or_changes_stream(redis_address, tm
     try:
         await client.flushdb()
         service_auth.configure(tmp_path)
-        engine = SimpleNamespace(get_session=lambda sid: SimpleNamespace(user_id="u"))
+        engine = SimpleNamespace(get_session=lambda sid: SimpleNamespace(user_id="u", status="created"))
         adapter = RunnerAdapter(engine, client, None, None)
         ticket = RunTicket("s", "fixed")
         stream = "runs:pending" if operation == "start" else "sess:{s}:cmd"

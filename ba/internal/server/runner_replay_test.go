@@ -35,7 +35,7 @@ func TestReplayStateStartingAndStartupRecovery(t *testing.T) {
 				}
 				defer owned.Close()
 				if scenario == "ordinary_run" {
-					if _, err := c.DB.Exec(`UPDATE sessions SET replay_state='{"status":"autonomous","source_session_id":"source"}' WHERE id='s1'`); err != nil {
+					if _, err := c.DB.Exec(`UPDATE sessions SET status='completed',replay_state='{"status":"autonomous","source_session_id":"source"}' WHERE id='s1'`); err != nil {
 						t.Fatal(err)
 					}
 					start, _ := sessions.RunStartEntry("new", json.RawMessage(`{"branch_tip":"old-assistant"}`))

@@ -47,7 +47,7 @@ def _ingress_worker(workspace, url, pipe):
     async def send():
         client = redis.from_url(url)
         try:
-            engine = SimpleNamespace(get_session=lambda _: SimpleNamespace(user_id="alice"))
+            engine = SimpleNamespace(get_session=lambda _: SimpleNamespace(user_id="alice", status="created"))
             ticket = await submit_run(engine, client, session_id="s1", user_id="alice", input=ChatInput(
                 message="输入", display_message="显示", thinking_override=False, headless=True,
                 output_schema={"type": "object"}, start_reason="background", room_note="现场",

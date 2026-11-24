@@ -138,6 +138,9 @@ func (c *chatRuntime) resumeModelFailure(ctx context.Context, sid, uid, model st
 			}
 		}
 	}
+	if err := touchSession(ctx, c.business.store.DB, c.business.store.Postgres, sid); err != nil {
+		return err
+	}
 	input.ModelOverride, input.StartReason = model, "model-recovery"
 	_, err = c.queue.SubmitRun(ctx, runner.RunRequest{SessionID: sid, UserID: uid, RunID: rid, Kind: "start", ExpectedAdmissionLogSeq: &seq,
 		Input: input, RuntimeEnv: runtimeEnv, ModelRecoveryFrom: oldID})

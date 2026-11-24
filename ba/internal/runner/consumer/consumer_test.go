@@ -96,9 +96,17 @@ func TestConsumerIdempotentAndStartupReconciliation(t *testing.T) {
 	if err = w.Close(); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := c.DB.Exec(`UPDATE sessions SET updated_at=? WHERE id='s1'`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+
 	if err = c.Reconcile(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if seq, err := c.ReadProgress(ctx, "s1"); err != nil || seq != 3 {
+		t.Fatalf("startup reconciliation cursor=%d err=%v", seq, err)
+	}
+
 	if err = c.Consume(ctx, "s1"); err != nil {
 		t.Fatal(err)
 	}

@@ -397,7 +397,7 @@ class RunnerLifecycle:
             self.adapter.db, self.adapter.redis, self.adapter.history_path, interrupt_business,
             settlements=get_owned_run_settlements(self.adapter), after_settle=self._recovered_owner_cleanup,
         )
-        for operation in ("reconcile", "recover-answers", "activate"):
+        for operation in ("recover-replays", "activate"):
             started = time.monotonic()
             logger.info("runner startup %s begin", operation)
             await client.request("maintenance/" + operation, timeout=None)

@@ -231,7 +231,7 @@ async def test_lifecycle_schema_preparation_keeps_recovery_owned_by_primary(
     ))
     await owner.prepare()
     assert calls[:2] == ["maintenance/status", "maintenance/prepare" if primary else "maintenance/prepare-schema"]
-    assert calls[2:] == (["interrupt", "maintenance/reconcile", "maintenance/recover-answers", "maintenance/activate"]
+    assert calls[2:] == (["interrupt", "maintenance/recover-replays", "maintenance/activate"]
                          if primary else ["maintenance/status", "maintenance/status"])
     assert ready_polls == ([] if primary else [0.1])
     assert preparation_clock.polls == (0 if primary else 100)
@@ -291,7 +291,7 @@ async def test_waiter_registered_before_r3_delivery(lifecycle_db, tmp_path):
                 assert conn.execute(sa.text("SELECT owner FROM session_run_waiters")).scalar_one() == "board"
         await asyncio.to_thread(check)
         return "1-0"
-    engine = SimpleNamespace(get_session=lambda sid: SimpleNamespace(user_id="u"))
+    engine = SimpleNamespace(get_session=lambda sid: SimpleNamespace(user_id="u", status="created"))
     ticket = await lifecycle.submit_waited_run(lifecycle_db, engine, SimpleNamespace(eval=deliver), session_id="s", user_id="u",
         owner="board", input=lifecycle.ChatInput(headless=False), run_id="r")
     assert ticket.run_id == "r"

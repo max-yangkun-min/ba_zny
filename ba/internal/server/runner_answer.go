@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
@@ -229,12 +230,34 @@ func hasRunStartOnBranch(history sessions.History, runID string, active []sessio
 // Unclassified records retain the legacy deterministic-ID rule; owned or
 // malformed classifications never opt into startup delivery.
 func RecoverRunnerAnswer(ctx context.Context, workspace string, queue runner.Redis, sessionID, userID string) (int, error) {
-	history, err := sessions.ReadRootMetadataAt(workspace, sessionID)
+	history, err := sessions.ReadAnswerHistory(ctx, workspace, sessionID)
 	if err != nil {
 		return 0, err
 	}
 	count := 0
-	entries := sessions.AnswerBranchEntries(history)
+	entries := history.ActiveBranchEntries()
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].LogSeq < entries[j].LogSeq })
+	activeIDs := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		if entry.ID != "" {
+			activeIDs[entry.ID] = true
+		}
+	}
+	starts := make(map[string]uint64)
+	for _, entry := range history.Entries {
+		if entry.Kind != "run_start" {
+			continue
+		}
+		var id string
+		var spec struct {
+			BranchTip string `json:"branch_tip"`
+		}
+		_ = json.Unmarshal(entry.Extra["run_id"], &id)
+		_ = json.Unmarshal(entry.Extra["run_spec"], &spec)
+		if activeIDs[spec.BranchTip] {
+			starts[id] = max(starts[id], entry.LogSeq)
+		}
+	}
 	boundary := sessions.ImportBoundaryLogSeq(history)
 	for _, entry := range entries {
 		if entry.Kind != "ask_user_answer" || entry.LogSeq <= boundary {
@@ -250,7 +273,7 @@ func RecoverRunnerAnswer(ctx context.Context, workspace string, queue runner.Red
 			return count, fmt.Errorf("invalid answer record for %s", sessionID)
 		}
 		toolCallID, _ := answer["tool_call_id"].(string)
-		if toolCallID == "" || hasRunStartOnBranch(history, runID, entries) {
+		if toolCallID == "" || starts[runID] > entry.LogSeq {
 			continue
 		}
 		if raw, exists := entry.Extra["resume_on_restart"]; exists {

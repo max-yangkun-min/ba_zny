@@ -11,14 +11,14 @@ import (
 // service. Python still prepares retained business resources, then activates
 // this driver; no long-lived HTTP request owns its consumer or timers.
 type RunnerMaintenanceDriver struct {
-	activated               chan struct{}
-	activateOnce            sync.Once
-	ready                   func() bool
-	consume, tick, finalize func(context.Context) error
-	dispatch                func(context.Context) error
-	packEvents, background  func(context.Context) error
-	cancel                  context.CancelFunc
-	done                    chan struct{}
+	activated                chan struct{}
+	activateOnce             sync.Once
+	ready                    func() bool
+	consume, tick, finalize  func(context.Context) error
+	dispatch, recoverAnswers func(context.Context) error
+	packEvents, background   func(context.Context) error
+	cancel                   context.CancelFunc
+	done                     chan struct{}
 }
 
 func (d *RunnerMaintenanceDriver) Activate() { d.activateOnce.Do(func() { close(d.activated) }) }
@@ -36,6 +36,15 @@ func (d *RunnerMaintenanceDriver) Start(parent context.Context) {
 		case <-d.activated:
 		}
 		var workers sync.WaitGroup
+		if d.recoverAnswers != nil {
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				if err := d.recoverAnswers(ctx); err != nil && ctx.Err() == nil {
+					log.Printf("runner answer recovery failed: %v", err)
+				}
+			}()
+		}
 		for _, unit := range []struct {
 			name     string
 			interval time.Duration

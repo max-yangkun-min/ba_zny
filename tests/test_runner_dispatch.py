@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
+from blade_agent.host.sessions import SessionManager, SessionStatus
 from blade_agent.server import service_auth
 from blade_agent.server.runner_dispatch import (
     ChatInput, RunResult, RunTicket, _LogTail, operations_result_path, submit_run, wait_run_end,
@@ -18,8 +19,19 @@ from blade_agent.server.runtime_env_crypto import decrypt_runtime_env
 @pytest.mark.asyncio
 async def test_submit_encrypts_snapshot_and_checks_ownership(tmp_path):
     service_auth.configure(tmp_path)
-    transport = SimpleNamespace(eval=AsyncMock())
-    engine = SimpleNamespace(get_session=lambda _: SimpleNamespace(user_id="alice"))
+    manager = SessionManager(tmp_path / "workspace")
+    manager.index.create("s1", "test", user_id="alice")
+    manager.index.update_status("s1", SessionStatus.COMPLETED)
+    before = manager.index.get("s1").updated_at
+
+    async def deliver(*_args):
+        session = await asyncio.to_thread(manager.index.get, "s1")
+        assert session.updated_at > before
+        assert session.status is SessionStatus.COMPLETED
+        return "1-0"
+
+    transport = SimpleNamespace(eval=AsyncMock(side_effect=deliver))
+    engine = SimpleNamespace(get_session=manager.index.get, session_manager=manager)
     fields = dict(message=[{"type": "text", "text": "hello"}], display_message="visible",
                   client_request_id="request", thinking_override=False, branch_tip="branch",
                   headless=True, output_schema={"type": "object"}, compaction_ratio=0.5,

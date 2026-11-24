@@ -274,7 +274,11 @@ func (c Consumer) Reconcile(ctx context.Context) error {
 		return err
 	}
 	cutoff, _ := time.Parse(time.RFC3339Nano, since)
-	rows, err := c.DB.QueryContext(ctx, `SELECT id,status FROM sessions`)
+	if cutoff.IsZero() {
+		cutoff = started.Add(-24 * time.Hour)
+	}
+	cutoff = cutoff.Add(-time.Minute)
+	rows, err := c.DB.QueryContext(ctx, `SELECT id,status FROM sessions WHERE `+sessions.RecoveryCandidates(c.bind(1)), sessions.RecoveryCutoff(cutoff))
 	if err != nil {
 		return err
 	}
@@ -312,7 +316,7 @@ func (c Consumer) Reconcile(ctx context.Context) error {
 				return nil
 			}
 			live := v.status == "created" || v.status == "running" || v.status == "waiting_for_input"
-			if !live && info.ModTime().Before(cutoff.Add(-time.Second)) {
+			if !live && info.ModTime().Before(cutoff) {
 				return nil
 			}
 			if err = c.Consume(ctx, v.sid); err != nil {

@@ -61,7 +61,7 @@ def test_secrets_interop_aad_and_tamper(secrets_bridge, session, run):
 @pytest.mark.asyncio
 async def test_dispatch_has_one_envelope_and_no_plaintext(monkeypatch, tmp_path):
     service_auth.configure(tmp_path)
-    engine = SimpleNamespace(get_session=lambda _: SimpleNamespace(user_id="alice"))
+    engine = SimpleNamespace(get_session=lambda _: SimpleNamespace(user_id="alice", status="created"))
     redis = SimpleNamespace(eval=AsyncMock())
     ticket = await submit_run(engine, redis, session_id="s1", user_id="alice", input=ChatInput(message="hello"),
                               runtime_env={"API_KEY": "env-secret"}, registry_token="bearer-secret")

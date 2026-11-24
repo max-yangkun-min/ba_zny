@@ -360,6 +360,9 @@ func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid
 			break
 		}
 	}
+	if err := touchSession(ctx, c.business.store.DB, c.business.store.Postgres, sid); err != nil {
+		return nil, err
+	}
 	if prepared.Answer != nil {
 		text, _ := prepared.Answer["answer"].(string)
 		if text == "" {
@@ -607,6 +610,9 @@ func (c *chatRuntime) compact(ctx context.Context, user, sid, rid string, pendin
 	}
 	pending.sending = true
 	c.mu.Unlock()
+	if err := touchSession(ctx, c.business.store.DB, c.business.store.Postgres, sid); err != nil {
+		return nil, err
+	}
 	_, err = c.queue.SubmitRun(ctx, runner.RunRequest{SessionID: sid, UserID: user, RunID: rid, Kind: "start", Input: &prepared.Input, ExpectedAdmissionLogSeq: &state.AdmissionLogSeq})
 	if err != nil {
 		return nil, err

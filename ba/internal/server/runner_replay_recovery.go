@@ -11,7 +11,7 @@ import (
 )
 
 func interruptIdleReplays(ctx context.Context, c consumer.Consumer) error {
-	rows, err := c.DB.QueryContext(ctx, `SELECT id,replay_state FROM sessions WHERE status='running' AND replay_state IS NOT NULL`)
+	rows, err := c.DB.QueryContext(ctx, `SELECT id,replay_state FROM sessions WHERE replay_state IS NOT NULL AND replay_state <> ''`)
 	if err != nil {
 		return err
 	}
@@ -36,6 +36,9 @@ func interruptIdleReplays(ctx context.Context, c consumer.Consumer) error {
 		}
 		if json.Unmarshal([]byte(value.replay), &replay) != nil || replay.SourceSessionID == "" {
 			continue
+		}
+		if err := c.Consume(ctx, value.sid); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
 		guard, err := sessions.TryHistoryGuard(c.Workspace, value.sid)
 		if errors.Is(err, sessions.ErrHistoryBusy) || errors.Is(err, os.ErrNotExist) {

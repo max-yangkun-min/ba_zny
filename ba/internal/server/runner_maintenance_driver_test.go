@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,11 +23,11 @@ func TestGoMaintenanceActivationOutlivesCallerAndClosesAllUnits(t *testing.T) {
 			name = "before-start"
 		}
 		t.Run(name, func(t *testing.T) {
-			started := make(chan string, 3)
+			started := make(chan string, 4)
 			work := func(name string) func(context.Context) error {
 				return func(ctx context.Context) error { started <- name; <-ctx.Done(); return ctx.Err() }
 			}
-			d := &RunnerMaintenanceDriver{activated: make(chan struct{}), ready: func() bool { return true }, consume: work("consume"), tick: work("tick"), finalize: work("finalize")}
+			d := &RunnerMaintenanceDriver{activated: make(chan struct{}), ready: func() bool { return true }, consume: work("consume"), tick: work("tick"), finalize: work("finalize"), recoverAnswers: work("answers")}
 			if beforeStart {
 				d.Activate()
 			}
@@ -36,7 +37,7 @@ func TestGoMaintenanceActivationOutlivesCallerAndClosesAllUnits(t *testing.T) {
 			seen := map[string]bool{}
 			deadline := time.NewTimer(2 * time.Second)
 			defer deadline.Stop()
-			for len(seen) < 3 {
+			for len(seen) < 4 {
 				select {
 				case unit := <-started:
 					if seen[unit] {
@@ -151,5 +152,41 @@ func TestFinalizationMaintenanceFaultProbe(t *testing.T) {
 	t.Logf("62s real maintenance incl restart: bad_calls=%d healthy_calls=%d attempts=%d category=%s next_attempt_at=%d", bad.Load(), healthy.Load(), attempts, category, next)
 	if bad.Load() != 1 || healthy.Load() != 1 || attempts != 1 || next <= time.Now().UnixMilli() {
 		t.Fatal("maintenance bypassed backoff or blocked healthy task")
+	}
+}
+
+func TestHistoryWriteRefreshesReconcileCandidate(t *testing.T) {
+	for _, pg := range []bool{false, true} {
+		name := "sqlite"
+		if pg {
+			name = "postgres"
+		}
+		t.Run(name, func(t *testing.T) {
+			c, writes := finalizationFixtureDB(t, pg)
+			ctx := context.Background()
+			if _, err := c.DB.Exec(`UPDATE sessions SET status='completed',updated_at='2000-01-01T00:00:00+00:00' WHERE id='s1'`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.DB.Exec(`INSERT INTO sessions (id,status,updated_at) VALUES ('../silent','completed','2000-01-01T00:00:00Z')`); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Reconcile(ctx); err != nil {
+				t.Fatalf("initial reconcile selected a quiet terminal session: %v", err)
+			}
+			mux := http.NewServeMux()
+			RegisterRunnerHistoryHandlers(mux, writes, c, nil)
+			response := httptest.NewRecorder()
+			body := strings.NewReader(`{"session_id":"s1","command_id":"move","kind":"AppendRecord","write":{"record":{"kind":"workspace_change","id":"move","data":{"to":"/new"}}}}`)
+			mux.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/internal/runner/history/write", body))
+			if response.Code != http.StatusOK {
+				t.Fatalf("history write: %s", response.Body.String())
+			}
+			if err := c.Reconcile(ctx); err != nil {
+				t.Fatalf("steady reconcile selected a quiet terminal session: %v", err)
+			}
+			if seq, err := c.ReadProgress(ctx, "s1"); err != nil || seq == 0 {
+				t.Fatalf("reconcile missed the updated terminal session: seq=%d err=%v", seq, err)
+			}
+		})
 	}
 }

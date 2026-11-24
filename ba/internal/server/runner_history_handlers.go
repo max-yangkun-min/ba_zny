@@ -16,6 +16,12 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
+// Refresh the recovery candidate before publishing or writing history.
+func touchSession(ctx context.Context, db *sql.DB, postgres bool, sid string) error {
+	_, err := db.ExecContext(ctx, "UPDATE sessions SET updated_at="+sqlBind(postgres, 1)+" WHERE id="+sqlBind(postgres, 2), time.Now().UTC().Format(time.RFC3339Nano), sid)
+	return err
+}
+
 // RegisterRunnerHistoryHandlers registers complete operations. A writer never
 // crosses an HTTP request boundary and no lock token is returned to Python.
 type RunnerSessionMaintenanceQuery interface {
@@ -32,6 +38,12 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 		}
 		if !decodeRunnerRequest(w, r, &request) {
 			return
+		}
+		if request.Kind == "Truncate" || request.Write.Record.Kind == "workspace_change" || request.Write.Record.Kind == "message" {
+			if err := touchSession(r.Context(), c.DB, c.Postgres, request.SessionID); err != nil {
+				writeRunnerError(w, err)
+				return
+			}
 		}
 		entry, err := writes.Submit(r.Context(), request.SessionID, request.CommandID, request.Kind, request.Write)
 		if err == nil && entry.Kind == "" {
@@ -76,6 +88,10 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 		err := c.DB.QueryRowContext(r.Context(), "SELECT user_id FROM sessions WHERE id="+sqlBind(c.Postgres, 1), request.SessionID).Scan(&owner)
 		if err != nil || owner != request.UserID {
 			http.Error(w, "session not found", http.StatusNotFound)
+			return
+		}
+		if err := touchSession(r.Context(), c.DB, c.Postgres, request.SessionID); err != nil {
+			writeRunnerError(w, err)
 			return
 		}
 		prepared, err := PrepareRunnerAnswerWithMeta(r.Context(), writes.Workspace, writes.Queue,
@@ -178,6 +194,12 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 					}
 				}
 			case "checkpoint":
+				if result.Linear || result.Record.Kind != "" {
+					if err = touchSession(context.WithoutCancel(r.Context()), c.DB, c.Postgres, sid); err != nil {
+						writeError(err)
+						return
+					}
+				}
 				if result.Linear {
 					_, err = writer.TruncateTo(context.WithoutCancel(r.Context()), result.TargetID)
 				} else if result.Record.Kind != "" {
@@ -340,6 +362,9 @@ func importRunnerHistory(ctx context.Context, writes runner.HistoryWrites, c con
 		return sessions.Entry{}, err
 	}
 	defer writer.Close()
+	if err := touchSession(ctx, c.DB, c.Postgres, sessionID); err != nil {
+		return sessions.Entry{}, err
+	}
 	// Imported history has no authenticated input binding. New work gets its own trigger.
 	entry, err := writer.ImportArchive(ctx, source)
 	if err == nil {

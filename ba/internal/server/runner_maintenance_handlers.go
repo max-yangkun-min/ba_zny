@@ -3,14 +3,14 @@ package server
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/consumer"
 )
@@ -59,12 +59,7 @@ func RegisterRunnerMaintenanceHandlers(mux *http.ServeMux, c consumer.Consumer, 
 		}
 		writeHistoryJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
-	register("reconcile", func(ctx context.Context) error {
-		if err := c.Reconcile(ctx); err != nil {
-			return err
-		}
-		return interruptIdleReplays(ctx, c)
-	})
+	register("recover-replays", func(ctx context.Context) error { return interruptIdleReplays(ctx, c) })
 	register("consume", func(ctx context.Context) error { return c.Run(ctx, writes.Queue) })
 	register("finalize", finalizer.Drain)
 	driver.tick = func(ctx context.Context) error {
@@ -78,8 +73,9 @@ func RegisterRunnerMaintenanceHandlers(mux *http.ServeMux, c consumer.Consumer, 
 		return errors.Join(drainErr, orphanErr)
 	}
 	register("tick", driver.tick)
-	register("recover-answers", func(ctx context.Context) error {
-		rows, err := c.DB.QueryContext(ctx, `SELECT s.id,s.user_id FROM sessions s`)
+	driver.recoverAnswers = func(ctx context.Context) error {
+		rows, err := c.DB.QueryContext(ctx, `SELECT id, user_id FROM sessions WHERE user_id IS NOT NULL AND `+
+			sessions.RecoveryCandidates(sqlBind(c.Postgres, 1)), sessions.RecoveryCutoff(time.Now().Add(-24*time.Hour)))
 		if err != nil {
 			return err
 		}
@@ -87,31 +83,26 @@ func RegisterRunnerMaintenanceHandlers(mux *http.ServeMux, c consumer.Consumer, 
 		var pending []item
 		for rows.Next() {
 			var value item
-			if err = rows.Scan(&value.sid, &value.uid); err != nil {
+			if err := rows.Scan(&value.sid, &value.uid); err != nil {
 				rows.Close()
 				return err
 			}
 			pending = append(pending, value)
 		}
-		err = rows.Err()
 		rows.Close()
-		if err != nil {
+		if err := rows.Err(); err != nil {
 			return err
 		}
-		var work errgroup.Group
-		work.SetLimit(8)
-		failures := make([]error, len(pending))
-		for i, value := range pending {
-			work.Go(func() error {
-				_, err := RecoverRunnerAnswer(ctx, writes.Workspace, writes.Queue, value.sid, value.uid)
-				if err != nil && !errors.Is(err, os.ErrNotExist) {
-					failures[i] = err
-				}
-				return nil
-			})
+		for _, value := range pending {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			_, err := RecoverRunnerAnswer(ctx, writes.Workspace, writes.Queue, value.sid, value.uid)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				log.Printf("runner answer recovery for %s: %v", value.sid, err)
+			}
 		}
-		_ = work.Wait()
-		return errors.Join(failures...)
-	})
+		return nil
+	}
 	return driver
 }

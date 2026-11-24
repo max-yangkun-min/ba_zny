@@ -53,6 +53,9 @@ func scheduleEconomicalCompaction(ctx context.Context, writes runner.HistoryWrit
 	if err = writer.Close(); err != nil {
 		return err
 	}
+	if err := touchSession(ctx, db, postgres, sid); err != nil {
+		return err
+	}
 	_, err = writes.Queue.SubmitRun(ctx, runner.EconomicalCompactionRequest(sid, owner, "configuration:"+configuration.Version, seq))
 	return err
 }

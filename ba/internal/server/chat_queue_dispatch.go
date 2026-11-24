@@ -560,6 +560,9 @@ func (d *queueDispatcher) publish(ctx context.Context, user string, item chatque
 				exitNativeReplay = !playback
 			}
 		}
+		if err := touchSession(ctx, q.store.DB, q.store.Postgres, item.SessionID); err != nil {
+			return err
+		}
 		if playback {
 			var input runner.ChatInput
 			fields := map[string]any{"message": message, "client_request_id": item.RequestID, "command_id": item.ID, "start_reason": "replay"}
