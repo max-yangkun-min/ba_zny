@@ -1394,3 +1394,46 @@ func TestMessagesInputsMatchesSnapshotAcrossRewind(t *testing.T) {
 		}
 	}
 }
+
+func TestDisplayHistoryMatchesFullLoader(t *testing.T) {
+	root, path := replayFile(t, `{"kind":"session_header","id":"s1","log_seq":1}
+{"kind":"run_start","log_seq":2,"run_spec":{"system_prompt":"frozen"}}
+{"kind":"message","id":"u","log_seq":3,"message":{"role":"user","content":"hello"}}
+{"kind":"message","id":"a","parent_id":"u","log_seq":4,"message":{"role":"assistant","content":[{"type":"text","text":"world"}],"tool_calls":[{"function":{"name":"Read"}}],"_usage":{"total_tokens":9007199254740995}}}
+{"kind":"message","id":"tool","parent_id":"a","log_seq":5,"message":{"role":"tool","content":"__FILE__:body.txt"}}
+{"kind":"ask_user_answer","id":"answer","parent_id":"tool","log_seq":6,"data":{"answer":"yes"}}
+{"kind":"mark_deprecated","entry_ids":["a","tool"],"log_seq":7}
+{"kind":"restore_deprecated","entry_ids":["tool"],"log_seq":8}
+{"kind":"turn_timing","id":"detached","log_seq":9}
+{"kind":"rewind_marker","target_id":"a","log_seq":10}
+{"kind":"message","id":"other","parent_id":"a","activate_branch":false,"log_seq":11,"message":{"role":"assistant","content":"other","_usage":{"total_tokens":9007199254740996,"legacy":NaN}}}
+{"kind":"step_end","log_seq":12}
+`)
+	dir := filepath.Join(filepath.Dir(path), "tool-results")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "body.txt"), []byte("result\r\nbody"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	loader := NewFileHistoryLoader(root)
+	old, err := loader.LoadRoot(context.Background(), "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fast, err := loader.LoadDisplayHistory(context.Background(), "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fast.Entries) != 8 {
+		t.Fatalf("kept %d records, want 8", len(fast.Entries))
+	}
+	want, err := listHistory(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := listHistory(fast)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("display history changed: %v\ngot: %#v\nwant: %#v", err, got, want)
+	}
+}

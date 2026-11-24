@@ -65,9 +65,28 @@ func (s *runnerStreamSource) Refresh(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	path := filepath.Join(s.reader.Workspace, s.reader.SessionID, ".blade", "history", "subagents")
+	children, err := streamChildVersion(s.reader.Workspace, s.reader.SessionID)
+	if err != nil {
+		return false, err
+	}
+	changed := s.children != "" && s.children != children
+	if s.cache != nil && s.children != children {
+		changed = true
+	}
+	if changed {
+		s.reader.projections = nil
+	}
+	s.children = children
+	if changed {
+		s.cache = map[streamProjectionKey][]map[string]any{}
+	}
+	return replaced || changed, nil
+}
+
+func streamChildVersion(workspace, id string) (string, error) {
+	path := filepath.Join(workspace, id, ".blade", "history", "subagents")
 	var b strings.Builder
-	err = filepath.WalkDir(path, func(path string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(path, func(path string, d fs.DirEntry, err error) error {
 		if os.IsNotExist(err) {
 			return nil
 		}
@@ -83,22 +102,7 @@ func (s *runnerStreamSource) Refresh(ctx context.Context) (bool, error) {
 		}
 		return nil
 	})
-	if err != nil {
-		return false, err
-	}
-	children := b.String()
-	changed := s.children != "" && s.children != children
-	if s.cache != nil && s.children != children {
-		changed = true
-	}
-	if changed {
-		s.reader.projections = nil
-	}
-	s.children = children
-	if changed {
-		s.cache = map[streamProjectionKey][]map[string]any{}
-	}
-	return replaced || changed, nil
+	return b.String(), err
 }
 
 // Closed reports the newest durable step/run boundary. A subscription that

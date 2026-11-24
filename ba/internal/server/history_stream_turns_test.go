@@ -22,6 +22,12 @@ import (
 
 func sharedTurnsFixture(t *testing.T, root string) (*HistoryHandler, *HistoryHandler) {
 	t.Helper()
+	shared, fresh, _ := streamTurnsFixture(t, root)
+	return shared, fresh
+}
+
+func streamTurnsFixture(t *testing.T, root string) (*HistoryHandler, *HistoryHandler, *socketiogateway.Gateway) {
+	t.Helper()
 	mini := miniredis.RunT(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	opts := &redis.Options{Addr: mini.Addr()}
@@ -44,7 +50,7 @@ func sharedTurnsFixture(t *testing.T, root string) (*HistoryHandler, *HistoryHan
 	shared, _ := NewHistoryHandler(NewFileHistoryLoader(root), factory)
 	fresh, _ := NewHistoryHandler(NewFileHistoryLoader(root), factory)
 	shared.useStreamTurns(gateway)
-	return shared, fresh
+	return shared, fresh, gateway
 }
 
 func readTurnsForTest(h *HistoryHandler, query string, owner bool) *httptest.ResponseRecorder {
@@ -161,6 +167,25 @@ func TestSharedTurnsReadsIndependentExternalAndChildChanges(t *testing.T) {
 	if err := os.WriteFile(child, []byte("{\"kind\":\"message\",\"id\":\"child\",\"loop_name\":\"agent:child\",\"message\":{\"role\":\"assistant\",\"content\":\"child result\"}}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	want := readTurnsForTest(fresh, "?limit=100", true)
+	expected := strings.TrimSuffix(want.Body.String(), "\n")
+	if want.Code != 200 || !strings.Contains(expected, "external-next") || !strings.Contains(expected, "child result") {
+		t.Fatalf("fixture did not project both dependencies: %d %s", want.Code, expected)
+	}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Go(func() {
+			<-start
+			got := readTurnsForTest(shared, "?limit=100", true)
+			if got.Code != 200 || got.Body.String() != expected {
+				t.Errorf("concurrent cold turns: %d %s", got.Code, got.Body.String())
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+
 	compare()
 	if err := os.WriteFile(child, []byte("{\"kind\":\"message\",\"id\":\"child\",\"loop_name\":\"agent:child\",\"message\":{\"role\":\"assistant\",\"content\":\"child update\"}}\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -281,6 +306,12 @@ func TestSharedTurnsExternalFallbackReleasesActorBeforeProjecting(t *testing.T) 
 	shared, _ := NewHistoryHandler(NewFileHistoryLoader(root), factory)
 	shared.useStreamTurns(gateway)
 
+	if _, err := gateway.QuerySession(ctx, "s1", func(runnerstream.Source) (any, bool, error) {
+		return nil, false, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		done <- readTurnsForTest(shared, "?limit=100", true)
@@ -312,5 +343,33 @@ func TestSharedTurnsExternalFallbackReleasesActorBeforeProjecting(t *testing.T) 
 	close(releaseProject)
 	if w := <-done; w.Code != 200 || !strings.Contains(w.Body.String(), "external-body") {
 		t.Fatalf("unexpected response: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestColdTurnsDoesNotCreateStreamActor(t *testing.T) {
+	root, _ := replayFile(t, `{"kind":"message","id":"u","log_seq":1,"message":{"role":"user","content":"hello"}}`+"\n")
+	shared, _, gateway := streamTurnsFixture(t, root)
+	for i := 0; i < 3; i++ {
+		if got := readTurnsForTest(shared, "", true); got.Code != 200 {
+			t.Fatalf("turns: %d %s", got.Code, got.Body)
+		}
+	}
+	ctx := context.Background()
+	source := func(s runnerstream.Source) (any, bool, error) { return s, false, nil }
+	if _, found, err := gateway.QueryExistingSession(ctx, "s1", source); found || err != nil {
+		t.Fatalf("cold turns left an actor: found=%v err=%v", found, err)
+	}
+	actor, err := gateway.QuerySession(ctx, "s1", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readTurnsForTest(shared, "", true); got.Code != 200 {
+		t.Fatalf("turns: %d %s", got.Code, got.Body)
+	}
+	got, found, err := gateway.QueryExistingSession(ctx, "s1", func(s runnerstream.Source) (any, bool, error) {
+		return s == actor && s.(*runnerStreamSource).reader.projections[readerScope{true, false}] != nil, false, nil
+	})
+	if err != nil || !found || got != true {
+		t.Fatalf("warm turns did not reuse actor projection: %v %v %v", got, found, err)
 	}
 }

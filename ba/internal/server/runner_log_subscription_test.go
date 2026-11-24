@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
@@ -613,5 +614,55 @@ func TestPreparationReplayRestoresThenClearsOnlyItsOwnRun(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("admission did not clear preparation error")
+	}
+}
+
+func TestRunnerProjectionKeepsRunControlsWithoutFrozenSpec(t *testing.T) {
+	large := strings.Repeat("frozen prompt and schema ", 8000)
+	spec := fmt.Sprintf(`{"start_reason":"user","mode":"executing","model":"m","headless":true,"subagent":true,"tools":[%[1]q],"tool_specs":[%[1]q],"system_prompt":%[1]q}`, large)
+	manual := strings.Replace(spec, `"start_reason":"user"`, `"start_reason":"manual-compaction"`, 1)
+	root, _ := replayFile(t, fmt.Sprintf(`{"kind":"run_start","log_seq":1,"run_id":"r","run_spec":%s,"run_spec_fields":{"provider":"sidecar"}}
+{"kind":"message","log_seq":2,"id":"u","message":{"role":"user","content":"hello"}}
+{"kind":"run_end","log_seq":3,"run_id":"r","status":"completed"}
+{"kind":"run_start","log_seq":4,"run_id":"c","run_spec":%s}
+{"kind":"compaction","log_seq":5,"data":{"phase":"end","compaction_id":"c"}}
+{"kind":"run_end","log_seq":6,"run_id":"c","status":"completed","compaction_run":true}
+`, spec, manual))
+	raw, err := sessions.ReadRootMetadataAt(root, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statusOnly := range []bool{true, false} {
+		ctx := context.Background()
+		reader := RunnerLogReader{Workspace: root, SessionID: "s1", StatusOnly: statusOnly}
+		if _, err := reader.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		original := reader
+		original.entries = raw.Entries
+		for _, i := range []int{0, 3} {
+			got := reader.entries[i]
+			want := raw.Entries[i]
+			if len(got.Extra["run_spec"]) > 256 || sessions.BusinessRunStatus(got) != sessions.BusinessRunStatus(want) ||
+				sessions.IsCompactionRunControl(got) != sessions.IsCompactionRunControl(want) ||
+				string(got.Extra["run_spec_fields"]) != string(want.Extra["run_spec_fields"]) {
+				t.Fatalf("run controls at %d: %s", i, got.Extra["run_spec"])
+			}
+		}
+		got, err := reader.ReadCached(ctx, 0)
+		want, oldErr := original.ReadCached(ctx, 0)
+		if err != nil || oldErr != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("statusOnly=%v frames differ: %v %v", statusOnly, err, oldErr)
+		}
+		if !reflect.DeepEqual(historyClosedCursor(reader.entries), historyClosedCursor(original.entries)) {
+			t.Fatal("log cursor changed")
+		}
+		if !statusOnly {
+			gotTurns := reader.projections[readerScope{}].reducer.Turns()
+			wantTurns := original.projections[readerScope{}].reducer.Turns()
+			if !reflect.DeepEqual(gotTurns, wantTurns) {
+				t.Fatal("turn projection changed")
+			}
+		}
 	}
 }

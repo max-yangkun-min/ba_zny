@@ -44,7 +44,7 @@ func (r *RunnerLogReader) Read(ctx context.Context, after uint64) ([]map[string]
 // Refresh reads appended bytes once for a shared source. Projection scopes
 // copy this immutable batch; no socket performs its own filesystem read.
 func (r *RunnerLogReader) Refresh() (bool, error) {
-	entries, offset, line, identity, err := sessions.ReadRootMetadataEntriesAfterAt(r.Workspace, r.SessionID, r.offset, r.line, r.identity)
+	entries, offset, line, identity, err := sessions.ReadRootProjectionEntriesAfterAt(context.Background(), r.Workspace, r.SessionID, r.offset, r.line, r.identity)
 	if err != nil {
 		return false, err
 	}

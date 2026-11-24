@@ -129,6 +129,10 @@ func (e *Entry) UnmarshalJSON(data []byte) error {
 	if fields == nil {
 		return errors.New("history entry must be a JSON object")
 	}
+	return e.unmarshalFields(fields)
+}
+
+func (e *Entry) unmarshalFields(fields map[string]json.RawMessage) error {
 	if err := validateStoredLogSeq(fields["log_seq"]); err != nil {
 		return err
 	}
@@ -1041,6 +1045,17 @@ func objectFieldViews(data []byte) (map[string]json.RawMessage, bool) {
 		result[key] = data[valueStart:valueEnd]
 	}
 	return result, duplicate
+}
+
+func hasFieldAlias(fields map[string]json.RawMessage, names ...string) bool {
+	for key := range fields {
+		for _, name := range names {
+			if key != name && strings.EqualFold(key, name) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func objectFieldRange(data []byte, wanted string) (int, int, bool) {

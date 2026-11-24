@@ -516,7 +516,7 @@ func TestQuerySharesActorAndPreservesViewerRepair(t *testing.T) {
 	m.mu.Lock()
 	actor := m.sessions["s1"]
 	m.mu.Unlock()
-	_, err = m.Query(ctx, "s1", func(s Source) (any, bool, error) {
+	_, found, err := m.QueryExisting(ctx, "s1", func(s Source) (any, bool, error) {
 		if created != 1 || s != source || len(actor.subs) != 1 {
 			t.Errorf("query changed source/viewer: created=%d same=%v viewers=%d", created, s == source, len(actor.subs))
 			return nil, false, context.Canceled
@@ -524,8 +524,8 @@ func TestQuerySharesActorAndPreservesViewerRepair(t *testing.T) {
 		actor.subs["viewer"].position = "old-position"
 		return nil, true, nil
 	})
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || !found {
+		t.Fatal(found, err)
 	}
 	_, err = m.Query(ctx, "s1", func(Source) (any, bool, error) {
 		if len(actor.subs) != 1 || actor.subs["viewer"].position == "old-position" {

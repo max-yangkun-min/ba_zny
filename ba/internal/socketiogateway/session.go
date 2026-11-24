@@ -159,6 +159,11 @@ func (g *Gateway) QuerySession(ctx context.Context, id string, query func(runner
 	return g.runner.Query(ctx, id, query)
 }
 
+// QueryExistingSession reads a live source without starting a new one.
+func (g *Gateway) QueryExistingSession(ctx context.Context, id string, query func(runnerstream.Source) (any, bool, error)) (any, bool, error) {
+	return g.runner.QueryExisting(ctx, id, query)
+}
+
 func anonymousEventAllowed(event string, args []any, id string) bool {
 	if event == "session:subscribe_batch" {
 		if len(args) == 0 {

@@ -724,29 +724,46 @@ type queryResult struct {
 // The query returns detached/immutable values and whether its root refresh
 // rebuilt history, so existing viewers reset the same Redis repair position.
 func (m *Manager) Query(ctx context.Context, id string, query func(Source) (any, bool, error)) (any, error) {
+	value, _, err := m.query(ctx, id, query, true)
+	return value, err
+}
+
+// QueryExisting shares an actor only if it is already registered.
+func (m *Manager) QueryExisting(ctx context.Context, id string, query func(Source) (any, bool, error)) (any, bool, error) {
+	return m.query(ctx, id, query, false)
+}
+
+func (m *Manager) query(ctx context.Context, id string, query func(Source) (any, bool, error), create bool) (any, bool, error) {
 	if id == "" {
-		return nil, errors.New("missing session")
+		return nil, false, errors.New("missing session")
 	}
 	m.mu.Lock()
 	if m.ctx.Err() != nil {
 		m.mu.Unlock()
-		return nil, m.ctx.Err()
+		return nil, false, m.ctx.Err()
 	}
-	s := m.sessionLocked(id)
+	s := m.sessions[id]
+	if create {
+		s = m.sessionLocked(id)
+	}
+	if s == nil {
+		m.mu.Unlock()
+		return nil, false, nil
+	}
 	done := make(chan queryResult, 1)
 	select {
 	case s.commands <- command{ctx: ctx, query: query, result: done}:
 		m.mu.Unlock()
 	default:
 		m.mu.Unlock()
-		return nil, errors.New("session query busy")
+		return nil, true, errors.New("session query busy")
 	}
 	select {
 	case result := <-done:
-		return result.value, result.err
+		return result.value, true, result.err
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, true, ctx.Err()
 	case <-m.ctx.Done():
-		return nil, m.ctx.Err()
+		return nil, true, m.ctx.Err()
 	}
 }

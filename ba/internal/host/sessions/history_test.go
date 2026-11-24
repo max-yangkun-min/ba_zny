@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -498,5 +499,45 @@ func TestConsoleSelectionDoesNotChangeConversationBranch(t *testing.T) {
 	}
 	if checkpointEntry(h.Entries[2], CheckpointAny) {
 		t.Fatal("metadata became a checkpoint")
+	}
+}
+
+func TestDisplayAndProjectionMatchLegacyDuplicateAndAliasFields(t *testing.T) {
+	workspace := t.TempDir()
+	dir := filepath.Join(workspace, "s1", ".blade", "history")
+	for _, path := range []string{dir, filepath.Join(workspace, "s1", "workspace")} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data := `{"Kind":"message","kind":"mark_deprecated","ID":"alias","Log_Seq":0,"entry_ids":["a"]}
+{"kind":"turn_timing","kind":"message","id":"ignored","id":"a","log_seq":0,"log_seq":2}
+{"kind":"run_end","kind":"run_start","Kind":"ignored","run_spec":{"start_reason":"user"},"run_spec":{"start_reason":"manual-compaction","tools":["frozen"]},"Run_Spec":{"start_reason":"user"}}
+`
+	if err := os.WriteFile(filepath.Join(dir, "session.jsonl"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	full, err := ReadRootHistoryAt(workspace, "s1")
+	if err != nil || len(full.Entries) != 3 {
+		t.Fatalf("legacy history: %v %v", full.Entries, err)
+	}
+	display, err := ReadRootDisplayHistoryAt(ctx, workspace, "s1")
+	for i := range full.Entries[:2] {
+		full.Entries[i].physicalLine = 0 // The display reader does not track physical lines.
+	}
+	if err != nil || !reflect.DeepEqual(display.Entries, full.Entries[:2]) ||
+		display.Entries[0].Kind != "mark_deprecated" || display.Entries[1].ID != "a" {
+		t.Fatalf("display history: %v %v", display.Entries, err)
+	}
+	projected, _, _, _, err := ReadRootProjectionEntriesAfterAt(ctx, workspace, "s1", 0, 0, "")
+	if err != nil || len(projected) != 3 {
+		t.Fatalf("projection history: %v %v", projected, err)
+	}
+	run := projected[2]
+	if string(run.Extra["run_spec"]) != `{"start_reason":"manual-compaction"}` ||
+		string(run.Extra["Run_Spec"]) != string(full.Entries[2].Extra["Run_Spec"]) ||
+		BusinessRunStatus(run) != BusinessRunStatus(full.Entries[2]) {
+		t.Fatalf("projection controls: %v", run.Extra)
 	}
 }

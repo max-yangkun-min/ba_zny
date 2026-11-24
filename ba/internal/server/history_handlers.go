@@ -236,6 +236,17 @@ func (l FileHistoryLoader) LoadRoot(ctx context.Context, sessionID string) (Hist
 	return l.load(ctx, sessionID, false)
 }
 
+func (l FileHistoryLoader) LoadDisplayHistory(ctx context.Context, id string) (HistorySnapshot, error) {
+	if _, err := historyRoot(l.Workspace, id); err != nil {
+		return HistorySnapshot{}, err
+	}
+	history, err := sessions.ReadRootDisplayHistoryAt(ctx, l.Workspace, id)
+	if err != nil {
+		return HistorySnapshot{}, l.mapReadError(ctx, id, err)
+	}
+	return snapshotFromEntries(history.Entries), nil
+}
+
 func (l FileHistoryLoader) load(ctx context.Context, sessionID string, includeSubagents bool, indexOnly ...bool) (HistorySnapshot, error) {
 	_, err := historyRoot(l.Workspace, sessionID)
 	if err != nil {
@@ -1095,9 +1106,26 @@ func (l FileHistoryLoader) RequestEvidence(ctx context.Context, sessionID, reque
 
 // History serves GET /api/sessions/{session_id}/history.
 func (h *HistoryHandler) History(w http.ResponseWriter, r *http.Request) {
-	snapshot, ok := h.loadAllowLegacy(w, r)
-	if !ok {
-		return
+	var snapshot HistorySnapshot
+	if loader, ok := h.loader.(interface {
+		LoadDisplayHistory(context.Context, string) (HistorySnapshot, error)
+	}); ok {
+		ctx := r.Context()
+		var err error
+		snapshot, err = loader.LoadDisplayHistory(ctx, sessionIDFromRequest(r))
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil && !errors.Is(err, sessions.ErrLegacySessionLayout) {
+			historyError(w, err)
+			return
+		}
+	} else {
+		var ok bool
+		snapshot, ok = h.loadAllowLegacy(w, r)
+		if !ok {
+			return
+		}
 	}
 	payload, err := listHistory(snapshot)
 	if err != nil {
@@ -1792,23 +1820,18 @@ func (BasicModeResolver) ResolveMode(_ context.Context, entries []sessions.Entry
 }
 
 func listHistory(snapshot HistorySnapshot) (map[string]any, error) {
-	ordered := make([]sessions.Entry, 0, len(snapshot.Entries))
+	deprecated := deprecatedIDs(snapshot.Entries)
+	nodes := make([]map[string]any, 0, len(snapshot.Entries))
+	var previous *historyNumber
 	for _, entry := range snapshot.Entries {
-		if entry.ID == "" || entry.Kind == "session_header" || entry.Kind == "rewind_marker" || isHistoryAnnotation(entry.Kind) {
+		kind := entry.Kind
+		if entry.ID == "" || kind == "session_header" || kind == "rewind_marker" || isHistoryAnnotation(kind) {
 			continue
 		}
-		ordered = append(ordered, entry)
-	}
-	deprecated := deprecatedIDs(snapshot.Entries)
-	nodes := make([]map[string]any, 0, len(ordered))
-	var previous *historyNumber
-	for _, entry := range ordered {
-		value, err := entryMap(entry)
+		message, data, err := entry.DisplayMessageAndData()
 		if err != nil {
 			return nil, err
 		}
-		message, _ := value["message"].(map[string]any)
-		kind, _ := value["kind"].(string)
 		role, _ := message["role"].(string)
 		usage, _ := message["_usage"].(map[string]any)
 		totalNumber, hasTotal := parseHistoryNumber(usage["total_tokens"])
@@ -1848,7 +1871,6 @@ func listHistory(snapshot HistorySnapshot) (map[string]any, error) {
 				preview = truncateRunes(extractText(content), 120)
 			}
 		} else if kind == "ask_user_answer" {
-			data, _ := value["data"].(map[string]any)
 			answer, _ := data["answer"].(string)
 			content, preview = answer, truncateRunes(answer, 120)
 			if preview == "" {
