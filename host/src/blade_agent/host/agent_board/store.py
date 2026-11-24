@@ -13,7 +13,6 @@ from pathlib import Path
 
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
 
 from .. import db
 from ..db_models import AgentBoardProject as AgentBoardProjectRow
@@ -22,7 +21,6 @@ from ..db_models import AgentBoardSession as AgentBoardSessionRow
 from ..db_models import AgentBoardTask as AgentBoardTaskRow
 from ..db_models import AgentBoardTaskRun as AgentBoardTaskRunRow
 from ..db_models import AppDevPortLeaseRow
-from ..worker_roles import prepare_once
 from ._agent_config_store import AgentConfigStoreMixin
 from ._member_store import MemberStoreMixin
 from ._port_lease_store import PortLeaseStoreMixin
@@ -170,124 +168,6 @@ class AgentBoardStore(
             self._sessionmaker = db.sessionmaker_for_connection(conn)
         else:
             self._sessionmaker = db.get_sessionmaker(db_path)
-        prepare_once(
-            workspace_root=self._db_path.parent,
-            key="agent-board-backfills",
-            prepare=self._run_startup_backfills,
-            fingerprint_of=self._startup_backfill_fingerprint,
-        )
-
-    def _run_startup_backfills(self) -> None:
-        self._backfill_project_workspace_keys()
-        self._backfill_project_owner_members()
-
-    def _startup_backfill_fingerprint(self) -> str:
-        """What these backfills still owe the database, as a digest.
-
-        Derived from live rows, not from the marker. A marker left in the
-        workspace volume by an earlier container run therefore cannot make a
-        worker skip work that is still outstanding: the digest only matches
-        once the database actually says there is nothing left. When the
-        backfills are done every worker computes the same "0-0-0" and none of
-        them waits.
-        """
-        with self._sessionmaker() as s:
-            members = s.execute(
-                sa.select(sa.func.count())
-                .select_from(AgentBoardProjectRow)
-                .where(
-                    ~sa.exists().where(
-                        AgentBoardProjectMemberRow.project_id
-                        == AgentBoardProjectRow.id
-                    )
-                )
-            ).scalar_one()
-            keys = len(self._outstanding_workspace_key_updates(s))
-        return f"{keys}-{members}"
-
-
-    @staticmethod
-    def _outstanding_workspace_key_updates(s: Session) -> list[tuple[int, str]]:
-        """Projects missing a stored ``workspace_key``. Existing identities stay fixed.
-
-        The backfill and the "is there anything left to do" check share this
-        one definition on purpose: two copies of the predicate drift, and the
-        way that failure shows up is a worker skipping work the database still
-        needs, or waiting for work nobody is doing.
-
-        Recomputing every project unconditionally -- what this used to do --
-        meant every worker rewrote every row on every boot. With one worker
-        that was merely wasteful; with several it is how they deadlocked,
-        because each held rows the next one wanted.
-        """
-        rows = s.execute(
-            sa.select(
-                AgentBoardProjectRow.id,
-                AgentBoardProjectRow.workspace_path,
-                AgentBoardProjectRow.workspace_key,
-            )
-            .where(
-                AgentBoardProjectRow.owner_session_id.is_(None),
-                sa.or_(AgentBoardProjectRow.workspace_key.is_(None), AgentBoardProjectRow.workspace_key == ""),
-            )
-        ).all()
-        outstanding: list[tuple[int, str]] = []
-        for project_id, workspace_path, stored_key in rows:
-            desired = _project_workspace_key(
-                str(workspace_path),
-            )
-            if stored_key != desired:
-                outstanding.append((project_id, desired))
-        return outstanding
-
-    def _backfill_project_workspace_keys(self) -> None:
-        with self._lock, self._sessionmaker() as s:
-            for project_id, workspace_key in self._outstanding_workspace_key_updates(s):
-                s.execute(
-                    sa.update(AgentBoardProjectRow)
-                    .where(AgentBoardProjectRow.id == project_id)
-                    .values(workspace_key=workspace_key)
-                )
-            s.flush()
-            s.commit()
-
-    def _backfill_project_owner_members(self) -> None:
-        """Give every existing project an ``owner`` member row from its creator.
-
-        Idempotent: only projects lacking any member row get one, seeded from
-        ``project.user_id`` and carrying over the legacy per-project favorite
-        flag onto the owner's member row.
-        """
-        now = _now_iso()
-        with self._lock, self._sessionmaker() as s:
-            rows = s.execute(
-                sa.select(
-                    AgentBoardProjectRow.id,
-                    AgentBoardProjectRow.user_id,
-                    AgentBoardProjectRow.is_favorite,
-                ).where(
-                    ~sa.exists().where(
-                        AgentBoardProjectMemberRow.project_id
-                        == AgentBoardProjectRow.id
-                    )
-                )
-            ).all()
-            for project_id, user_id, is_favorite in rows:
-                s.execute(
-                    db.dialect_insert(s)(AgentBoardProjectMemberRow)
-                    .values(
-                        project_id=project_id,
-                        user_id=user_id,
-                        role="owner",
-                        is_favorite=bool(is_favorite),
-                        added_by=user_id,
-                        added_at=now,
-                    )
-                    .on_conflict_do_nothing(
-                        index_elements=["project_id", "user_id"]
-                    )
-                )
-            s.commit()
 
     def close(self) -> None:
         """兼容旧调用点的 no-op：连接生命周期由共享 engine 注册表管理。"""

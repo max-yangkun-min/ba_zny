@@ -137,6 +137,7 @@ async def reap_runaway_sessions_loop(engine: Any) -> None:
     """Keep ordinary session reclamation independent of application schedulers."""
     if not is_primary_worker():
         return
+    await asyncio.sleep(75)
     while True:
         try:
             await reap_runaway_sessions(engine)

@@ -1,36 +1,9 @@
-"""Shared builtin role preparation for all user role lists."""
+"""Prepare builtin roles for each user on demand."""
 
 from pathlib import Path
-from typing import Any
 
 from blade_agent.host.agent_biz_role.store import AgentBizRoleRecord
-from blade_agent.host.worker_roles import prepare_once
 from blade_agent.server.deps import get_agent_biz_role_store, get_engine
-
-
-def sync_builtin_solutions() -> None:
-    engine = get_engine()
-    payload: list[dict[str, Any]] = []
-    for solution in engine.solution_registry.list_all():
-        payload.append(
-            {
-                "solution_id": solution.id,
-                "solution_name": solution.name,
-                "layout_type": solution.layout_type,
-                "initial_mode": solution.initial_mode,
-                "role_ids": [role.id for role in solution.roles],
-            }
-        )
-    get_agent_biz_role_store().sync_builtin_solutions(payload)
-
-
-def prepare_builtin_solutions() -> None:
-    """Publish the shared catalog once; keep DB work off the startup event loop."""
-    prepare_once(
-        workspace_root=get_engine().session_manager.workspace,
-        key="builtin-prod-agent-solutions",
-        prepare=sync_builtin_solutions,
-    )
 
 
 def _iter_skill_dirs(root: Path) -> list[Path]:
@@ -77,7 +50,6 @@ def _collect_embedded_skills(setup_dir: Path) -> tuple[list[str], dict[str, str]
 
 
 def _sync_builtin_prod_agents_for_user(user_id: str) -> int:
-    sync_builtin_solutions()
     store = get_agent_biz_role_store()
     engine = get_engine()
     existing = store.list_for_user(user_id)

@@ -109,7 +109,7 @@ apps/personal-agent 是独立个人助手应用，服务/数据/镜像独立；�
 
 这些是踩过的坑。共同点是：**违反之后不会报错，只会安静地不工作。**
 
-- **不区分用户的共享路径，只能由一个 worker 准备**。单容器跑多个 uvicorn 时每个进程都会走完启动链路，凡是按 workspace 而非 user/session 分目录的资源（`.builtin-skills/`、共享缓存与挂载），多进程同时"删了重建"会互相删掉对方正在写的内容——worker 因此崩在 `FileNotFoundError`、绑不上端口，entrypoint 判定启动失败后循环重启，**nginx 永远等不到所以整个容器不服务**，而日志里只有一条看似无关的文件错误。约定与实现见 `host/src/blade_agent/host/worker_roles.py`：**单点准备归主 worker（HTTP worker 0），其余 worker 用 `prepare_once()` 等它发布的 ready 标记**，等待有超时兜底（超时宁可自己准备也不卡住）。相反，按 `user_id` / `session_id` 分目录的路径天然隔离，不需要协调。
+- **不区分用户的共享路径，只能由一个 worker 准备**。单容器跑多个 uvicorn 时每个进程都会走完启动链路，凡是按 workspace 而非 user/session 分目录的资源（共享缓存与挂载），多进程同时"删了重建"会互相删掉对方正在写的内容——过去的 `.builtin-skills/` 全局发布因此让 worker 崩在 `FileNotFoundError`、绑不上端口，entrypoint 判定启动失败后循环重启，**nginx 永远等不到所以整个容器不服务**，而日志里只有一条看似无关的文件错误。约定与实现见 `host/src/blade_agent/host/worker_roles.py`：**单点准备归主 worker（HTTP worker 0），其余 worker 用 `prepare_once()` 等它发布的 ready 标记**，等待有超时兜底（超时宁可自己准备也不卡住）。相反，按 `user_id` / `session_id` 分目录的路径天然隔离，不需要协调。
 
   **这条同样适用于不区分用户的共享表，"是数据库"不等于安全。** 启动期回填/迁移如果对同一批行并发写，PostgreSQL 会行级互锁直接死锁（实测 `agent_board_project` 的 `workspace_key` 回填，5 个 worker 21 次 `DeadlockDetected`、容器重启 4 次）。SQLite 掩盖了这一点——它的写是全局串行的，所以**这类缺陷只在 PG 上炸，SQLite 环境怎么测都测不出来**，而生产是 PG。判据不是"路径还是表"，是"这个资源区分用户吗"；不区分就走 `prepare_once()`。
 

@@ -29,7 +29,6 @@ from starlette.types import Receive, Scope, Send
 from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.host.sessions.payload_cleanup import cleanup_loop
 from blade_agent.host.worker_roles import is_primary_worker
-from blade_agent.host._engine_compaction import cleanup_orphan_archive_tmp_dirs
 from blade_agent.host._engine_runtime import UserHomeUnavailableError
 from blade_agent.host.memory import Mem0Client
 from blade_agent.host.session_asset_store import SessionAssetStore
@@ -65,7 +64,6 @@ from .deps import (
     init_deps,
     revoke_stale_mock_keys,
 )
-from . import prod_agent_roles
 from .routes import (
     admin_dashboard,
     admin_asr,
@@ -270,29 +268,12 @@ def _configure_server_file_logging(log_path: Path | None = None) -> Path:
     return resolved_log_path
 
 
-async def _run_startup_archive_tmp_cleanup() -> None:
-    """Remove stale archive temp dirs after the server is ready."""
-    if not is_primary_worker():
-        return
-    import asyncio
-
-    try:
-        await asyncio.to_thread(
-            cleanup_orphan_archive_tmp_dirs,
-            get_engine().session_manager.workspace,
-        )
-        logger.info("startup background archive tmp cleanup finished")
-    except Exception:
-        logger.debug(
-            "archive tmp cleanup in background failed (non-fatal)", exc_info=True
-        )
-
-
 async def _run_project_export_sweeper() -> None:
     from .routes._project_import_export import sweep_project_exports
 
     if not is_primary_worker():
         return
+    await asyncio.sleep(45)
     while True:
         try:
             await asyncio.to_thread(sweep_project_exports)
@@ -314,9 +295,9 @@ async def _run_startup_agent_board_recovery() -> None:
         database = get_db_engine(manager.workspace / ".sessions.db")
         if redis_url:
             with redis.Redis.from_url(redis_url, decode_responses=True, socket_timeout=2) as client:
-                reconcile_board_once(manager.workspace, manager, database, client)
+                reconcile_board_once(manager, database, client)
         else:
-            reconcile_board_once(manager.workspace, manager, database, None)
+            reconcile_board_once(manager, database, None)
 
     try:
         await asyncio.to_thread(reconcile)
@@ -328,46 +309,32 @@ async def _run_startup_operations_analytics_session_cleanup() -> None:
     """Remove headless analysis sessions left by a process interruption."""
     if not is_primary_worker():
         return
+    await asyncio.sleep(15)
     try:
-        engine = get_engine()
-        manager = engine.session_manager
-        stale = [
-            info
-            for info in await asyncio.to_thread(manager.index.list_all)
-            if info.is_headless and info.id.startswith("ops-analytics-")
-        ]
         from .operations_analytics_runner import cleanup_analytics_session
         from .runner_lifecycle import get_owned_run_settlements
-        import sqlalchemy as sa
 
-        def cleanup_ready(session_id: str) -> bool:
-            with engine.runner.db.connect() as conn:
-                rows = conn.execute(
-                    sa.text(
-                        "SELECT run_id,state FROM session_run_waiters WHERE session_id=:sid"
-                    ),
-                    {"sid": session_id},
-                ).all()
-            return all(state == "settled" for _run_id, state in rows)
-
+        engine = get_engine()
+        stale = await asyncio.to_thread(
+            engine.session_manager.index.find_stale_operations_analytics_sessions
+        )
         owned = get_owned_run_settlements(engine.runner)
-        for info in stale:
+        removed = 0
+        for session_id in stale:
             try:
-                if any(ticket.session_id == info.id for ticket in owned.tasks):
+                if any(ticket.session_id == session_id for ticket in owned.tasks):
                     continue
-                if not await asyncio.to_thread(cleanup_ready, info.id):
-                    continue
-                await cleanup_analytics_session(engine, info.id)
-            except Exception:  # noqa: BLE001 — one stale row must not block startup
+                removed += await cleanup_analytics_session(engine, session_id)
+            except Exception:
                 logger.warning(
                     "startup operations analytics session cleanup failed: %s",
-                    info.id,
+                    session_id,
                     exc_info=True,
                 )
         if stale:
             logger.info(
                 "startup operations analytics session cleanup finished: removed=%d",
-                len(stale),
+                removed,
             )
     except Exception:
         logger.warning(
@@ -420,6 +387,7 @@ async def _run_app_dev_port_reconciler(interval_seconds: float) -> None:
         return
 
     while True:
+        await asyncio.sleep(interval_seconds)
         try:
             from .routes.sessions import reconcile_app_dev_port_leases
 
@@ -428,7 +396,6 @@ async def _run_app_dev_port_reconciler(interval_seconds: float) -> None:
             logger.debug(
                 "periodic app-dev port reconcile failed (non-fatal)", exc_info=True
             )
-        await asyncio.sleep(interval_seconds)
 
 
 async def _run_pat_ensure_loop(interval_seconds: float) -> None:
@@ -609,14 +576,6 @@ def create_app(
             logger.info("skip local sandbox preflight: user sandboxes are owned by BSS")
         mark_lifespan_stage("sandbox_preflight")
 
-        try:
-            await asyncio.to_thread(prod_agent_roles.prepare_builtin_solutions)
-        except Exception:
-            logger.warning(
-                "builtin prod agents sync at startup failed (non-fatal)", exc_info=True
-            )
-        mark_lifespan_stage("builtin_prod_agents_sync")
-
         api_key_store = get_api_key_store()
         try:
             await asyncio.to_thread(revoke_stale_mock_keys, api_key_store)
@@ -656,12 +615,11 @@ def create_app(
         app_dev_port_reconcile_task = asyncio.create_task(
             _run_app_dev_port_reconciler(APP_DEV_PORT_RECONCILE_INTERVAL_SECONDS)
         )
-        startup_archive_tmp_cleanup_task = asyncio.create_task(
-            _run_startup_archive_tmp_cleanup()
-        )
         project_export_sweeper_task = asyncio.create_task(_run_project_export_sweeper())
-        startup_agent_board_recovery_task = asyncio.create_task(
-            _run_startup_agent_board_recovery()
+        startup_agent_board_recovery_task = (
+            asyncio.create_task(_run_startup_agent_board_recovery())
+            if is_primary_worker()
+            else None
         )
         startup_operations_analytics_session_cleanup_task = asyncio.create_task(
             _run_startup_operations_analytics_session_cleanup()
@@ -669,11 +627,14 @@ def create_app(
         from .session_guards import reap_runaway_sessions_loop
         session_reaper_task = asyncio.create_task(reap_runaway_sessions_loop(engine))
         scheduler = get_scheduler()
-        scheduler_task = asyncio.create_task(scheduler.run())
+        scheduler_task = None
+        operations_analytics_task = None
         operations_analytics_scheduler = get_operations_analytics_scheduler()
-        operations_analytics_task = asyncio.create_task(
-            operations_analytics_scheduler.run(), name="operations-analytics-scheduler"
-        )
+        if is_primary_worker():
+            scheduler_task = asyncio.create_task(scheduler.run())
+            operations_analytics_task = asyncio.create_task(
+                operations_analytics_scheduler.run(), name="operations-analytics-scheduler"
+            )
         payload_cleanup_task = asyncio.create_task(
             cleanup_loop(
                 get_payload_log_store(),
@@ -687,7 +648,7 @@ def create_app(
         search_index_runtime = get_search_index_runtime()
         await search_index_runtime.start()
         startup_search_reconciliation_task = asyncio.create_task(
-            search_index_runtime.reconcile_startup(),
+            search_index_runtime.reconcile_startup(delay_seconds=5),
             name="search-index-startup-reconciliation",
         )
         event_loop_lag_task = asyncio.create_task(run_event_loop_lag_monitor())
@@ -699,7 +660,9 @@ def create_app(
             (time.perf_counter() - app_start) * 1000.0,
         )
 
-        async def _cancel_and_await(task: asyncio.Task[Any]) -> None:
+        async def _cancel_and_await(task: asyncio.Task[Any] | None) -> None:
+            if task is None:
+                return
             task.cancel()
             try:
                 await task
@@ -736,7 +699,6 @@ def create_app(
             except Exception:
                 logger.debug("payload log store close failed", exc_info=True)
             await _cancel_and_await(app_dev_port_reconcile_task)
-            await _cancel_and_await(startup_archive_tmp_cleanup_task)
             await _cancel_and_await(project_export_sweeper_task)
             await _cancel_and_await(analytics_cleanup_task)
             await _cancel_and_await(asset_cleanup_task)

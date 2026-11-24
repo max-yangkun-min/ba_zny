@@ -38,13 +38,12 @@ this is a convention with a safety net rather than a hard gate.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
 import tempfile
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -62,26 +61,6 @@ def unreadable_fingerprint() -> str:
     compares them cannot drift onto two different sentinels.
     """
     return _UNREADABLE_FINGERPRINT
-
-
-def sources_fingerprint(sources: Iterable[Path]) -> str:
-    """Digest of the inputs a single-point preparation would publish.
-
-    Keyed on the sources rather than the published tree: the marker has to
-    answer "would a rebuild produce something different", and only the inputs
-    can answer that before the rebuild runs. Directory names are folded in so a
-    rename registers even when the bytes are identical.
-    """
-    digest = hashlib.sha256()
-    for source in sorted(sources):
-        digest.update(source.name.encode("utf-8"))
-        digest.update(b"\0")
-        tree = _fingerprint_tree(source)
-        if tree == _UNREADABLE_FINGERPRINT:
-            return _UNREADABLE_FINGERPRINT
-        digest.update(tree.encode("utf-8"))
-        digest.update(b"\0")
-    return digest.hexdigest()
 
 
 def is_multi_worker() -> bool:
@@ -104,29 +83,6 @@ def _marker_path(workspace_root: Path, key: str) -> Path:
     ``.blade/`` is where this repository already keeps internal state.
     """
     return workspace_root / ".blade" / f"ready-{key}.json"
-
-
-def _fingerprint_tree(root: Path) -> str:
-    """Stable digest of a prepared tree, so a repeat run can reuse it.
-
-    Mirrors ``host._engine_helpers.directory_content_fingerprint`` deliberately:
-    the marker must describe the same content the host-side check compares, or
-    a worker would rebuild a tree the owner just published.
-    """
-    digest = hashlib.sha256()
-    if root.is_dir():
-        for path in sorted(root.rglob("*")):
-            if path.is_dir() or "__pycache__" in path.parts:
-                continue
-            try:
-                body = path.read_bytes()
-            except OSError:
-                return _UNREADABLE_FINGERPRINT
-            digest.update(path.relative_to(root).as_posix().encode("utf-8"))
-            digest.update(b"\0")
-            digest.update(body)
-            digest.update(b"\0")
-    return digest.hexdigest()
 
 
 def _publish_marker(marker: Path, payload: dict[str, object]) -> None:

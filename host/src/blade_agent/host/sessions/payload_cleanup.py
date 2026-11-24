@@ -24,6 +24,7 @@ async def cleanup_loop(
 ) -> None:
     if not is_primary_worker():
         return
+    await asyncio.sleep(min(30, interval_s))
     while True:
         try:
             cutoff = datetime.now(timezone.utc) - timedelta(days=stale_days)

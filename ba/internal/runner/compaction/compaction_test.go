@@ -136,6 +136,13 @@ func TestProviderUsageBaselineCountsOnlyLaterMessages(t *testing.T) {
 
 func TestArchiveMatchesPythonSkillAndSourceReference(t *testing.T) {
 	artifacts := t.TempDir()
+	orphan := filepath.Join(artifacts, ".tmp-interrupted")
+	committed := filepath.Join(artifacts, "cmp-previous")
+	for _, path := range []string{orphan, committed} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	content := strings.Repeat("<中文>", 3000)
 	entries := []item{
 		{entry: sessions.Entry{Kind: "message", ID: "assistant"}, message: map[string]any{
@@ -154,6 +161,12 @@ func TestArchiveMatchesPythonSkillAndSourceReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer plan.discard()
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Fatalf("orphan archive directory survived: %v", err)
+	}
+	if _, err := os.Stat(committed); err != nil {
+		t.Fatalf("committed archive directory was removed: %v", err)
+	}
 	if len(plan.files) != 1 || plan.files[0].Filename != "call-1.json" || plan.files[0].ToolName != "RunSkillTool" {
 		t.Fatalf("archive file=%+v", plan.files)
 	}

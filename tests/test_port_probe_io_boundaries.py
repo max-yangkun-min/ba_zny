@@ -132,10 +132,14 @@ async def test_periodic_probe_runs_only_on_owner_worker(monkeypatch, worker):
     monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "1" if worker == "peer" else "0")
     calls = []
 
+    async def sleep(seconds):
+        calls.append(seconds)
+
     async def reconcile():
-        calls.append(True)
+        calls.append("reconcile")
         raise asyncio.CancelledError
 
+    monkeypatch.setattr(asyncio, "sleep", sleep)
     monkeypatch.setattr(sessions, "reconcile_app_dev_port_leases", reconcile)
     if worker == "peer":
         await _run_app_dev_port_reconciler(60)
@@ -143,4 +147,4 @@ async def test_periodic_probe_runs_only_on_owner_worker(monkeypatch, worker):
     else:
         with pytest.raises(asyncio.CancelledError):
             await _run_app_dev_port_reconciler(60)
-        assert calls == [True]
+        assert calls == [60, "reconcile"]

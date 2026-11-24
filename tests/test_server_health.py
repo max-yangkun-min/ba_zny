@@ -120,7 +120,8 @@ def test_lifespan_does_not_wait_for_search_reconciliation_and_cleans_it_up(
         async def start(self) -> None:
             pass
 
-        async def reconcile_startup(self) -> None:
+        async def reconcile_startup(self, *, delay_seconds: float = 0) -> None:
+            assert delay_seconds > 0
             reconciliation_started.set()
             try:
                 await asyncio.Event().wait()
@@ -240,25 +241,35 @@ def test_lifespan_waits_for_observer_shutdown_without_stopping_run(
     offline_runner_boundary.transport.aclose.assert_awaited_once()
 
 
+@pytest.mark.parametrize("worker_id", ["0", "1"], ids=["primary", "peer"])
 def test_lifespan_drains_owned_work_before_runner_transports(
-    tmp_path: Path, monkeypatch, offline_runner_boundary,
+    tmp_path: Path, monkeypatch, offline_runner_boundary, worker_id,
 ) -> None:
+    client = _make_client(tmp_path)
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
+    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", worker_id)
     order = []
 
-    async def idle():
-        await asyncio.Future()
-
     def service(name):
+        started = Event()
+
+        async def run():
+            started.set()
+            await asyncio.Future()
+
         async def shutdown():
             assert "runner-close" not in order
             assert "redis-close" not in order
             order.append(name + "-drain")
         return SimpleNamespace(
-            run=idle, stop=lambda: order.append(name + "-stop"), shutdown=shutdown,
+            run=run, stop=lambda: order.append(name + "-stop"), shutdown=shutdown,
+            started=started,
         )
 
-    monkeypatch.setattr(app_module, "get_operations_analytics_scheduler", lambda: analytics)
+    scheduler = service("scheduler")
     analytics = service("analytics")
+    monkeypatch.setattr(app_module, "get_scheduler", lambda: scheduler)
+    monkeypatch.setattr(app_module, "get_operations_analytics_scheduler", lambda: analytics)
 
     async def observers(_engine):
         assert "analytics-stop" in order
@@ -269,8 +280,13 @@ def test_lifespan_drains_owned_work_before_runner_transports(
     offline_runner_boundary.close.side_effect = lambda: order.append("runner-close")
     offline_runner_boundary.client.close.side_effect = lambda: order.append("client-close")
     offline_runner_boundary.transport.aclose.side_effect = lambda: order.append("redis-close")
-    with _make_client(tmp_path):
-        pass
+    with client:
+        if worker_id == "0":
+            assert scheduler.started.wait(timeout=1)
+            assert analytics.started.wait(timeout=1)
+    assert scheduler.started.is_set() == (worker_id == "0")
+    assert analytics.started.is_set() == (worker_id == "0")
+    assert order.index("scheduler-drain") < order.index("runner-close")
     assert order.index("observer-drain") < order.index("runner-close")
     assert order.index("analytics-drain") < order.index("runner-close")
     assert order.index("runner-close") < order.index("client-close") < order.index("redis-close")

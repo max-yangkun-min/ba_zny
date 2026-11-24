@@ -14,7 +14,7 @@ from typing import Any
 import sqlalchemy as sa
 
 from .. import db
-from ..db_models import AgentBizRole, AgentBizRoleSolution
+from ..db_models import AgentBizRole
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,28 +81,6 @@ class AgentBizRoleStore:
             self._sessionmaker = db.sessionmaker_for_connection(conn)
         else:
             self._sessionmaker = db.get_sessionmaker(db_path)
-
-
-    def sync_builtin_solutions(self, items: list[dict[str, Any]]) -> int:
-        now = datetime.now(timezone.utc).isoformat()
-        synced = 0
-        with self._lock, self._sessionmaker() as s:
-            for item in items:
-                solution_id = str(item.get("solution_id") or "").strip()
-                if not solution_id:
-                    continue
-                stmt = db.dialect_insert(s)(AgentBizRoleSolution).values(
-                    solution_id=solution_id,
-                    solution_name=str(item.get("solution_name") or solution_id),
-                    layout_type=str(item.get("layout_type") or "default"),
-                    initial_mode=str(item.get("initial_mode") or "") or None,
-                    role_ids_json=json.dumps(item.get("role_ids") or [], ensure_ascii=False),
-                    synced_at=now,
-                ).on_conflict_do_nothing(index_elements=["solution_id"])
-                result = s.execute(stmt)
-                synced += db.rowcount(result)
-            s.commit()
-            return synced
 
     def create(
         self,

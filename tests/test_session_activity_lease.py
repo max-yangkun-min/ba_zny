@@ -242,6 +242,12 @@ async def test_reaper_loop_runs_only_in_the_owning_worker(monkeypatch, worker_co
     reap = AsyncMock(side_effect=asyncio.CancelledError)
     monkeypatch.setattr(session_guards, "reap_runaway_sessions", reap)
 
+    async def sleep(seconds):
+        assert seconds == 75
+        reap.assert_not_awaited()
+
+    monkeypatch.setattr(session_guards.asyncio, "sleep", sleep)
+
     engine = object()
     if worker_id == "0":
         with pytest.raises(asyncio.CancelledError):

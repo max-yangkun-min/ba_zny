@@ -46,26 +46,7 @@ def catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return store
 
 
-def test_startup_catalog_is_shared_by_owner_and_eight_peers(catalog, monkeypatch):
-    calls = []
-    sync = catalog.sync_builtin_solutions
-    monkeypatch.setattr(
-        catalog,
-        "sync_builtin_solutions",
-        lambda items: (calls.append(items), sync(items))[1],
-    )
-    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "9")
-    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "0")
-    prod_agent_roles.prepare_builtin_solutions()
-    monkeypatch.setenv("BLADE_AGENT_WORKER_ID", "1")
-    for _ in range(8):
-        prod_agent_roles.prepare_builtin_solutions()
-    assert len(calls) == 1
-    assert calls[0][0]["role_ids"] == ["writer"]
-
-
 def test_user_gets_complete_roles_on_demand_without_changing_existing(catalog):
-    prod_agent_roles.prepare_builtin_solutions()
     assert prod_agent_roles._sync_builtin_prod_agents_for_user("user-a") == 1
     record = catalog.list_for_user("user-a")[0]
     assert record.agent_template == "Help the user."

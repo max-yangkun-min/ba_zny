@@ -162,6 +162,15 @@ func prepareArchiveRange(workspace, sessionID string, spec serverapi.RunSpec, co
 	if displayRoot == "" {
 		displayRoot = ".agent/artifacts"
 	}
+	// The caller owns this session's history writer, so no live archive can
+	// be using a temporary directory in this session's archive root.
+	if entries, err := os.ReadDir(root); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() && strings.HasPrefix(entry.Name(), ".tmp-") {
+				_ = os.RemoveAll(filepath.Join(root, entry.Name()))
+			}
+		}
+	}
 	plan := &archivePlan{files: []archivedFile{}, calls: []archivedCall{}, finalDir: filepath.Join(root, id), display: filepath.Join(displayRoot, id)}
 	names := map[string]string{}
 	sourceFiles := map[string]string{}

@@ -175,7 +175,6 @@ def list_prod_agents(
 
 @router.get("/catalog/solutions")
 def list_solution_catalog() -> dict[str, list[dict[str, Any]]]:
-    prod_agent_roles.sync_builtin_solutions()
     engine = get_engine()
     items: list[dict[str, Any]] = []
     for solution in engine.solution_registry.list_all():
@@ -475,7 +474,6 @@ def create_prod_agent(
     body: CreateAgentBizRoleRequest,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    prod_agent_roles.sync_builtin_solutions()
     engine = get_engine()
     registry_token = auth.token or None
     normalized_skills = _normalize_skills(body.skills)

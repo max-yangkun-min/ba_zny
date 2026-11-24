@@ -332,28 +332,19 @@ def test_hub_download_requires_explicit_session_destination(tmp_path, monkeypatc
         registry.download_skill("org/demo")
 
 
-def test_workers_prepare_only_builtin_skills(
-    tmp_path, monkeypatch, offline_model_metadata
-):
+def test_workers_leave_retired_skill_sources_alone(tmp_path, offline_model_metadata):
     from blade_agent.host.engine import Engine
     from blade_agent.host.llm import EngineConfig
 
-    keys = []
-
-    def prepare_once(**kwargs):
-        keys.append(kwargs["key"])
-        return kwargs["prepare"]()
-
-    monkeypatch.setattr("blade_agent.host.engine.prepare_once", prepare_once)
     root = tmp_path / "workspace"
-    root.mkdir()
     legacy = root / ".sandbox-skill-sources"
-    legacy.mkdir()
+    legacy.mkdir(parents=True)
     (legacy / "keep.txt").write_text("user data")
     for _ in range(2):
-        Engine(workspace_path=root, config=EngineConfig(model="test-model"))
-    assert keys == ["builtin-skills", "builtin-skills"]
+        engine = Engine(workspace_path=root, config=EngineConfig(model="test-model"))
+        assert engine._builtin_skills
     assert (legacy / "keep.txt").read_text() == "user data"
+    assert not (root / ".builtin-skills").exists()
     assert not (root / ".blade" / "ready-sandbox-skill-sources.json").exists()
 
 

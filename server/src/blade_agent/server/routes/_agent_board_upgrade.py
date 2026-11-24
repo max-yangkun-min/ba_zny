@@ -1,11 +1,8 @@
 """One-time reconciliation of executions started before board queue delivery."""
 
-from pathlib import Path
-
 import sqlalchemy as sa
 
 from blade_agent.host.db_models import AgentBoardTask, AgentBoardTaskEvent, AgentBoardTaskRun
-from blade_agent.host.worker_roles import prepare_once
 
 _STORED_OPEN = ("queued", "starting", "running", "stopping")
 _INTERRUPTED = "升级中断，可点击继续追问"
@@ -75,17 +72,14 @@ def reconcile_legacy_runs(engine, history_for, active_runner) -> int:
     return len(legacy)
 
 
-def reconcile_board_once(workspace: Path, manager, database, redis) -> None:
-    def prepare() -> None:
-        def history_for(sid):
-            return manager.prepare_history_store(sid).raw_entries()
+def reconcile_board_once(manager, database, redis) -> None:
+    def history_for(sid):
+        return manager.prepare_history_store(sid).raw_entries()
 
-        def active(sid):
-            if redis is None:
-                return False
-            lease = redis.get(f"sess:{{{sid}}}:lease")
-            return bool(lease and redis.exists(f"runner:{{{lease.split('|', 1)[0]}}}"))
+    def active(sid):
+        if redis is None:
+            return False
+        lease = redis.get(f"sess:{{{sid}}}:lease")
+        return bool(lease and redis.exists(f"runner:{{{lease.split('|', 1)[0]}}}"))
 
-        reconcile_legacy_runs(database, history_for, active)
-
-    prepare_once(workspace_root=workspace, key="agent-board-queue-upgrade", prepare=prepare)
+    reconcile_legacy_runs(database, history_for, active)

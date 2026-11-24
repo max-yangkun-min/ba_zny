@@ -853,25 +853,6 @@ async def test_cancelled_request_still_enqueues_after_marker_commit() -> None:
     assert runtime._pending == {}
 
 
-def test_schedule_search_index_rebuild_is_best_effort(monkeypatch) -> None:  # noqa: ANN001
-    from blade_agent.server import search_index_runtime
-
-    requested: list[str] = []
-    monkeypatch.setattr(
-        "blade_agent.server.deps.get_search_index_runtime",
-        lambda: SimpleNamespace(request_session=requested.append),
-    )
-
-    search_index_runtime.schedule_search_index_rebuild("s1")
-    assert requested == ["s1"]
-
-    monkeypatch.setattr(
-        "blade_agent.server.deps.get_search_index_runtime",
-        lambda: (_ for _ in ()).throw(RuntimeError("runtime unavailable")),
-    )
-    search_index_runtime.schedule_search_index_rebuild("s2")
-
-
 def test_disallowed_session_is_not_indexed_or_reconciled(tmp_path: Path) -> None:
     workspace, session_index, search_index = _search_index(
         tmp_path,

@@ -64,9 +64,10 @@ def _reset_output_dir(output: Path) -> None:
     output.mkdir(parents=True)
 
 
-async def cleanup_analytics_session(engine: Any, session_id: str) -> None:
+async def cleanup_analytics_session(engine: Any, session_id: str) -> bool:
     """Use the same Go-guarded delete callback for live and startup cleanup."""
-    await engine.runner.maintain_session(session_id, "delete", {})
+    result = await engine.runner.maintain_session(session_id, "delete", {})
+    return result.get("deleted") is True
 
 
 class OperationsAnalyticsRunner:

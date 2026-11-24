@@ -20,7 +20,7 @@ from .. import db
 from ..session_skill_mutation import SessionSkillMutationCoordinator
 from ._payload_bodies import PayloadBodyStore
 from .chat_groups import claim_group, validate_group_session
-from ..db_models import LlmCallMetric, LlmPayload, ResultFeedbackRow
+from ..db_models import LlmCallMetric, LlmPayload, OpsBatch, ResultFeedbackRow
 from ..db_models import SessionExtraInfo as SessionExtraInfoRow
 from ..db_models import (
     SessionExtraTaskIndex,
@@ -917,6 +917,27 @@ class SessionIndex:
             solution_filter=solution_filter,
             chat_group_id=chat_group_id,
         )
+
+    def find_stale_operations_analytics_sessions(self) -> list[str]:
+        waiters = sa.table("session_run_waiters", sa.column("session_id"), sa.column("state"))
+        prefix = "ops-analytics-"
+        stmt = sa.select(SessionRow.id).where(
+            *self._build_filters(),
+            SessionRow.is_headless.is_(True),
+            SessionRow.id.startswith(prefix),
+            # A worker can create the session before it registers a run waiter.
+            ~sa.exists().where(
+                SessionRow.id == sa.literal(prefix).concat(OpsBatch.id),
+                OpsBatch.lease_key.is_not(None),
+                OpsBatch.lease_expires_at > _now().isoformat(),
+            ),
+            ~sa.exists().where(
+                waiters.c.session_id == SessionRow.id,
+                waiters.c.state != "settled",
+            ),
+        )
+        with self._sessionmaker() as session:
+            return list(session.scalars(stmt))
 
     def find_stale_unpinned(self, cutoff: datetime) -> list[str]:
         with self._lock, self._sessionmaker() as s:

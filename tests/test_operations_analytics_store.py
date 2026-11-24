@@ -296,3 +296,38 @@ def test_scheduler_database_work_stays_off_event_loop(tmp_path):
         assert threads
     finally:
         sa.event.remove(engine, 'before_cursor_execute', check)
+
+
+def test_startup_cleanup_selects_only_unowned_analytics_sessions(tmp_path):
+    import sqlalchemy as sa
+
+    from blade_agent.host.sessions.index import SessionIndex
+
+    index = SessionIndex(tmp_path)
+    store = OperationsAnalyticsStore(tmp_path / ".sessions.db")
+    batch = store.acquire_batch("manual", "owner")
+    assert batch is not None
+    active_id = f"ops-analytics-{batch.id}"
+    for sid in (active_id, "ops-analytics-orphan", "ops-analytics-settled",
+                "ops-analytics-waiting", "ops-analytics-interrupted", "other"):
+        index.create(sid, sid, is_headless=True)
+    index.create("ops-analytics-visible", "visible")
+    index.create("ops-analytics-scheduled", "scheduled", is_headless=True,
+                 scheduled_task={"task_id": "task"})
+    with index._sessionmaker() as session:
+        session.execute(sa.text(
+            "CREATE TABLE IF NOT EXISTS session_run_waiters "
+            "(session_id TEXT, run_id TEXT, owner TEXT, state TEXT, PRIMARY KEY(session_id, run_id))"
+        ))
+        session.execute(sa.text(
+            "INSERT INTO session_run_waiters(session_id,run_id,owner,state) "
+            "VALUES (:sid,'run','test',:state)"
+        ), [{"sid": f"ops-analytics-{state}", "state": state}
+            for state in ("waiting", "interrupted", "settled")])
+        session.commit()
+
+    assert set(index.find_stale_operations_analytics_sessions()) == {
+        "ops-analytics-orphan", "ops-analytics-settled",
+    }
+    assert store.release_lease(batch.id, "owner")
+    assert active_id in index.find_stale_operations_analytics_sessions()

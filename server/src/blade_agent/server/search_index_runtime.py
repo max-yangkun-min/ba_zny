@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 import logging
 import os
@@ -168,7 +167,7 @@ class SearchIndexRuntime:
         self._file_retry_tasks.clear()
         self._loop = None
 
-    async def reconcile_startup(self) -> None:
+    async def reconcile_startup(self, *, delay_seconds: float = 0) -> None:
         """Collect startup reconciliation candidates without blocking readiness."""
 
         if not _owns_startup_reconciliation():
@@ -182,6 +181,8 @@ class SearchIndexRuntime:
                 self._write_startup_state, _STARTUP_PENDING
             )
             if pending_published:
+                if delay_seconds:
+                    await asyncio.sleep(delay_seconds)
                 completed = await self._reconcile_startup_impl()
             else:
                 logger.warning(
@@ -843,56 +844,6 @@ class SearchIndexRuntime:
                 self._active = False
                 self._active_user_id = None
                 self._queue.task_done()
-
-def schedule_search_index_rebuild(session_id: str) -> Awaitable[None] | None:
-    """Best-effort request, returning a task when the caller can await it.
-
-    Most event handlers are synchronous callbacks, so they can only enqueue a
-    request and continue.  Returning the task lets an async delivery boundary
-    (notably ``chat:end``) wait until the durable file invalidation marker has
-    been committed before notifying clients.
-    """
-    try:
-        from .deps import get_search_index_runtime
-
-        return get_search_index_runtime().request_session(session_id)
-    except Exception:
-        logger.debug(
-            "failed to enqueue search index rebuild for session %s",
-            session_id,
-            exc_info=True,
-        )
-        return None
-
-
-async def schedule_search_index_rebuild_async(session_id: str) -> None:
-    """Await durable invalidation for an async completion path.
-
-    The rebuild itself remains in the background worker; this only waits for
-    the marker write and queue insertion.  Exceptions are intentionally
-    best-effort, while caller cancellation is preserved by ``request_async``.
-    """
-    try:
-        from .deps import get_search_index_runtime
-
-        runtime = get_search_index_runtime()
-        request_session_async = getattr(runtime, "request_session_async", None)
-        if callable(request_session_async):
-            await cast(Callable[[str], Awaitable[None]], request_session_async)(
-                session_id
-            )
-            return
-        task = runtime.request_session(session_id)
-        if task is not None and inspect.isawaitable(task):
-            await task
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        logger.debug(
-            "failed to enqueue search index rebuild for session %s",
-            session_id,
-            exc_info=True,
-        )
 
 
 def build_search_index(

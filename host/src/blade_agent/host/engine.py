@@ -29,10 +29,8 @@ from ._engine_helpers import (
     EngineHelperMixin,
     extract_message_text,
     generate_review_summary_text,
-    prepare_builtin_skill_mount,
 )
 from .network_env import NetworkEnvMonitor
-from .worker_roles import prepare_once, sources_fingerprint
 from ._engine_model_config import EngineModelConfigMixin
 from ._engine_runtime import EngineRuntimeMixin
 from ._engine_session_create import EngineSessionCreateMixin
@@ -178,20 +176,6 @@ class Engine(
             skill_registry=self._skill_registry,
         )
         mark_stage("solution_registry")
-        builtin_skill_sources = tuple(
-            meta.source_dir
-            for meta in self._builtin_skills
-            if meta.source_dir is not None
-        )
-        self._sandbox_builtin_skills_root = prepare_once(
-            workspace_root=self._workspace,
-            key="builtin-skills",
-            prepare=lambda: prepare_builtin_skill_mount(
-                self._workspace, builtin_skill_sources
-            ),
-            fingerprint_of=lambda: sources_fingerprint(builtin_skill_sources),
-        )
-        mark_stage("prepare_builtin_skill_mount")
         self._execution_runtime: ExecutionRuntime = (
             execution_runtime
             or SessionExecutionRuntime(
