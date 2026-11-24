@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -622,7 +623,14 @@ func ReadRootHistory(historyRoot string) (History, error) {
 }
 
 func materializeExternalEntriesWithOpener(open historyOpenFunc, entries []Entry, userOnly ...bool) error {
+	return materializeExternalEntriesWithContext(context.Background(), open, entries, userOnly...)
+}
+
+func materializeExternalEntriesWithContext(ctx context.Context, open historyOpenFunc, entries []Entry, userOnly ...bool) error {
 	for i := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if !externalizedKind(entries[i].Kind) || len(entries[i].Message) == 0 {
 			continue
 		}
@@ -636,7 +644,14 @@ func materializeExternalEntriesWithOpener(open historyOpenFunc, entries []Entry,
 		}
 		var content string
 		contentStart, contentEnd, ok := objectFieldRange(entries[i].Message, "content")
-		if !ok || json.Unmarshal(entries[i].Message[contentStart:contentEnd], &content) != nil || !strings.HasPrefix(content, fileRefPrefix) {
+		if !ok || contentEnd-contentStart < len(fileRefPrefix)+2 {
+			continue
+		}
+		raw := entries[i].Message[contentStart:contentEnd]
+		if !bytes.HasPrefix(raw, []byte("\""+fileRefPrefix)) && !bytes.ContainsRune(raw[:len(fileRefPrefix)+1], '\\') {
+			continue
+		}
+		if json.Unmarshal(raw, &content) != nil || !strings.HasPrefix(content, fileRefPrefix) {
 			continue
 		}
 		name := strings.TrimPrefix(content, fileRefPrefix)
@@ -656,7 +671,7 @@ func materializeExternalEntriesWithOpener(open historyOpenFunc, entries []Entry,
 		if err != nil {
 			return err
 		}
-		data, readErr := io.ReadAll(f)
+		data, readErr := io.ReadAll(historyContextReader{ctx, f})
 		closeErr := f.Close()
 		if readErr != nil {
 			return readErr
@@ -921,10 +936,20 @@ func containsNonFinite(data []byte) bool {
 }
 
 func objectFieldsRaw(data []byte) map[string]json.RawMessage {
+	fields, _ := objectFieldViews(data)
+	for key, raw := range fields {
+		fields[key] = bytes.Clone(raw)
+	}
+	return fields
+}
+
+// objectFieldViews borrows field bytes until the input buffer is reused.
+func objectFieldViews(data []byte) (map[string]json.RawMessage, bool) {
 	result := make(map[string]json.RawMessage)
+	duplicate := false
 	i := 0
 	if i >= len(data) || data[i] != '{' {
-		return result
+		return result, duplicate
 	}
 	i++
 	for i < len(data) {
@@ -935,7 +960,7 @@ func objectFieldsRaw(data []byte) map[string]json.RawMessage {
 			break
 		}
 		if data[i] != '"' {
-			return result
+			return result, duplicate
 		}
 		start := i
 		i++
@@ -951,14 +976,14 @@ func objectFieldsRaw(data []byte) map[string]json.RawMessage {
 			i++
 		}
 		var key string
-		if json.Unmarshal(data[start:i], &key) != nil {
-			return result
+		if i > len(data) || json.Unmarshal(data[start:i], &key) != nil {
+			return result, duplicate
 		}
 		for i < len(data) && (data[i] == ' ' || data[i] == '\t' || data[i] == '\r' || data[i] == '\n') {
 			i++
 		}
 		if i >= len(data) || data[i] != ':' {
-			return result
+			return result, duplicate
 		}
 		i++
 		for i < len(data) && (data[i] == ' ' || data[i] == '\t' || data[i] == '\r' || data[i] == '\n') {
@@ -966,24 +991,28 @@ func objectFieldsRaw(data []byte) map[string]json.RawMessage {
 		}
 		valueStart := i
 		depth := 0
-		inString := false
-		escaped := false
 		for i < len(data) {
 			c := data[i]
-			if inString {
-				if escaped {
-					escaped = false
-				} else if c == '\\' {
-					escaped = true
-				} else if c == '"' {
-					inString = false
-				}
-				i++
-				continue
-			}
 			if c == '"' {
-				inString = true
+				// Large message values are usually strings. Skip each run
+				// between quotes without walking ordinary content byte by byte.
 				i++
+				for i < len(data) {
+					quote := bytes.IndexByte(data[i:], '"')
+					if quote < 0 {
+						i = len(data)
+						break
+					}
+					end := i + quote
+					backslashes := 0
+					for j := end - 1; j >= i && data[j] == '\\'; j-- {
+						backslashes++
+					}
+					i = end + 1
+					if backslashes%2 == 0 {
+						break
+					}
+				}
 				continue
 			}
 			switch c {
@@ -1006,9 +1035,12 @@ func objectFieldsRaw(data []byte) map[string]json.RawMessage {
 		for valueEnd > valueStart && (data[valueEnd-1] == ' ' || data[valueEnd-1] == '\t' || data[valueEnd-1] == '\r' || data[valueEnd-1] == '\n') {
 			valueEnd--
 		}
-		result[key] = append(json.RawMessage(nil), data[valueStart:valueEnd]...)
+		if _, found := result[key]; found {
+			duplicate = true
+		}
+		result[key] = data[valueStart:valueEnd]
 	}
-	return result
+	return result, duplicate
 }
 
 func objectFieldRange(data []byte, wanted string) (int, int, bool) {

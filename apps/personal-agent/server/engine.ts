@@ -88,6 +88,7 @@ export class Engine {
   private busy = new Set<string>();
   private reschedule = new Set<string>();
   private historyChecks = new Set<string>();
+  private historyBackoff = new Map<string, { delay: number; retryAt: number }>();
   private recoveryChecks = new Map<string, Set<string>>();
   private inFlight = new Set<Promise<unknown>>();
   private submissionWaits = new Map<string, AbortController>();
@@ -105,6 +106,7 @@ export class Engine {
         this.observations.get(conversation.id)?.dispose();
         this.reschedule.delete(conversation.id);
         this.historyChecks.delete(conversation.id);
+        this.historyBackoff.delete(conversation.id);
         this.recoveryChecks.delete(conversation.id);
         this.activities.delete(conversation.id);
         this.startingInputs.delete(conversation.id);
@@ -225,7 +227,7 @@ export class Engine {
       }
     }
     for (const id of this.historyChecks) {
-      if (selected.has(id)) continue;
+      if (selected.has(id) || Date.now() < (this.historyBackoff.get(id)?.retryAt ?? 0)) continue;
       const conversation = this.store.conversation(id);
       if (conversation && !conversation.archived) conversations.push(conversation);
     }
@@ -358,9 +360,19 @@ export class Engine {
       this.store.run("UPDATE conversations SET status='interrupted' WHERE id=?", conversation.id);
       this.store.debug(conversation.owner, conversation.id, 'stopped', { taskId: task.id }); return;
     }
-    if (this.historyChecks.delete(conversation.id)) {
-      try { await this.adoptHistory(conversation); }
-      catch (error) { this.historyChecks.add(conversation.id); throw error; }
+    const historyBackoff = this.historyBackoff.get(conversation.id);
+    if (Date.now() >= (historyBackoff?.retryAt ?? 0) && this.historyChecks.delete(conversation.id)) {
+      try {
+        await this.adoptHistory(conversation);
+        this.historyBackoff.delete(conversation.id);
+      } catch (error) {
+        if (!this.resetting.has(conversation.owner) && this.store.conversation(conversation.id)) {
+          const delay = Math.min(30_000, (historyBackoff?.delay ?? 1500) * 2);
+          this.historyBackoff.set(conversation.id, { delay, retryAt: Date.now() + delay });
+          this.historyChecks.add(conversation.id);
+        }
+        throw error;
+      }
     }
     task = conversation.task_id ? this.store.task(conversation.owner, conversation.task_id) : undefined;
     if (task?.status === 'stopped') {
@@ -499,7 +511,7 @@ export class Engine {
   }
   private async adoptHistory(conversation: ConversationRow) {
     if (!conversation.ba_id) return;
-    const entries = await this.readDeliveryHistory(conversation.owner, conversation.ba_id);
+    const entries = await this.readDeliveryHistory(conversation.owner, conversation.ba_id, DELIVERY_READ_TIMEOUT_MS, { scope: 'inputs' });
     for (const entry of entries) {
       const answer = entry.kind === 'ask_user_answer';
       if (!answer && (entry.kind !== 'message' || entry.message?.role !== 'user')) continue;
@@ -812,8 +824,8 @@ export class Engine {
     if (this.store.inTransaction) finish();
     else this.store.transaction(finish);
   }
-  private readDeliveryHistory(owner: string, sessionId: string, timeoutMs = DELIVERY_READ_TIMEOUT_MS, executionId?: string) {
-    const query = executionId ? `?input_run_id=${encodeURIComponent(executionId)}` : '';
+  private readDeliveryHistory(owner: string, sessionId: string, timeoutMs = DELIVERY_READ_TIMEOUT_MS, selection?: string | { scope: 'inputs' }) {
+    const query = typeof selection === 'string' ? `?input_run_id=${encodeURIComponent(selection)}` : selection ? `?scope=${selection.scope}` : '';
     return this.blade.client(owner).jsonFromInit<LedgerEntry[]>(`/api/sessions/${encodeURIComponent(sessionId)}/messages${query}`, { signal: AbortSignal.timeout(timeoutMs) });
   }
   private readRequestEvidence(owner: string, sessionId: string, requestId: string) {

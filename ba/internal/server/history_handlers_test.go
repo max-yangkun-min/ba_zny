@@ -1267,6 +1267,7 @@ func TestRunResultAndFilteredMessagesSkipUnrelatedExternalToolResults(t *testing
 		`{"kind":"message","id":"m3","parent_id":"ans1","input_run_id":"run-b","message":{"role":"assistant","tool_calls":[{"id":"t-b","function":{"name":"Bash","arguments":"{\"description\":\"check\"}"}},{"id":"ask-2","function":{"name":"AskUserQuestion","arguments":"{}"}}]}}`,
 		`{"kind":"message","id":"m4","parent_id":"m3","input_run_id":"run-b","message":{"role":"tool","tool_call_id":"t-b","content":"__FILE__:run-b-ok.txt"}}`,
 		`{"kind":"run_end","run_id":"run-b","status":"completed","output":"all done"}`,
+		`{"kind":"run_start","run_id":"run-c","model_recovery_from":"run-b","run_spec":{"private":true},"recovery_request":{"secret":true}}`,
 		"",
 	}, "\n")
 	// Append an unfinished partial UTF-8 suffix after the last newline to verify live-root tolerance.
@@ -1319,9 +1320,77 @@ func TestRunResultAndFilteredMessagesSkipUnrelatedExternalToolResults(t *testing
 		t.Fatalf("expected resumed ask_user_answer + source tool_calls entry, got %#v", toolItems)
 	}
 
+	for _, query := range []string{"scope=inputs", "input_run_id=run-c"} {
+		response := httptest.NewRecorder()
+		handler.Messages(response, requestForHistory("/api/sessions/s1/messages?"+query))
+		if response.Code != http.StatusOK || strings.Contains(response.Body.String(), "run_spec") ||
+			strings.Contains(response.Body.String(), "recovery_request") ||
+			!strings.Contains(response.Body.String(), `"model_recovery_from":"run-b"`) {
+			t.Fatalf("%s: status=%d body=%s", query, response.Code, response.Body.String())
+		}
+	}
+	for _, query := range []string{"scope=", "scope=all", "scope=inputs&input_run_id=run-b"} {
+		response := httptest.NewRecorder()
+		handler.Messages(response, requestForHistory("/api/sessions/s1/messages?"+query))
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "invalid_history_query") {
+			t.Fatalf("%s: status=%d body=%s", query, response.Code, response.Body.String())
+		}
+	}
+
 	badRec := httptest.NewRecorder()
 	handler.Messages(badRec, requestForHistory("/api/sessions/s1/messages?input_run_id="))
 	if badRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for empty input_run_id, got %d body=%s", badRec.Code, badRec.Body)
+	}
+}
+
+func TestMessagesInputsMatchesSnapshotAcrossRewind(t *testing.T) {
+	workspace := t.TempDir()
+	dir := filepath.Join(workspace, "s1", ".blade", "history")
+	for _, dir := range []string{dir, filepath.Join(workspace, "s1", "workspace")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	journal := strings.Join([]string{
+		`{"kind":"message","id":"u","message":{"role":"user","content":"first"}}`,
+		`{"kind":"ask_user_answer","id":"old-answer","parent_id":"u","data":{"answer":"abandoned"}}`,
+		`{"kind":"rewind_marker","target_id":"u"}`,
+		`{"kind":"ask_user_answer","id":"answer","parent_id":"u","data":{"answer":"active"}}`,
+		`{"kind":"message","id":"next","parent_id":"answer","message":{"role":"user","content":"next"}}`,
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(dir, "session.jsonl"), []byte(journal), 0600); err != nil {
+		t.Fatal(err)
+	}
+	file := NewFileHistoryLoader(workspace)
+	snapshot, err := file.LoadRoot(t.Context(), "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expected string
+	for _, loader := range []HistoryLoader{staticHistoryLoader{snapshot: snapshot}, file, &file} {
+		handler, err := NewHistoryHandler(loader, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		handler.Messages(w, requestForHistory("/api/sessions/s1/messages?scope=inputs"))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%T: HTTP %d: %s", loader, w.Code, w.Body)
+		}
+		entries := decodeResponse(t, w).([]any)
+		var ids []any
+		for _, entry := range entries {
+			ids = append(ids, entry.(map[string]any)["id"])
+		}
+		if !reflect.DeepEqual(ids, []any{"u", "answer", "next"}) {
+			t.Fatalf("%T: got %v", loader, ids)
+		}
+		if expected == "" {
+			expected = w.Body.String()
+		} else if w.Body.String() != expected {
+			t.Fatalf("%T differs from snapshot: %s", loader, w.Body)
+		}
 	}
 }

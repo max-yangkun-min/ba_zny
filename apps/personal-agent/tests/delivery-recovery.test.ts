@@ -30,6 +30,8 @@ function setup(t: TestContext, structuredResult?: LedgerEntry['structured_result
   const sent: PreparedSend[] = [];
   const cancelled: string[] = [];
   let historyError = false;
+  let supportsInputScope = false;
+  let inputScopeReads = 0;
   let requestReads = 0;
   let inactiveBranch = false;
   let accept = true;
@@ -55,9 +57,12 @@ function setup(t: TestContext, structuredResult?: LedgerEntry['structured_result
     if (String(url).endsWith('/history')) return Response.json({ nodes: [...history.filter(entry => entry.message?.role === 'user').map(entry => ({ id: entry.id, kind: 'message', role: 'user' })), ...(inactiveBranch ? [{ id: 'abandoned-user', kind: 'message', role: 'user' }] : [])] });
     const parsedUrl = new URL(String(url));
     if (parsedUrl.pathname.endsWith('/messages')) {
+      const inputs = parsedUrl.searchParams.get('scope') === 'inputs';
+      if (inputs) inputScopeReads++;
       if (historyError) return Response.json({ detail: '历史不可用' }, { status: 503 });
       const inputRunId = parsedUrl.searchParams.get('input_run_id');
-      return Response.json(inputRunId ? history.filter(entry => entry.input_run_id === inputRunId || entry.run_id === inputRunId) : history);
+      return Response.json(inputRunId ? history.filter(entry => entry.input_run_id === inputRunId || entry.run_id === inputRunId) :
+        inputs && supportsInputScope ? history.filter(entry => entry.kind === 'message' && entry.message?.role === 'user') : history);
     }
     const executionId = decodeURIComponent(String(url).split('/').at(-1)!);
     if ([...rejected.values()].includes(executionId)) {
@@ -103,6 +108,11 @@ function setup(t: TestContext, structuredResult?: LedgerEntry['structured_result
   t.after(() => { engine.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
   return {
     get store() { return store; }, get engine() { return engine; }, main, state, history, receipts, sent, cancelled, session, rejected, get requestReads() { return requestReads; },
+    scheduleHistory(scopeSupported: boolean) {
+      supportsInputScope = scopeSupported;
+      engine['historyChecks'].add(main.id);
+    },
+    get inputScopeReads() { return inputScopeReads; },
     advance(ms: number) { at += ms; },
     controls(values: { inactiveBranch?: boolean; historyError?: boolean; accept?: boolean; ackLost?: boolean; unknown?: boolean; pending?: boolean; drop?: boolean; resultStatus?: typeof resultStatus }) {
       if (values.inactiveBranch !== undefined) inactiveBranch = values.inactiveBranch;
@@ -293,6 +303,30 @@ test('历史读取有可取消期限，失败留在原command而不悬挂会话�
   try {
     await assert.rejects((s.engine as unknown as { readDeliveryHistory(owner: string, sessionId: string, timeout: number): Promise<unknown> }).readDeliveryHistory('alice', 'main-ba', 1), /timeout|aborted/i);
   } finally { clearTimeout(keepAlive); }
+});
+
+test('启动补历史按退避重试，新旧 BA 都只认领一次实际用户输入', async t => {
+  const s = setup(t);
+  s.history.push(
+    { kind: 'message', client_request_id: 'web-input', input_run_id: 'web-run', message: { role: 'user', content: '继续' } },
+    { kind: 'message', input_run_id: 'web-run', message: { role: 'assistant', content: '中间输出' } },
+  );
+  s.scheduleHistory(true);
+  s.controls({ historyError: true });
+  await assert.rejects(s.process(), /503|历史不可用/);
+  await s.process();
+  assert.equal(s.inputScopeReads, 1);
+  s.controls({ historyError: false, resultStatus: null });
+  s.advance(3000);
+  await s.process();
+  assert.equal(s.inputScopeReads, 2);
+  const adopted = () => s.store.all('SELECT command_id FROM activity_runs WHERE conversation_id=? AND execution_id=?', s.main.id, 'web-run');
+  const [run] = adopted();
+  assert.ok(run);
+  s.scheduleHistory(false);
+  await s.process();
+  assert.equal(s.inputScopeReads, 3);
+  assert.deepEqual(adopted(), [run]);
 });
 
 test('错误字符串保留实际原因且脱敏，不展开未知对象', t => {

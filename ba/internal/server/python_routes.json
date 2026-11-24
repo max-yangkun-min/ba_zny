@@ -21066,6 +21066,61 @@
        "title": "Session Id",
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "input_run_id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 128,
+         "minLength": 1,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Input Run Id"
+      }
+     },
+     {
+      "in": "query",
+      "name": "tool_call_id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 128,
+         "minLength": 1,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Tool Call Id"
+      }
+     },
+     {
+      "description": "Use inputs to return user inputs, question answers and recovery predecessors. Cannot combine with other filters.",
+      "in": "query",
+      "name": "scope",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "const": "inputs",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "Use inputs to return user inputs, question answers and recovery predecessors. Cannot combine with other filters.",
+       "title": "Scope"
+      }
      }
     ],
     "responses": {

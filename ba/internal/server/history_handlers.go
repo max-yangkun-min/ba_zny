@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -185,9 +186,8 @@ type runResultLoader interface {
 	RunResult(context.Context, string, string) (*sessions.Entry, error)
 }
 
-type unmaterializedRootLoader interface {
-	LoadRootUnmaterialized(context.Context, string) (HistorySnapshot, error)
-	MaterializeRootEntries(context.Context, string, []sessions.Entry) error
+type messageHistoryLoader interface {
+	ReadMessages(context.Context, string, sessions.MessageHistoryQuery, bool, func(sessions.Entry, bool) ([]byte, error)) ([][]byte, error)
 }
 
 // FileHistoryLoader reads the modern workspace layout:
@@ -269,30 +269,12 @@ func (l FileHistoryLoader) RunResult(ctx context.Context, sessionID, runID strin
 	return entry, nil
 }
 
-func (l FileHistoryLoader) LoadRootUnmaterialized(ctx context.Context, sessionID string) (HistorySnapshot, error) {
-	if _, err := historyRoot(l.Workspace, sessionID); err != nil {
-		return HistorySnapshot{}, err
+func (l FileHistoryLoader) ReadMessages(ctx context.Context, sessionID string, query sessions.MessageHistoryQuery, owner bool, encode func(sessions.Entry, bool) ([]byte, error)) ([][]byte, error) {
+	response, err := sessions.ReadMessageHistory(ctx, l.Workspace, sessionID, query, owner, encode)
+	if err != nil && ctx.Err() == nil {
+		err = l.mapReadError(ctx, sessionID, err)
 	}
-	history, err := sessions.ReadRootUnmaterializedAt(l.Workspace, sessionID)
-	if err != nil {
-		return HistorySnapshot{}, l.mapReadError(ctx, sessionID, err)
-	}
-	snapshot := snapshotFromEntries(history.Entries)
-	snapshot.Subagents = map[string][]sessions.Entry{}
-	return snapshot, nil
-}
-
-func (l FileHistoryLoader) MaterializeRootEntries(ctx context.Context, sessionID string, entries []sessions.Entry) error {
-	if len(entries) == 0 {
-		return nil
-	}
-	if _, err := historyRoot(l.Workspace, sessionID); err != nil {
-		return err
-	}
-	if err := sessions.MaterializeRootEntriesAt(l.Workspace, sessionID, entries); err != nil {
-		return l.mapReadError(ctx, sessionID, err)
-	}
-	return nil
+	return response, err
 }
 
 func (l FileHistoryLoader) mapReadError(ctx context.Context, sessionID string, err error) error {
@@ -769,6 +751,15 @@ func (h *HistoryHandler) Messages(w http.ResponseWriter, r *http.Request) {
 		writeHistoryInvalidQueryError(w, "tool_call_id must contain 1 to 128 characters")
 		return
 	}
+	scope, hasScope := queryValue(r, "scope")
+	if hasScope && (scope != "inputs" || hasInputRunID || hasToolCallID) {
+		writeHistoryInvalidQueryError(w, "scope must be inputs and cannot be combined with input_run_id or tool_call_id")
+		return
+	}
+	ctx := r.Context()
+	if ctx.Err() != nil {
+		return
+	}
 	sessionID := sessionIDFromRequest(r)
 	if checker, ok := h.loader.(workspaceVersionLoader); ok {
 		if err := checker.WorkspaceVersion(r.Context(), sessionID); err != nil {
@@ -776,25 +767,34 @@ func (h *HistoryHandler) Messages(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var snapshot HistorySnapshot
-	unmaterialized, isUnmaterialized := h.loader.(unmaterializedRootLoader)
-	if isUnmaterialized {
+	includeContext := ownerMayReadContext(r)
+	encode := func(entry sessions.Entry, recovery bool) ([]byte, error) {
+		if recovery {
+			entry = displayHistoryEntry(entry)
+		}
+		return encodeHistoryMessage(entry, includeContext)
+	}
+	if loader, ok := h.loader.(messageHistoryLoader); ok {
 		if sessionID == "" {
 			writeHistoryJSON(w, http.StatusBadRequest, map[string]string{"detail": "invalid session id"})
 			return
 		}
-		var err error
-		snapshot, err = unmaterialized.LoadRootUnmaterialized(r.Context(), sessionID)
+		response, err := loader.ReadMessages(ctx, sessionID, sessions.MessageHistoryQuery{
+			RunID: inputRunID, ToolCallID: toolCallID, Inputs: hasScope,
+		}, includeContext, encode)
+		if ctx.Err() != nil {
+			return
+		}
 		if err != nil {
 			historyError(w, err)
 			return
 		}
-	} else {
-		var ok bool
-		snapshot, ok = h.load(w, r)
-		if !ok {
-			return
-		}
+		writeMessageResponse(ctx, w, response)
+		return
+	}
+	snapshot, ok := h.load(w, r)
+	if !ok {
+		return
 	}
 	entries, err := branchEntries(snapshot.Entries, snapshot.ActiveBranch)
 	if err != nil {
@@ -814,33 +814,99 @@ func (h *HistoryHandler) Messages(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if isUnmaterialized && len(entries) > 0 {
-		if err := unmaterialized.MaterializeRootEntries(r.Context(), sessionID, entries); err != nil {
-			historyError(w, err)
-			return
+	if hasScope {
+		entries = slices.DeleteFunc(entries, func(entry sessions.Entry) bool {
+			var message struct {
+				Role string `json:"role"`
+			}
+			return entry.Kind != "ask_user_answer" && (entry.Kind != "message" || json.Unmarshal(entry.Message, &message) != nil || message.Role != "user")
+		})
+		annotations = nil
+		for _, entry := range snapshot.Entries {
+			if entry.Kind == "run_start" && rawExtraString(entry, "model_recovery_from") != "" {
+				entries = append(entries, displayHistoryEntry(entry))
+			}
 		}
 	}
-	includeContext := ownerMayReadContext(r)
-	payload := make([]map[string]any, 0, len(entries)+len(annotations))
-	for _, entry := range entries {
+	payload := make([][]byte, 0, len(entries)+len(annotations))
+	for _, group := range [][]sessions.Entry{entries, annotations} {
+		for _, entry := range group {
+			if ctx.Err() != nil {
+				return
+			}
+			data, err := encode(entry, false)
+			if err != nil {
+				historyError(w, err)
+				return
+			}
+			payload = append(payload, data)
+		}
+	}
+	writeMessageResponse(ctx, w, payload)
+}
+
+func encodeHistoryMessage(entry sessions.Entry, includeContext bool) ([]byte, error) {
+	// Guest responses also redact plan updates and plan tool arguments.
+	if entry.Kind == "context" || !includeContext && (entry.Kind == "plan_update" || entry.Kind == "message" && messageMayContainPlanCall(entry.Message)) {
 		value, err := entryMap(entry)
 		if err != nil {
-			historyError(w, err)
-			return
+			return nil, err
 		}
 		redactContext(value, includeContext)
-		payload = append(payload, value)
+		return json.Marshal(value)
 	}
-	for _, entry := range annotations {
-		value, err := entryMap(entry)
-		if err != nil {
-			historyError(w, err)
+	data, err := entry.MarshalJSON()
+	if err == nil && !utf8.Valid(data) {
+		err = errors.New("history entry is not valid UTF-8")
+	}
+	return data, err
+}
+
+func messageMayContainPlanCall(message json.RawMessage) bool {
+	var fields map[string]json.RawMessage
+	// The literal check avoids scanning large inline tool output again. Escaped
+	// field names still need the same JSON inspection as ordinary names.
+	if !bytes.Contains(message, []byte(`"tool_calls"`)) && !bytes.ContainsRune(message, '\\') {
+		return false
+	}
+	if json.Unmarshal(message, &fields) != nil {
+		return true
+	}
+	return len(fields["tool_calls"]) > 0
+}
+
+func writeMessageResponse(ctx context.Context, w http.ResponseWriter, entries [][]byte) {
+	if ctx.Err() != nil {
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	if _, err := io.WriteString(w, "["); err != nil {
+		return
+	}
+	for i, entry := range entries {
+		if ctx.Err() != nil {
 			return
 		}
-		redactContext(value, includeContext)
-		payload = append(payload, value)
+		if i > 0 {
+			if _, err := io.WriteString(w, ","); err != nil {
+				return
+			}
+		}
+		for len(entry) > 0 {
+			if ctx.Err() != nil {
+				return
+			}
+			n := min(len(entry), 64<<10)
+			if _, err := w.Write(entry[:n]); err != nil {
+				return
+			}
+			entry = entry[n:]
+		}
 	}
-	writeHistoryJSON(w, http.StatusOK, payload)
+	if ctx.Err() == nil {
+		_, _ = io.WriteString(w, "]\n")
+	}
 }
 
 func filterMessageEntries(entries, annotations []sessions.Entry, inputRunID string, hasInputRunID bool, toolCallID string, hasToolCallID bool) ([]sessions.Entry, []sessions.Entry) {

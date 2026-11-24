@@ -394,7 +394,16 @@ async def get_session(session_id: str, user_id: str = Depends(get_current_user_i
 
 
 @router.get("/{session_id}/messages", response_model=list[dict[str, Any]])
-async def get_messages(session_id: str, user_id: str = Depends(get_current_user_id)):
+async def get_messages(
+    session_id: str,
+    input_run_id: str | None = Query(default=None, min_length=1, max_length=128),
+    tool_call_id: str | None = Query(default=None, min_length=1, max_length=128),
+    scope: Literal["inputs"] | None = Query(
+        default=None,
+        description="Use inputs to return user inputs, question answers and recovery predecessors. Cannot combine with other filters.",
+    ),
+    user_id: str = Depends(get_current_user_id),
+):
     """Raw active-branch records and annotations; Context is visible only to the owner."""
     _go_owned_route()
 
