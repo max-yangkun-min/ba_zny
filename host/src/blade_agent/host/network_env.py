@@ -123,6 +123,7 @@ class NetworkEnvMonitor:
         self._startup_env: NetworkEnv | None = None
         self._services: list[ServiceInfo] = []
         self._on_change = on_change
+        self._first_network: asyncio.Task[None] | None = None
         self._task: asyncio.Task[None] | None = None
 
     @property
@@ -138,28 +139,47 @@ class NetworkEnvMonitor:
     def services(self) -> list[ServiceInfo]:
         return self._services
 
-    async def start(self) -> None:
-        self._env = await probe_network()
+    @property
+    def current_if_ready(self) -> NetworkEnv | None:
+        return self._env if self._startup_env is not None else None
+
+    async def wait_for_startup(self) -> NetworkEnv:
+        if self._startup_env is None and self._first_network is not None:
+            await asyncio.shield(self._first_network)
+        return self.startup
+
+    async def _refresh_network(self) -> None:
+        new_env = await probe_network()
+        old = self._env
+        self._env = new_env
         if self._startup_env is None:
-            self._startup_env = self._env
+            self._startup_env = new_env
+        elif new_env != old:
+            logger.info("network env changed: %s → %s", old.value, new_env.value)
+            if self._on_change:
+                self._on_change(new_env)
+
+    async def _refresh_services(self) -> None:
         self._services = await probe_services()
+
+    async def start(self) -> None:
+        if self._first_network is None:
+            self._first_network = asyncio.create_task(self._refresh_network())
+        await asyncio.gather(self._first_network, self._refresh_services())
         self._task = asyncio.create_task(self._loop())
 
-    def stop(self) -> None:
-        if self._task and not self._task.done():
-            self._task.cancel()
+    async def stop(self, startup_task: asyncio.Task[None] | None = None) -> None:
+        tasks = [task for task in (startup_task, self._first_network, self._task) if task is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _loop(self) -> None:
         while True:
             await asyncio.sleep(PROBE_INTERVAL)
-            try:
-                new_env = await probe_network()
-                if new_env != self._env:
-                    old = self._env
-                    self._env = new_env
-                    logger.info("network env changed: %s → %s", old.value, new_env.value)
-                    if self._on_change:
-                        self._on_change(new_env)
-                self._services = await probe_services()
-            except Exception:
-                logger.warning("network probe failed, keeping %s", self._env.value)
+            results = await asyncio.gather(
+                self._refresh_network(), self._refresh_services(), return_exceptions=True
+            )
+            for result in results:
+                if isinstance(result, Exception):
+                    logger.warning("network probe failed: %s", result)

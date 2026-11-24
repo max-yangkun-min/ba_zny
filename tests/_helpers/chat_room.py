@@ -33,12 +33,16 @@ def room_wake_model(monkeypatch, offline_model_http):
 
     transport = httpx.MockTransport(respond)
     patched_httpx = SimpleNamespace(**vars(httpx))
-    patched_httpx.AsyncClient = lambda **kwargs: httpx.AsyncClient(transport=transport, **kwargs)
+    def mock_client(**kwargs):
+        kwargs["transport"] = transport
+        return httpx.AsyncClient(**kwargs)
+
+    patched_httpx.AsyncClient = mock_client
     monkeypatch.setattr(llm_client, "httpx", patched_httpx)
     profile = LLMProfile(
         model="offline-room-gate", api_base="http://127.0.0.1:9/v1",
         model_auth_mode="none", supports_vision=False,
         model_capabilities_resolved=True,
     )
-    monkeypatch.setattr(chat_room_agents, "_build_wake_client", lambda: llm_client.OpenAICompatLLMClient(profile))
+    monkeypatch.setattr(chat_room_agents, "_build_wake_client", lambda _member: llm_client.OpenAICompatLLMClient(profile))
     return model

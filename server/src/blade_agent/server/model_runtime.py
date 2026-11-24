@@ -5,8 +5,8 @@ from __future__ import annotations
 from blade_agent.host import Engine
 from blade_agent.host.llm.config import EngineConfig
 
-from .model_catalog import EffectiveModelCatalog, resolve_platform_default
-from .runtime_model_config import RuntimeModelSettings, merge_model_config
+from .model_catalog import EffectiveModel, EffectiveModelCatalog, resolve_platform_default
+from .runtime_model_config import RuntimeModelSettings, make_model_config_id, merge_model_config
 
 
 def build_engine_model_configs(
@@ -20,33 +20,39 @@ def build_engine_model_configs(
 
     configs: dict[str, EngineConfig] = {}
     for item in catalog.models:
-        if not item.chat_available:
-            continue
-        provider = settings.get_provider(item.provider_id)
-        if provider is None or not provider.enabled:
-            continue
-        override = settings.get_override(item.id)
-        if override is not None and not override.enabled:
-            continue
-        configs[item.id] = merge_model_config(
-            provider.service_config,
-            {
-                "model": item.wire_model,
-                "model_config_id": item.id,
-                "provider_headers": provider.headers,
-                "context_window": item.context_window,
-                "supports_vision": item.supports_vision,
-                "vision_baseline": provider.service_config.supports_vision,
-                "enable_thinking": item.supports_reasoning,
-                **(
-                    {"reasoning_effort_map": dict(item.reasoning_effort_map)}
-                    if item.reasoning_effort_map
-                    else {}
-                ),
-                **(override.request_params() if override is not None else {}),
-            },
-        )
+        config = build_engine_model_config(settings, item)
+        if config is not None:
+            configs[item.id] = config
     return tuple(configs.values()), default_model
+
+
+def build_engine_model_config(
+    settings: RuntimeModelSettings, item: EffectiveModel,
+) -> EngineConfig | None:
+    provider = settings.get_provider(item.provider_id)
+    override = settings.get_override(item.id)
+    if not item.chat_available or provider is None or not provider.enabled or (
+        override is not None and not override.enabled
+    ):
+        return None
+    return merge_model_config(
+        provider.service_config,
+        {
+            "model": item.wire_model,
+            "model_config_id": item.id,
+            "provider_headers": provider.headers,
+            "context_window": item.context_window,
+            "supports_vision": item.supports_vision,
+            "vision_baseline": provider.service_config.supports_vision,
+            "enable_thinking": item.supports_reasoning,
+            **(
+                {"reasoning_effort_map": dict(item.reasoning_effort_map)}
+                if item.reasoning_effort_map
+                else {}
+            ),
+            **(override.request_params() if override is not None else {}),
+        },
+    )
 
 
 def build_provider_baselines(settings: RuntimeModelSettings) -> dict[str, EngineConfig]:
@@ -70,15 +76,25 @@ def apply_runtime_model_settings(
     engine: Engine,
     settings: RuntimeModelSettings,
     catalog: EffectiveModelCatalog,
+    *,
+    probe_service: bool = True,
 ) -> str:
     configs, default_model = build_engine_model_configs(settings, catalog)
     if not configs or not default_model:
-        return ""
+        if probe_service:
+            return ""
+        fallback = settings.service_config
+        default_model = fallback.model_config_id or (
+            fallback.model if not settings.active_provider_id or fallback.model.strip().lower() == "auto"
+            else make_model_config_id(settings.active_provider_id, fallback.model)
+        )
+        configs = (merge_model_config(fallback, {"model_config_id": default_model}),)
     engine.apply_model_configs(
         configs,
         default_model=default_model,
         service_config=settings.service_config,
         provider_baselines=build_provider_baselines(settings),
+        **({} if probe_service else {"probe_service": False}),
     )
     engine.apply_discovered_model_capabilities(catalog.as_extracted_models())
     return default_model

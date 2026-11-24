@@ -154,11 +154,14 @@ class OperationsAnalyticsRunner:
                 "output_dir": str(output), "container_dir": provider.CONTAINER_SESSION_DIR,
             }}
             headless_validators.save(manager, session_id, descriptor)
+            from .model_request import resolve_user_model_profile
+
+            profile = resolve_user_model_profile(self.engine, None, analyst_user_id)
             manager.create_session(
                 session_id,
                 "运营分析批次",
                 user_id=analyst_user_id,
-                model=self.engine.model,
+                model=profile.config_id or profile.model,
                 is_headless=True,
                 workspace_path=str(output),
                 materialize_workspace=False,
@@ -168,7 +171,6 @@ class OperationsAnalyticsRunner:
             session_created = True
             resolve_api_key = getattr(runtime, "_resolve_session_api_key", None)
             if callable(resolve_api_key):
-                profile = self.engine.resolve_model_profile(self.engine.model)
                 if (
                     getattr(profile, "model_auth_mode", None) == "current_user"
                     and not resolve_api_key(session_id)

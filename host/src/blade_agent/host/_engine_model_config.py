@@ -71,13 +71,14 @@ def _service_baseline(profile: Any, service_config: EngineConfig | None) -> Any:
 
 
 class EngineModelConfigMixin:
-    def _initialize_model_config(self, config: EngineConfig) -> Any:
+    def _initialize_model_config(self, config: EngineConfig, *, probe_service: bool) -> Any:
         profile = (
             config.create_profile(probe_service=True)
-            if config.model.strip().lower() == "auto"
+            if probe_service and config.model.strip().lower() == "auto"
             else config.create_profile()
         )
-        profile = _runtime_profile(profile)
+        if probe_service:
+            profile = _runtime_profile(profile)
         route_id = profile.config_id or profile.model
         self._profile = profile
         self._model_config_lock = threading.RLock()
@@ -259,6 +260,7 @@ class EngineModelConfigMixin:
         default_model: str,
         service_config: EngineConfig | None = None,
         provider_baselines: Mapping[str, EngineConfig] | None = None,
+        probe_service: bool = True,
     ) -> None:
         """Atomically apply all model/provider profiles and the platform default.
 
@@ -270,11 +272,11 @@ class EngineModelConfigMixin:
         profiles = []
         for item in configs:
             route_id = item.model_config_id or item.model
-            if route_id == default_model and item.model.strip().lower() == "auto":
+            if probe_service and route_id == default_model and item.model.strip().lower() == "auto":
                 profile = item.create_profile(probe_service=True)
             else:
                 profile = item.create_profile()
-            profiles.append(_runtime_profile(profile))
+            profiles.append(_runtime_profile(profile) if probe_service else profile)
         profiles_by_route = {
             profile.config_id or profile.model: profile for profile in profiles
         }

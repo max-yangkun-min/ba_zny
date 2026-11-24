@@ -2423,3 +2423,62 @@ def test_settings_store_isolates_owners(user_db: UserDB) -> None:
     assert bob.load_settings(clean).service_config.base_url == ""
     assert admin.load_settings(clean).service_config.base_url == ""
     assert admin.owner == PLATFORM_USER_ID
+
+
+def test_cold_runner_profile_discovers_only_selected_provider_with_current_pat(
+    monkeypatch: pytest.MonkeyPatch,
+    user_db: UserDB,
+) -> None:
+    from blade_agent.server.routes.internal_runner import _read_model_profile
+    from blade_agent.host.runner_reads import runner_read_scope
+
+    default = EngineConfig(model="auto", base_url="https://default.example/v1", model_auth_mode="none")
+    second = EngineConfig(model="auto", base_url="https://second.example/v1", model_auth_mode="current_user")
+    settings = RuntimeModelSettings(
+        service_config=default,
+        auth_mode="none",
+        providers=(
+            RuntimeProviderSpec("default", "Default", default, "none"),
+            RuntimeProviderSpec("second", "Second", second, "current_user", {"X-Route": "second"}),
+        ),
+    )
+    store = RuntimeModelSettingsStore(user_db)
+    store.save_settings(settings)
+    monkeypatch.setattr(deps, "get_runtime_model_config_store", lambda: store)
+    monkeypatch.setattr(deps, "get_startup_model_config", lambda: default)
+    tokens = {"alice": "alice-pat", "bob": "bob-pat"}
+    monkeypatch.setattr(deps, "_api_key_store", SimpleNamespace(first_active_v3_plaintext=tokens.get))
+    calls = []
+
+    def discover(*, base_url, api_key, extra_headers, **_kwargs):
+        calls.append((base_url, api_key, extra_headers))
+        model = "shared" if api_key != "bob-pat" else "other"
+        return ExtractedModels(
+            ids=[model], backend="vllm", input_modalities_by_id={model: ["text", "image"]},
+            context_window_by_id={model: 32000},
+        )
+
+    monkeypatch.setattr("blade_agent.server.model_catalog.fetch_model_capabilities", discover)
+    catalog = ModelCatalogService()
+    monkeypatch.setattr(deps, "get_model_catalog_service", lambda: catalog)
+    engine = SimpleNamespace(_probe_model_service_at_init=False)
+
+    with runner_read_scope():
+        profile = _read_model_profile(engine, "second::shared", "alice")
+        assert _read_model_profile(engine, "second::shared", "alice") is profile
+    assert profile.model == "shared"
+    assert profile.config_id == "second::shared"
+    assert profile.api_base == second.base_url
+    assert profile.api_key == "alice-pat"
+    assert profile.supports_vision
+    assert profile.backend == "vllm"
+    assert profile.context_window == 32000
+    assert calls == [(second.base_url, "alice-pat", {"X-Route": "second", "X-User-ID": "alice"})]
+
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as exc:
+        _read_model_profile(engine, "second::shared", "bob")
+    assert exc.value.status_code == 422
+    assert _read_model_profile(engine, "auto", "alice").model == "shared"
+    assert [call[0] for call in calls] == [second.base_url, second.base_url, default.base_url]

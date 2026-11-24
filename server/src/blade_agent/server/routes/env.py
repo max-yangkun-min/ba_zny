@@ -17,7 +17,7 @@ from pydantic_core import PydanticUndefined
 from pydantic_settings import BaseSettings
 
 from blade_agent.host.llm.config import EngineConfig
-from blade_agent.host.network_env import NetworkEnv
+from blade_agent.host.network_env import NetworkEnv, NetworkEnvMonitor
 from blade_agent.services.env_checks import CHECK_ORDER, CHECK_SPECS, make_runners
 from blade_agent.services.env_checks import check_context_window
 
@@ -186,6 +186,7 @@ async def _run_checks(
     cfg: EngineConfig,
     *,
     network_env: NetworkEnv = NetworkEnv.OFFLINE,
+    monitor: NetworkEnvMonitor | None = None,
 ) -> AsyncIterator[str]:
     """执行环境检查：模型项串行，其他项并行，结果按完成顺序返回。"""
     yield _build_init_event()
@@ -202,6 +203,8 @@ async def _run_checks(
     async def _run_one(check_id: str) -> tuple[str, str, str, dict[str, object], str]:
         runner = runners[check_id]
         try:
+            if check_id == "sandbox_registries" and monitor is not None:
+                runner = make_runners(network_env=await monitor.wait_for_startup())[check_id]
             status, message, config, rec = await runner(cfg)
             return (check_id, status, message, config, rec)
         except Exception as exc:
@@ -223,16 +226,15 @@ async def _run_checks(
     serial_task = asyncio.create_task(_run_serial_group())
     parallel_tasks = [asyncio.create_task(_run_parallel_one(check_id)) for check_id in parallel_check_ids]
 
-    expected_results = len(CHECK_ORDER)
-    emitted_results = 0
-    while emitted_results < expected_results:
-        cid, status, message, config, rec = await queue.get()
-        emitted_results += 1
-        yield _update(cid, status, message, config, rec)
-
-    await serial_task
-    if parallel_tasks:
-        await asyncio.gather(*parallel_tasks)
+    tasks = [serial_task, *parallel_tasks]
+    try:
+        for _ in CHECK_ORDER:
+            cid, status, message, config, rec = await queue.get()
+            yield _update(cid, status, message, config, rec)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
     yield "data: [DONE]\n\n"
 
 
@@ -293,7 +295,7 @@ async def check_env() -> StreamingResponse:
     engine = get_engine()
     cfg: EngineConfig = engine._config
     return StreamingResponse(
-        _run_checks(cfg, network_env=engine._network_monitor.startup),
+        _run_checks(cfg, monitor=engine._network_monitor),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -312,7 +314,12 @@ async def recheck_single(check_id: str) -> dict | StreamingResponse:
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    runners = make_runners(network_env=engine._network_monitor.startup)
+    network_env = (
+        await engine._network_monitor.wait_for_startup()
+        if check_id == "sandbox_registries"
+        else engine._network_monitor.startup
+    )
+    runners = make_runners(network_env=network_env)
     runner = runners.get(check_id)
     if runner is None:
         return {"id": check_id, "status": "fail", "message": f"未知检查项: {check_id}"}

@@ -78,3 +78,62 @@ async def test_offline_network_checks_configured_local_registries(
         "http://nexus.internal/npm",
     ]
     assert recommendation == ""
+
+
+@pytest.mark.asyncio
+async def test_only_registry_check_waits_for_shared_network_probe(monkeypatch) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from blade_agent.host import network_env
+    from blade_agent.server.routes import env
+
+    ready = asyncio.Event()
+    release = asyncio.Event()
+    checked = []
+
+    async def probe() -> NetworkEnv:
+        ready.set()
+        await release.wait()
+        return NetworkEnv.CHINA
+
+    async def no_services():
+        return []
+
+    def runners(*, network_env):
+        async def fast(_cfg):
+            return "pass", "finished-before-network", {}, ""
+
+        async def registries(_cfg):
+            checked.append(network_env)
+            return "skip", "network-resolved", {}, ""
+
+        return {"other": fast, "sandbox_registries": registries}
+
+    monkeypatch.setattr(network_env, "probe_network", probe)
+    monkeypatch.setattr(network_env, "probe_services", no_services)
+    monkeypatch.setattr(env, "CHECK_ORDER", ["other", "sandbox_registries"])
+    monkeypatch.setattr(env, "_build_init_event", lambda: "init")
+    monkeypatch.setattr(env, "make_runners", runners)
+    monitor = network_env.NetworkEnvMonitor()
+    config = EngineConfig()
+    monkeypatch.setattr(env, "get_engine", lambda: SimpleNamespace(_config=config, _network_monitor=monitor))
+    start = asyncio.create_task(monitor.start())
+    stream = env._run_checks(config, monitor=monitor)
+    try:
+        await ready.wait()
+        assert await anext(stream) == "init"
+        assert '"running"' in await anext(stream)
+        assert '"running"' in await anext(stream)
+        assert "finished-before-network" in await anext(stream)
+        recheck = asyncio.create_task(env.recheck_single("sandbox_registries"))
+        await asyncio.sleep(0)
+        assert not recheck.done()
+        await stream.aclose()
+        assert not start.done()
+        release.set()
+        assert (await recheck)["status"] == "skip"
+        assert checked == [NetworkEnv.CHINA]
+    finally:
+        await stream.aclose()
+        await monitor.stop(start)

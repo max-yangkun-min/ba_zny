@@ -120,6 +120,7 @@ class Engine(
         runner: RunnerPort | None = None,
         user_profile_provider: UserProfileProvider | None = None,
         project_title_callbacks: ProjectTitleCallbacks | None = None,
+        probe_model_service: bool = True,
     ) -> None:
         engine_start = time.perf_counter()
         last_stage = engine_start
@@ -149,7 +150,8 @@ class Engine(
         )
         mark_stage("basic_paths")
 
-        profile = self._initialize_model_config(config)
+        self._probe_model_service_at_init = probe_model_service
+        profile = self._initialize_model_config(config, probe_service=probe_model_service)
         self._session_manager = session_manager or SessionManager(
             self._workspace, default_model=profile.config_id or profile.model
         )
@@ -335,7 +337,7 @@ class Engine(
         self._background_wakeup_tasks: dict[str, asyncio.Task[None]] = {}
         self._network_monitor = NetworkEnvMonitor()
         self._prompt_builder = prompt_builder or PromptBuilder(
-            network_env_getter=lambda: self._network_monitor.current,
+            network_env_getter=lambda: self._network_monitor.current_if_ready,
             services_getter=lambda: self._network_monitor.services,
             agent_name=config.agent_name,
             agent_identity=config.agent_identity,

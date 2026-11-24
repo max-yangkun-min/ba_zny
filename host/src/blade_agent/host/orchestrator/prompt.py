@@ -353,7 +353,7 @@ class PromptBuilder:
     def __init__(
         self,
         *,
-        network_env_getter: Callable[[], NetworkEnv] | None = None,
+        network_env_getter: Callable[[], NetworkEnv | None] | None = None,
         services_getter: Callable[[], list[ServiceInfo]] | None = None,
         internal_services_getter: Callable[[], Mapping[str, str]] | None = None,
         public_services_getter: Callable[[], Mapping[str, str]] | None = None,

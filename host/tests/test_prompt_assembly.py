@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -321,6 +322,18 @@ async def test_stage5_moves_original_dynamic_text_into_contexts() -> None:
         content = contexts[name].value.content
         assert isinstance(content, str)
         assert marker in content, name
+
+    pending = replace(
+        result.assemble_context,
+        network_env=None,
+        services=(ServiceInfo("Mock Center", "http://mock.internal", True, "演示数据"),),
+    )
+    assembly = await builder.assemble(pending, services=_golden_services())
+    contexts = {item.name: item.result for item in assembly.contexts}
+    assert isinstance(contexts["platform-network-reach"], Absent)
+    online = contexts["platform-online-services"]
+    assert isinstance(online, Present)
+    assert "Mock Center" in online.value.content
 
 
 def test_stage5_system_prompt_is_stable_across_dynamic_runtime_changes() -> None:

@@ -128,7 +128,7 @@ def _atom(
 render_network_reach = _atom(
     lambda context: (
         ""
-        if context.is_tool_disabled("bash:Bash", "Bash")
+        if context.network_env is None or context.is_tool_disabled("bash:Bash", "Bash")
         else build_network_reach(context.network_env)
     ),
     kind="platform-services",

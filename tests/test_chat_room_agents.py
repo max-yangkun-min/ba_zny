@@ -320,7 +320,7 @@ def test_mentioned_member_skips_the_gate(
     member = store.get_member(agent_id)
     assert member is not None
 
-    def boom() -> None:
+    def boom(_member) -> None:
         raise AssertionError("被 @ 时不该构造判定客户端")
 
     monkeypatch.setattr(chat_room_agents, "_build_wake_client", boom)
@@ -344,7 +344,7 @@ def test_gate_failure_wakes_the_member(
     member = store.get_member(agent_id)
     assert member is not None
 
-    def boom() -> None:
+    def boom(_member) -> None:
         raise RuntimeError("fast model unavailable")
 
     monkeypatch.setattr(chat_room_agents, "_build_wake_client", boom)

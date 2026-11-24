@@ -27,6 +27,7 @@ class ExtractedModels:
     reasoning_effort_map_by_id: dict[str, dict[str, str | None]] = field(
         default_factory=dict
     )
+    backend: str = ""
 
     def resolve_model_id(self, model: str) -> str | None:
         model = model.strip()
@@ -294,8 +295,11 @@ def extract_model_capabilities(payload: Any) -> ExtractedModels | None:
         if model_id and model_id not in seen:
             seen.add(model_id)
             models.append(model_id)
+    first = data[0] if data else None
+    owner = str(first.get("owned_by", "")).lower() if isinstance(first, dict) else ""
     return ExtractedModels(
         ids=models,
+        backend=next((name for name in ("sglang", "vllm") if name in owner), ""),
         asr_ids=asr_ids,
         input_modalities_by_id=input_modalities_by_id,
         context_window_by_id=context_window_by_id,

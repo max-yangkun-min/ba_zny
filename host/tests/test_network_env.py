@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -9,6 +10,7 @@ import pytest
 from blade_agent.host.network_env import (
     NetworkEnv,
     NetworkEnvMonitor,
+    ServiceInfo,
     probe_network,
     resolve_registry,
 )
@@ -107,4 +109,38 @@ async def test_network_monitor_startup_snapshot_does_not_follow_current() -> Non
         assert monitor.current == NetworkEnv.INTERNATIONAL
         assert monitor.startup == NetworkEnv.CHINA
     finally:
-        monitor.stop()
+        await monitor.stop()
+
+
+@pytest.mark.asyncio
+async def test_services_publish_before_public_probe_and_cancelled_waiter_isolated(monkeypatch) -> None:
+    from blade_agent.host import network_env
+
+    release = asyncio.Event()
+    service = ServiceInfo("Mock Center", "http://mock.internal", True, "演示数据")
+
+    async def probe() -> NetworkEnv:
+        await release.wait()
+        return NetworkEnv.CHINA
+
+    monkeypatch.setattr(network_env, "probe_network", probe)
+    monkeypatch.setattr(network_env, "probe_services", AsyncMock(return_value=[service]))
+    monitor = NetworkEnvMonitor()
+    start = asyncio.create_task(monitor.start())
+    try:
+        # Let start schedule the two probes, then let the mock service publish.
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert monitor.services == [service]
+        assert monitor.current_if_ready is None
+        waiter = asyncio.create_task(monitor.wait_for_startup())
+        await asyncio.sleep(0)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        release.set()
+        assert await monitor.wait_for_startup() == NetworkEnv.CHINA
+        await start
+        assert monitor.current_if_ready == NetworkEnv.CHINA
+    finally:
+        await monitor.stop(start)

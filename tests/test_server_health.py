@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from pathlib import Path
 from threading import Event
 from unittest.mock import AsyncMock, patch
@@ -19,6 +18,9 @@ from blade_agent.server.app import create_app
 from blade_agent.server import deps
 from blade_agent.server.runner_lifecycle import RunnerLifecycle
 from blade_agent.host.db_models import SessionServiceRoute
+
+
+_START_NETWORK_MONITOR = NetworkEnvMonitor.start
 
 
 @pytest.fixture(autouse=True)
@@ -141,29 +143,41 @@ def test_lifespan_does_not_wait_for_search_reconciliation_and_cleans_it_up(
     assert runtime_stopped.is_set()
 
 
-def test_lifespan_initializes_network_before_agent_board_recovery(
-    tmp_path: Path,
-    monkeypatch,
+def test_lifespan_serves_health_while_network_probe_is_pending(
+    tmp_path: Path, monkeypatch, offline_model_http,
 ) -> None:
-    order: list[str] = []
+    from blade_agent.host import network_env
 
-    async def fake_network_start(monitor: NetworkEnvMonitor) -> None:
-        monitor._env = NetworkEnv.CHINA
-        monitor._startup_env = NetworkEnv.CHINA
-        order.append("network")
+    started = Event()
+    recovered = Event()
+    cancelled = Event()
 
-    async def fake_recovery() -> None:
-        order.append("recovery")
+    async def blocked_network_probe() -> NetworkEnv:
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
 
-    monkeypatch.setattr(NetworkEnvMonitor, "start", fake_network_start)
-    monkeypatch.setattr(app_module, "_run_startup_agent_board_recovery", fake_recovery)
+    async def recovery() -> None:
+        recovered.set()
 
-    with _make_client(tmp_path):
-        deadline = time.monotonic() + 1.0
-        while "recovery" not in order and time.monotonic() < deadline:
-            time.sleep(0.01)
+    monkeypatch.setattr(NetworkEnvMonitor, "start", _START_NETWORK_MONITOR)
+    monkeypatch.setattr(network_env, "probe_network", blocked_network_probe)
+    monkeypatch.setattr(network_env, "probe_services", AsyncMock(return_value=[]))
+    monkeypatch.setattr(app_module, "_run_startup_agent_board_recovery", recovery)
+    monkeypatch.setenv("MODEL_ID", "auto")
+    monkeypatch.setenv("BASE_URL", "http://models.invalid/v1")
+    monkeypatch.setenv("API_KEY", "offline-model-probe-test")
 
-    assert order[:2] == ["network", "recovery"]
+    with _make_client(tmp_path) as client:
+        assert started.wait(1)
+        assert recovered.wait(1)
+        assert client.get("/api/health").status_code == 200
+        assert not cancelled.is_set()
+        assert offline_model_http.calls == []
+
+    assert cancelled.is_set()
 
 
 def test_lifespan_preserves_runner_owned_chats_across_server_restart(

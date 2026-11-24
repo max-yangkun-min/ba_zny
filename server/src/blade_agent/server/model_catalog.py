@@ -60,6 +60,7 @@ class EffectiveModel:
     enabled: bool = True
     chat_availability: ChatAvailability = "available"
     disabled_reason: str = ""
+    backend: str = ""
 
     @property
     def supports_vision(self) -> bool:
@@ -362,6 +363,7 @@ def _build_provider_catalog(
                 display_name=override.display_name if override is not None else "",
                 provider_id=provider.id,
                 provider_name=provider.name,
+                backend=capabilities.backend if capabilities is not None else "",
                 input_modalities=modalities,
                 context_window=context_window,
                 supports_reasoning=supports_reasoning,

@@ -676,7 +676,7 @@ def create_app(
                 ),
                 name="admin-trends-rollup",
             )
-        await engine._network_monitor.start()
+        network_startup = asyncio.create_task(engine._network_monitor.start())
         api_key_buffer = get_api_key_last_used_buffer()
         flush_task = asyncio.create_task(
             run_flush_loop(api_key_store, api_key_buffer, interval_seconds=5.0)
@@ -779,7 +779,7 @@ def create_app(
             await get_runner_redis().aclose()
             await close_license_client()
             await close_auth()
-            engine._network_monitor.stop()
+            await engine._network_monitor.stop(network_startup)
             try:
                 from .api_key_middleware import flush_buffer_once
 

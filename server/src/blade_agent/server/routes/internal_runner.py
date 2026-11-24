@@ -506,11 +506,11 @@ def _run_spec_and_prompt(
     model = input.model_override or mode.model_override or config.model or runtime_services.config.default_model
     effective_thinking = (input.thinking_override if input.thinking_override is not None
                           else config.enable_thinking)
-    if effective_thinking is None:
-        effective_thinking = getattr(getattr(engine, "_profile", None), "enable_thinking", None)
     provider = None
     if not tools_only:
-        profile = _read_model_profile(engine, model, lookup.user_id).with_request(LLMRequestConfig(
+        profile = _read_model_profile(engine, model, lookup.user_id)
+        model = profile.config_id or model
+        profile = profile.with_request(LLMRequestConfig(
             enable_thinking=effective_thinking,
             reasoning_level=input.reasoning_level_override,
         ))
@@ -1568,7 +1568,7 @@ async def model_config(
         thinking = input.thinking_override if input.thinking_override is not None else config.enable_thinking
         profile = profile.with_request(LLMRequestConfig(enable_thinking=thinking, reasoning_level=input.reasoning_level_override))
         effective = lookup.model_copy(update={"input": input.model_copy(update={"model_override": selected})})
-        return {"selection": selected, "provider": _runner_provider(profile), "credential": _read_get_credential(effective, engine, profile)}
+        return {"selection": profile.config_id or selected, "provider": _runner_provider(profile), "credential": _read_get_credential(effective, engine, profile)}
     return await asyncio.to_thread(resolve)
 
 

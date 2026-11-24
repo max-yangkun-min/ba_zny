@@ -296,7 +296,7 @@ async def _should_engage(
         return True
 
     try:
-        client = await asyncio.to_thread(_build_wake_client)
+        client = await asyncio.to_thread(_build_wake_client, member)
     except Exception:
         log.warning(
             "room wake gate unavailable, waking member %s", member.id, exc_info=True
@@ -323,17 +323,23 @@ async def _should_engage(
     return not text.startswith("NO")
 
 
-def _build_wake_client() -> Any:
-    """判定用的廉价客户端。
-
-    ``fast_profile()`` 在没配 ``FAST_MODEL`` 时自动回落主模型——这时判定不再便宜，
-    但仍然比开一整轮便宜（一次极短的问答 vs 一整轮带工具的执行）。
-    """
+def _build_wake_client(member: ChatRoomMember) -> Any:
+    """Use the configured fast model or the session owner’s platform default."""
     from blade_agent.host.llm.client import OpenAICompatLLMClient
     from blade_agent.server.deps import get_engine
 
-    config = get_engine()._config
-    return OpenAICompatLLMClient(config.fast_profile(probe_service=False))
+    from blade_agent.server.model_request import resolve_user_model_profile, user_model_profile
+
+    engine = get_engine()
+    config = engine._config
+    fast = config.fast_profile() if config.fast_model else None
+    if fast is not None and fast.model_auth_mode != "current_user":
+        return OpenAICompatLLMClient(fast)
+    owner = engine._resolve_session_user_id(member.session_id) if member.session_id else None
+    if not owner:
+        raise LookupError("协同空间智能体缺少会话归属")
+    profile = user_model_profile(fast, owner) if fast else resolve_user_model_profile(engine, None, owner)
+    return OpenAICompatLLMClient(profile)
 
 
 async def _engage(

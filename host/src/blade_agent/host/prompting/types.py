@@ -48,7 +48,7 @@ class AssembleContext:
     output_schema: dict[str, Any] | None
     workspace: WorkspaceRuntimeContext
     sandbox_ports: tuple[PortMapping, ...]
-    network_env: NetworkEnv
+    network_env: NetworkEnv | None
     services: tuple[ServiceInfo, ...]
     current_date: date
     active_skill_id: str | None = None

@@ -442,7 +442,7 @@ def init_deps(
     runtime_model_config_store = RuntimeModelSettingsStore(user_db)
     model_settings = runtime_model_config_store.load_settings(startup_config)
     model_catalog_service = ModelCatalogService()
-    catalog = model_catalog_service.get(model_settings, force_refresh=True)
+    catalog = model_catalog_service.get(model_settings, refresh_provider_ids=set())
     default_model, _ = resolve_platform_default(model_settings, catalog)
     default_catalog_item = catalog.get(default_model)
     config = merge_model_config(
@@ -476,11 +476,12 @@ def init_deps(
         memory_client=memory_client,
         user_profile_provider=user_profile_provider,
         project_title_callbacks=_project_title_callbacks(agent_board_store),
+        probe_model_service=False,
     )
     engine.set_ba_version_resolver(server_version)
     from .model_runtime import apply_runtime_model_settings
 
-    apply_runtime_model_settings(engine, model_settings, catalog)
+    apply_runtime_model_settings(engine, model_settings, catalog, probe_service=False)
     engine.set_account_pat_resolver(
         lambda user_id: get_registry_pat_for_user_async(user_id)
     )
