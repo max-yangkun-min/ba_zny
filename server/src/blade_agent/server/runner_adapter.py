@@ -141,6 +141,9 @@ class RunnerAdapter:
         try:
             return await self.client.request("history/" + operation, {"session_id": session_id, **payload}, timeout=None)
         except httpx.HTTPStatusError as error:
+            if operation == "delete" and payload.get("storage_cleanup") and error.response.status_code == 409:
+                from fastapi import HTTPException
+                raise HTTPException(409, error.response.json()["detail"]) from error
             if operation != "checkpoint":
                 raise
             from fastapi import HTTPException

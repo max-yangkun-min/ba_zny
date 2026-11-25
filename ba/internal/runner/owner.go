@@ -273,6 +273,7 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		if claim.Request.ModelRecoveryFrom != "" {
 			record.Extra["model_recovery_from"] = quoted(claim.Request.ModelRecoveryFrom)
 		}
+		handle.runStart = writer.JournalEnd()
 		if _, err = writer.AppendImagesBatch(prepareCtx, append([]sessions.Entry{record}, approval...)); err != nil {
 			return nil, err
 		}
@@ -658,11 +659,18 @@ func (h *RunHandle) appendEnd(ctx context.Context, outcome sessions.RunOutcome) 
 	if outcome.Status == "" {
 		return fmt.Errorf("run status is required")
 	}
-	entries, err := h.Entries()
+	if h == nil || h.writer == nil {
+		return errors.New("session is not owned")
+	}
+	entries, err := h.writer.EntriesSince(context.WithoutCancel(ctx), h.runStart)
 	if err != nil {
 		return err
 	}
 	outcome = completeOutcome(entries, h.runID, outcome, time.Now())
+	outcome.Output, err = h.writer.ResolveToolResult(outcome.Output)
+	if err != nil {
+		return err
+	}
 	record, err := sessions.RunEndEntry(h.runID, outcome)
 	if err != nil {
 		return err

@@ -30,6 +30,7 @@ type Reader struct {
 	driver                 Driver
 	userIDResolver         UserIDResolver
 	userHomeProductionOnly bool
+	refreshSearch          func(context.Context, []string)
 }
 
 func NewReader(db *sql.DB, driver Driver) *Reader { return &Reader{db: db, driver: driver} }
@@ -208,24 +209,24 @@ func (r *Reader) Count(ctx context.Context, o ListOptions) (int, error) {
 
 func (r *Reader) sessionFilters(o ListOptions) ([]string, []any) {
 	var args []any
-	w := []string{`(parent_session_id IS NULL OR NOT subagent_readonly)`, `NOT EXISTS (SELECT 1 FROM scheduled_task_sessions st WHERE st.session_id=sessions.id)`}
+	w := []string{`(sessions.parent_session_id IS NULL OR NOT sessions.subagent_readonly)`, `NOT EXISTS (SELECT 1 FROM scheduled_task_sessions st WHERE st.session_id=sessions.id)`}
 	add := func(s string, v any) { args = append(args, v); w = append(w, s+r.bind(len(args))) }
 	if o.ViewerUserID != nil {
-		add("user_id = ", *o.ViewerUserID)
+		add("sessions.user_id = ", *o.ViewerUserID)
 	} else if o.UserID != nil {
-		add("user_id = ", *o.UserID)
+		add("sessions.user_id = ", *o.UserID)
 	}
 	if o.ChatGroupID != nil {
 		if *o.ChatGroupID == "none" {
-			w = append(w, "chat_group_id IS NULL")
+			w = append(w, "sessions.chat_group_id IS NULL")
 		} else {
-			add("chat_group_id = ", *o.ChatGroupID)
+			add("sessions.chat_group_id = ", *o.ChatGroupID)
 		}
 	}
 	if o.SolutionID != nil {
 		prefix := solutionIdentityPrefix(*o.SolutionID)
 		args = append(args, *o.SolutionID, prefix, prefix)
-		w = append(w, "(solution_id = "+r.bind(len(args)-2)+" OR substr(solution_identity_json,1,length("+r.bind(len(args)-1)+")) = "+r.bind(len(args))+")")
+		w = append(w, "(sessions.solution_id = "+r.bind(len(args)-2)+" OR substr(sessions.solution_identity_json,1,length("+r.bind(len(args)-1)+")) = "+r.bind(len(args))+")")
 	}
 	if o.LegacyTemplatePrefix != nil {
 		var alternatives []string
@@ -237,7 +238,7 @@ func (r *Reader) sessionFilters(o ListOptions) ([]string, []any) {
 				"solution_id": alias.solution, "source_ref": map[string]string{"source": "builtin", "name": alias.solution},
 			})
 			args = append(args, string(identity), alias.solution)
-			alternatives = append(alternatives, "(solution_identity_json = "+r.bind(len(args)-1)+" OR ((solution_identity_json IS NULL OR solution_identity_json = '') AND solution_id = "+r.bind(len(args))+"))")
+			alternatives = append(alternatives, "(sessions.solution_identity_json = "+r.bind(len(args)-1)+" OR ((sessions.solution_identity_json IS NULL OR sessions.solution_identity_json = '') AND sessions.solution_id = "+r.bind(len(args))+"))")
 		}
 		if len(alternatives) == 0 {
 			w = append(w, "1 = 0")
@@ -246,7 +247,7 @@ func (r *Reader) sessionFilters(o ListOptions) ([]string, []any) {
 		}
 	}
 	if o.SolutionIdentityJSON != nil {
-		add("solution_identity_json = ", *o.SolutionIdentityJSON)
+		add("sessions.solution_identity_json = ", *o.SolutionIdentityJSON)
 	}
 	return w, args
 }

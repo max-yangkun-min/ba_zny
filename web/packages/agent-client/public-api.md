@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 262 个公开声明。
+共 263 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -1809,6 +1809,7 @@ setMiniappHidden: (name: string, hidden: boolean) => Promise<PackProfile>
 
 ```ts
 content_match_truncated: boolean | undefined
+indexing: boolean | undefined
 items: SessionInfo[]
 limit: number
 offset: number
@@ -2323,6 +2324,13 @@ viewer_role: "owner" | "viewer" | undefined
 workspace_path: string | null | undefined
 ```
 
+## `SessionHistoryPage` (interface)
+
+```ts
+nodes: HistoryNode[]
+total: number
+```
+
 ## `SessionInfo` (type)
 
 ```ts
@@ -2448,6 +2456,7 @@ getSessionCheckpoints: (sessionId: string, init?: RequestInit) => Promise<{ node
 getSessionConfiguration: (sessionId: string, init?: RequestInit) => Promise<SessionConfiguration>
 getSessionContextStats: (sessionId: string, init?: RequestInit) => Promise<SessionContextStats>
 getSessionHistory: (sessionId: string, init?: RequestInit) => Promise<SessionHistory>
+getSessionHistoryPage: (sessionId: string, page: { offset: number; limit: number; }, init?: RequestInit) => Promise<SessionHistoryPage>
 getSessionPluginConfig: (sessionId: string, name: string, init?: RequestInit, scope?: "personal" | "global") => Promise<{ plugin: string; config: SessionPluginConfigState; can_configure_global?: boolean; host?: SessionPluginHostState | null; }>
 getSessionTasks: (sessionId: string) => Promise<Task[]>
 getSessionTurnCommands: (sessionId: string) => Promise<HistoricalCommand[]>

@@ -193,6 +193,10 @@ var routes = append(cloneRoutes(unitRoutes), []route{
 	{path: "/api/plugin-mentions/{operation}", methods: []string{http.MethodPost}},
 	{path: pluginToolsPath, methods: []string{http.MethodPost}},
 	{path: pluginHostPath, methods: []string{http.MethodGet, http.MethodPost}},
+	{path: "/api/admin/storage/sessions", methods: []string{http.MethodGet}},
+	{path: "/api/admin/storage/compact", methods: []string{http.MethodPost}},
+	{path: "/api/admin/storage/delete", methods: []string{http.MethodPost}},
+	{path: "/api/admin/storage/jobs/{job_id}", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/console", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/console/sandboxes", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/console/users", methods: []string{http.MethodGet}},
@@ -1022,6 +1026,18 @@ func Run(args []string) error {
 	browserHandler := newSessionBrowser()
 	configureSessionBrowser(browserHandler, database, driver == sessions.PostgreSQL, publicConfigHandler, runnerQuery)
 	sessionReader := sessions.NewReader(database, driver)
+	refreshSearch := func(ctx context.Context, ids []string) {
+		ctx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		var result struct{}
+		if err := runnerQuery.SessionMaintenance(ctx, map[string]any{
+			"operation": "search-refresh", "session_ids": ids,
+		}, &result); err != nil {
+			log.Printf("request search index refresh: %v", err)
+		}
+	}
+	sessionReader.SetSearchRefresh(refreshSearch)
+	sessionHandler.reader.SetSearchRefresh(refreshSearch)
 	portProxy := NewSandboxPortProxy(
 		authClient, database,
 		sandboxports.NewStore(database, driver == sessions.PostgreSQL), oauthConfig.Config)
@@ -1288,6 +1304,13 @@ func Run(args []string) error {
 		return backgroundBSSCommand(database, driver == sessions.PostgreSQL, user, task)
 	}}
 	originHTTP := &actionOriginHandler{store: &actiongate.Store{DB: database, Postgres: driver == sessions.PostgreSQL}, identity: consoleAuth, key: serviceKey}
+	runnerQueue := runner.NewRedisClient(*redisOptions)
+	defer runnerQueue.Client.Close()
+	maintenanceQuery := retainedRunnerMaintenance{Fallback: retainedWorker, Key: serviceKey}
+	storageHTTP := &adminStorageHandler{
+		console: consoleHandler, maintenance: maintenanceQuery,
+		store: sessions.StorageGovernance{DB: database, Workspace: configuration.Workspace, Activity: runnerQueue},
+	}
 	activeRoutes := cloneRoutes(routes)
 	bindUnitRoutes(activeRoutes, unitHTTP)
 	frontendHandler := NewFrontendHandler(configuration.FrontendDist)
@@ -1349,6 +1372,8 @@ func Run(args []string) error {
 			activeRoutes[i].handler = pluginFiles
 		case pluginToolsPath, "/api/plugin-mentions/{operation}":
 			activeRoutes[i].handler = pluginHTTP
+		case "/api/admin/storage/sessions", "/api/admin/storage/compact", "/api/admin/storage/delete", "/api/admin/storage/jobs/{job_id}":
+			activeRoutes[i].handler = storageHTTP
 		case "/api/sessions/console", "/api/sessions/console/sandboxes", "/api/sessions/console/users", "/api/sessions/console/snapshot", "/api/sessions/console/{console_id}/series":
 			activeRoutes[i].handler = consoleHandler
 		case extraInfoByTaskPath, extraInfoPostPath, extraInfoGetPath:
@@ -1525,8 +1550,6 @@ func Run(args []string) error {
 			activeRoutes[i].handler = socketGateway.Handler()
 		}
 	}
-	runnerQueue := runner.NewRedisClient(*redisOptions)
-	defer runnerQueue.Client.Close()
 	defer socketGateway.Close()
 	packHTTP.notify = socketGateway.EmitRoom
 	unitHTTP.broadcast = socketGateway.EmitAll
@@ -1587,7 +1610,6 @@ func Run(args []string) error {
 	runnerMux.Handle("POST /api/internal/runner/feedback", feedbackRunnerHandler(
 		platformRouter, consoleAuth, sessionOwner))
 	runnerMux.HandleFunc("POST /api/internal/runner/plugins/publish", pluginInternal.publish)
-	maintenanceQuery := retainedRunnerMaintenance{Fallback: retainedWorker, Key: serviceKey}
 	runnerFinalizer := NewRunnerFinalizerWithQuery(runnerConsumer, runnerWrites, runnerQuery, backgroundHandler.taskCommand)
 	runnerFinalizer.AfterCommit = runnerFinalizationNotifier(runnerConsumer, socketGateway.EmitRoom)
 	maintenanceDriver := RegisterRunnerMaintenanceHandlers(runnerMux, runnerConsumer, runnerWrites, runnerFinalizer)

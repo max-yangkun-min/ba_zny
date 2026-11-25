@@ -644,7 +644,8 @@ func materializeExternalEntriesWithContext(ctx context.Context, open historyOpen
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !externalizedKind(entries[i].Kind) || len(entries[i].Message) == 0 {
+		name, contentStart, contentEnd, ok := toolResultReference(entries[i].Kind, entries[i].Message)
+		if !ok {
 			continue
 		}
 		if len(userOnly) > 0 && userOnly[0] {
@@ -655,26 +656,15 @@ func materializeExternalEntriesWithContext(ctx context.Context, open historyOpen
 				continue
 			}
 		}
-		var content string
-		contentStart, contentEnd, ok := objectFieldRange(entries[i].Message, "content")
-		if !ok || contentEnd-contentStart < len(fileRefPrefix)+2 {
-			continue
-		}
-		raw := entries[i].Message[contentStart:contentEnd]
-		if !bytes.HasPrefix(raw, []byte("\""+fileRefPrefix)) && !bytes.ContainsRune(raw[:len(fileRefPrefix)+1], '\\') {
-			continue
-		}
-		if json.Unmarshal(raw, &content) != nil || !strings.HasPrefix(content, fileRefPrefix) {
-			continue
-		}
-		name := strings.TrimPrefix(content, fileRefPrefix)
-		if name == "" || strings.ContainsAny(name, `/\\`) || filepath.Base(name) != name {
+		if !validToolResultName(name) {
 			if len(userOnly) > 0 && userOnly[0] {
 				replaceEntryMessageContent(&entries[i], contentStart, contentEnd, []byte(`""`))
 			}
 			continue
 		}
-		f, err := open(filepath.Join(toolResultDir, name))
+		text, err := readToolResult(open, name, func(f *os.File) ([]byte, error) {
+			return io.ReadAll(historyContextReader{ctx, f})
+		})
 		if errors.Is(err, os.ErrNotExist) {
 			if len(userOnly) > 0 && userOnly[0] {
 				replaceEntryMessageContent(&entries[i], contentStart, contentEnd, []byte(`""`))
@@ -684,19 +674,6 @@ func materializeExternalEntriesWithContext(ctx context.Context, open historyOpen
 		if err != nil {
 			return err
 		}
-		data, readErr := io.ReadAll(historyContextReader{ctx, f})
-		closeErr := f.Close()
-		if readErr != nil {
-			return readErr
-		}
-		if closeErr != nil {
-			return closeErr
-		}
-		if !utf8.Valid(data) {
-			return errors.New("tool result is not valid UTF-8")
-		}
-		text := strings.ReplaceAll(string(data), "\r\n", "\n")
-		text = strings.ReplaceAll(text, "\r", "\n")
 		b, err := json.Marshal(text)
 		if err != nil {
 			return err

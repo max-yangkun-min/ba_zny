@@ -194,8 +194,11 @@ def test_export_pins_prefix_and_closes_refs_added_after_enumeration(tmp_path):
     data = b'"frozen prompt"'
     digest = hashlib.sha256(data).hexdigest()
     (history / "run-spec-fields" / (digest + ".json")).write_bytes(data)
+    provider = b'{"model":"frozen"}'
+    provider_digest = hashlib.sha256(provider).hexdigest()
+    (history / "run-spec-fields" / (provider_digest + ".json")).write_bytes(provider)
     record = {"kind": "run_start", "run_spec": {"model": "frozen"},
-              "run_spec_fields": {"version": 1, "fields": {"system_prompt": digest}}}
+              "run_spec_fields": {"version": 1, "fields": {"system_prompt": digest, "provider": provider_digest}}}
     with (history / "session.jsonl").open("a") as stream:
         stream.write(json.dumps(record) + "\n")
     iterator = _iter_session_export_zip("s1", {}, files, sources)
@@ -207,7 +210,10 @@ def test_export_pins_prefix_and_closes_refs_added_after_enumeration(tmp_path):
     archived = archive.read("s1/.blade/history/session.jsonl")
     assert b"later" not in archived
     assert archive.read("s1/.blade/history/run-spec-fields/" + digest + ".json") == data
-    assert resolve_frozen_run_spec(history, json.loads(archived.splitlines()[-1]))["system_prompt"] == "frozen prompt"
+    assert archive.read("s1/.blade/history/run-spec-fields/" + provider_digest + ".json") == provider
+    assert resolve_frozen_run_spec(history, json.loads(archived.splitlines()[-1])) == {
+        "model": "frozen", "system_prompt": "frozen prompt", "provider": {"model": "frozen"},
+    }
     (history / "run-spec-fields" / (digest + ".json")).unlink()
     with pytest.raises(FileNotFoundError):
         _iter_session_export_zip("s1", {}, files, sources)

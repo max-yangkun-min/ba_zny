@@ -23,7 +23,11 @@ from pydantic_core import ValidationError
 from starlette.responses import StreamingResponse
 
 from blade_agent.host.sessions import SessionManager
-from blade_agent.host.sessions.frozen_fields import frozen_field_refs_json, read_frozen_field
+from blade_agent.host.sessions.frozen_fields import (
+    history_export_refs_json,
+    read_frozen_field,
+    read_tool_result,
+)
 from blade_agent.host.solutions import (
     BuiltinSolutionRef,
     CreateFromSessionSnapshot,
@@ -300,7 +304,7 @@ def _pin_export_history(files_by_root):
                 committed = 0
                 for line in snapshot:
                     try:
-                        refs = frozen_field_refs_json(line)
+                        refs, tool_result_name = history_export_refs_json(line)
                     except ValidationError:
                         if not line.endswith(b"\n"):
                             break
@@ -310,6 +314,16 @@ def _pin_export_history(files_by_root):
                         asset = history_root / "run-spec-fields" / (digest + ".json")
                         if asset not in snapshots:
                             raw = read_frozen_field(history_root, digest)
+                            pinned = tempfile.TemporaryFile()
+                            snapshots[asset] = pinned
+                            pinned.write(raw)
+                            pinned.seek(0)
+                        if asset not in files:
+                            files.append(asset)
+                    if tool_result_name is not None:
+                        asset = history_root / "tool-results" / tool_result_name
+                        if asset not in snapshots:
+                            raw = read_tool_result(history_root, tool_result_name)
                             pinned = tempfile.TemporaryFile()
                             snapshots[asset] = pinned
                             pinned.write(raw)
@@ -752,7 +766,15 @@ def _import_session_zip_file(
                 target = _resolve_import_target(session_metadata_root, blade_rel)
                 if blade_rel.startswith("history/"):
                     history_rel = blade_rel[len("history/"):]
-                    if any(part.startswith(".") and part.endswith(".lock") for part in Path(history_rel).parts):
+                    history_parts = Path(history_rel).parts
+                    if (
+                        history_rel == "window-checkpoint.json"
+                        or (len(history_parts) == 1 and history_rel.startswith(".storage-compact-"))
+                        or any(
+                            part.startswith(".") and (part.endswith(".lock") or part.endswith(".tmp"))
+                            for part in history_parts
+                        )
+                    ):
                         continue
                     if history_rel == "session.jsonl":
                         imported_history = member
@@ -778,11 +800,19 @@ def _import_session_zip_file(
                 shutil.copyfileobj(src, dst)
         if imported_history is not None:
             with ExitStack() as sources:
-                engine.session_manager.import_history(
-                    session_id, sources.enter_context(zf.open(imported_history)),
-                    children={name: sources.enter_context(zf.open(member)) for name, member in imported_children.items()},
-                    assets={name: sources.enter_context(zf.open(member)) for name, member in imported_assets.items()},
-                )
+                try:
+                    engine.session_manager.import_history(
+                        session_id, sources.enter_context(zf.open(imported_history)),
+                        children={name: sources.enter_context(zf.open(member)) for name, member in imported_children.items()},
+                        assets={name: sources.enter_context(zf.open(member)) for name, member in imported_assets.items()},
+                    )
+                except Exception as import_exc:
+                    response = getattr(import_exc, "response", None)
+                    if isinstance(import_exc, ValueError) or (
+                        response is not None and getattr(response, "status_code", None) == 400
+                    ):
+                        raise HTTPException(400, "归档中的会话历史无效或不完整") from import_exc
+                    raise
     except Exception as exc:
         try:
             workspace = engine.session_manager.default_workspace_for_session(session_id)

@@ -199,6 +199,7 @@ class SessionQueryPage(BaseModel):
     limit: int
     offset: int
     content_match_truncated: bool | None = None
+    indexing: bool | None = None
 
 
 class TurnContentBlock(BaseModel):
@@ -311,6 +312,11 @@ class SessionQueryHistory(BaseModel):
     branches: list[str]
 
 
+class SessionHistoryPage(BaseModel):
+    nodes: list[SessionHistoryNode]
+    total: int
+
+
 class SessionTurnIndexItem(BaseModel):
     entry_id: str
     preview: str
@@ -419,8 +425,14 @@ async def get_turns(
     _go_owned_route()
 
 
-@router.get("/{session_id}/history", response_model=SessionQueryHistory)
-async def get_history(session_id: str, user_id: str = Depends(get_current_user_id)):
+@router.get("/{session_id}/history", response_model=SessionQueryHistory | SessionHistoryPage)
+async def get_history(
+    session_id: str,
+    offset: int | None = Query(default=None, ge=0),
+    limit: int | None = Query(default=None, ge=1, le=100),
+    user_id: str = Depends(get_current_user_id),
+):
+    """With offset or limit, return a page of active, non-deprecated conversation nodes."""
     _go_owned_route()
 
 

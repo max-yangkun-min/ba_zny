@@ -40,8 +40,10 @@ func TestAppendImagesKeepsModelTextAndExternalizesFrozenInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), "data:image/") || strings.Contains(string(data), "__FILE__:") {
-		t.Fatal("run snapshot stored inline image or leaked large-text file reference")
+	messageLine, startLine, _ := strings.Cut(string(data), "\n")
+	if strings.Contains(string(data), "data:image/") || !strings.Contains(messageLine, "__FILE__:") ||
+		strings.Contains(startLine, "__FILE__:") {
+		t.Fatal("expected an externalized message and an image-normalized run snapshot")
 	}
 	assets, err := os.ReadDir(filepath.Join(root, "media"))
 	if err != nil || len(assets) != 1 {

@@ -516,7 +516,8 @@ def _export_in_thread(
     try:
         project_id = project.id
         user_id = project.user_id
-        root_name = f"{project.name}-export"
+        safe_root = re.sub(r"[/\\]+", "-", (project.name or "").strip()).strip("-") or "project"
+        root_name = f"{safe_root}-export"
 
         queue.put(
             _sse(
@@ -1031,9 +1032,12 @@ def _restore_project_from_tar(
         extra_dirs.append((dir_name, target))
 
     _mkdir_import_dir(host_dir, rollback)
+    imported_project_name = str(project_meta.get("name", "导入的项目")).strip() or "导入的项目"
+    if "/" in imported_project_name or "\\" in imported_project_name:
+        raise HTTPException(400, "项目名称不能包含斜杠（/ 或 \\）")
     project = store.create(
         user_id=user_id,
-        name=project_meta.get("name", "导入的项目"),
+        name=imported_project_name,
         description=project_meta.get("description", ""),
         workspace_path=workspace_path,
         create_mode=project_meta.get("create_mode", "blank"),
@@ -1699,7 +1703,13 @@ def _import_session_history(engine, tf: tarfile.TarFile, session_prefix: str, se
             else:
                 assets[relative] = stream
         if history is not None:
-            engine.session_manager.import_history(session_id, history, children=children, assets=assets)
+            try:
+                engine.session_manager.import_history(session_id, history, children=children, assets=assets)
+            except Exception as exc:
+                response = getattr(exc, "response", None)
+                if isinstance(exc, ValueError) or (response is not None and getattr(response, "status_code", None) == 400):
+                    raise HTTPException(400, "归档中的会话历史无效或不完整") from exc
+                raise
 
 
 def _mkdir_import_dir(path: Path, rollback: ExitStack) -> None:

@@ -19993,6 +19993,7 @@
   },
   "/api/sessions/{session_id}/history": {
    "get": {
+    "description": "With offset or limit, return a page of active, non-deprecated conversation nodes.",
     "operationId": "get_history_api_sessions__session_id__history_get",
     "parameters": [
      {
@@ -20003,6 +20004,41 @@
        "title": "Session Id",
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "offset",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "minimum": 0,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Offset"
+      }
+     },
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maximum": 100,
+         "minimum": 1,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Limit"
+      }
      }
     ],
     "responses": {
@@ -20010,7 +20046,15 @@
       "content": {
        "application/json": {
         "schema": {
-         "$ref": "#/components/schemas/SessionQueryHistory"
+         "anyOf": [
+          {
+           "$ref": "#/components/schemas/SessionQueryHistory"
+          },
+          {
+           "$ref": "#/components/schemas/SessionHistoryPage"
+          }
+         ],
+         "title": "Response Get History Api Sessions  Session Id  History Get"
         }
        }
       },
@@ -33981,6 +34025,27 @@
    "title": "SessionHistoryNode",
    "type": "object"
   },
+  "SessionHistoryPage": {
+   "properties": {
+    "nodes": {
+     "items": {
+      "$ref": "#/components/schemas/SessionHistoryNode"
+     },
+     "title": "Nodes",
+     "type": "array"
+    },
+    "total": {
+     "title": "Total",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "nodes",
+    "total"
+   ],
+   "title": "SessionHistoryPage",
+   "type": "object"
+  },
   "SessionMemoryRequest": {
    "properties": {
     "memory_enabled": {
@@ -34773,6 +34838,17 @@
       }
      ],
      "title": "Content Match Truncated"
+    },
+    "indexing": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Indexing"
     },
     "items": {
      "items": {

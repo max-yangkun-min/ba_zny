@@ -1437,3 +1437,104 @@ func TestDisplayHistoryMatchesFullLoader(t *testing.T) {
 		t.Fatalf("display history changed: %v\ngot: %#v\nwant: %#v", err, got, want)
 	}
 }
+
+func TestHistoryPageMatchesActiveNonDeprecatedNodes(t *testing.T) {
+	root, path := replayFile(t, `{"kind":"session_header","id":"s1","log_seq":1}
+{"kind":"message","id":"u","log_seq":2,"message":{"role":"user","content":"question"}}
+{"kind":"message","id":"old","parent_id":"u","log_seq":3,"message":{"role":"assistant","content":"old","_usage":{"total_tokens":9007199254740995}}}
+{"kind":"rewind_marker","target_id":"u","log_seq":4}
+{"kind":"context","id":"context","parent_id":"u","log_seq":5,"message":{"role":"user","content":"injected"}}
+{"kind":"message","id":"a","parent_id":"context","log_seq":6,"message":{"role":"assistant","content":[{"type":"text","text":"working"}],"tool_calls":[{"function":{"name":"Read"}}],"_usage":{"total_tokens":9007199254740998}}}
+{"kind":"message","id":"tool","parent_id":"a","log_seq":7,"message":{"role":"tool","content":"__FILE__:tool.txt"}}
+{"kind":"message","id":"hidden","parent_id":"tool","log_seq":8,"message":{"role":"assistant","content":"hidden"}}
+{"kind":"mark_deprecated","entry_ids":["hidden","tool"],"log_seq":9}
+{"kind":"restore_deprecated","entry_ids":["tool"],"log_seq":10}
+`)
+	dir := filepath.Join(filepath.Dir(path), "tool-results")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "tool.txt"), []byte("tool result"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	database := sessionHandlerDB(t)
+	if _, err := database.Exec(`INSERT INTO sessions (id,intent,status,created_at,updated_at,user_id) VALUES ('s1','','created','','','u1')`); err != nil {
+		t.Fatal(err)
+	}
+	migration, err := os.ReadFile("../../../server/alembic/versions/e74c92b1a603_session_history_projection.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ddl := range strings.Split(string(migration), `"""`) {
+		if strings.HasPrefix(strings.TrimSpace(ddl), "CREATE TABLE") {
+			if _, err := database.Exec(ddl); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	loader := NewFileHistoryLoader(root)
+	loader.Projection = sessions.NewHistoryProjection(database)
+	h, err := NewHistoryHandler(loader, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(query string) map[string]any {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.History(w, requestForHistory("/api/sessions/s1/history"+query))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s status=%d body=%s", query, w.Code, w.Body)
+		}
+		return decodeResponse(t, w).(map[string]any)
+	}
+	check := func() {
+		t.Helper()
+		full := get("")
+		byID := make(map[string]map[string]any)
+		for _, raw := range full["nodes"].([]any) {
+			node := raw.(map[string]any)
+			byID[node["id"].(string)] = node
+		}
+		active := map[string]bool{}
+		for id, _ := full["active_branch"].(string); id != ""; {
+			active[id] = true
+			id, _ = byID[id]["parent_id"].(string)
+		}
+		want := []any{}
+		for _, raw := range full["nodes"].([]any) {
+			node := raw.(map[string]any)
+			role := node["role"]
+			if active[node["id"].(string)] && node["kind"] != "context" && node["is_deprecated"] == false &&
+				(role == "user" || role == "assistant" || role == "tool") {
+				want = append(want, node)
+			}
+		}
+		for offset := 0; offset <= len(want)+1; offset++ {
+			page := get(fmt.Sprintf("?offset=%d&limit=1", offset))
+			if !reflect.DeepEqual(page["nodes"], want[min(offset, len(want)):min(offset+1, len(want))]) ||
+				page["total"] != float64(len(want)) {
+				t.Fatalf("page %d: %+v; full filtered: %+v", offset, page, want)
+			}
+		}
+	}
+	check()
+	var refs int
+	if err := database.QueryRow(`SELECT COUNT(*) FROM session_history_query_refs WHERE ref_kind='history_node'`).Scan(&refs); err != nil || refs != 3 {
+		t.Fatalf("expected three durable page offsets, got %d: %v", refs, err)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteString(`{"kind":"message","id":"next","parent_id":"hidden","log_seq":11,"message":{"role":"assistant","content":"next","_usage":{"total_tokens":9007199254741005}}}
+{"kind":"mark_deprecated","entry_ids":["a"],"log_seq":12}
+`)
+	closeErr := f.Close()
+	if err != nil || closeErr != nil {
+		t.Fatal(err, closeErr)
+	}
+	check()
+	// The journal fallback must give the same page if the projection is unavailable.
+	h.loader = NewFileHistoryLoader(root)
+	check()
+}

@@ -51,6 +51,9 @@ func (w *Writer) ImportHistory(ctx context.Context, data []byte, children map[st
 		return Entry{}, errors.New("history writer is unavailable")
 	}
 
+	if err := removeWindowCheckpoint(w.root); err != nil {
+		return Entry{}, err
+	}
 	if cut := bytes.LastIndexByte(data, '\n') + 1; cut < len(data) {
 		tail, err := ReadFrom(bytes.NewReader(data[cut:]))
 		if err != nil || len(tail) != 1 {
@@ -62,6 +65,23 @@ func (w *Writer) ImportHistory(ctx context.Context, data []byte, children map[st
 		return Entry{}, err
 	}
 	if err := validateFrozenRunFields(w.root, entries); err != nil {
+		return Entry{}, err
+	}
+	checkedResults := make(map[string]bool)
+	checkToolResults := func(entries []Entry) error {
+		for _, entry := range entries {
+			name, _, _, ok := toolResultReference(entry.Kind, entry.Message)
+			if !ok || checkedResults[name] {
+				continue
+			}
+			if err := ValidateHistoryAsset(w.root.Name(), toolResultDir+"/"+name); err != nil {
+				return fmt.Errorf("imported tool result %q: %w", name, err)
+			}
+			checkedResults[name] = true
+		}
+		return nil
+	}
+	if err := checkToolResults(entries); err != nil {
 		return Entry{}, err
 	}
 	high, epoch := w.next, w.epoch
@@ -90,6 +110,9 @@ func (w *Writer) ImportHistory(ctx context.Context, data []byte, children map[st
 			return Entry{}, fmt.Errorf("child %s: %w", name, err)
 		}
 		if err := validateFrozenRunFields(w.root, childEntries); err != nil {
+			return Entry{}, fmt.Errorf("child %s: %w", name, err)
+		}
+		if err := checkToolResults(childEntries); err != nil {
 			return Entry{}, fmt.Errorf("child %s: %w", name, err)
 		}
 	}
@@ -154,6 +177,7 @@ func (w *Writer) ImportHistory(ctx context.Context, data []byte, children map[st
 	}
 	w.next = high + 1
 	w.epoch = epoch + 1
+	w.windowAnchor, w.windowIDs = windowAnchor{}, nil
 	if w.publish != nil {
 		w.publishBestEffort(ctx, receipt)
 	}

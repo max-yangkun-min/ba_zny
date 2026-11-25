@@ -118,6 +118,10 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 				}
 				writeRunnerError(w, err)
 			}
+			if operation == "delete" && string(request["storage_cleanup"]) == "true" {
+				deleteIdleStorageSession(w, r, sid, writes, c, query)
+				return
+			}
 			var writer *sessions.Writer
 			var err error
 			if operation == "purge" {

@@ -245,3 +245,87 @@ def test_import_rejects_invalid_archive_paths(tmp_path, monkeypatch, member, det
     assert (caught.value.status_code, caught.value.detail) == (400, detail)
     assert deleted == ["s"]
     assert not workspace.exists()
+
+
+def test_zip_import_ignores_transient_history_artifacts(tmp_path):
+    manager = _manager(tmp_path / "sessions")
+    path = tmp_path / "input.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("old/.blade/history/session.jsonl", '{"kind":"session_header","id":"old"}\n')
+        archive.writestr("old/.blade/history/window-checkpoint.json", "{}")
+        archive.writestr("old/.blade/history/.storage-compact-123", "tmp")
+        archive.writestr("old/.blade/history/.storage-compact-123.original", "bak")
+        archive.writestr("old/.blade/history/.session.jsonl.lock", "lock")
+        archive.writestr("old/.blade/history/tool-results/.asset-abc.tmp", "tmp")
+        archive.writestr("old/.blade/history/run-spec-fields/.asset-abc.tmp", "tmp")
+        archive.writestr("old/.blade/history/media/.image-abc.tmp", "tmp")
+        archive.writestr("old/.blade/history/tool-results/valid.txt", "ok")
+
+    staged_names: list[str] = []
+
+    def write(sid, _operation, payload):
+        with zipfile.ZipFile(manager.blade_meta_dir(sid) / payload["archive"]) as staged:
+            staged_names.extend(staged.namelist())
+        return {}
+
+    manager.set_history_writer(write)
+    engine = SimpleNamespace(
+        session_manager=manager,
+        create_session=lambda *_args, **_kwargs: "s",
+        get_session_sandbox=lambda _sid: tmp_path / "workspace",
+    )
+    assert import_session_zip(engine, path, user_id="user") == {"session_id": "s"}
+    assert sorted(staged_names) == ["session.jsonl", "tool-results/valid.txt"]
+
+
+def test_pin_export_history_closes_and_validates_tool_results(tmp_path):
+    import hashlib
+    from blade_agent.server.routes._session_import_export import _pin_export_history
+
+    meta = tmp_path / ".blade"
+    history = meta / "history"
+    (history / "subagents").mkdir(parents=True)
+    (history / "tool-results").mkdir(parents=True)
+    root_log = history / "session.jsonl"
+    child_log = history / "subagents" / "agent-qa.jsonl"
+    body = "tool output\n" * 200
+    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    asset_name = f"{digest}.txt"
+    asset_path = history / "tool-results" / asset_name
+    asset_path.write_text(body, encoding="utf-8")
+
+    root_log.write_text('{"kind":"session_header","id":"s1"}\n', encoding="utf-8")
+    child_log.write_text(
+        json.dumps({"kind": "message", "id": "m1", "message": {"role": "tool", "content": f"__FILE__:{asset_name}"}})
+        + "\n",
+        encoding="utf-8",
+    )
+
+    files = [root_log, child_log]
+    snapshots = _pin_export_history([(_SessionExportRoot(meta, "p/sessions/s1/.blade"), files)])
+    try:
+        assert asset_path in files
+        assert snapshots[asset_path].read() == body.encode("utf-8")
+    finally:
+        for snap in snapshots.values():
+            snap.close()
+
+    # Corrupt digest must fail export pinning
+    asset_path.write_text("tampered", encoding="utf-8")
+    with pytest.raises(ValueError, match="digest"):
+        _pin_export_history([(_SessionExportRoot(meta, "p/sessions/s1/.blade"), [root_log, child_log])])
+
+    # Missing tool result referenced by subagent must fail export pinning
+    asset_path.unlink()
+    with pytest.raises(FileNotFoundError):
+        _pin_export_history([(_SessionExportRoot(meta, "p/sessions/s1/.blade"), [root_log, child_log])])
+
+
+def test_project_name_forbids_slashes():
+    from blade_agent.server.routes.agent_board import _validate_project_name
+
+    assert _validate_project_name(" 财务分析项目 ") == "财务分析项目"
+    for bad in ("QA import/export", r"QA\export"):
+        with pytest.raises(HTTPException) as caught:
+            _validate_project_name(bad)
+        assert caught.value.status_code == 400

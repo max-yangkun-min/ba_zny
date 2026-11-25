@@ -28,6 +28,8 @@ func TestFrozenRunFieldsShareContentAndResolveExactRun(t *testing.T) {
 		spec := map[string]any{
 			"tools":         []any{map[string]any{"name": "Read", "description": strings.Repeat("schema", 2000)}},
 			"system_prompt": strings.Repeat("prompt", 2000), "tool_names": map[string]string{"Read": "builtin:Read"},
+			"tool_intent_only": map[string]bool{"builtin:Read": true},
+			"provider":         map[string]any{"model": "test"}, "plan_progress_provider": nil,
 			"branch_tip": "old-branch", "model": "frozen", "client_request_id": i,
 			"unknown": map[string]any{"future": true},
 		}
@@ -39,8 +41,12 @@ func TestFrozenRunFieldsShareContentAndResolveExactRun(t *testing.T) {
 		}
 		var overlay map[string]any
 		json.Unmarshal(entry.Extra["run_spec"], &overlay)
-		if _, exists := overlay["tools"]; exists || overlay["model"] != "frozen" {
+		if len(overlay) != len(spec)-len(frozenFieldNames) || overlay["model"] != "frozen" || overlay["tool_names"] == nil {
 			t.Fatal("ordinary records expanded frozen fields or lost controls")
+		}
+		refs, err := decodeRunSpecFields(entry)
+		if err != nil || refs.Version != 1 || len(refs.Fields) != 5 {
+			t.Fatalf("unexpected frozen fields: %v %v", refs, err)
 		}
 		if i == 0 {
 			first = entry
@@ -48,7 +54,7 @@ func TestFrozenRunFieldsShareContentAndResolveExactRun(t *testing.T) {
 		}
 	}
 	blobs, _ := os.ReadDir(filepath.Join(root, "run-spec-fields"))
-	if len(blobs) != 2 {
+	if len(blobs) != 5 {
 		t.Fatalf("30 identical field sets produced %d files", len(blobs))
 	}
 	log, _ := os.Stat(filepath.Join(root, "session.jsonl"))
@@ -64,12 +70,17 @@ func TestFrozenRunFieldsShareContentAndResolveExactRun(t *testing.T) {
 	if !reflect.DeepEqual(actual, expected) {
 		t.Fatal("exact frozen run values changed")
 	}
-	legacy, _ := RunStartEntry("old", json.RawMessage(`{"tools":[],"system_prompt":"inline","unknown":1}`))
+	legacy, _ := RunStartEntry("old", json.RawMessage(`{"tools":[],"system_prompt":"inline","provider":{"model":"old"},"unknown":1}`))
 	full, err = resolveRunSpec(w.root, legacy)
 	if err != nil || string(full) != string(legacy.Extra["run_spec"]) {
 		t.Fatalf("legacy snapshot changed: %s %v", full, err)
 	}
 	refs, _ := decodeRunSpecFields(first)
+	legacy.Extra["run_spec"] = json.RawMessage(`{"provider":{"model":"old"}}`)
+	legacy.Extra[runSpecFieldsKey], _ = json.Marshal(runSpecFields{Version: 1, Fields: map[string]string{"system_prompt": refs.Fields["system_prompt"]}})
+	if full, err := resolveRunSpec(w.root, legacy); err != nil || !bytes.Contains(full, []byte(`"provider":{"model":"old"}`)) {
+		t.Fatalf("version 1 snapshot with inline provider did not resolve: %v", err)
+	}
 	path := filepath.Join(root, "run-spec-fields", refs.Fields["tools"]+".json")
 	before, err := os.Stat(path)
 	if err != nil {

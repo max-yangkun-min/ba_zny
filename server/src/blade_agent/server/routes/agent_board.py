@@ -312,6 +312,13 @@ def _reject_platform_state_workspace(
         raise HTTPException(422, "项目文件夹不能放在内置技能目录中")
 
 
+def _validate_project_name(name: str) -> str:
+    cleaned = name.strip()
+    if "/" in cleaned or "\\" in cleaned:
+        raise HTTPException(400, "项目名称不能包含斜杠（/ 或 \\）")
+    return cleaned
+
+
 def _get_project_or_404(project_id: int, user_id: str) -> AgentBoardProject:
     """Read gate: any project member (owner or collaborator) may view."""
     store = get_agent_board_store()
@@ -1327,6 +1334,10 @@ async def create_project_from_session(
             auth_user,
         )
         project_name = req.name.strip() or session.intent.strip()
+        if req.name.strip():
+            _validate_project_name(req.name)
+        else:
+            project_name = project_name.replace("/", "-").replace("\\", "-")
         should_upgrade_solution = not is_app_dev_session
         # Capture the pre-upgrade Solution now: after the rebind the registry would
         # only return the app-dev package and rollback could not restore the old one.
@@ -1541,10 +1552,11 @@ def update_project(
     existing = store.get_for_member(project_id, user_id)
     if not existing:
         raise HTTPException(404, "项目不存在")
+    next_name = _validate_project_name(req.name) if req.name is not None else None
     project = store.update_fields(
         project_id,
         user_id,
-        name=req.name,
+        name=next_name,
         description=req.description,
     )
     if not project:

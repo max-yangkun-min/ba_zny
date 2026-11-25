@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,6 +23,10 @@ func (w *Writer) ImportAsset(name string, data io.Reader) error {
 	}
 	name = filepath.ToSlash(name)
 	if path.Clean(name) != name || !filepath.IsLocal(name) || strings.Contains(name, "\\") || (!strings.HasPrefix(name, "media/") && !strings.HasPrefix(name, "tool-results/") && !strings.HasPrefix(name, "run-spec-fields/")) || strings.HasSuffix(name, ".lock") {
+		return ErrPathOutsideRoot
+	}
+	result, toolResult := strings.CutPrefix(name, toolResultDir+"/")
+	if toolResult && !validToolResultName(result) {
 		return ErrPathOutsideRoot
 	}
 	if strings.HasPrefix(name, "run-spec-fields/") {
@@ -53,7 +58,13 @@ func (w *Writer) ImportAsset(name string, data io.Reader) error {
 			return ErrPathOutsideRoot
 		}
 	}
-	return atomicImageWriteReader(w.root, name, data)
+	return atomicImageWriteTo(w.root, name, func(dst io.Writer) error {
+		if toolResult {
+			return copyToolResult(dst, data, toolResultDigest(result))
+		}
+		_, err := io.Copy(dst, data)
+		return err
+	})
 }
 
 // ClearContents keeps the sidecar inode and directory alive for lock waiters.
@@ -63,6 +74,9 @@ func (w *Writer) ClearContents(keepLog bool) error {
 	defer w.mu.Unlock()
 	if w.closed || w.failed {
 		return os.ErrClosed
+	}
+	if err := removeWindowCheckpoint(w.root); err != nil {
+		return err
 	}
 	dir, err := w.root.Open(".")
 	if err != nil {
@@ -106,28 +120,47 @@ func (w *Writer) externalizeEntry(entry Entry) (Entry, error) {
 	if err != nil {
 		return entry, err
 	}
-	if !externalizedKind(entry.Kind) || len(entry.Message) == 0 {
+	return w.externalizeText(entry)
+}
+
+func (w *Writer) externalizeText(entry Entry) (Entry, error) {
+	if !externalizedKind(entry.Kind) || len(entry.Message) <= 10*1024 {
 		return entry, nil
 	}
-	var message map[string]json.RawMessage
-	if err := json.Unmarshal(entry.Message, &message); err != nil {
-		return entry, err
-	}
+	start, end, ok := objectFieldRange(entry.Message, "content")
 	var content string
-	if json.Unmarshal(message["content"], &content) != nil || len(content) <= 10*1024 || strings.HasPrefix(content, "__FILE__:") {
+	if !ok || json.Unmarshal(entry.Message[start:end], &content) != nil || len(content) <= 10*1024 {
 		return entry, nil
 	}
-	digest := sha256.Sum256([]byte(content))
+	data := []byte(content)
+	digest := sha256.Sum256(data)
 	name := hex.EncodeToString(digest[:]) + ".txt"
-	if err := w.root.Mkdir("tool-results", 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		return entry, err
+	mkdirErr := w.root.Mkdir(toolResultDir, 0700)
+	if mkdirErr != nil && !errors.Is(mkdirErr, os.ErrExist) {
+		return entry, mkdirErr
 	}
-	if err := atomicImageWrite(w.root, "tool-results/"+name, []byte(content)); err != nil {
-		return entry, err
+	info, err := w.root.Lstat(toolResultDir)
+	if err != nil || !info.IsDir() {
+		return entry, errors.Join(err, ErrPathOutsideRoot)
 	}
-	message["content"], _ = json.Marshal("__FILE__:" + name)
-	entry.Message, err = json.Marshal(message)
-	return entry, err
+	path := toolResultDir + "/" + name
+	if !w.writtenToolAssets[name] {
+		if err := w.writeAsset(path, data); err != nil {
+			return entry, err
+		}
+		if w.writtenToolAssets == nil {
+			w.writtenToolAssets = make(map[string]bool)
+		}
+		w.writtenToolAssets[name] = true
+	}
+	if mkdirErr == nil && !w.deferSync {
+		if err := syncRootDir(w.root); err != nil {
+			return entry, err
+		}
+	}
+	reference, _ := json.Marshal(fileRefPrefix + name)
+	entry.Message = bytes.Join([][]byte{entry.Message[:start], reference, entry.Message[end:]}, nil)
+	return entry, nil
 }
 
 // AppendExternalized is used by server-originated records, preserving the
@@ -146,21 +179,14 @@ func (w *Writer) AppendExternalized(ctx context.Context, entry Entry) (Entry, er
 	return w.Append(ctx, entry)
 }
 
-// AppendImages normalizes persisted image assets while retaining literal text
-// for the runner's same-step model context. Large-result archival remains the
-// compaction policy; __FILE__ references must not leak into in-memory prompts.
+// AppendImages stores image and large text assets. Returned entries retain
+// literal text for the runner's same-step model context.
 func (w *Writer) AppendImages(ctx context.Context, entry Entry) (Entry, error) {
-	w.mu.Lock()
-	if w.closed || w.failed {
-		w.mu.Unlock()
-		return Entry{}, os.ErrClosed
-	}
-	entry, err := w.externalizeImages(entry)
-	w.mu.Unlock()
+	entries, err := w.AppendImagesBatch(ctx, []Entry{entry})
 	if err != nil {
 		return Entry{}, err
 	}
-	return w.Append(ctx, entry)
+	return entries[0], nil
 }
 
 // AppendImagesBatch uses the same normalization as AppendImages for each record.
@@ -178,7 +204,7 @@ func (w *Writer) AppendImagesBatch(ctx context.Context, entries []Entry) ([]Entr
 			return nil, err
 		}
 	}
-	return w.appendBatchLocked(ctx, normalized)
+	return w.appendBatchLocked(ctx, normalized, true)
 }
 
 func removeHistoryTree(root *os.Root, name string) error {

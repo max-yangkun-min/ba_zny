@@ -59,6 +59,7 @@ func scanHistoryProjection(ctx context.Context, f *os.File, id string, version m
 	state.parseVersion, state.version = historyProjectionParseVersion, version
 	messageTip := state.messageTip
 	state.partialTail = 0
+	var display []displayRecord
 	err := scanJournalLines(ctx, f, index.offset, version.size, index.line, func(raw []byte, pos messagePosition) error {
 		if raw[len(raw)-1] != '\n' {
 			state.partialTail = 1
@@ -85,7 +86,8 @@ func scanHistoryProjection(ctx context.Context, f *os.File, id string, version m
 			state.messageError = "session history is not valid UTF-8"
 			return nil
 		}
-		record, ok, err := parseMessageRecord(raw, pos)
+		var displayMeta displayRecord
+		record, ok, err := parseProjectionRecord(raw, pos, &displayMeta)
 		if err != nil {
 			state.messageError = err.Error()
 			return nil
@@ -95,7 +97,8 @@ func scanHistoryProjection(ctx context.Context, f *os.File, id string, version m
 		}
 		nextTip := messageIndexTip(messageTip, record)
 		nextPlanTip := historyBranchTip(state.tip, record.kind, record.id, record.target, record.inactive)
-		if delta && (record.kind == "rewind_marker" || record.kind == "truncate" || record.inactive ||
+		if delta && (record.kind == "rewind_marker" || record.kind == "truncate" ||
+			record.kind == "mark_deprecated" || record.kind == "restore_deprecated" || record.inactive ||
 			record.id != "" && !IsDetachedAnnotation(record.kind) && record.kind != "session_header" &&
 				(record.id == messageTip || record.parent != messageTip) ||
 			nextPlanTip != state.tip && record.parent != state.tip) {
@@ -103,6 +106,7 @@ func scanHistoryProjection(ctx context.Context, f *os.File, id string, version m
 		}
 		messageTip, state.tip = nextTip, nextPlanTip
 		index.records = append(index.records, record)
+		display = append(display, displayMeta)
 		return nil
 	})
 	if err != nil {
@@ -147,7 +151,8 @@ func scanHistoryProjection(ctx context.Context, f *os.File, id string, version m
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		update.refs = projectionRefs(index, delta)
+		update.refs = append(projectionRefs(index, delta), historyPageRefs(index)...)
+		update.refs = append(update.refs, displayHistoryRefs(index, display)...)
 	}
 	state.head, state.tail = prefix.fingerprints()
 	return update, nil

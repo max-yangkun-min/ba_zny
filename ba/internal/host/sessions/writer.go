@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"log"
 	"os"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -27,20 +29,28 @@ type Publisher func(context.Context, Entry) error
 type BatchPublisher func(context.Context, []Entry) error
 
 type Writer struct {
-	sessionID    string
-	mu           sync.Mutex
-	root         *os.Root
-	lock         *os.File
-	next         uint64
-	epoch        uint64
-	publish      Publisher
-	publishBatch BatchPublisher
-	closed       bool
-	failed       bool
-	entries      []Entry
-	offset       int64
-	line         uint64
-	identity     string
+	sessionID     string
+	mu            sync.Mutex
+	root          *os.Root
+	lock          *os.File
+	next          uint64
+	epoch         uint64
+	publish       Publisher
+	publishBatch  BatchPublisher
+	closed        bool
+	failed        bool
+	entries       []Entry
+	entriesLoaded bool
+	windowAnchor  windowAnchor
+	windowIDs     map[string]uint64
+	offset        int64
+	line          uint64
+	identity      string
+	trailingBytes     int64
+	trailingLines     uint64
+	deferSync         bool
+	pendingSync       []string
+	writtenToolAssets map[string]bool
 }
 
 // OpenWriter takes the session's sidecar lock for the writer's whole lifetime.
@@ -87,95 +97,105 @@ func (w *Writer) repairAndLoad() error {
 		return err
 	}
 	defer f.Close()
-	b, err := readAll(f)
-	if err != nil {
-		return err
+	// Keep only IDs while validating a journal with an existing checkpoint.
+	// A newly appended ID must not shadow even an omitted branch ancestor.
+	if _, err := w.root.Stat(windowCheckpointName); err == nil {
+		w.windowIDs = make(map[string]uint64)
 	}
-	if cut := bytes.LastIndexByte(b, '\n') + 1; cut < len(b) {
-		tail := b[cut:]
-		entries, parseErr := ReadFrom(bytes.NewReader(append(bytes.Clone(tail), '\n')))
-		if parseErr == nil && len(entries) == 1 {
-			if _, err = f.Seek(0, 2); err != nil {
+	reader := bufio.NewReader(f)
+	var last, line uint64
+	var offset int64
+	var validationErr error
+	for {
+		raw, readErr := reader.ReadBytes('\n')
+		if readErr != nil && readErr != io.EOF {
+			return readErr
+		}
+		if len(raw) == 0 {
+			break
+		}
+		entry, ok, decodeErr := decodeHistoryLine(raw, int(line))
+		if readErr == io.EOF {
+			if decodeErr == nil && ok && utf8.Valid(raw) {
+				if _, err = f.Seek(0, io.SeekEnd); err != nil {
+					return err
+				}
+				if _, err = f.Write([]byte{'\n'}); err != nil {
+					return err
+				}
+				offset++
+			} else {
+				if err = f.Truncate(offset); err != nil {
+					return err
+				}
+				if err = f.Sync(); err != nil {
+					return err
+				}
+				break
+			}
+			if err = f.Sync(); err != nil {
 				return err
 			}
-			if _, err = f.Write([]byte{'\n'}); err != nil {
-				return err
+		}
+		line++
+		offset += int64(len(raw))
+		w.next = max(w.next, line)
+		if validationErr != nil {
+			if readErr == io.EOF {
+				break
 			}
-			b = append(b, '\n')
-		} else {
-			if err = f.Truncate(int64(cut)); err != nil {
-				return err
-			}
-			b = b[:cut]
-		}
-		if err = f.Sync(); err != nil {
-			return err
-		}
-	}
-	lines := bytes.Split(b, []byte{'\n'})
-	var last uint64
-	var skipped uint64
-	for i, raw := range lines[:len(lines)-1] {
-		if seq := uint64(i + 1); seq > w.next {
-			w.next = seq
-		}
-		if len(bytes.TrimSpace(raw)) == 0 {
-			skipped++
 			continue
 		}
-		entry, ok, e := decodeHistoryLine(raw, i)
-		if e != nil {
-			return fmt.Errorf("history line %d is invalid: %w", i+1, errors.Join(e, ErrNonFinite))
+		if decodeErr != nil {
+			validationErr = fmt.Errorf("history line %d is invalid: %w", line, errors.Join(decodeErr, ErrNonFinite))
+			continue
 		}
 		if !ok {
-			skipped++
 			continue
 		}
 		if entry.LogSeq == 0 {
-			entry.syntheticLogSeq = true
-			entry.LogSeq = uint64(i + 1)
+			entry.LogSeq = line
 		}
-		entry.physicalLine = uint64(i + 1)
-		entry.skippedLinesBefore = skipped
-		skipped = 0
-		w.entries = append(w.entries, entry)
-		if entry.LogSeq < uint64(i+1) {
-			return fmt.Errorf("history line %d has log_seq below its physical line number", i+1)
+		if entry.LogSeq < line {
+			validationErr = fmt.Errorf("history line %d has log_seq below its physical line number", line)
+			continue
 		}
 		if entry.LogSeq <= last {
-			return fmt.Errorf("history line %d has a repeated or decreasing log_seq", i+1)
+			validationErr = fmt.Errorf("history line %d has a repeated or decreasing log_seq", line)
+			continue
 		}
 		last = entry.LogSeq
-		if entry.LogSeq > w.next {
-			w.next = entry.LogSeq
+		w.next = max(w.next, last)
+		if w.windowIDs != nil && entry.ID != "" && w.windowIDs[entry.ID] == 0 {
+			w.windowIDs[entry.ID] = entry.LogSeq
 		}
 		if entry.Kind == "truncate" {
 			var meta struct {
 				Epoch    uint64 `json:"epoch"`
 				Previous uint64 `json:"previous_high_log_seq"`
 			}
-			if e = json.Unmarshal(raw, &meta); e != nil {
-				return e
+			if err = json.Unmarshal(raw, &meta); err != nil {
+				validationErr = err
+				continue
 			}
-			if meta.Epoch > w.epoch {
-				w.epoch = meta.Epoch
-			}
-			if meta.Previous > w.next {
-				w.next = meta.Previous
-			}
+			w.epoch = max(w.epoch, meta.Epoch)
+			w.next = max(w.next, meta.Previous)
 		}
+		if isWindowCompaction(entry) {
+			w.windowAnchor = windowAnchor{entry.ID, entry.LogSeq, offset}
+		}
+		w.offset, w.line = offset, line
+	}
+
+	if validationErr != nil {
+		return validationErr
 	}
 	info, err := f.Stat()
 	if err != nil {
 		return err
 	}
 	w.identity, err = historyFileIdentity(f, info)
-	if len(w.entries) > 0 {
-		w.line = w.entries[len(w.entries)-1].physicalLine
-		for i := uint64(0); i < w.line; i++ {
-			w.offset += int64(bytes.IndexByte(b[w.offset:], '\n') + 1)
-		}
-	}
+	w.trailingBytes, w.trailingLines = offset-w.offset, line-w.line
 	return err
 }
 
@@ -203,6 +223,69 @@ func readSized(f *os.File, remaining int64) ([]byte, error) {
 	return buffer.Bytes(), err
 }
 
+// JournalCursor pins the end of the journal before a run starts.
+type JournalCursor struct {
+	offset   int64
+	identity string
+}
+
+func (w *Writer) JournalEnd() JournalCursor {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return JournalCursor{w.offset, w.identity}
+}
+
+// EntriesSince reads just the current run when its starting cursor is usable.
+func (w *Writer) EntriesSince(ctx context.Context, start JournalCursor) ([]Entry, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.failed {
+		return nil, os.ErrClosed
+	}
+	if start.identity != "" && start.identity == w.identity && start.offset <= w.offset {
+		f, err := w.openJournalRange(start.offset, start.identity)
+		if err == nil {
+			defer f.Close()
+			var entries []Entry
+			tail := &io.LimitedReader{R: f, N: w.offset - start.offset}
+			err = scanJournal(ctx, tail, func(entry Entry) bool {
+				entries = append(entries, entry)
+				return true
+			})
+			if err == nil && tail.N == 0 {
+				return entries, nil
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return w.entriesLocked()
+}
+
+func (w *Writer) openJournalRange(offset int64, identity string) (*os.File, error) {
+	f, err := w.root.Open("session.jsonl")
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err == nil {
+		var current string
+		current, err = historyFileIdentity(f, info)
+		if err == nil && (current != identity || info.Size() != w.offset) {
+			err = errWindowFallback
+		}
+	}
+	if err == nil {
+		_, err = f.Seek(offset, io.SeekStart)
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
 // Entries reads appended records through the same rooted directory held by
 // this writer. Returned records are detached from the writer's raw cache.
 func (w *Writer) Entries() ([]Entry, error) {
@@ -216,6 +299,10 @@ func (w *Writer) Entries() ([]Entry, error) {
 func (w *Writer) History() (History, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	return w.historyLocked()
+}
+
+func (w *Writer) historyLocked() (History, error) {
 	entries, err := w.entriesLocked()
 	if err != nil {
 		return History{}, err
@@ -230,14 +317,18 @@ func (w *Writer) entriesLocked() ([]Entry, error) {
 	if w.closed || w.failed {
 		return nil, os.ErrClosed
 	}
-	entries, offset, line, identity, err := readRootEntriesAfterWithOptions(w.root.Open, w.offset, w.line, w.identity, false)
+	offset, line, identity := w.offset, w.line, w.identity
+	if !w.entriesLoaded {
+		offset, line, identity = 0, 0, ""
+	}
+	entries, offset, line, identity, err := readRootEntriesAfterWithOptions(w.root.Open, offset, line, identity, false)
 	if err != nil {
 		return nil, err
 	}
 	if identity == "" {
 		return nil, os.ErrNotExist
 	}
-	if identity != w.identity || offset < w.offset || line < w.line {
+	if !w.entriesLoaded || identity != w.identity || offset < w.offset || line < w.line {
 		w.entries = nil
 	} else {
 		for i := range entries {
@@ -245,6 +336,10 @@ func (w *Writer) entriesLocked() ([]Entry, error) {
 		}
 	}
 	w.entries = append(w.entries, entries...)
+	if offset != w.offset || identity != w.identity {
+		w.trailingBytes, w.trailingLines = 0, 0
+	}
+	w.entriesLoaded = true
 	w.offset, w.line, w.identity = offset, line, identity
 	return CloneEntries(w.entries), nil
 }
@@ -294,9 +389,9 @@ func (w *Writer) Append(ctx context.Context, entry Entry) (Entry, error) {
 func (w *Writer) AppendBatch(ctx context.Context, entries []Entry) ([]Entry, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.appendBatchLocked(ctx, entries)
+	return w.appendBatchLocked(ctx, entries, false)
 }
-func (w *Writer) appendBatchLocked(ctx context.Context, entries []Entry) ([]Entry, error) {
+func (w *Writer) appendBatchLocked(ctx context.Context, entries []Entry, externalizeText bool) ([]Entry, error) {
 	if w.closed || w.failed {
 		return nil, os.ErrClosed
 	}
@@ -306,6 +401,7 @@ func (w *Writer) appendBatchLocked(ctx context.Context, entries []Entry) ([]Entr
 	entries = CloneEntries(entries)
 	cachedEntries := make([]Entry, len(entries))
 	var data bytes.Buffer
+	var anchor windowAnchor
 	for i := range entries {
 		delete(entries[i].Extra, importBoundaryKey)
 		if err := w.freezeRunSpecFields(&entries[i]); err != nil {
@@ -313,7 +409,17 @@ func (w *Writer) appendBatchLocked(ctx context.Context, entries []Entry) ([]Entr
 		}
 		entries[i].LogSeq = w.next + uint64(i) + 1
 		entries[i].syntheticLogSeq = false
-		encoded, err := json.Marshal(entries[i])
+		// Keep the literal message for the runner and publication. Only the
+		// journal and its raw cache use the external text reference.
+		stored := entries[i]
+		if externalizeText {
+			var err error
+			stored, err = w.externalizeText(stored)
+			if err != nil {
+				return nil, err
+			}
+		}
+		encoded, err := json.Marshal(stored)
 		if err != nil {
 			return nil, err
 		}
@@ -324,6 +430,9 @@ func (w *Writer) appendBatchLocked(ctx context.Context, entries []Entry) ([]Entr
 		cachedEntries[i] = cached
 		data.Write(encoded)
 		data.WriteByte('\n')
+		if isWindowCompaction(cached) {
+			anchor = windowAnchor{cached.ID, cached.LogSeq, int64(data.Len())}
+		}
 	}
 	f, err := w.root.OpenFile("session.jsonl", os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
@@ -359,13 +468,24 @@ func (w *Writer) appendBatchLocked(ctx context.Context, entries []Entry) ([]Entr
 		return nil, errors.Join(err, rollback)
 	}
 	w.next = entries[len(entries)-1].LogSeq
-	if offset == w.offset && identity == w.identity {
-		for i := range cachedEntries {
-			cachedEntries[i].physicalLine = w.line + uint64(i) + 1
+	if offset == w.offset+w.trailingBytes && identity == w.identity {
+		if w.entriesLoaded {
+			cachedEntries[0].skippedLinesBefore = w.trailingLines
+			for i := range cachedEntries {
+				cachedEntries[i].physicalLine = w.line + w.trailingLines + uint64(i) + 1
+			}
+			w.entries = append(w.entries, cachedEntries...)
 		}
-		w.entries = append(w.entries, cachedEntries...)
-		w.offset += int64(data.Len())
-		w.line += uint64(len(entries))
+		w.offset = offset + int64(data.Len())
+		w.line += w.trailingLines + uint64(len(entries))
+		w.trailingBytes, w.trailingLines = 0, 0
+	}
+	if anchor.ID != "" {
+		anchor.Offset += offset
+		w.windowAnchor = anchor
+		if err := w.writeWindowCheckpoint(ctx); err != nil {
+			log.Printf("session model window checkpoint failed (log_seq=%d): %v", anchor.LogSeq, err)
+		}
 	}
 	if w.publishBatch != nil && len(entries) > 1 {
 		if err := w.publishBatch(ctx, entries); err != nil {
@@ -399,6 +519,9 @@ func (w *Writer) TruncateWithCommand(ctx context.Context, target, commandID stri
 	defer w.mu.Unlock()
 	if w.closed || w.failed {
 		return Entry{}, os.ErrClosed
+	}
+	if err := removeWindowCheckpoint(w.root); err != nil {
+		return Entry{}, err
 	}
 	f, err := w.root.Open("session.jsonl")
 	if err != nil {
@@ -494,7 +617,9 @@ func (w *Writer) TruncateWithCommand(ctx context.Context, target, commandID stri
 	}
 	w.next++
 	w.epoch++
-	w.entries, w.offset, w.line, w.identity = nil, 0, 0, ""
+	w.entries, w.entriesLoaded, w.offset, w.line, w.identity = nil, false, 0, 0, ""
+	w.windowAnchor, w.windowIDs = windowAnchor{}, nil
+	w.trailingBytes, w.trailingLines = 0, 0
 	entry := Entry{Kind: "truncate", LogSeq: w.next, TargetID: target, Extra: map[string]json.RawMessage{}}
 	if commandID != "" {
 		entry.Extra["command_id"], _ = json.Marshal(commandID)

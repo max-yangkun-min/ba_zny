@@ -27,6 +27,11 @@ vi.mock("@/components/settings/SiteNoticePanel", () => ({
 vi.mock("./AdminOverviewPage", () => ({
   AdminOverviewPage: () => <p>管理员总览内容</p>,
 }))
+const storageModuleLoaded = vi.hoisted(() => vi.fn())
+vi.mock("@/components/admin/StorageGovernancePanel", () => {
+  storageModuleLoaded()
+  return { StorageGovernancePanel: () => <p>会话存储扫描内容</p> }
+})
 vi.mock("./SessionsConsolePage", () => ({ SessionsConsolePage: () => <p>运行会话内容</p> }))
 vi.mock("wouter", () => ({
   Redirect: ({ to }: { to: string }) => <p>redirect:{to}</p>,
@@ -66,6 +71,22 @@ describe("运营中心页面", () => {
     expect(html).toContain("会话控制台")
     expect(html).not.toContain("模型服务配置")
     expect(html).not.toContain("Sentry DSN 配置")
+  })
+
+  it("仅管理员打开存储治理时才加载面板", async () => {
+    expect(await renderPage()).toContain("存储治理")
+    expect(storageModuleLoaded).not.toHaveBeenCalled()
+
+    routeState.search = "tab=storage"
+    routeState.isAdmin = false
+    const ordinary = await renderPage()
+    expect(ordinary).toContain("运行会话内容")
+    expect(ordinary).not.toContain("存储治理")
+    expect(storageModuleLoaded).not.toHaveBeenCalled()
+
+    routeState.isAdmin = true
+    expect(await renderPage()).toContain("会话存储扫描内容")
+    expect(storageModuleLoaded).toHaveBeenCalledTimes(1)
   })
 
   it("由管理员页面独占渲染平台配置", async () => {

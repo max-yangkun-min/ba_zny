@@ -280,9 +280,25 @@ func (r *runState) rehydrateAfterCompaction(compactTip string) error {
 		fresh.Entries = append(fresh.Entries, written)
 		fresh.ActiveBranch = written.ID
 	}
-	r.messages = modelHistory(fresh.ActiveBranchEntries())
+	r.messages, err = r.readModelHistory(fresh)
+	if err != nil {
+		return err
+	}
 	r.planChanged = false
 	return nil
+}
+
+func (r *runState) readModelHistory(history sessions.History) ([]any, error) {
+	if !r.spec.Subagent && !r.childContinuation {
+		window, tip, err := r.handle.ReadModelWindow(r.ctx)
+		if err != nil {
+			return nil, err
+		}
+		if tip == history.ActiveBranch {
+			return modelHistory(window), nil
+		}
+	}
+	return modelHistory(history.ActiveBranchEntries()), nil
 }
 
 // The roster is mutable Context, independent of the frozen system prompt.

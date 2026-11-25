@@ -657,6 +657,7 @@ type RunHandle struct {
 	ResumeFrom           *sessions.StepBoundary
 	RunSpec              json.RawMessage
 	writer               *sessions.Writer
+	runStart             sessions.JournalCursor
 	lease                Lease
 	ownerCtx             context.Context
 	cancelOwner          context.CancelCauseFunc
@@ -684,6 +685,13 @@ func (h *RunHandle) History() (sessions.History, error) {
 		return sessions.History{}, errors.New("session is not owned")
 	}
 	return h.writer.History()
+}
+
+func (h *RunHandle) ReadModelWindow(ctx context.Context) ([]sessions.Entry, string, error) {
+	if h == nil || h.writer == nil {
+		return nil, "", errors.New("session is not owned")
+	}
+	return h.writer.ReadModelWindow(ctx)
 }
 
 func (h *RunHandle) prepareEntry(entry sessions.Entry) (sessions.Entry, error) {

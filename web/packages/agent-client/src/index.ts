@@ -84,6 +84,7 @@ export type {
   SessionConfiguration,
   SessionRunResult,
   SessionRequestEvidence,
+  SessionHistoryPage,
   McpSourceConfig,
   FileEntry,
   PaginatedSessionsResult,

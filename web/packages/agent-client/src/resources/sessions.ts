@@ -255,12 +255,18 @@ export interface SessionHistory {
   tokenizer_model?: string | null
 }
 
+export interface SessionHistoryPage {
+  nodes: HistoryNode[]
+  total: number
+}
+
 export interface PaginatedSessionsResult {
   items: SessionInfo[]
   total: number
   limit: number
   offset: number
   content_match_truncated?: boolean
+  indexing?: boolean
 }
 
 export interface GlobalSearchConversationResult {
@@ -1068,6 +1074,11 @@ export class SessionsResource {
 
   getSessionHistory(sessionId: string, init?: RequestInit): Promise<SessionHistory> {
     return this.client.jsonFromInit(`/api/sessions/${sessionId}/history`, init)
+  }
+
+  getSessionHistoryPage(sessionId: string, page: { offset: number; limit: number }, init?: RequestInit): Promise<SessionHistoryPage> {
+    const query = new URLSearchParams({ offset: String(page.offset), limit: String(page.limit) })
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/history?${query}`, init)
   }
 
   getSessionCheckpoints(

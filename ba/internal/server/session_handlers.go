@@ -429,11 +429,11 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 	var items []sessions.Session
 	var matches []sessions.ListSearchMatch
 	var total int
-	var truncated bool
+	var truncated, indexing bool
 	if search != "" {
 		result, searchErr := h.reader.SearchList(ctx, h.workspace, search, options)
 		err = searchErr
-		total, truncated = result.Total, result.ContentMatchTruncated
+		total, truncated, indexing = result.Total, result.ContentMatchTruncated, result.Indexing
 		for _, hit := range result.Hits {
 			items = append(items, hit.Session)
 			matches = append(matches, hit.Match)
@@ -484,6 +484,9 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 	response := map[string]any{"items": payload, "total": total, "limit": limit, "offset": offset}
 	if search != "" {
 		response["content_match_truncated"] = truncated
+		if indexing {
+			response["indexing"] = true
+		}
 	}
 	writeSessionJSON(w, http.StatusOK, response)
 }

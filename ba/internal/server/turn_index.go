@@ -47,6 +47,18 @@ func (h *HistoryHandler) TurnIndexHandler() http.Handler {
 }
 func (h *HistoryHandler) TurnIndex(w http.ResponseWriter, r *http.Request) {
 	loader := h.loader
+	projector, _ := h.projector.(BuilderProjector)
+	if !projector.supportsDisplayRefs {
+		switch file := loader.(type) {
+		case FileHistoryLoader:
+			file.Projection = nil
+			loader = file
+		case *FileHistoryLoader:
+			copyLoader := *file
+			copyLoader.Projection = nil
+			loader = copyLoader
+		}
+	}
 	if indexLoader, ok := loader.(interface {
 		LoadTurnIndex(context.Context, string) (HistorySnapshot, error)
 	}); ok {

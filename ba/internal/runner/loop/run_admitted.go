@@ -432,7 +432,10 @@ func (r *runState) writeTurnInput() (bool, error) {
 		r.history.Entries = append(r.history.Entries, written...)
 		r.history.ActiveBranch = r.branchTip
 	}
-	r.messages = modelHistory(r.history.ActiveBranchEntries())
+	r.messages, err = r.readModelHistory(r.history)
+	if err != nil {
+		return true, err
+	}
 	if len(r.messages) == 0 {
 		if len(r.spec.Message) == 0 || string(r.spec.Message) == "null" {
 			return true, errors.New("run has no user message")
@@ -517,7 +520,10 @@ func (r *runState) writeTurnInput() (bool, error) {
 		if err := r.markChatStart("chat_start_ready"); err != nil {
 			return true, err
 		}
-		r.messages = modelHistory(r.history.ActiveBranchEntries())
+		r.messages, err = r.readModelHistory(r.history)
+		if err != nil {
+			return true, err
+		}
 	}
 	r.prompt = r.spec.SystemPrompt
 	r.maxTurns = r.spec.MaxTurns

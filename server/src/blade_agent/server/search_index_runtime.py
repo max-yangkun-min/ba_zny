@@ -804,7 +804,7 @@ class SearchIndexRuntime:
                 continue
             try:
                 self._active = True
-                session = self.index.index.get(session_id)
+                session = await asyncio.to_thread(self.index.index.get, session_id)
                 self._active_user_id = session.user_id if session is not None else None
                 if request.conversation:
                     await asyncio.to_thread(self.index.rebuild_conversation, session_id)

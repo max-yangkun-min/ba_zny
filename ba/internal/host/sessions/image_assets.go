@@ -485,10 +485,13 @@ func externalizeImageValue(root *os.Root, sessionID string, value any) (bool, er
 	return changed, nil
 }
 func atomicImageWrite(root *os.Root, name string, data []byte) error {
-	return atomicImageWriteReader(root, name, bytes.NewReader(data))
+	return atomicImageWriteTo(root, name, func(dst io.Writer) error {
+		_, err := io.Copy(dst, bytes.NewReader(data))
+		return err
+	})
 }
 
-func atomicImageWriteReader(root *os.Root, name string, data io.Reader) error {
+func atomicImageWriteTo(root *os.Root, name string, write func(io.Writer) error) error {
 	random := make([]byte, 16)
 	if _, err := rand.Read(random); err != nil {
 		return err
@@ -499,7 +502,7 @@ func atomicImageWriteReader(root *os.Root, name string, data io.Reader) error {
 		return err
 	}
 	defer root.Remove(temp)
-	if _, err = io.Copy(file, data); err == nil {
+	if err = write(file); err == nil {
 		err = file.Sync()
 	}
 	closeErr := file.Close()

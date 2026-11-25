@@ -64,3 +64,26 @@ func LegacyPlanningPause(history History) bool {
 	_ = json.Unmarshal(entry.Extra["pause_tool_data"], &pause)
 	return (pause.Name == "builtin:ExitPlanMode" || pause.Name == "ExitPlanMode") && (len(pause.Source) == 0 || string(pause.Source) == "null")
 }
+
+// HistoryModeChange resolves a persisted display mode transition.
+func HistoryModeChange(entry Entry) string {
+	switch entry.Kind {
+	case "planning_enter":
+		return "planning"
+	case "planning_exit":
+		return "executing"
+	case "mode_change":
+		var data map[string]json.RawMessage
+		_ = json.Unmarshal(entry.Extra["data"], &data)
+		var to, from string
+		_ = json.Unmarshal(data["to"], &to)
+		_ = json.Unmarshal(data["from"], &from)
+		if to == "planning" {
+			return "planning"
+		}
+		if from == "planning" || to == "executing" {
+			return "executing"
+		}
+	}
+	return ""
+}

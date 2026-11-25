@@ -299,11 +299,10 @@ function buildTools(engine: Engine, role: ConversationRow['role'], currentConver
       } else {
         const source = input.kind === 'conversation' ? store.get<ConversationRow>("SELECT * FROM conversations WHERE owner=? AND id=? AND role<>'display'", conversation.owner, input.id ?? '') : input.kind === 'main-history' ? store.main(conversation.owner) : store.get<ConversationRow>('SELECT * FROM conversations WHERE owner=? AND task_id=?', conversation.owner, input.id ?? '');
         if (!source?.ba_id) throw new Error('执行对话不存在');
-        const history = await engine.blade.client(conversation.owner).sessions.getSessionHistory(source.ba_id, { signal });
+        const history = await engine.blade.client(conversation.owner).sessions.getSessionHistoryPage(source.ba_id, { offset: input.offset, limit: input.limit }, { signal });
         guard(conversation, signal);
-        const entries = history.nodes.filter(node => ['user', 'assistant', 'tool'].includes(node.role) && node.kind !== 'context' && !node.is_deprecated);
-        text = entries.slice(input.offset, input.offset + input.limit).map(node => `${node.role} · ${node.timestamp}\n${getTextContent(node.content)}${node.tool_calls?.length ? '\n' + node.tool_calls.map(t => { try { return JSON.parse(t.function?.arguments ?? '{}').description ?? t.function?.name ?? ''; } catch { return t.function?.name ?? ''; } }).join('\n') : ''}`).join('\n\n');
-        text += `\n\n下一页 offset=${input.offset + input.limit}；共 ${entries.length} 条`;
+        text = history.nodes.map(node => `${node.role} · ${node.timestamp}\n${getTextContent(node.content)}${node.tool_calls?.length ? '\n' + node.tool_calls.map(t => { try { return JSON.parse(t.function?.arguments ?? '{}').description ?? t.function?.name ?? ''; } catch { return t.function?.name ?? ''; } }).join('\n') : ''}`).join('\n\n');
+        text += `\n\n下一页 offset=${input.offset + input.limit}；共 ${history.total} 条`;
       }
       return { content: [{ type: 'text', text }] };
     });

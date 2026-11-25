@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -31,6 +32,7 @@ type ProjectionBuilder struct {
 	LoopDescriptions    map[string]string
 	displayNameResolver func(string) string
 	sequenceProvider    func() int
+	defaultSequence     *int
 	clock               func() time.Time
 	syntheticCounter    uint64
 	compactionTracker   *CompactionTracker
@@ -40,7 +42,9 @@ type ProjectionBuilder struct {
 func NewBuilder(options BuilderOptions) *ProjectionBuilder {
 	sequence := 0
 	sequenceProvider := options.SequenceProvider
+	var defaultSequence *int
 	if sequenceProvider == nil {
+		defaultSequence = &sequence
 		sequenceProvider = func() int {
 			sequence++
 			return sequence
@@ -58,6 +62,7 @@ func NewBuilder(options BuilderOptions) *ProjectionBuilder {
 		LoopDescriptions:    make(map[string]string),
 		displayNameResolver: displayName,
 		sequenceProvider:    sequenceProvider,
+		defaultSequence:     defaultSequence,
 		clock:               clock,
 		compactionTracker:   NewCompactionTracker(),
 	}
@@ -249,6 +254,7 @@ func (b *ProjectionBuilder) nextTurnID(prefix string) string {
 type HistoryInput struct {
 	Entries, AllEntries, Annotations []map[string]any
 	BranchSelected                   bool
+	SequenceOffset                   int
 }
 
 func (b *ProjectionBuilder) ProjectHistory(input HistoryInput) ([]TurnProjection, error) {
@@ -259,18 +265,35 @@ func (b *ProjectionBuilder) ProjectHistory(input HistoryInput) ([]TurnProjection
 	return reducer.Turns(), nil
 }
 
-// NewHistoryReducer builds the shared durable reducer from the selected snapshot.
-func (b *ProjectionBuilder) NewHistoryReducer(input HistoryInput) (*HistoryReducer, error) {
+var ErrHistorySequenceOffset = errors.New("custom history sequence provider cannot start at an offset")
+
+// SelectedEntries includes the active root branch and its associated child records.
+func (input HistoryInput) SelectedEntries() []map[string]any {
 	all := input.AllEntries
 	if len(all) == 0 {
 		all = input.Entries
 	}
+	return mergeChildContinuations(input.Entries, all, input.BranchSelected)
+}
+
+// NewHistoryReducer builds the shared durable reducer from the selected snapshot.
+func (b *ProjectionBuilder) NewHistoryReducer(input HistoryInput) (*HistoryReducer, error) {
+	if input.SequenceOffset != 0 {
+		if b.defaultSequence == nil {
+			return nil, ErrHistorySequenceOffset
+		}
+		*b.defaultSequence = input.SequenceOffset
+	}
 	annotations := input.Annotations
 	if len(annotations) == 0 {
+		all := input.AllEntries
+		if len(all) == 0 {
+			all = input.Entries
+		}
 		annotations = detachedAnnotations(all)
 	}
 	reducer := NewHistoryReducer(b)
-	if err := reducer.Append(mergeChildContinuations(input.Entries, all, input.BranchSelected), annotations); err != nil {
+	if err := reducer.Append(input.SelectedEntries(), annotations); err != nil {
 		return nil, err
 	}
 	return reducer, nil

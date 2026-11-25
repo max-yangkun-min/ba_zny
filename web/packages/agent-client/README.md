@@ -168,6 +168,8 @@ await client.sessions.getSession(id)                  // 会话详情
 await client.sessions.updateSession(id, { intent: "新标题" })
 await client.sessions.deleteSession(id)
 await client.sessions.getSessionTurns(id)             // 历史消息（投影格式，与实时流同构）
+const history = await client.sessions.getSessionHistoryPage(id, { offset: 0, limit: 20 })
+// history.nodes 是当前分支的对话节点，history.total 是分页前的条数。
 await client.sessions.getRunResult(id, executionId)    // 所有者查询持久执行结果；尚无结束记录返回 null
 await client.sessions.getRequestEvidence(id, requestId) // 所有者按原请求查询全部保留分支的消费身份
 const page = await client.sessions.getSessionTurnsPage(id) // 聊天首屏 recent page

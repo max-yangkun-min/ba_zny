@@ -14,9 +14,8 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 )
 
-// Pin journals before streaming, then collect their referenced field closure.
-// Blobs are immutable and never GC'd. A concurrent append cannot add a dangling
-// reference after directory enumeration. Temp files keep large exports off heap.
+// Pin journals before streaming and include assets referenced by those prefixes
+// even if they were created after directory enumeration.
 func prepareExportHistory(files []exportFile) ([]exportFile, func(), error) {
 	var opened []*os.File
 	cleanup := func() {
@@ -31,10 +30,10 @@ func prepareExportHistory(files []exportFile) ([]exportFile, func(), error) {
 		return nil, func() {}, err
 	}
 	result := append([]exportFile(nil), files...)
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	validated := map[string]bool{}
-	for _, file := range result {
-		seen[file.archivePath] = true
+	for i, file := range result {
+		seen[file.archivePath] = i
 	}
 	for i, file := range result {
 		rel := filepath.ToSlash(file.relative)
@@ -75,7 +74,7 @@ func prepareExportHistory(files []exportFile) ([]exportFile, func(), error) {
 		for {
 			line, readErr := reader.ReadBytes('\n')
 			if len(bytes.TrimSpace(line)) > 0 {
-				digests, parseErr := sessions.FrozenRunFieldDigests(line)
+				assets, parseErr := sessions.HistoryAssetReferences(line)
 				if parseErr != nil {
 					if readErr == io.EOF && !json.Valid(line) {
 						break // An unfinished last append is not committed.
@@ -86,28 +85,24 @@ func prepareExportHistory(files []exportFile) ([]exportFile, func(), error) {
 					committed += int64(len(line))
 					continue // Preserve legacy malformed complete lines.
 				}
-				for _, digest := range digests {
+				for _, asset := range assets {
 					historyRoot := filepath.Join(file.root, "history")
-					assetRel := "history/run-spec-fields/" + digest + ".json"
+					assetRel := "history/" + asset
 					archive := strings.TrimSuffix(file.archivePath, filepath.ToSlash(file.relative)) + assetRel
 					if !validated[archive] {
-						if err := sessions.ValidateFrozenRunFieldFile(historyRoot, digest); err != nil {
+						if err := sessions.ValidateHistoryAsset(historyRoot, asset); err != nil {
 							return fail(err)
 						}
 						validated[archive] = true
 					}
-					if !seen[archive] {
+					if j, ok := seen[archive]; ok {
+						result[j].required = true
+					} else {
+						seen[archive] = len(result)
 						result = append(result, exportFile{
 							path: filepath.Join(file.root, filepath.FromSlash(assetRel)), root: file.root,
 							relative: filepath.FromSlash(assetRel), archivePath: archive, required: true,
 						})
-						seen[archive] = true
-					} else {
-						for j := range result {
-							if result[j].archivePath == archive {
-								result[j].required = true
-							}
-						}
 					}
 				}
 			}

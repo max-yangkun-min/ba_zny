@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,7 +35,7 @@ type streamTurnsFallback struct {
 // live streaming and state queries are never blocked by disk I/O.
 func (h *HistoryHandler) useStreamTurns(gateway *socketiogateway.Gateway) {
 	var cold singleflight.Group
-	h.sharedTurns = func(ctx context.Context, id string, includeContext bool, selectPage projectedTurnPage) (SessionTurnsPage, error) {
+	h.sharedTurns = func(ctx context.Context, id string, includeContext bool, before *string, limit int, selectPage projectedTurnPage) (SessionTurnsPage, error) {
 		value, found, err := gateway.QueryExistingSession(ctx, id, func(source runnerstream.Source) (any, bool, error) {
 			started := time.Now()
 			defer func() { observability.Stage("history_turns_actor", time.Since(started)) }()
@@ -78,6 +79,26 @@ func (h *HistoryHandler) useStreamTurns(gateway *socketiogateway.Gateway) {
 			return SessionTurnsPage{}, err
 		}
 		if !found {
+			projector, _ := h.projector.(BuilderProjector)
+			_, basicMode := h.mode.(BasicModeResolver)
+			if loader, ok := h.loader.(interface {
+				readColdTurnsPage(context.Context, string, *string, int) (sessions.DisplayHistory, bool, error)
+			}); ok && projector.supportsDisplayRefs && basicMode && limit > 0 {
+				display, available, _ := loader.readColdTurnsPage(ctx, id, before, limit)
+				if available {
+					snapshot := HistorySnapshot{ActiveBranch: display.ActiveBranch, display: &display}
+					turns, projectErr := h.projectSnapshot(ctx, snapshot, nil, includeContext)
+					if projectErr == nil {
+						page, pageErr := selectPage(snapshot, turns)
+						if pageErr == nil {
+							return page, nil
+						}
+					}
+				}
+				if err := ctx.Err(); err != nil {
+					return SessionTurnsPage{}, err
+				}
+			}
 			loader, ok := h.loader.(interface {
 				loadColdTurns(context.Context, string, bool, *HistoryHandler) (coldTurnsProjection, error)
 				coldTurnsVersion(context.Context, string) (string, error)
@@ -130,6 +151,10 @@ func (h *HistoryHandler) useStreamTurns(gateway *socketiogateway.Gateway) {
 	}
 }
 
+func (l FileHistoryLoader) readColdTurnsPage(ctx context.Context, id string, before *string, limit int) (sessions.DisplayHistory, bool, error) {
+	return l.Projection.ReadTurnsPageEntries(ctx, l.Workspace, id, before, limit)
+}
+
 func (l FileHistoryLoader) coldTurnsVersion(ctx context.Context, id string) (string, error) {
 	root, err := sessions.RootProjectionVersion(ctx, l.Workspace, id)
 	if err != nil {
@@ -147,9 +172,6 @@ func (l FileHistoryLoader) loadColdTurns(ctx context.Context, id string, include
 	if err != nil {
 		return coldTurnsProjection{}, err
 	}
-	if err := sessions.MaterializeRootEntriesAt(l.Workspace, id, entries); err != nil {
-		return coldTurnsProjection{}, err
-	}
 	full, err := sessions.ReadHistoryWithRootAt(l.Workspace, id, entries)
 	if err != nil {
 		return coldTurnsProjection{}, err
@@ -160,8 +182,74 @@ func (l FileHistoryLoader) loadColdTurns(ctx context.Context, id string, include
 	if err != nil {
 		return coldTurnsProjection{}, err
 	}
+	if err := l.materializeColdRoot(id, &snapshot, branch); err != nil {
+		return coldTurnsProjection{}, err
+	}
 	turns, err := h.projectSnapshot(ctx, snapshot, branch, includeContext)
 	return coldTurnsProjection{snapshot, turns}, err
+}
+
+func (l FileHistoryLoader) materializeColdRoot(id string, snapshot *HistorySnapshot, branch []sessions.Entry) error {
+	type identity struct {
+		id, loop, parent, kind string
+		seq                    uint64
+	}
+	key := func(e sessions.Entry) identity {
+		var seq uint64
+		if e.HasStoredLogSeq() {
+			seq = e.LogSeq
+		}
+		return identity{e.ID, e.LoopName, e.ParentID, e.Kind, seq}
+	}
+	active := make(map[identity]bool, len(branch))
+	for _, entry := range branch {
+		active[key(entry)] = true
+	}
+	for _, entry := range snapshot.Entries {
+		child := entry.LoopName != "" && entry.LoopName != "root"
+		if (!child && !sessions.IsCompactionAnnotation(entry)) || len(entry.Message) == 0 || active[key(entry)] {
+			continue
+		}
+		// Idless compactions and inline child messages can also belong to
+		// the selected history. Resolve their association before opening files.
+		input, err := snapshotHistoryInput(*snapshot, true)
+		if err != nil {
+			return err
+		}
+		for _, record := range input.SelectedEntries() {
+			entryID, _ := record["id"].(string)
+			loop, _ := record["loop_name"].(string)
+			parent, _ := record["parent_id"].(string)
+			kind, _ := record["kind"].(string)
+			seq, _ := record["log_seq"].(json.Number)
+			logSeq, _ := strconv.ParseUint(string(seq), 10, 64)
+			active[identity{entryID, loop, parent, kind, logSeq}] = true
+		}
+		break
+	}
+	var selected []sessions.Entry
+	var positions []int
+	for i, entry := range snapshot.Entries {
+		if len(entry.Message) > 0 && active[key(entry)] {
+			selected = append(selected, entry)
+			positions = append(positions, i)
+		}
+	}
+	if err := sessions.MaterializeRootEntriesAt(l.Workspace, id, selected); err != nil {
+		return err
+	}
+	materialized := make(map[identity]sessions.Entry, len(selected))
+	for i, pos := range positions {
+		entry := selected[i]
+		materialized[key(entry)] = entry
+		snapshot.Entries[pos] = entry
+	}
+	for i, entry := range branch {
+		if value, ok := materialized[key(entry)]; ok {
+			branch[i] = value
+		}
+	}
+	return nil
 }
 
 func (h *HistoryHandler) selectColdTurns(ctx context.Context, snapshot HistorySnapshot, includeContext bool, selectPage projectedTurnPage) (SessionTurnsPage, error) {

@@ -1,4 +1,4 @@
-"""Retained business operations invoked only while Go owns the history lock."""
+"""Retained business operations called by the Go gateway."""
 from __future__ import annotations
 
 import asyncio
@@ -14,11 +14,20 @@ router = APIRouter(prefix="/internal/runner", include_in_schema=False,
 
 @router.post("/session-maintenance")
 async def session_maintenance(payload: dict[str, Any]) -> dict[str, Any]:
+    operation = payload.get("operation")
+    if operation == "search-refresh":
+        ids = payload.get("session_ids")
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 200:
+            raise HTTPException(422, "Invalid search refresh batch")
+        runtime = deps.get_search_index_runtime()
+        for session_id in ids:
+            if isinstance(session_id, str) and session_id not in {"", ".", ".."} and "/" not in session_id and "\\" not in session_id:
+                await runtime.request_async(session_id, conversation=True)
+        return {}
     engine = deps.get_engine()
     sid = payload.get("session_id")
     if not isinstance(sid, str) or not sid or "/" in sid or "\\" in sid or sid in {".", ".."}:
         raise HTTPException(422, "Invalid session")
-    operation = payload.get("operation")
     try:
         if operation == "configuration":
             from .routes.session_configuration import upgrade_configuration_owned
@@ -38,6 +47,16 @@ async def session_maintenance(payload: dict[str, Any]) -> dict[str, Any]:
             await maybe_snapshot_skill_files(session_manager=engine.session_manager, session_id=sid,
                 session_info=session, user_workspace=workspace, key=payload.get("key") or None)
             return {}
+        if operation == "storage-delete":
+            from .routes.sessions import delete_session_owned
+
+            session = await asyncio.to_thread(engine.get_session, sid)
+            if session is None or not session.user_id or session.user_id != payload.get("user_id"):
+                raise HTTPException(409, "会话已不存在或归属已变化")
+            return await delete_session_owned(
+                sid, user_id=session.user_id, delete_workspace=True,
+                require_idle=True, storage_cleanup=True,
+            )
         if operation == "delete":
             if sid.startswith("ops-analytics-"):
                 from blade_agent.host.operations_analytics.runtime import prepare_session_delete

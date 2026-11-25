@@ -39,6 +39,8 @@ type messageRecord struct {
 	id, parent, kind, target                string
 	inputRun, run, role, dataTool           string
 	tools                                   []string
+	deprecatedIDs                           []string
+	totalTokens                             string
 	inactive, recovery, rootPlan, childLoop bool
 }
 
@@ -204,12 +206,17 @@ func scanJournalLines(ctx context.Context, f *os.File, start, end int64, line in
 }
 
 func parseMessageRecord(raw []byte, pos messagePosition) (messageRecord, bool, error) {
+	return parseProjectionRecord(raw, pos, nil)
+}
+
+func parseProjectionRecord(raw []byte, pos messagePosition, display *displayRecord) (messageRecord, bool, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 {
 		return messageRecord{}, false, nil
 	}
 	var record messageRecord
 	var message, data []byte
+	var deprecatedIDs []string
 	var loop string
 	var fields map[string]json.RawMessage
 	legacy := raw[0] != '{' || !json.Valid(raw)
@@ -230,6 +237,7 @@ func parseMessageRecord(raw []byte, pos messagePosition) (messageRecord, bool, e
 		loop = entry.LoopName
 		record.inactive = entry.ActivateBranch != nil && !*entry.ActivateBranch
 		message, data = entry.Message, entry.Extra["data"]
+		deprecatedIDs = entry.EntryIDs
 		_ = json.Unmarshal(entry.Extra["input_run_id"], &record.inputRun)
 		_ = json.Unmarshal(entry.Extra["run_id"], &record.run)
 		var previous string
@@ -254,22 +262,32 @@ func parseMessageRecord(raw []byte, pos messagePosition) (messageRecord, bool, e
 		_ = json.Unmarshal(fields["model_recovery_from"], &previous)
 		record.recovery = record.kind == "run_start" && previous != ""
 		message, data = fields["message"], fields["data"]
+		if record.kind == "mark_deprecated" || record.kind == "restore_deprecated" {
+			_ = json.Unmarshal(fields["entry_ids"], &deprecatedIDs)
+		}
 	}
 	record.childLoop = loop != "" && loop != "root"
 	record.rootPlan = record.kind == "plan_update" && !record.childLoop
 	record.messagePosition = pos
 	// Inspect only the small reference fields on ordinary records. The old
 	// typed filter remains authoritative for duplicate keys and case aliases.
-	fields, duplicate := objectFieldViews(bytes.TrimSpace(message))
-	_ = json.Unmarshal(fields["role"], &record.role)
+	messageFields, duplicate := objectFieldViews(bytes.TrimSpace(message))
+	_ = json.Unmarshal(messageFields["role"], &record.role)
+	if record.id != "" && record.kind != "rewind_marker" && displayHistoryRecord(record.kind, record.id) {
+		record.totalTokens = positiveHistoryUsage(messageFields["_usage"])
+	}
+	record.deprecatedIDs = deprecatedIDs
 	if !legacy || json.Valid(message) {
-		record.tools = messageToolReferences(message, fields, duplicate)
+		record.tools = messageToolReferences(message, messageFields, duplicate)
 	}
 	var event struct {
 		ToolCallID string `json:"tool_call_id"`
 	}
 	if len(data) > 0 && json.Unmarshal(data, &event) == nil {
 		record.dataTool = event.ToolCallID
+	}
+	if display != nil {
+		*display = inspectDisplayRecord(fields, messageFields, duplicate, legacy, record)
 	}
 	return record, true, nil
 }

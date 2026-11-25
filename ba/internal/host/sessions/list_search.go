@@ -1,17 +1,9 @@
 package sessions
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
-	"io"
-	"os"
-	"path/filepath"
 	"strings"
 )
-
-const contentScanCandidateCap = 200
-const contentScanBytesPerSession = 2 * 1024 * 1024
 
 type SnippetInfo struct {
 	Role string `json:"role"`
@@ -29,17 +21,16 @@ type SessionSearchResult struct {
 	Hits                  []SessionSearchHit
 	Total                 int
 	ContentMatchTruncated bool
+	Indexing              bool
 }
 
-// SearchList preserves the title-first pagination and bounded, all-branch
-// content scan of the former Python list endpoint. Global search has different
-// semantics and deliberately does not share this scanner.
+// SearchList keeps title-first pagination and shares the global content search.
 func (r *Reader) SearchList(ctx context.Context, workspace, query string, o ListOptions) (SessionSearchResult, error) {
 	result := SessionSearchResult{Hits: []SessionSearchHit{}}
 	lower := searchLower(query)
 	where, args := r.sessionFilters(o)
 	args = append(args, "%"+escapeSearchLike(lower)+"%")
-	match := "lower(intent) LIKE " + r.bind(len(args)) + " ESCAPE '\\'"
+	match := r.searchTitlePredicate(len(args))
 	titleWhere := append(append([]string{}, where...), match)
 	if err := r.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM sessions WHERE "+strings.Join(titleWhere, " AND "), args...).Scan(&result.Total); err != nil {
 		return result, err
@@ -68,100 +59,30 @@ func (r *Reader) SearchList(ctx context.Context, workspace, query string, o List
 	if err != nil {
 		return result, err
 	}
-	contentWhere := append(append([]string{}, where...), "NOT ("+match+")")
-	rows, err = r.db.QueryContext(ctx, "SELECT "+sessionColumns+" FROM sessions WHERE "+strings.Join(contentWhere, " AND ")+" ORDER BY updated_at DESC LIMIT 201", args...)
+	exclusions, err := r.searchExclusions(ctx)
 	if err != nil {
 		return result, err
 	}
-	var candidates []Session
-	for rows.Next() {
-		s, e := scanSession(rows)
-		if e != nil {
-			rows.Close()
-			return result, e
-		}
-		candidates = append(candidates, s)
-	}
-	err = rows.Err()
-	rows.Close()
+	contentScope := strings.Join(where, " AND ") + exclusions
+	matches, err := r.searchConversationRows(ctx, workspace, contentScope, args[:len(args)-1], query, StaleSearchCandidateCap+1)
 	if err != nil {
 		return result, err
 	}
-	result.ContentMatchTruncated = len(candidates) > contentScanCandidateCap
-	if result.ContentMatchTruncated {
-		candidates = candidates[:contentScanCandidateCap]
-	}
-	var content []SessionSearchHit
-	for _, s := range candidates {
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
-		snippet, e := scanSessionForListQuery(filepath.Join(workspace, s.ID, ".blade", "history", "session.jsonl"), lower, contentScanBytesPerSession)
-		if e != nil {
-			return result, e
-		}
-		if snippet != nil {
-			content = append(content, SessionSearchHit{s, ListSearchMatch{"content", snippet}})
-		}
+	result.ContentMatchTruncated = matches.truncated
+	result.Indexing = matches.deferred
+	content := matches.rows
+	if len(content) > StaleSearchCandidateCap {
+		content = content[:StaleSearchCandidateCap]
+		result.ContentMatchTruncated = true
 	}
 	result.Total += len(content)
 	offset := max(0, o.Offset-titleTotal)
 	take := max(0, o.Limit-len(result.Hits))
 	if offset < len(content) {
-		result.Hits = append(result.Hits, content[offset:min(len(content), offset+take)]...)
+		for _, row := range content[offset:min(len(content), offset+take)] {
+			snippet := row.snippet
+			result.Hits = append(result.Hits, SessionSearchHit{row.session, ListSearchMatch{"content", &snippet}})
+		}
 	}
 	return result, nil
-}
-
-func scanSessionForListQuery(path, qLower string, byteBudget int) (*SnippetInfo, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, nil
-	}
-	defer file.Close()
-	reader := bufio.NewReader(file)
-	bytesRead := 0
-	for {
-		line, err := reader.ReadString('\n')
-		bytesRead += len(line)
-		var raw map[string]any
-		decoder := json.NewDecoder(strings.NewReader(line))
-		decoder.UseNumber()
-		var trailing any
-		if decoder.Decode(&raw) == nil && decoder.Decode(&trailing) == io.EOF {
-			kind, _ := raw["kind"].(string)
-			if kind == "message" || kind == "planning_summary" || kind == "compaction" {
-				var content any = ""
-				if value, present := raw["content"]; present {
-					content = value
-				}
-				role := "user"
-				if msg, ok := raw["message"].(map[string]any); ok {
-					content = ""
-					if value, present := msg["content"]; present {
-						content = value
-					}
-					if v, ok := msg["role"].(string); ok && v != "" {
-						role = v
-					}
-				}
-				text := extractMessageText(content)
-				if text != "" && strings.Contains(searchLower(text), qLower) {
-					snippet := MakeSearchSnippet(text, qLower)
-					if snippet != "" {
-						return &SnippetInfo{role, snippet}, nil
-					}
-				}
-			}
-			if bytesRead >= byteBudget {
-				return nil, nil
-			}
-		}
-		if err != nil {
-			if err == io.EOF {
-				return nil, nil
-			}
-			return nil, nil
-		}
-	}
 }

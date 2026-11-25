@@ -7,6 +7,7 @@ import functools
 import logging
 import os
 import shutil
+import stat
 import urllib.request
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -1910,6 +1911,7 @@ async def delete_session_owned(
     session_id: str, *, delete_workspace: bool, user_id: str,
     expected_chat_group_id: str | None = None,
     require_idle: bool = False,
+    storage_cleanup: bool = False,
 ):
     engine = get_engine()
     session = await asyncio.to_thread(engine.get_session, session_id)
@@ -1924,12 +1926,17 @@ async def delete_session_owned(
     board_store = get_agent_board_store_optional()
     await reject_board_task_session_deletion(board_store, session_id)
     workspace_to_delete: Path | None = None
+    if storage_cleanup:
+        # Shared group, custom and project folders survive deletion. Reuse
+        # the existing exact default-workspace checks for all other sessions.
+        project_workspace = await asyncio.to_thread(engine.session_manager.project_workspace_path, session_id)
+        delete_workspace = project_workspace is None and session.workspace_path == container_workspace_path(session_id)
     if delete_workspace:
         expected = (container_group_workspace_path(session.chat_group_id)
                     if session.chat_group_id and session.workspace_path == container_group_workspace_path(session.chat_group_id)
                     else container_workspace_path(session_id))
         if (
-            engine.session_manager.project_workspace_path(session_id) is not None
+            (not storage_cleanup and engine.session_manager.project_workspace_path(session_id) is not None)
             or session.workspace_path != expected
         ):
             raise HTTPException(
@@ -1948,7 +1955,9 @@ async def delete_session_owned(
             workspace_to_delete = await asyncio.to_thread(
                 engine.session_manager.default_workspace_for_session, session_id
             )
-        if workspace_to_delete is None or workspace_to_delete.is_symlink():
+        if storage_cleanup and workspace_to_delete is not None and await asyncio.to_thread(workspace_to_delete.parent.is_symlink):
+            raise HTTPException(409, "会话的默认工作文件夹不可安全清理")
+        if workspace_to_delete is None or await asyncio.to_thread(workspace_to_delete.is_symlink):
             raise HTTPException(
                 409,
                 "默认工作文件夹不是可直接删除的普通文件夹",
@@ -1962,6 +1971,8 @@ async def delete_session_owned(
     if expected_chat_group_id is not None and container is not None:
         raise HTTPException(409, "项目会话不能通过聊天分组删除，请先移出分组")
     if container is not None:
+        if storage_cleanup:
+            raise HTTPException(409, "这是项目会话，请在所属项目中处理")
         from ._agent_board_task_runs import stop_container_board_work
 
         _stopped, stop_failures = await stop_container_board_work(
@@ -1978,6 +1989,8 @@ async def delete_session_owned(
         condition: dict[str, Any] = ({"expected_chat_group_id": expected_chat_group_id} if expected_chat_group_id is not None else {})
         if require_idle:
             condition["require_idle"] = True
+        if storage_cleanup:
+            condition["storage_cleanup"] = True
         deleted = await engine.delete_session_async(session_id, **condition)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -1994,16 +2007,21 @@ async def delete_session_owned(
             session_id=session_id,
             runtime_user_id=session.user_id,
         )
+    workspace_bytes = 0
     if deleted and workspace_to_delete is not None:
         def remove_workspace_files() -> bool:
             if not workspace_to_delete.exists():
                 return False
             if session.chat_group_id and session.workspace_path == container_group_workspace_path(session.chat_group_id):
                 return remove_group_workspace(workspace_to_delete, keep_root=True)
-            else:
-                shutil.rmtree(workspace_to_delete)
+            shutil.rmtree(workspace_to_delete)
             return True
-        workspace_deleted = await asyncio.to_thread(remove_workspace_files)
+        if storage_cleanup:
+            workspace_deleted, workspace_bytes = await asyncio.to_thread(
+                _remove_storage_workspace, workspace_to_delete,
+            )
+        else:
+            workspace_deleted = await asyncio.to_thread(remove_workspace_files)
     if deleted:
         try:
             from ..deps import get_search_index_runtime
@@ -2011,7 +2029,39 @@ async def delete_session_owned(
             get_search_index_runtime().index.delete_session(session_id)
         except Exception:
             log.debug("failed to delete search projection", exc_info=True)
-    return {"deleted": deleted, "workspace_deleted": workspace_deleted}
+    result = {"deleted": deleted, "workspace_deleted": workspace_deleted}
+    if storage_cleanup:
+        result["workspace_bytes"] = workspace_bytes
+    return result
+
+
+def _remove_storage_workspace(path: Path) -> tuple[bool, int]:
+    # Pin the dedicated workspace parent while counting and removing files.
+    # Neither the directory walk nor rmtree follows links in that workspace.
+    try:
+        parent_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return False, 0
+    try:
+        try:
+            info = os.stat(path.name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return False, 0
+        if not stat.S_ISDIR(info.st_mode):
+            raise OSError("expected a dedicated workspace directory")
+        size = 0
+        for _, _, names, dir_fd in os.fwalk(path.name, dir_fd=parent_fd):
+            for name in names:
+                try:
+                    info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    size += info.st_size
+        shutil.rmtree(path.name, dir_fd=parent_fd)
+        return True, size
+    finally:
+        os.close(parent_fd)
 
 
 async def _close_session_browser_tabs(session_id: str, user_id: str) -> None:

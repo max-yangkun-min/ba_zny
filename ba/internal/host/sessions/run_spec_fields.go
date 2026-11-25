@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 	"sync"
 )
 
@@ -17,7 +19,8 @@ import (
 // The marker belongs to the entry, not the spec, so unknown spec fields survive.
 const runSpecFieldsKey = "run_spec_fields"
 
-var frozenFieldNames = []string{"tools", "system_prompt"}
+// tool_names stays inline for the Python headless submission observer.
+var frozenFieldNames = []string{"tools", "system_prompt", "tool_intent_only", "plan_progress_provider", "provider"}
 var frozenDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 type runSpecFields struct {
@@ -35,7 +38,7 @@ func decodeRunSpecFields(entry Entry) (runSpecFields, error) {
 			return refs, errors.New("invalid frozen run fields version")
 		}
 		for field, digest := range refs.Fields {
-			if (field != "tools" && field != "tool_specs" && field != "system_prompt") || !frozenDigest.MatchString(digest) {
+			if (field != "tool_specs" && !slices.Contains(frozenFieldNames, field)) || !frozenDigest.MatchString(digest) {
 				return refs, errors.New("invalid frozen run field reference")
 			}
 		}
@@ -113,8 +116,16 @@ func resolveRunSpec(root *os.Root, entry Entry) (json.RawMessage, error) {
 
 func validateFrozenField(field string, value json.RawMessage) error {
 	value = bytes.TrimSpace(value)
-	if len(value) == 0 || (field == "system_prompt" && value[0] != '"') ||
-		(field != "system_prompt" && value[0] != '[' && !bytes.Equal(value, []byte("null"))) {
+	var kind byte
+	switch field {
+	case "system_prompt":
+		kind = '"'
+	case "tools", "tool_specs":
+		kind = '['
+	default:
+		kind = '{'
+	}
+	if !(len(value) > 0 && value[0] == kind || kind != '"' && bytes.Equal(value, []byte("null"))) {
 		return fmt.Errorf("invalid frozen run field type: %s", field)
 	}
 	return nil
@@ -200,7 +211,7 @@ func (w *Writer) freezeRunSpecFields(entry *Entry) error {
 		name := "run-spec-fields/" + digest + ".json"
 		info, err = w.root.Lstat(name)
 		if errors.Is(err, os.ErrNotExist) {
-			if err = atomicImageWrite(w.root, name, data); err != nil {
+			if err = w.writeAsset(name, data); err != nil {
 				return err
 			}
 			wroteFields = append(wroteFields, name)
@@ -230,7 +241,10 @@ func (w *Writer) freezeRunSpecFields(entry *Entry) error {
 		entry.Extra[runSpecFieldsKey], err = json.Marshal(refs)
 	}
 	if err == nil && len(wroteFields) > 0 {
-		if err = syncRootDir(w.root); err == nil {
+		if !w.deferSync {
+			err = syncRootDir(w.root)
+		}
+		if err == nil {
 			for _, name := range wroteFields {
 				if info, statErr := w.root.Lstat(name); statErr == nil {
 					rememberRunSpecFile(w.root, name, info)
@@ -252,14 +266,21 @@ func validateFrozenRunFields(root *os.Root, entries []Entry) error {
 	return nil
 }
 
-// FrozenRunFieldDigests reads only the reference envelope, never old inline
-// tools. Export uses it on a fixed log prefix to close the asset set.
-func FrozenRunFieldDigests(raw []byte) ([]string, error) {
+// HistoryAssetReferences reads the references from a fixed export log prefix.
+func HistoryAssetReferences(raw []byte) ([]string, error) {
 	var record struct {
-		Fields json.RawMessage `json:"run_spec_fields"`
+		Kind    string          `json:"kind"`
+		Message json.RawMessage `json:"message"`
+		Fields  json.RawMessage `json:"run_spec_fields"`
 	}
 	if err := json.Unmarshal(raw, &record); err != nil {
-		return nil, err
+		normalized := normalizeNonFinite(raw)
+		if bytes.Equal(raw, normalized) {
+			return nil, err
+		}
+		if err := json.Unmarshal(normalized, &record); err != nil {
+			return nil, err
+		}
 	}
 	refs, err := decodeRunSpecFields(Entry{Extra: map[string]json.RawMessage{runSpecFieldsKey: record.Fields}})
 	if err != nil {
@@ -267,16 +288,27 @@ func FrozenRunFieldDigests(raw []byte) ([]string, error) {
 	}
 	var result []string
 	for _, digest := range refs.Fields {
-		result = append(result, digest)
+		result = append(result, "run-spec-fields/"+digest+".json")
+	}
+	if name, _, _, ok := toolResultReference(record.Kind, record.Message); ok {
+		if !validToolResultName(name) {
+			return nil, ErrPathOutsideRoot
+		}
+		result = append(result, toolResultDir+"/"+name)
 	}
 	return result, nil
 }
 
-func ValidateFrozenRunFieldFile(historyRoot, digest string) error {
-	if !frozenDigest.MatchString(digest) {
+func ValidateHistoryAsset(historyRoot, relative string) error {
+	open := func(name string) (*os.File, error) { return OpenRegularNoFollow(historyRoot, name) }
+	if name, ok := strings.CutPrefix(relative, toolResultDir+"/"); ok {
+		return validateToolResultFile(open, name)
+	}
+	digest := strings.TrimSuffix(strings.TrimPrefix(relative, "run-spec-fields/"), ".json")
+	if relative != "run-spec-fields/"+digest+".json" || !frozenDigest.MatchString(digest) {
 		return ErrPathOutsideRoot
 	}
-	file, err := OpenRegularNoFollow(historyRoot, "run-spec-fields/"+digest+".json")
+	file, err := open(relative)
 	if err != nil {
 		return err
 	}

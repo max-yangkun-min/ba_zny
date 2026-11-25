@@ -745,7 +745,10 @@ class EngineSessionStateMixin:
         raise RuntimeError("请在异步上下文中使用 delete_session_async()")
 
 
-    async def delete_session_async(self, session_id: str, *, expected_chat_group_id: str | None = None, require_idle: bool = False) -> bool:
+    async def delete_session_async(self, session_id: str, *, expected_chat_group_id: str | None = None, require_idle: bool = False, storage_cleanup: bool = False) -> bool:
+        if storage_cleanup:
+            result = await self.runner.maintain_session(session_id, "delete", {"storage_cleanup": True})
+            return bool(result.get("deleted"))
         state = await self.runner.state(session_id)
         if require_idle and (state.running or state.busy):
             raise ValueError("匿名对话正在运行，请稍后重试")

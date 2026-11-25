@@ -63,6 +63,7 @@ type HistorySnapshot struct {
 	Subagents    map[string][]sessions.Entry
 	ActiveBranch string
 	Branches     []string
+	display      *sessions.DisplayHistory
 }
 
 func cloneHistorySnapshot(snapshot HistorySnapshot) HistorySnapshot {
@@ -304,6 +305,14 @@ func (l FileHistoryLoader) ReadMessages(ctx context.Context, sessionID string, q
 	return response, err
 }
 
+func (l FileHistoryLoader) ReadHistoryPage(ctx context.Context, id string, offset, limit int, encode func(sessions.Entry, json.Number) ([]byte, error)) ([][]byte, int, error) {
+	nodes, total, err := l.Projection.ReadHistoryPage(ctx, l.Workspace, id, offset, limit, encode)
+	if err != nil && ctx.Err() == nil {
+		err = l.mapReadError(ctx, id, err)
+	}
+	return nodes, total, err
+}
+
 func (l FileHistoryLoader) mapReadError(ctx context.Context, sessionID string, err error) error {
 	if errors.Is(err, os.ErrNotExist) && l.SessionIndex != nil {
 		indexed, indexErr := l.SessionIndex.Get(ctx, sessionID)
@@ -436,7 +445,8 @@ type HistoryBuilder interface {
 // factory is kept as a closure rather than storing a concrete builder so a
 // caller cannot accidentally reuse mutable reducer state across sessions.
 type BuilderProjector struct {
-	newBuilder func() HistoryBuilder
+	newBuilder          func() HistoryBuilder
+	supportsDisplayRefs bool
 }
 
 // NewBuilderProjectorFactory only accepts factories for mutable builder pointers.
@@ -447,13 +457,18 @@ func NewBuilderProjectorFactory[T any, Builder interface {
 	if factory == nil {
 		return BuilderProjector{}, errors.New("projection builder factory is required")
 	}
-	return BuilderProjector{newBuilder: func() HistoryBuilder {
-		builder := factory()
-		if builder == nil {
-			return nil
-		}
-		return builder
-	}}, nil
+	var builderType Builder
+	_, supportsDisplayRefs := any(builderType).(*projections.ProjectionBuilder)
+	return BuilderProjector{
+		supportsDisplayRefs: supportsDisplayRefs,
+		newBuilder: func() HistoryBuilder {
+			builder := factory()
+			if builder == nil {
+				return nil
+			}
+			return builder
+		},
+	}, nil
 }
 
 func (p BuilderProjector) ProjectHistory(_ context.Context, entries, annotations []map[string]any, _ string, _ bool) ([]projections.TurnProjection, error) {
@@ -490,6 +505,23 @@ func (p BuilderProjector) ProjectHistorySnapshot(_ context.Context, snapshot His
 }
 
 func snapshotHistoryInput(snapshot HistorySnapshot, includeContext bool) (projections.HistoryInput, error) {
+	if display := snapshot.display; display != nil {
+		entries := make([]sessions.Entry, 0, len(display.Entries))
+		for _, entry := range display.Entries {
+			entries = append(entries, displayHistoryEntry(entry))
+		}
+		entryMaps, err := entriesToMaps(entries)
+		if err != nil {
+			return projections.HistoryInput{}, err
+		}
+		annotations, err := entriesToMaps(display.Annotations)
+		if err != nil {
+			return projections.HistoryInput{}, err
+		}
+		redactEntryMaps(entryMaps, includeContext)
+		redactEntryMaps(annotations, includeContext)
+		return projections.HistoryInput{Entries: entryMaps, Annotations: annotations, BranchSelected: true, SequenceOffset: display.SequenceOffset}, nil
+	}
 	snapshot = cloneHistorySnapshot(snapshot)
 	for i, entry := range snapshot.Entries {
 		snapshot.Entries[i] = displayHistoryEntry(entry)
@@ -610,7 +642,7 @@ type ModeResolver interface {
 type projectedTurnPage func(HistorySnapshot, []projections.TurnProjection) (SessionTurnsPage, error)
 
 type HistoryHandler struct {
-	sharedTurns func(context.Context, string, bool, projectedTurnPage) (SessionTurnsPage, error)
+	sharedTurns func(context.Context, string, bool, *string, int, projectedTurnPage) (SessionTurnsPage, error)
 	loader      HistoryLoader
 	projector   HistoryProjector
 	mode        ModeResolver
@@ -627,9 +659,9 @@ func NewHistoryHandler(loader HistoryLoader, projector HistoryProjector) (*Histo
 		return nil, errors.New("history loader is required")
 	}
 	if projector == nil {
-		projector = BuilderProjector{newBuilder: func() HistoryBuilder {
+		projector, _ = NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {
 			return projections.NewBuilder(projections.BuilderOptions{})
-		}}
+		})
 	}
 	return &HistoryHandler{
 		loader:    loader,
@@ -1145,6 +1177,10 @@ func (l FileHistoryLoader) RequestEvidence(ctx context.Context, sessionID, reque
 
 // History serves GET /api/sessions/{session_id}/history.
 func (h *HistoryHandler) History(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Has("offset") || r.URL.Query().Has("limit") {
+		h.historyPage(w, r)
+		return
+	}
 	var snapshot HistorySnapshot
 	if loader, ok := h.loader.(interface {
 		LoadDisplayHistory(context.Context, string) (HistorySnapshot, error)
@@ -1172,6 +1208,57 @@ func (h *HistoryHandler) History(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeHistoryJSON(w, http.StatusOK, payload)
+}
+
+// historyPage selects the active conversation nodes consumed by PA.
+func (h *HistoryHandler) historyPage(w http.ResponseWriter, r *http.Request) {
+	offset, limit := 0, 20
+	if raw, present := queryValue(r, "offset"); present {
+		var err error
+		offset, err = strconv.Atoi(raw)
+		if err != nil || offset < 0 {
+			writeHistoryInvalidQueryError(w, "offset must be a nonnegative integer")
+			return
+		}
+	}
+	if raw, present := queryValue(r, "limit"); present {
+		var err error
+		limit, err = strconv.Atoi(raw)
+		if err != nil || limit < 1 || limit > 100 {
+			writeHistoryInvalidQueryError(w, "limit must be between 1 and 100")
+			return
+		}
+	}
+	loader, ok := h.loader.(interface {
+		ReadHistoryPage(context.Context, string, int, int, func(sessions.Entry, json.Number) ([]byte, error)) ([][]byte, int, error)
+	})
+	if !ok {
+		historyError(w, errors.New("history pagination unavailable"))
+		return
+	}
+	nodes, total, err := loader.ReadHistoryPage(r.Context(), sessionIDFromRequest(r), offset, limit, func(entry sessions.Entry, previous json.Number) ([]byte, error) {
+		var prior *historyNumber
+		if number, ok := parseHistoryNumber(previous); ok {
+			prior = &number
+		}
+		node, err := historyNode(entry, false, &prior)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(node)
+	})
+	if r.Context().Err() != nil {
+		return
+	}
+	if err != nil && !errors.Is(err, sessions.ErrLegacySessionLayout) {
+		historyError(w, err)
+		return
+	}
+	raw := make([]json.RawMessage, 0, len(nodes))
+	for _, node := range nodes {
+		raw = append(raw, json.RawMessage(node))
+	}
+	writeHistoryJSON(w, http.StatusOK, map[string]any{"nodes": raw, "total": total})
 }
 
 // Turns serves GET /api/sessions/{session_id}/turns?limit=&before=&from_entry_id=.
@@ -1211,28 +1298,43 @@ func (h *HistoryHandler) Turns(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return SessionTurnsPage{}, err
 		}
-		branch, err := branchEntries(snapshot.Entries, snapshot.ActiveBranch)
-		if err != nil {
-			return SessionTurnsPage{}, err
-		}
-		mode, err := h.mode.ResolveMode(r.Context(), branch, snapshot.ActiveBranch)
-		if err != nil {
-			return SessionTurnsPage{}, err
+		var mode string
+		var logCursor *HistoryLogCursor
+		hasPrefix := false
+		if display := snapshot.display; display != nil {
+			mode, hasPrefix = display.CurrentMode, display.HasPrefix
+			if display.ClosedLogSeq != 0 {
+				logCursor = &HistoryLogCursor{AfterLogSeq: display.ClosedLogSeq}
+			}
+		} else {
+			branch, err := branchEntries(snapshot.Entries, snapshot.ActiveBranch)
+			if err != nil {
+				return SessionTurnsPage{}, err
+			}
+			mode, err = h.mode.ResolveMode(r.Context(), branch, snapshot.ActiveBranch)
+			if err != nil {
+				return SessionTurnsPage{}, err
+			}
+			logCursor = historyClosedCursor(snapshot.Entries)
 		}
 		if mode != "planning" && mode != "executing" {
 			mode = "executing"
 		}
 		page := projections.PlanFormat(turns[start:end], r.URL.Query().Get("plan_format") == "graph")
 		var nextBefore *string
-		if start > 0 && len(page) > 0 {
+		if (start > 0 || hasPrefix) && len(page) > 0 {
 			value := page[0].TurnID
 			nextBefore = &value
 		}
-		return SessionTurnsPage{Turns: page, NextBefore: nextBefore, CurrentMode: mode, LogCursor: historyClosedCursor(snapshot.Entries)}, nil
+		return SessionTurnsPage{Turns: page, NextBefore: nextBefore, CurrentMode: mode, LogCursor: logCursor}, nil
 	}
 	includeContext := ownerMayReadContext(r)
 	if h.sharedTurns != nil {
-		page, err := h.sharedTurns(r.Context(), sessionIDFromRequest(r), includeContext, selectPage)
+		pageLimit := limit
+		if hasFromEntryID {
+			pageLimit = 0
+		}
+		page, err := h.sharedTurns(r.Context(), sessionIDFromRequest(r), includeContext, before, pageLimit, selectPage)
 		if err != nil {
 			historyError(w, err)
 			return
@@ -1826,33 +1928,8 @@ type BasicModeResolver struct{}
 func (BasicModeResolver) ResolveMode(_ context.Context, entries []sessions.Entry, _ string) (string, error) {
 	mode := "executing"
 	for _, entry := range entries {
-		kind := entry.Kind
-		if kind == "planning_enter" {
-			mode = "planning"
-			continue
-		}
-		if kind == "planning_exit" {
-			mode = "executing"
-			continue
-		}
-		if kind != "mode_change" {
-			continue
-		}
-		var data map[string]json.RawMessage
-		_ = json.Unmarshal(entry.Extra["data"], &data)
-		var to, from string
-		_ = json.Unmarshal(data["to"], &to)
-		_ = json.Unmarshal(data["from"], &from)
-		if to == "planning" {
-			mode = "planning"
-			continue
-		}
-		if from == "planning" {
-			mode = "executing"
-			continue
-		}
-		if to == "executing" {
-			mode = "executing"
+		if next := sessions.HistoryModeChange(entry); next != "" {
+			mode = next
 		}
 	}
 	return mode, nil
@@ -1867,68 +1944,9 @@ func listHistory(snapshot HistorySnapshot) (map[string]any, error) {
 		if entry.ID == "" || kind == "session_header" || kind == "rewind_marker" || isHistoryAnnotation(kind) {
 			continue
 		}
-		message, data, err := entry.DisplayMessageAndData()
+		node, err := historyNode(entry, deprecated[entry.ID], &previous)
 		if err != nil {
 			return nil, err
-		}
-		role, _ := message["role"].(string)
-		usage, _ := message["_usage"].(map[string]any)
-		totalNumber, hasTotal := parseHistoryNumber(usage["total_tokens"])
-		if !hasTotal {
-			totalNumber = historyNumber{raw: "0", rat: new(big.Rat)}
-		}
-		total := totalNumber.Any()
-		tokenDiff := total
-		if totalNumber.rat.Sign() > 0 {
-			if previous != nil && previous.rat.Sign() > 0 {
-				tokenDiff = historyNumberDifference(totalNumber, *previous)
-			}
-			previous = &totalNumber
-		}
-		content := any("")
-		if message != nil {
-			if value, ok := message["content"]; ok {
-				content = value
-			}
-		}
-		preview := ""
-		if kind == "message" {
-			if role == "assistant" {
-				if calls, ok := message["tool_calls"].([]any); ok && len(calls) > 0 {
-					names := make([]string, 0, len(calls))
-					for _, raw := range calls {
-						call, _ := raw.(map[string]any)
-						fn, _ := call["function"].(map[string]any)
-						if name, ok := fn["name"].(string); ok && name != "" {
-							names = append(names, name)
-						}
-					}
-					preview = strings.Join(names, ", ")
-				}
-			}
-			if preview == "" {
-				preview = truncateRunes(extractText(content), 120)
-			}
-		} else if kind == "ask_user_answer" {
-			answer, _ := data["answer"].(string)
-			content, preview = answer, truncateRunes(answer, 120)
-			if preview == "" {
-				preview = kind
-			}
-		} else {
-			preview = kind
-		}
-		node := map[string]any{
-			"id": entry.ID, "parent_id": nullableString(entry.ParentID), "kind": kind,
-			"role": role, "timestamp": nullableString(entry.Timestamp), "preview": preview,
-			"content": content, "tool_calls": nil, "usage": nil, "total_tokens": total,
-			"token_diff": tokenDiff, "is_deprecated": deprecated[entry.ID], "loop_name": nonEmpty(entry.LoopName, "root"),
-		}
-		if role == "assistant" {
-			node["tool_calls"] = message["tool_calls"]
-		}
-		if len(usage) > 0 {
-			node["usage"] = usage
 		}
 		nodes = append(nodes, node)
 	}
@@ -1937,6 +1955,74 @@ func listHistory(snapshot HistorySnapshot) (map[string]any, error) {
 		branches = []string{}
 	}
 	return map[string]any{"nodes": nodes, "active_branch": nullableString(snapshot.ActiveBranch), "branches": branches}, nil
+}
+
+func historyNode(entry sessions.Entry, deprecated bool, previous **historyNumber) (map[string]any, error) {
+	kind := entry.Kind
+	message, data, err := entry.DisplayMessageAndData()
+	if err != nil {
+		return nil, err
+	}
+	role, _ := message["role"].(string)
+	usage, _ := message["_usage"].(map[string]any)
+	totalNumber, hasTotal := parseHistoryNumber(usage["total_tokens"])
+	if !hasTotal {
+		totalNumber = historyNumber{raw: "0", rat: new(big.Rat)}
+	}
+	total := totalNumber.Any()
+	tokenDiff := total
+	if totalNumber.rat.Sign() > 0 {
+		if *previous != nil && (*previous).rat.Sign() > 0 {
+			tokenDiff = historyNumberDifference(totalNumber, **previous)
+		}
+		*previous = &totalNumber
+	}
+	content := any("")
+	if message != nil {
+		if value, ok := message["content"]; ok {
+			content = value
+		}
+	}
+	preview := ""
+	if kind == "message" {
+		if role == "assistant" {
+			if calls, ok := message["tool_calls"].([]any); ok && len(calls) > 0 {
+				names := make([]string, 0, len(calls))
+				for _, raw := range calls {
+					call, _ := raw.(map[string]any)
+					fn, _ := call["function"].(map[string]any)
+					if name, ok := fn["name"].(string); ok && name != "" {
+						names = append(names, name)
+					}
+				}
+				preview = strings.Join(names, ", ")
+			}
+		}
+		if preview == "" {
+			preview = truncateRunes(extractText(content), 120)
+		}
+	} else if kind == "ask_user_answer" {
+		answer, _ := data["answer"].(string)
+		content, preview = answer, truncateRunes(answer, 120)
+		if preview == "" {
+			preview = kind
+		}
+	} else {
+		preview = kind
+	}
+	node := map[string]any{
+		"id": entry.ID, "parent_id": nullableString(entry.ParentID), "kind": kind,
+		"role": role, "timestamp": nullableString(entry.Timestamp), "preview": preview,
+		"content": content, "tool_calls": nil, "usage": nil, "total_tokens": total,
+		"token_diff": tokenDiff, "is_deprecated": deprecated, "loop_name": nonEmpty(entry.LoopName, "root"),
+	}
+	if role == "assistant" {
+		node["tool_calls"] = message["tool_calls"]
+	}
+	if len(usage) > 0 {
+		node["usage"] = usage
+	}
+	return node, nil
 }
 
 func isHistoryAnnotation(kind string) bool {
@@ -2170,6 +2256,16 @@ func (h *HistoryHandler) projectSnapshot(ctx context.Context, snapshot HistorySn
 }
 
 func (l FileHistoryLoader) LoadTurnIndex(ctx context.Context, id string) (HistorySnapshot, error) {
+	if _, err := historyRoot(l.Workspace, id); err != nil {
+		return HistorySnapshot{}, err
+	}
+	display, found, _ := l.Projection.ReadTurnIndexEntries(ctx, l.Workspace, id)
+	if found {
+		return HistorySnapshot{ActiveBranch: display.ActiveBranch, display: &display}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return HistorySnapshot{}, err
+	}
 	return l.load(ctx, id, true, true)
 }
 

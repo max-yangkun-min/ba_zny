@@ -578,12 +578,18 @@ func walkExportRoot(root, archive string, required, workspace bool, excludedRoot
 			}
 			return nil
 		}
+		if !workspace && parts[0] == "history" && len(parts) >= 2 {
+			name := parts[len(parts)-1]
+			if (len(parts) == 2 && name == "window-checkpoint.json") ||
+				strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".lock") {
+				if entry.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+		}
 		recordedFile := !workspace && strings.HasPrefix(filepath.ToSlash(rel), "history/replay-files/")
 		if recordedFile && strings.HasSuffix(entry.Name(), ".tmp") {
-			return nil
-		}
-		if strings.HasPrefix(filepath.ToSlash(rel), "history/run-spec-fields/") &&
-			strings.HasPrefix(entry.Name(), ".image-") && strings.HasSuffix(entry.Name(), ".tmp") {
 			return nil
 		}
 		if len(parts) == 1 && strings.HasSuffix(archive, "/.blade") && strings.HasPrefix(entry.Name(), ".history-import-") && strings.HasSuffix(entry.Name(), ".zip") {

@@ -1,5 +1,37 @@
 [
   {
+    "name": "admin-storage-sessions",
+    "method": "GET",
+    "uri": "/api/admin/storage/sessions",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "admin-storage-compact",
+    "method": "POST",
+    "uri": "/api/admin/storage/compact",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "admin-storage-delete",
+    "method": "POST",
+    "uri": "/api/admin/storage/delete",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "admin-storage-jobs",
+    "method": "GET",
+    "uri": "/api/admin/storage/jobs/example-id",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
     "name": "oauth-login",
     "method": "GET",
     "uri": "/api/auth/login",

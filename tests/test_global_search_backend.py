@@ -67,6 +67,11 @@ def test_history_indexing_does_not_materialize_external_tool_results(
         }
     )
 
+    store.append({
+        "kind": "message",
+        "message": {"role": "assistant", "content": "可见长答复" + "x" * 20_000},
+    })
+
     raw_entries = search_index.index_history("s1")
 
     tool_entry = next(entry for entry in raw_entries if entry["id"] == tool_id)
@@ -77,6 +82,7 @@ def test_history_indexing_does_not_materialize_external_tool_results(
     assert row is not None
     assert "原始工具结果" not in row.body
     assert "可见问题" in row.body
+    assert "可见长答复" in row.body
 
 
 def test_context_entries_do_not_leak_into_conversation_search(
@@ -104,10 +110,29 @@ def test_context_entries_do_not_leak_into_conversation_search(
         {"kind": "message", "message": {"role": "user", "content": "用户可见问题"}}
     )
 
+    visible_id = store.active_branch
+    store.append({"kind": "message", "message": {"role": "assistant", "content": "隐藏旧分支"}})
+    store.append({"kind": "rewind_marker", "target_id": visible_id})
+    store.append({"kind": "compaction", "message": {"role": "user", "content": "隐藏压缩摘要"}})
+    store.append({"kind": "plan_update", "message": {"role": "assistant", "content": "隐藏计划卡片"}})
+    store.append({
+        "kind": "message",
+        "message": {
+            "role": "assistant",
+            "_reasoning": "隐藏思考过程",
+            "content": [
+                {"type": "text", "text": "可见答复<system-reminder>隐藏系统提醒"},
+                {"type": "text", "text": {"key": "隐藏 JSON 值"}},
+            ],
+        },
+    })
+
     search_index.rebuild_conversation("s1")
 
     assert search_index.search(user_id="u1", q="内部说明").items == []
     assert search_index.search(user_id="u1", q="用户可见").items
+    assert search_index.search(user_id="u1", q="隐藏").items == []
+    assert search_index.search(user_id="u1", q="答").items
 
 
 def test_history_signature_detects_append_after_reserved_sequence(
@@ -135,6 +160,7 @@ def test_history_signature_detects_append_after_reserved_sequence(
 def test_history_signature_keeps_read_snapshot_stale_after_concurrent_change(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str,
 ) -> None:
+    from blade_agent.host.sessions import search_index as search_index_mod
     from blade_agent.host.sessions.history import history_stat_signature
 
     workspace, session_index, search_index = _search_index(tmp_path)
@@ -149,14 +175,14 @@ def test_history_signature_keeps_read_snapshot_stale_after_concurrent_change(
         "kind": "message", "id": "later", "parent_id": first_id,
         "message": {"role": "assistant", "content": "稍后追加的正文"},
     }) + "\n"
-    apply = store._apply_loaded_entry
+    extract = search_index_mod._extract_visible_message_value
     changed = False
 
-    def apply_and_change(raw):
+    def extract_and_change(raw):
         nonlocal changed
-        apply(raw)
+        value = extract(raw)
         if changed:
-            return
+            return value
         changed = True
         if change == "append":
             with path.open("a", encoding="utf-8") as handle:
@@ -165,13 +191,16 @@ def test_history_signature_keeps_read_snapshot_stale_after_concurrent_change(
             replacement = path.with_suffix(".replacement")
             replacement.write_text(path.read_text() + appended, encoding="utf-8")
             replacement.replace(path)
+        return value
 
-    monkeypatch.setattr(store, "_apply_loaded_entry", apply_and_change)
-    monkeypatch.setattr(search_index, "_history_store", lambda _sid: store)
+    monkeypatch.setattr(search_index_mod, "_extract_visible_message_value", extract_and_change)
     search_index.rebuild_conversation("s1")
 
-    assert store.source_signature == original_signature
-    assert store.source_signature != history_stat_signature(path)
+    with db.get_sessionmaker(workspace / ".sessions.db")() as db_session:
+        row = db_session.get(SessionSearchDocumentRow, "s1")
+    assert row is not None
+    assert row.history_signature == f"visible-v2:{original_signature}"
+    assert original_signature != history_stat_signature(path)
     assert search_index.search(user_id="u1", q="稍后追加").items == []
     assert search_index.stale_session_ids() == ["s1"]
     search_index.rebuild_conversation("s1")

@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import os
 import re
 import logging
 from pathlib import Path
@@ -28,7 +29,6 @@ from ._index_serialization import row_to_info
 from .history import (
     DETACHED_ANNOTATION_KINDS,
     FILE_REF_PREFIX,
-    _extract_text,
     history_stat_signature,
 )
 from .index import SessionIndex, SessionInfo, _escape_like_prefix
@@ -57,6 +57,8 @@ MAX_BODY_CHARS = 2_000_000
 MAX_FILES_PER_SESSION = 5_000
 MAX_QUERY_LENGTH = 200
 FILE_INDEX_PENDING_PREFIX = "pending:"
+VISIBLE_HISTORY_SIGNATURE_PREFIX = "visible-v2:"
+_SYSTEM_REMINDER = re.compile(r"<system-reminder>.*?(?:</system-reminder>|$)", re.I | re.S)
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,36 +84,210 @@ def normalize_search_query(query: str) -> str:
     return value
 
 
-def _visible_message_body(entries: Iterable[dict[str, object]]) -> str:
+_CONTROL_RECORD_KINDS = frozenset(
+    {
+        "session_header",
+        "run_start",
+        "step_start",
+        "step_end",
+        "loop_started",
+        "loop_ended",
+        "run_end",
+        "run_rejected",
+        "truncate",
+    }
+)
+
+
+def _extract_visible_message_value(
+    raw: dict[str, object],
+) -> tuple[bool, str] | None:
+    """Return ``(is_file_ref, text_or_ref)`` for user/assistant messages only."""
+    if raw.get("kind") != "message":
+        return None
+    message = raw.get("message")
+    if not isinstance(message, dict) or message.get("role") not in (
+        "user",
+        "assistant",
+    ):
+        return None
+    content = message.get("content")
+    if isinstance(content, list):
+        text = "".join(
+            part["text"]
+            for part in content
+            if isinstance(part, dict)
+            and part.get("type") == "text"
+            and isinstance(part.get("text"), str)
+        )
+        return False, _SYSTEM_REMINDER.sub("", text).strip()[:MAX_MESSAGE_CHARS]
+    if isinstance(content, str):
+        if content.startswith(FILE_REF_PREFIX):
+            return True, content
+        return False, _SYSTEM_REMINDER.sub("", content).strip()[:MAX_MESSAGE_CHARS]
+    return None
+
+
+def _resolve_visible_file_ref(content: str, history_dir: Path) -> str | None:
+    name = content.removeprefix(FILE_REF_PREFIX)
+    if name in {"", ".", ".."} or "/" in name or "\\" in name:
+        return None
+    directory = history_dir / "tool-results"
+    path = directory / name
+    try:
+        if directory.is_symlink() or path.is_symlink() or not path.is_file():
+            return None
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+
+
+def _stream_visible_conversation(history_path: Path) -> tuple[str, str]:
+    """Stream-parse ``session.jsonl`` and extract active-branch visible text.
+
+    Avoids loading giant tool outputs, run specs, and detached annotations into
+    Python memory during startup or background search index rebuilds.
+    """
+    parents: dict[str, str | None] = {}
+    visible_entries: dict[str, tuple[bool, str]] = {}
+    active_branch: str | None = None
+    try:
+        with history_path.open("rb") as handle:
+            stat = os.fstat(handle.fileno())
+            source_signature = f"{stat.st_size}:{stat.st_mtime_ns}"
+            remaining = stat.st_size
+            line_number = 0
+            while remaining > 0:
+                raw_line = handle.readline(remaining)
+                if not raw_line:
+                    break
+                remaining -= len(raw_line)
+                line_number += 1
+                try:
+                    line = raw_line.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    if remaining == 0 and exc.reason == "unexpected end of data":
+                        break
+                    raise
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    raw = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    logger.warning(
+                        "skipping corrupted history entry in %s at line %s: %s",
+                        history_path,
+                        line_number,
+                        exc,
+                    )
+                    continue
+                if not isinstance(raw, dict):
+                    continue
+                kind = raw.get("kind")
+                if kind in DETACHED_ANNOTATION_KINDS or kind in _CONTROL_RECORD_KINDS:
+                    continue
+                if kind == "rewind_marker":
+                    target = raw.get("target_id")
+                    active_branch = target if isinstance(target, str) else None
+                    continue
+                entry_id = raw.get("id")
+                if not isinstance(entry_id, str):
+                    continue
+                parent_id = raw.get("parent_id")
+                parents[entry_id] = parent_id if isinstance(parent_id, str) else None
+                if kind in {"mark_deprecated", "restore_deprecated"}:
+                    active_branch = entry_id
+                    visible_entries.pop(entry_id, None)
+                    continue
+                if raw.get("activate_branch") is not False:
+                    active_branch = entry_id
+                extracted = _extract_visible_message_value(raw)
+                if extracted is not None:
+                    visible_entries[entry_id] = extracted
+                else:
+                    visible_entries.pop(entry_id, None)
+    except FileNotFoundError:
+        return "", "missing"
+
+    chain_ids: list[str] = []
+    visited: set[str] = set()
+    current = active_branch
+    while current and current not in visited:
+        visited.add(current)
+        if current not in parents:
+            break
+        chain_ids.append(current)
+        current = parents[current]
+    chain_ids.reverse()
+
+    history_dir = history_path.parent
+    parts: list[str] = []
+    total = 0
+    for entry_id in chain_ids:
+        item = visible_entries.get(entry_id)
+        if item is None:
+            continue
+        remaining_chars = MAX_BODY_CHARS - total
+        if remaining_chars <= 0:
+            break
+        is_ref, value = item
+        if is_ref:
+            resolved = _resolve_visible_file_ref(value, history_dir)
+            if resolved is None:
+                continue
+            text = _SYSTEM_REMINDER.sub("", resolved).strip()[
+                : min(remaining_chars, MAX_MESSAGE_CHARS)
+            ]
+        else:
+            text = value[: min(remaining_chars, MAX_MESSAGE_CHARS)]
+        if text:
+            parts.append(text)
+            total += len(text) + 2
+    return "\n\n".join(parts), source_signature
+
+
+def _visible_message_body(entries: Iterable[dict[str, object]], history_dir: Path) -> str:
     parts: list[str] = []
     total = 0
     for entry in entries:
         if entry.get("kind") != "message":
             continue
         message = entry.get("message")
-        if not isinstance(message, dict) or message.get("role") not in {
-            "user",
-            "assistant",
-        }:
-            continue
-        text = _extract_text(message.get("content", ""))
-        if not text or text.startswith(FILE_REF_PREFIX):
-            continue
-        if "<system-reminder>" in text.lower():
-            import re
-
-            text = re.sub(
-                r"<system-reminder>[\s\S]*?</system-reminder>", "", text, flags=re.I
-            )
-        text = text.strip()[:MAX_MESSAGE_CHARS]
-        if not text:
+        if not isinstance(message, dict) or message.get("role") not in ("user", "assistant"):
             continue
         remaining = MAX_BODY_CHARS - total
         if remaining <= 0:
             break
-        text = text[:remaining]
-        parts.append(text)
-        total += len(text)
+        content = message.get("content")
+        if isinstance(content, list):
+            text = "".join(
+                part["text"]
+                for part in content
+                if isinstance(part, dict)
+                and part.get("type") == "text"
+                and isinstance(part.get("text"), str)
+            )
+        elif isinstance(content, str):
+            text = content
+            if content.startswith(FILE_REF_PREFIX):
+                name = content.removeprefix(FILE_REF_PREFIX)
+                if name in {"", ".", ".."} or "/" in name or "\\" in name:
+                    continue
+                directory = history_dir / "tool-results"
+                path = directory / name
+                try:
+                    if directory.is_symlink() or path.is_symlink() or not path.is_file():
+                        continue
+                    text = path.read_text(encoding="utf-8")
+                except (OSError, UnicodeError):
+                    continue
+        else:
+            continue
+        text = _SYSTEM_REMINDER.sub("", text).strip()[:min(remaining, MAX_MESSAGE_CHARS)]
+        if text:
+            parts.append(text)
+            total += len(text) + 2  # Reserve the separator before the next part.
     return "\n\n".join(parts)
 
 
@@ -124,6 +300,11 @@ def _history_signature_matches(path: Path, indexed_signature: str) -> bool:
         current_signature = history_stat_signature(path)
     except (OSError, PermissionError):
         return True
+    if current_signature == "missing":
+        return indexed_signature == "missing"
+    if not indexed_signature.startswith(VISIBLE_HISTORY_SIGNATURE_PREFIX):
+        return False
+    indexed_signature = indexed_signature.removeprefix(VISIBLE_HISTORY_SIGNATURE_PREFIX)
     if indexed_signature == current_signature:
         return True
 
@@ -192,10 +373,11 @@ class SessionSearchIndex:
         ):
             self.delete_session(session_id)
             return
-        history = self._history_store(session_id)
-        history.load()
-        body = _visible_message_body(self.index_history(session_id, history=history))
-        history_signature = history.source_signature
+        body, history_signature = _stream_visible_conversation(
+            self._history_path(session_id)
+        )
+        if history_signature != "missing":
+            history_signature = VISIBLE_HISTORY_SIGNATURE_PREFIX + history_signature
         now = datetime.now(timezone.utc).isoformat()
         with self._sessionmaker() as db_session:
             statement = db.dialect_insert(db_session)(SessionSearchDocumentRow).values(

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -148,7 +149,7 @@ func truncateSearchRunes(value string, max int) string {
 
 type conversationSearchRow struct {
 	session Session
-	body    string
+	snippet SnippetInfo
 	matched SearchMatch
 }
 type fileSearchRow struct {
@@ -156,7 +157,12 @@ type fileSearchRow struct {
 	path, name string
 	matched    SearchMatch
 }
-type staleSearchSession struct{ session Session }
+type conversationMatches struct {
+	rows      []conversationSearchRow
+	truncated bool
+	stale     bool
+	deferred  bool
+}
 
 func qualifiedSessionColumns(alias string) string {
 	parts := strings.Split(sessionColumns, ",")
@@ -189,12 +195,18 @@ func (r *Reader) Search(ctx context.Context, workspace, userID, query string, li
 	if err != nil {
 		return SearchResult{}, err
 	}
-	conversations, stale, err := r.searchConversationRows(ctx, workspace, userID, lower, exclusions)
+	scope := "sessions.user_id=" + r.bind(1) + exclusions
+	args := []any{userID, "%" + escapeSearchLike(lower) + "%"}
+	titleMatch := r.searchTitlePredicate(2)
+	titles, err := r.searchTitleRows(ctx, scope+" AND "+titleMatch, args, limit+1)
 	if err != nil {
 		return SearchResult{}, err
 	}
-	staleHits, staleTruncated := r.searchStaleConversations(ctx, workspace, stale, q)
-	conversations = mergeConversationRows(conversations, staleHits)
+	content, err := r.searchConversationRows(ctx, workspace, scope, []any{userID}, q, limit+1)
+	if err != nil {
+		return SearchResult{}, err
+	}
+	conversations := append(titles, content.rows...)
 	files, err := r.searchFileRows(ctx, userID, lower, exclusions)
 	if err != nil {
 		if !isMissingSearchTable(err) {
@@ -203,17 +215,17 @@ func (r *Reader) Search(ctx context.Context, workspace, userID, query string, li
 	}
 	items := make([]SearchItem, 0, len(conversations)+len(files))
 	for _, row := range conversations {
-		source := row.body
+		snippet := row.snippet.Text
 		if row.matched == SearchMatchTitle {
-			source = row.session.Intent
+			snippet = MakeSearchSnippet(row.session.Intent, q)
 		}
-		items = append(items, SearchItem{Type: "conversation", Session: row.session, Snippet: MakeSearchSnippet(source, q), Matched: row.matched})
+		items = append(items, SearchItem{Type: "conversation", Session: row.session, Snippet: snippet, Matched: row.matched})
 	}
 	for _, row := range files {
 		items = append(items, SearchItem{Type: "file", Session: row.session, Snippet: row.path, Matched: row.matched, Path: row.path, Name: row.name})
 	}
 	sortSearchItems(items)
-	truncated := staleTruncated || len(items) > limit
+	truncated := content.truncated || len(items) > limit
 	if len(items) > limit {
 		items = items[:limit]
 	}
@@ -221,13 +233,13 @@ func (r *Reader) Search(ctx context.Context, workspace, userID, query string, li
 	if err != nil {
 		return SearchResult{}, err
 	}
-	return SearchResult{Items: items, Truncated: truncated, Indexing: len(stale) > 0 || fileIndexing}, nil
+	return SearchResult{Items: items, Truncated: truncated, Indexing: content.stale || fileIndexing}, nil
 }
 
 // Global search excludes task sessions and Agent Board sessions. Some
 // installations lack the optional tables, so check each once per search.
 func (r *Reader) searchExclusions(ctx context.Context) (string, error) {
-	filter := " AND (s.parent_session_id IS NULL OR NOT s.subagent_readonly)"
+	filter := " AND (sessions.parent_session_id IS NULL OR NOT sessions.subagent_readonly)"
 	for _, table := range []string{"scheduled_task_sessions", "agent_board_session"} {
 		rows, err := r.db.QueryContext(ctx, "SELECT session_id FROM "+table+" WHERE 1=0")
 		if isMissingRelation(err) {
@@ -239,7 +251,7 @@ func (r *Reader) searchExclusions(ctx context.Context) (string, error) {
 		if err := rows.Close(); err != nil {
 			return "", err
 		}
-		filter += " AND NOT EXISTS (SELECT 1 FROM " + table + " x WHERE x.session_id=s.id"
+		filter += " AND NOT EXISTS (SELECT 1 FROM " + table + " x WHERE x.session_id=sessions.id"
 		if table == "scheduled_task_sessions" {
 			filter += " AND x.task_id<>''"
 		}
@@ -248,21 +260,6 @@ func (r *Reader) searchExclusions(ctx context.Context) (string, error) {
 	return filter, nil
 }
 
-func mergeConversationRows(base []conversationSearchRow, extra []conversationSearchRow) []conversationSearchRow {
-	seen := make(map[string]bool, len(base)+len(extra))
-	out := make([]conversationSearchRow, 0, len(base)+len(extra))
-	for _, x := range base {
-		seen[x.session.ID] = true
-		out = append(out, x)
-	}
-	for _, x := range extra {
-		if !seen[x.session.ID] {
-			seen[x.session.ID] = true
-			out = append(out, x)
-		}
-	}
-	return out
-}
 func sortSearchItems(items []SearchItem) {
 	sort.SliceStable(items, func(i, j int) bool {
 		cat := func(x SearchItem) int {
@@ -289,93 +286,112 @@ func sortSearchItems(items []SearchItem) {
 	})
 }
 
-func (r *Reader) searchConversationRows(ctx context.Context, workspace, userID, lower, exclusions string) ([]conversationSearchRow, []staleSearchSession, error) {
-	pattern := "%" + escapeSearchLike(lower) + "%"
-	q := `SELECT ` + qualifiedSessionColumns("s") + `, d.body FROM sessions s LEFT JOIN session_search_documents d ON d.session_id=s.id WHERE s.user_id=` + r.bind(1) + ` AND (LOWER(s.intent) LIKE ` + r.bind(2) + ` ESCAPE '\' OR (d.user_id=` + r.bind(3) + ` AND LOWER(d.body) LIKE ` + r.bind(4) + ` ESCAPE '\'))` + exclusions + ` ORDER BY s.updated_at DESC, s.id`
-	rows, err := r.db.QueryContext(ctx, q, userID, pattern, userID, pattern)
+func (r *Reader) searchTitlePredicate(bind int) string {
+	return `LOWER(sessions.intent) LIKE ` + r.bind(bind) + ` ESCAPE '\'`
+}
+
+func (r *Reader) searchTitleRows(ctx context.Context, where string, args []any, limit int) ([]conversationSearchRow, error) {
+	query := "SELECT " + sessionColumns + " FROM sessions WHERE " + where + " ORDER BY updated_at DESC,id LIMIT " + r.bind(len(args)+1)
+	rows, err := r.db.QueryContext(ctx, query, append(args, limit)...)
 	if err != nil {
-		if isMissingSearchTable(err) {
-			return r.searchTitlesWithoutProjection(ctx, userID, lower, exclusions)
-		}
-		return nil, nil, err
+		return nil, err
 	}
 	defer rows.Close()
-	out := []conversationSearchRow{}
-	seen := map[string]bool{}
+	var out []conversationSearchRow
 	for rows.Next() {
-		var body sql.NullString
-		dest := newSessionScanDest(&body)
-		if err := rows.Scan(dest.values...); err != nil {
-			return nil, nil, err
-		}
-		s, err := dest.finish()
+		session, err := scanSession(rows)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		if seen[s.ID] {
-			continue
-		}
-		seen[s.ID] = true
-		m := SearchMatchContent
-		if containsSearch(s.Intent, lower) {
-			m = SearchMatchTitle
-		}
-		out = append(out, conversationSearchRow{session: s, body: body.String, matched: m})
+		out = append(out, conversationSearchRow{session: session, matched: SearchMatchTitle})
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, nil, err
-	}
-	if err := rows.Close(); err != nil {
-		return nil, nil, err
-	}
-	stale, err := r.staleSearchSessions(ctx, userID, workspace, exclusions)
+	return out, rows.Err()
+}
+
+// searchConversationRows is the content search for both public endpoints.
+// Only a small window around the first match crosses the database boundary.
+func (r *Reader) searchConversationRows(ctx context.Context, workspace, where string, args []any, q string, limit int) (conversationMatches, error) {
+	stale, err := r.staleSearchSessions(ctx, workspace, where, args)
 	if err != nil {
-		return nil, nil, err
+		return conversationMatches{}, err
 	}
 	staleIDs := make(map[string]bool, len(stale))
-	for _, candidate := range stale {
-		staleIDs[candidate.session.ID] = true
+	for _, s := range stale {
+		staleIDs[s.ID] = true
 	}
-	filtered := out[:0]
-	for _, x := range out {
-		if !staleIDs[x.session.ID] || x.matched == SearchMatchTitle {
-			filtered = append(filtered, x)
+
+	where += " AND NOT (" + r.searchTitlePredicate(len(args)+1) + ")"
+	args = append(append([]any{}, args...), "%"+escapeSearchLike(searchLower(q))+"%")
+	at := "instr(LOWER(body), needle)"
+	start := "max(1, match_pos - 100)"
+	if r.driver == PostgreSQL {
+		at = "strpos(LOWER(body), needle)"
+		start = "greatest(1, match_pos - 100)"
+	}
+	// A separate parameter CTE lets SQLite bind the query text once and gives
+	// both dialects character-based offsets for single-rune searches.
+	// Add len(stale) to the SQL limit so stale indexed rows discarded below
+	// cannot crowd out older freshly indexed matches.
+	fetchLimit := limit + len(stale)
+	query := "WITH candidates AS (SELECT " + qualifiedSessionColumns("sessions") + ", d.body, d.history_signature " +
+		"FROM sessions JOIN session_search_documents d ON d.session_id=sessions.id AND d.user_id=sessions.user_id WHERE " + where + "), " +
+		"term AS (SELECT CAST(" + r.bind(len(args)+1) + " AS TEXT) AS needle), matches AS (" +
+		"SELECT candidates.*, " + at + " AS match_pos FROM candidates CROSS JOIN term" +
+		") SELECT " + sessionColumns + ", substr(body," + start + ", length(needle) + 200), history_signature " +
+		"FROM matches CROSS JOIN term WHERE match_pos > 0 ORDER BY updated_at DESC,id LIMIT " + r.bind(len(args)+2)
+	rows, err := r.db.QueryContext(ctx, query, append(args, searchLower(q), fetchLimit)...)
+	var out []conversationSearchRow
+	capped := false
+	if err == nil {
+		for rows.Next() {
+			var snippet, sig string
+			dest := newSessionScanDest(&snippet, &sig)
+			if err := rows.Scan(dest.values...); err != nil {
+				rows.Close()
+				return conversationMatches{}, err
+			}
+			session, err := dest.finish()
+			if err != nil {
+				rows.Close()
+				return conversationMatches{}, err
+			}
+			if staleIDs[session.ID] {
+				continue
+			}
+			if _, fresh := historySignatureMatches(historyPath(workspace, session), sig); fresh {
+				out = append(out, conversationSearchRow{session: session, matched: SearchMatchContent, snippet: SnippetInfo{"content", MakeSearchSnippet(snippet, q)}})
+				if len(out) >= limit {
+					capped = true
+					break
+				}
+			}
 		}
+		err = rows.Err()
+		rows.Close()
 	}
-	return filtered, stale, nil
-}
-func (r *Reader) searchTitlesWithoutProjection(ctx context.Context, userID, lower, exclusions string) ([]conversationSearchRow, []staleSearchSession, error) {
-	q := `SELECT ` + qualifiedSessionColumns("s") + ` FROM sessions s WHERE s.user_id=` + r.bind(1) + ` AND LOWER(s.intent) LIKE ` + r.bind(2) + ` ESCAPE '\'` + exclusions + ` ORDER BY s.updated_at DESC,s.id`
-	rows, e := r.db.QueryContext(ctx, q, userID, "%"+escapeSearchLike(lower)+"%")
-	if e != nil {
-		return nil, nil, e
+	if err != nil && !isMissingSearchTable(err) {
+		return conversationMatches{}, err
 	}
-	defer rows.Close()
-	out := []conversationSearchRow{}
-	for rows.Next() {
-		dest := newSessionScanDest()
-		if e := rows.Scan(dest.values...); e != nil {
-			return nil, nil, e
+	hits, truncated, deferred := r.searchStaleConversations(ctx, workspace, stale, q)
+	if len(deferred) > 0 && r.refreshSearch != nil {
+		r.refreshSearch(ctx, deferred)
+	}
+	out = append(out, hits...)
+	sort.SliceStable(out, func(i, j int) bool {
+		if a, b := out[i].session.UpdatedAt, out[j].session.UpdatedAt; !a.Equal(b) {
+			return a.After(b)
 		}
-		s, e := dest.finish()
-		if e != nil {
-			return nil, nil, e
-		}
-		out = append(out, conversationSearchRow{session: s, matched: SearchMatchTitle})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, err
-	}
-	rows.Close()
-	stale, err := r.allSearchSessions(ctx, userID, exclusions)
-	return out, stale, err
+		return out[i].session.ID < out[j].session.ID
+	})
+	return conversationMatches{
+		rows: out, truncated: capped || truncated, stale: len(stale) > 0, deferred: len(deferred) > 0,
+	}, ctx.Err()
 }
 
 func (r *Reader) searchFileRows(ctx context.Context, userID, lower, exclusions string) ([]fileSearchRow, error) {
 	pattern := "%" + escapeSearchLike(lower) + "%"
-	q := `SELECT ` + qualifiedSessionColumns("s") + `,f.path,f.name FROM sessions s JOIN session_search_files f ON f.session_id=s.id WHERE s.user_id=` + r.bind(1) + ` AND f.user_id=` + r.bind(2) + ` AND (LOWER(f.name) LIKE ` + r.bind(3) + ` ESCAPE '\' OR LOWER(f.path) LIKE ` + r.bind(4) + ` ESCAPE '\')` + exclusions + ` ORDER BY s.updated_at DESC,f.path`
-	rows, e := r.db.QueryContext(ctx, q, userID, userID, pattern, pattern)
+	q := `SELECT ` + qualifiedSessionColumns("sessions") + `,f.path,f.name FROM sessions JOIN session_search_files f ON f.session_id=sessions.id WHERE sessions.user_id=` + r.bind(1) + ` AND f.user_id=` + r.bind(2) + ` AND (LOWER(f.name) LIKE ` + r.bind(3) + ` ESCAPE '\')` + exclusions + ` ORDER BY sessions.updated_at DESC,f.path`
+	rows, e := r.db.QueryContext(ctx, q, userID, userID, pattern)
 	if e != nil {
 		return nil, e
 	}
@@ -391,26 +407,24 @@ func (r *Reader) searchFileRows(ctx context.Context, userID, lower, exclusions s
 		if e != nil {
 			return nil, e
 		}
-		m := SearchMatchPath
-		if containsSearch(strings.ToLower(name), lower) {
-			m = SearchMatchName
-		}
-		out = append(out, fileSearchRow{session: s, path: path, name: name, matched: m})
+		out = append(out, fileSearchRow{session: s, path: path, name: name, matched: SearchMatchName})
 	}
 	return out, rows.Err()
 }
 
-func (r *Reader) staleSearchSessions(ctx context.Context, userID, workspace, exclusions string) ([]staleSearchSession, error) {
-	q := `SELECT ` + qualifiedSessionColumns("s") + `,d.history_signature FROM sessions s LEFT JOIN session_search_documents d ON d.session_id=s.id WHERE s.user_id=` + r.bind(1) + exclusions + ` ORDER BY s.updated_at DESC,s.id`
-	rows, e := r.db.QueryContext(ctx, q, userID)
+func (r *Reader) staleSearchSessions(ctx context.Context, workspace, where string, args []any) ([]Session, error) {
+	const join = " LEFT JOIN session_search_documents d ON d.session_id=sessions.id AND d.user_id=sessions.user_id"
+	const order = " ORDER BY sessions.updated_at DESC,sessions.id"
+	q := "SELECT " + qualifiedSessionColumns("sessions") + ",d.history_signature FROM sessions" + join + " WHERE " + where + order
+	rows, e := r.db.QueryContext(ctx, q, args...)
+	if isMissingSearchTable(e) {
+		rows, e = r.db.QueryContext(ctx, "SELECT "+sessionColumns+",NULL FROM sessions WHERE "+where+order, args...)
+	}
 	if e != nil {
-		if isMissingSearchTable(e) {
-			return r.allSearchSessions(ctx, userID, exclusions)
-		}
 		return nil, e
 	}
 	defer rows.Close()
-	out := []staleSearchSession{}
+	out := []Session{}
 	type signatureUpdate struct {
 		id, previous, current string
 	}
@@ -427,7 +441,7 @@ func (r *Reader) staleSearchSessions(ctx context.Context, userID, workspace, exc
 		}
 		current, matches := historySignatureMatches(historyPath(workspace, session), sig.String)
 		if !sig.Valid || !matches {
-			out = append(out, staleSearchSession{session: session})
+			out = append(out, session)
 		} else if current != sig.String {
 			updates = append(updates, signatureUpdate{session.ID, sig.String, current})
 		}
@@ -451,7 +465,7 @@ func (r *Reader) fileIndexing(ctx context.Context, workspace, userID, exclusions
 	if !startupReady {
 		return true, nil
 	}
-	q := `SELECT ` + qualifiedSessionColumns("s") + `,i.indexed_at FROM sessions s LEFT JOIN session_search_file_indexes i ON i.session_id=s.id WHERE s.user_id=` + r.bind(1) + exclusions + ` AND (i.session_id IS NULL OR i.indexed_at='' OR i.indexed_at LIKE 'pending:%') ORDER BY s.updated_at DESC,s.id`
+	q := `SELECT ` + qualifiedSessionColumns("sessions") + `,i.indexed_at FROM sessions LEFT JOIN session_search_file_indexes i ON i.session_id=sessions.id WHERE sessions.user_id=` + r.bind(1) + exclusions + ` AND (i.session_id IS NULL OR i.indexed_at='' OR i.indexed_at LIKE 'pending:%') ORDER BY sessions.updated_at DESC,sessions.id`
 	rows, err := r.db.QueryContext(ctx, q, userID)
 	if err != nil {
 		if isMissingSearchTable(err) {
@@ -517,26 +531,6 @@ func (r *Reader) fileIndexing(ctx context.Context, workspace, userID, exclusions
 	}
 	return false, nil
 }
-func (r *Reader) allSearchSessions(ctx context.Context, userID, exclusions string) ([]staleSearchSession, error) {
-	rows, e := r.db.QueryContext(ctx, `SELECT `+qualifiedSessionColumns("s")+` FROM sessions s WHERE s.user_id=`+r.bind(1)+exclusions+` ORDER BY s.updated_at DESC,s.id`, userID)
-	if e != nil {
-		return nil, e
-	}
-	defer rows.Close()
-	out := []staleSearchSession{}
-	for rows.Next() {
-		dest := newSessionScanDest()
-		if e := rows.Scan(dest.values...); e != nil {
-			return nil, e
-		}
-		s, e := dest.finish()
-		if e != nil {
-			return nil, e
-		}
-		out = append(out, staleSearchSession{session: s})
-	}
-	return out, rows.Err()
-}
 func historyPath(workspace string, s Session) string {
 	return filepath.Join(workspace, s.ID, ".blade", "history", "session.jsonl")
 }
@@ -548,11 +542,16 @@ func historySignatureMatches(path, indexed string) (string, bool) {
 		}
 		return indexed, true
 	}
-	current := fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano())
+	const signaturePrefix = "visible-v2:"
+	current := fmt.Sprintf("%s%d:%d", signaturePrefix, st.Size(), st.ModTime().UnixNano())
 	if indexed == current {
 		return current, true
 	}
-	parts := strings.SplitN(indexed, ":", 2)
+	index, versioned := strings.CutPrefix(indexed, signaturePrefix)
+	if !versioned {
+		return "", false
+	}
+	parts := strings.SplitN(index, ":", 2)
 	if len(parts) != 2 {
 		return "", false
 	}
@@ -594,77 +593,84 @@ func parseInt64(value string) (int64, error) {
 	return n, err
 }
 
-func (r *Reader) searchStaleConversations(ctx context.Context, workspace string, stale []staleSearchSession, q string) ([]conversationSearchRow, bool) {
-	out := []conversationSearchRow{}
-	nonTitle := stale[:0]
-	for _, candidate := range stale {
-		if !containsSearch(candidate.session.Intent, q) {
-			nonTitle = append(nonTitle, candidate)
-		}
-	}
-	stale = nonTitle
-	truncated := len(stale) > StaleSearchCandidateCap
-	if truncated {
-		stale = stale[:StaleSearchCandidateCap]
-	}
-	for _, candidate := range stale {
-		select {
-		case <-ctx.Done():
-			return out, truncated
-		default:
-		}
-		body, ok := scanHistoryForQuery(ctx, workspace, candidate.session.ID, q)
-		if ok {
-			out = append(out, conversationSearchRow{session: candidate.session, body: body, matched: SearchMatchContent})
-		}
-	}
-	return out, truncated
+func (r *Reader) SetSearchRefresh(refresh func(context.Context, []string)) {
+	r.refreshSearch = refresh
 }
-func scanHistoryForQuery(ctx context.Context, workspace, sessionID, q string) (string, bool) {
+
+func (r *Reader) searchStaleConversations(ctx context.Context, workspace string, stale []Session, q string) ([]conversationSearchRow, bool, []string) {
+	var out []conversationSearchRow
+	var deferred []string
+	scanned := 0
+	truncated := false
+	for _, candidate := range stale {
+		if ctx.Err() != nil {
+			break
+		}
+		if len(deferred) < StaleSearchCandidateCap {
+			if info, err := os.Stat(historyPath(workspace, candidate)); err == nil && info.Size() > SearchHistoryByteBudget {
+				deferred = append(deferred, candidate.ID)
+				continue
+			}
+		}
+		if containsSearch(candidate.Intent, q) {
+			continue
+		}
+		if scanned == StaleSearchCandidateCap {
+			truncated = true
+			continue
+		}
+		scanned++
+		snippet, tooLarge := scanHistoryForQuery(ctx, workspace, candidate.ID, q)
+		if tooLarge && len(deferred) < StaleSearchCandidateCap {
+			deferred = append(deferred, candidate.ID)
+		}
+		if snippet.Text != "" {
+			out = append(out, conversationSearchRow{session: candidate, snippet: snippet, matched: SearchMatchContent})
+		}
+	}
+	return out, truncated, deferred
+}
+
+func scanHistoryForQuery(ctx context.Context, workspace, sessionID, q string) (SnippetInfo, bool) {
 	relative := filepath.Join(sessionID, ".blade", "history", "session.jsonl")
 	f, err := openHistoryNoFollow(workspace, relative)
 	if err != nil {
-		return "", false
+		return SnippetInfo{}, false
 	}
 	defer f.Close()
-	scanner := bufio.NewScanner(f)
+	if info, err := f.Stat(); err == nil && info.Size() > SearchHistoryByteBudget {
+		return SnippetInfo{}, true
+	}
+	reader := &io.LimitedReader{R: f, N: SearchHistoryByteBudget + 1}
+	var entries []map[string]any
+	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 64*1024), SearchHistoryMaxLineBytes)
-	var read int64
-	entries := make([]map[string]any, 0, 128)
 	for scanner.Scan() {
-		select {
-		case <-ctx.Done():
-			return "", false
-		default:
-		}
-		line := scanner.Bytes()
-		read += int64(len(line)) + 1
-		if read > SearchHistoryByteBudget {
-			return "", false
+		if ctx.Err() != nil {
+			return SnippetInfo{}, false
 		}
 		var raw map[string]any
-		if json.Unmarshal(line, &raw) != nil {
-			continue
+		if json.Unmarshal(scanner.Bytes(), &raw) == nil && raw != nil {
+			entries = append(entries, raw)
 		}
-		entries = append(entries, raw)
 	}
-	if err := scanner.Err(); err != nil {
-		return "", false
+	if scanner.Err() != nil || reader.N == 0 {
+		return SnippetInfo{}, true
 	}
+
 	byID := make(map[string]map[string]any, len(entries))
-	active, sawRewind := "", false
+	var active string
 	for _, raw := range entries {
 		kind, _ := raw["kind"].(string)
 		if kind == "rewind_marker" {
-			sawRewind = true
-			if target, ok := raw["target_id"].(string); ok {
-				active = target
-			} else {
-				active = ""
-			}
+			active, _ = raw["target_id"].(string)
 			continue
 		}
-		if kind == "session_header" || IsDetachedAnnotation(kind) {
+		switch kind {
+		case "session_header", "run_start", "step_start", "step_end", "loop_started", "loop_ended", "run_end", "run_rejected", "truncate":
+			continue
+		}
+		if IsDetachedAnnotation(kind) {
 			continue
 		}
 		id, _ := raw["id"].(string)
@@ -672,14 +678,11 @@ func scanHistoryForQuery(ctx context.Context, workspace, sessionID, q string) (s
 			continue
 		}
 		byID[id] = raw
-		if activate, ok := raw["activate_branch"].(bool); !ok || activate {
+		if activate, ok := raw["activate_branch"].(bool); !ok || activate || kind == "mark_deprecated" || kind == "restore_deprecated" {
 			active = id
 		}
 	}
 	chain := make([]map[string]any, 0, len(byID))
-	if active == "" && len(byID) == 0 && !sawRewind {
-		chain = entries
-	}
 	visited := map[string]struct{}{}
 	for active != "" {
 		if _, ok := visited[active]; ok {
@@ -693,65 +696,76 @@ func scanHistoryForQuery(ctx context.Context, workspace, sessionID, q string) (s
 		chain = append(chain, raw)
 		active, _ = raw["parent_id"].(string)
 	}
+	remaining := SearchMaxBodyRunes
 	var body strings.Builder
-	bodyRunes := 0
 	for i := len(chain) - 1; i >= 0; i-- {
 		raw := chain[i]
 		if raw["kind"] != "message" {
 			continue
 		}
 		msg, _ := raw["message"].(map[string]any)
-		if msg == nil {
-			continue
-		}
 		role, _ := msg["role"].(string)
 		if role != "user" && role != "assistant" {
 			continue
 		}
-		text := stripSystemReminders(extractSearchText(msg["content"]))
-		if strings.HasPrefix(text, "__FILE__:") {
-			continue
+		text := extractSearchText(msg["content"])
+		if content, ok := msg["content"].(string); ok && strings.HasPrefix(content, fileRefPrefix) {
+			var overBudget bool
+			text, overBudget = readSearchExternalText(workspace, filepath.Dir(relative), strings.TrimPrefix(content, fileRefPrefix), reader.N-1)
+			if overBudget {
+				return SnippetInfo{}, true
+			}
+			reader.N -= int64(len(text))
+			text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 		}
-		text = truncateSearchRunes(text, SearchMaxMessageRunes)
+		text = truncateSearchRunes(strings.TrimSpace(stripSystemReminders(text)), min(remaining, SearchMaxMessageRunes))
 		if text == "" {
 			continue
 		}
-		remaining := SearchMaxBodyRunes - bodyRunes
+		if containsSearch(text, q) {
+			return SnippetInfo{role, MakeSearchSnippet(text, q)}, false
+		}
+		if body.Len() > 0 {
+			body.WriteString("\n\n")
+		}
+		body.WriteString(text)
+		remaining -= utf8.RuneCountInString(text) + 2
 		if remaining <= 0 {
 			break
 		}
-		if body.Len() > 0 {
-			if remaining <= 2 {
-				break
-			}
-			body.WriteString("\n\n")
-			bodyRunes += 2
-		}
-		text = truncateSearchRunes(text, remaining)
-		body.WriteString(text)
-		bodyRunes += utf8.RuneCountInString(text)
 	}
-	result := body.String()
-	if strings.Contains(searchLower(result), searchLower(q)) {
-		return result, true
+	if containsSearch(body.String(), q) {
+		return SnippetInfo{"content", MakeSearchSnippet(body.String(), q)}, false
 	}
-	return "", false
+	return SnippetInfo{}, false
 }
 
-func stripSystemReminders(text string) string {
-	for {
-		lower := strings.ToLower(text)
-		start := strings.Index(lower, "<system-reminder>")
-		if start < 0 {
-			return text
-		}
-		rest := lower[start+len("<system-reminder>"):]
-		end := strings.Index(rest, "</system-reminder>")
-		if end < 0 {
-			return text[:start]
-		}
-		text = text[:start] + text[start+len("<system-reminder>")+end+len("</system-reminder>"):]
+func readSearchExternalText(workspace, historyDir, name string, budget int64) (string, bool) {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return "", false
 	}
+	f, err := openHistoryNoFollow(workspace, filepath.Join(historyDir, toolResultDir, name))
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	body, err := io.ReadAll(io.LimitReader(f, budget+1))
+	if err != nil {
+		return "", false
+	}
+	if int64(len(body)) > budget {
+		return "", true
+	}
+	if !utf8.Valid(body) {
+		return "", false
+	}
+	return string(body), false
+}
+
+var systemReminderSearch = regexp.MustCompile("(?is)<system-reminder>.*?(?:</system-reminder>|$)")
+
+func stripSystemReminders(text string) string {
+	return systemReminderSearch.ReplaceAllString(text, "")
 }
 func extractSearchText(v any) string {
 	switch x := v.(type) {

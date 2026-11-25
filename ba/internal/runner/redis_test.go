@@ -1,11 +1,15 @@
 package runner
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -439,6 +443,73 @@ func TestInputBatchRetainsDurableAndStreamRequestIdentity(t *testing.T) {
 		if i == 1 && (string(persisted.Extra["input_run_id"]) != `"execution"` || string(persisted.Extra["client_request_id"]) != `"request"` || persisted.ParentID != "ctx") {
 			t.Fatal("batch lost input identity", persisted)
 		}
+	}
+}
+
+func TestRunBatchExternalizesTextOnlyInJournal(t *testing.T) {
+	ctx := t.Context()
+	queue, closeRedis := redisFixture(t)
+	defer closeRedis()
+	workspace, root := historyFixture(t)
+	writer, err := (HistoryWrites{Workspace: workspace, Queue: queue}).Open(ctx, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	handle := &RunHandle{writer: writer, runID: "run"}
+	start, err := sessions.RunStartEntry("run", json.RawMessage(`{"mode":"executing"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Repeat("工具输出\r\n", 1500)
+	tool, _ := json.Marshal(map[string]string{"role": "tool", "content": body})
+	reply, _ := json.Marshal(map[string]string{"role": "assistant", "content": body})
+	entries, err := handle.AppendBatch(ctx, []sessions.Entry{
+		start, {Kind: "message", ID: "tool", Message: tool},
+		{Kind: "message", ID: "reply", ParentID: "tool", Message: reply},
+	})
+	if err != nil || !bytes.Equal(entries[1].Message, tool) {
+		t.Fatal("runner did not receive the literal tool result", err)
+	}
+	name := fmt.Sprintf("%x.txt", sha256.Sum256([]byte(body)))
+	journal, err := os.ReadFile(filepath.Join(root, "session.jsonl"))
+	if err != nil || !bytes.Contains(journal, []byte("__FILE__:"+name)) || bytes.Contains(journal, tool) {
+		t.Fatal("journal did not store the tool result by reference", err)
+	}
+	text, err := os.ReadFile(filepath.Join(root, "tool-results", name))
+	if err != nil || string(text) != body {
+		t.Fatal("tool result asset differs from the original", err)
+	}
+	events, err := queue.Client.XRange(ctx, eventKey("s1"), "-", "+").Result()
+	if err != nil || len(events) != 3 {
+		t.Fatal("expected three Redis records", err)
+	}
+	var event Event
+	var streamed sessions.Entry
+	if json.Unmarshal([]byte(events[1].Values["payload"].(string)), &event) != nil ||
+		json.Unmarshal(event.Payload, &streamed) != nil || !bytes.Equal(streamed.Message, tool) {
+		t.Fatal("Redis did not receive the literal tool result")
+	}
+	history, err := writer.History()
+	if err != nil || len(history.Entries) != 3 || !bytes.Equal(history.Entries[1].Message, tool) {
+		t.Fatal("writer history did not restore the tool result", err)
+	}
+	display, err := sessions.ReadRootDisplayHistoryAt(ctx, workspace, "s1")
+	if err != nil || len(display.Entries) != 2 || !bytes.Equal(display.Entries[0].Message, tool) {
+		t.Fatal("display history did not restore the tool result", err)
+	}
+	messages, err := sessions.ReadMessageHistory(ctx, workspace, "s1", sessions.MessageHistoryQuery{}, true,
+		func(entry sessions.Entry, _ bool) ([]byte, error) { return entry.Message, nil })
+	if err != nil || len(messages) != 2 || !bytes.Equal(messages[0], tool) {
+		t.Fatal("message history did not restore the tool result", err)
+	}
+	if err := handle.appendEnd(ctx, sessions.RunOutcome{Status: "completed"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := writer.Entries()
+	var output string
+	if err != nil || len(raw) != 4 || json.Unmarshal(raw[3].Extra["output"], &output) != nil || output != body {
+		t.Fatal("run_end.output differs from the literal assistant text", err)
 	}
 }
 

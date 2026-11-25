@@ -107,7 +107,7 @@ func TestHistoryProjectionHotReads(t *testing.T) {
 			exec("UPDATE session_history_projection SET parse_version=1 WHERE session_id='s'")
 			exec("DELETE FROM session_history_query_refs WHERE ref_kind='run_end'")
 			assertRun("s", "r", "completed", nil)
-			if state, err := loadProjectionState(t.Context(), database, "s"); err != nil || state.parseVersion != 2 {
+			if state, err := loadProjectionState(t.Context(), database, "s"); err != nil || state.parseVersion != historyProjectionParseVersion {
 				t.Fatalf("upgraded parse version = %d, %v", state.parseVersion, err)
 			}
 
