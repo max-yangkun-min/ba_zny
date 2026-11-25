@@ -30,7 +30,7 @@ import {
 
 import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@blade-hq/ui/components/accordion"
-import { settingsRegions, type SettingsTab, type SettingsPanelTab } from "./settings-regions"
+import { settingsRegions, type SettingsEntry, type SettingsTab, type SettingsPanelTab } from "./settings-regions"
 export type { SettingsTab } from "./settings-regions"
 
 const ApiKeysPanel = lazy(() => import("./ApiKeysPanel").then((m) => ({ default: m.ApiKeysPanel })))
@@ -97,7 +97,7 @@ export function SettingsDialog({
   const [tab, setTab] = useState<SettingsTab>("general")
   const inAdvanced = regions.advanced.some((entry) => entry.value === tab)
   const activeTab: SettingsTab = inAdvanced || tab === "more" ? "more" : regions.tabs.some((entry) => entry.value === tab) ? tab : "packs"
-  const navigation = [...regions.tabs, { value: "more" as const, label: "高级" }]
+  const navigation: (SettingsEntry | { value: "more"; label: string; icon?: undefined })[] = [...regions.tabs, { value: "more" as const, label: "高级" }]
   const [browserUrlDraft, setBrowserUrlDraft] = useState("")
   const [memoryDefaultEnabled, setMemoryDefaultEnabled] = useState(true)
   const [hideTodo, setHideTodo] = useState(false)
@@ -337,7 +337,7 @@ export function SettingsDialog({
             aria-label="设置分类"
             className="flex w-full shrink-0 gap-0.5 overflow-x-auto border-b border-border bg-card p-2 sm:w-44 sm:flex-col sm:overflow-x-visible sm:border-b-0 sm:border-r"
           >
-            {navigation.map(({ value, label }) => { const Icon = PANEL_ICONS[value]; return (
+            {navigation.map(({ value, label, icon }) => { const Icon = icon ?? PANEL_ICONS[value]; return (
               <TabsTrigger
                 key={value}
                 value={value}
@@ -364,7 +364,7 @@ export function SettingsDialog({
                   className="overflow-auto px-5 py-3">
                   <AdvancedPreferences hideTodo={hideTodo} setHideTodo={(value) => markPreferenceTouched("hideTodo",value,setHideTodo)} onSave={() => void handleSavePreferences()} onCancel={() => onOpenChange(false)} />
                   {regions.advanced.map((entry) => <AccordionItem key={entry.value} value={entry.value}>
-                    <AccordionTrigger ref={(element) => { tabTriggerRefs.current[entry.value] = element }}>{entry.label}</AccordionTrigger>
+                    <AccordionTrigger ref={(element) => { tabTriggerRefs.current[entry.value] = element }}>{entry.icon ? <entry.icon size={13} aria-hidden="true" /> : null}{entry.label}</AccordionTrigger>
                     <AccordionContent>{tab === entry.value ? renderPanel(entry.value) : null}</AccordionContent>
                   </AccordionItem>)}
                 </Accordion>

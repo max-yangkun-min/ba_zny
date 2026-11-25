@@ -1,3 +1,4 @@
+import { useAgentAppearance } from "@/agent/api/public-config"
 import {
   getCachedSessionDetail,
   patchSessionCaches,
@@ -89,6 +90,7 @@ export function ProjectWorkspace({
   onProjectNameChange?: (name: string) => Promise<void>
   onSessionChange: (sessionId: string, options?: { focus?: "start" }) => void
 }) {
+  const { softwareFactoryTitle } = useAgentAppearance()
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const currentUserId = useAuthStore((s) => s.user?.id)
@@ -420,7 +422,7 @@ export function ProjectWorkspace({
             open={showLeftPanel}
             onOpenChange={setShowLeftPanel}
             side="left"
-            title="软件工厂"
+            title={softwareFactoryTitle}
             showHeader={false}
           >
             {factorySidebar}

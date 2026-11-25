@@ -44,6 +44,7 @@ var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 var safeMatcher = regexp.MustCompile(`^[A-Za-z0-9_.:\-|*^$ ]*$`)
 
 type Operation struct {
+	OpenMode  string  `json:"open_mode,omitempty"`
 	Title     *string `json:"title,omitempty"`
 	Icon      string  `json:"icon,omitempty"`
 	Op        string  `json:"op"`
@@ -116,29 +117,27 @@ type MiniappSetting struct {
 }
 
 type Manifest struct {
-	Styles       *StyleSettings    `json:"styles,omitempty"`
-	Miniapps     []MiniappSetting  `json:"miniapps,omitempty"`
-	DefaultStyle string            `json:"default_style,omitempty"`
-	Locks        *Locks            `json:"locks,omitempty"`
-	Strings      map[string]string `json:"strings,omitempty"`
-	// adminHidden is derived from platform navigation, never accepted from a pack.
-	adminHidden []string
-	Kind        string                `json:"kind,omitempty"`
-	Summary     string                `json:"summary,omitempty"`
-	Preview     string                `json:"preview,omitempty"`
-	Appearance  *Appearance           `json:"appearance,omitempty"`
-	Name        string                `json:"name"`
-	Version     string                `json:"version"`
-	Title       string                `json:"title"`
-	Layout      []Operation           `json:"layout,omitempty"`
-	Components  []Component           `json:"components,omitempty"`
-	Regions     map[string][]string   `json:"regions,omitempty"`
-	Persona     string                `json:"persona,omitempty"`
-	Hooks       map[string][]HookRule `json:"hooks,omitempty"`
-	Collections []Collection          `json:"collections,omitempty"`
-	Triggers    []Trigger             `json:"triggers,omitempty"`
-	Limits      *Limits               `json:"limits,omitempty"`
-	Warnings    []string              `json:"-"`
+	Styles       *StyleSettings        `json:"styles,omitempty"`
+	Miniapps     []MiniappSetting      `json:"miniapps,omitempty"`
+	DefaultStyle string                `json:"default_style,omitempty"`
+	Locks        *Locks                `json:"locks,omitempty"`
+	Strings      map[string]string     `json:"strings,omitempty"`
+	Kind         string                `json:"kind,omitempty"`
+	Summary      string                `json:"summary,omitempty"`
+	Preview      string                `json:"preview,omitempty"`
+	Appearance   *Appearance           `json:"appearance,omitempty"`
+	Name         string                `json:"name"`
+	Version      string                `json:"version"`
+	Title        string                `json:"title"`
+	Layout       []Operation           `json:"layout,omitempty"`
+	Components   []Component           `json:"components,omitempty"`
+	Regions      map[string][]string   `json:"regions,omitempty"`
+	Persona      string                `json:"persona,omitempty"`
+	Hooks        map[string][]HookRule `json:"hooks,omitempty"`
+	Collections  []Collection          `json:"collections,omitempty"`
+	Triggers     []Trigger             `json:"triggers,omitempty"`
+	Limits       *Limits               `json:"limits,omitempty"`
+	Warnings     []string              `json:"-"`
 }
 type Package struct {
 	storedName string
@@ -212,6 +211,17 @@ func decodeManifest(raw []byte) (Manifest, map[string]json.RawMessage, error) {
 			m.Warnings = append(m.Warnings, "未知字段已忽略: "+key)
 		}
 	}
+	for _, op := range m.Layout {
+		if op.Op != "set" {
+			continue
+		}
+		if op.Target == "right.files" {
+			m.Warnings = append(m.Warnings, "文件区包含预览和原文等模式，不能改名或换图标: "+op.Target)
+		}
+		if op.Title != nil && strings.HasPrefix(op.Target, "sidebar.") {
+			m.Warnings = append(m.Warnings, "侧栏角标只显示指标，不显示入口名称: "+op.Target)
+		}
+	}
 	sort.Strings(m.Warnings)
 	return m, fields, nil
 }
@@ -252,11 +262,11 @@ func Parse(raw []byte, files map[string]string, trust Trust) (Manifest, error) {
 	if (m.Name == UnitName || m.Kind == "unit") && (m.Name != "unit" || m.Kind != "unit" || trust != TrustPlatform) {
 		return m, fmt.Errorf("只有单位包可以使用名称 unit 和 kind: unit")
 	}
-	if m.Kind != "" && m.Kind != "unit" && m.Kind != "style" {
-		return m, fmt.Errorf("只有内置或单位风格可以声明 kind: style")
+	if m.Kind != "" && m.Kind != "unit" && m.Kind != "style" && m.Kind != "miniapp" {
+		return m, fmt.Errorf("百变包类型无效")
 	}
 	if trust == TrustPlatform && (m.Kind == "" || m.Name == "my-layout" || strings.HasPrefix(m.Name, "my-layout.")) {
-		return m, fmt.Errorf("单位层只能安装单位包或风格包")
+		return m, fmt.Errorf("单位层只能安装单位底版、皮肤或小程序")
 	}
 	if m.DefaultStyle != "" && !namePattern.MatchString(m.DefaultStyle) {
 		return m, fmt.Errorf("默认皮肤名称无效")
@@ -298,14 +308,17 @@ func Parse(raw []byte, files map[string]string, trust Trust) (Manifest, error) {
 			return m, fmt.Errorf("组件名称为空或重复")
 		}
 		ids[c.ID] = true
-		if m.Name != "original" && (c.Reserved || !(strings.HasPrefix(c.ID, m.Name+".") || m.Kind == "unit" && c.Kind == "link" && isLegacyLinkID(c.ID) && c.ID != legacyLinkPrefix)) {
-			return m, fmt.Errorf("包组件须使用包名前缀")
+		legacyLink := m.Kind == "unit" && m.Name == UnitName && trust == TrustPlatform &&
+			c.Kind == "link" && isLegacyLinkID(c.ID) && c.ID != legacyLinkPrefix
+		if m.Name != "original" && (c.Reserved || (isLegacyLinkID(c.ID) && !legacyLink) ||
+			(!legacyLink && !strings.HasPrefix(c.ID, m.Name+"."))) {
+			return m, fmt.Errorf("包组件须使用包名前缀，旧外链编号仅供单位底版使用")
 		}
 		if c.Entry != "" && !need(c.Entry) {
 			return m, fmt.Errorf("找不到包页面文件: %s", c.Entry)
 		}
 		if m.Name != "original" {
-			if err := validatePackEntry(c, m.Components, need); err != nil {
+			if err := validatePackEntry(c, m.Components, need, m.Kind == "miniapp"); err != nil {
 				return m, err
 			}
 		}
@@ -320,8 +333,12 @@ func Parse(raw []byte, files map[string]string, trust Trust) (Manifest, error) {
 		if personalLayout && (op.Op == "set" || op.Op == "add") {
 			return m, fmt.Errorf("个人小改动只能隐藏、恢复或移动界面项")
 		}
+		if op.OpenMode != "" && (op.Op != "set" || !strings.HasPrefix(op.Target, "nav.") ||
+			(op.OpenMode != "panel" && op.OpenMode != "window")) {
+			return m, fmt.Errorf("只能调整原有导航入口的打开方式")
+		}
 		if op.Op == "set" {
-			if op.Target == "" || (op.Title == nil && op.Icon == "") || op.Region != "" || op.After != "" || op.Component != "" {
+			if op.Target == "" || (op.Title == nil && op.Icon == "" && op.OpenMode == "") || op.Region != "" || op.After != "" || op.Component != "" {
 				return m, fmt.Errorf("请指定要改名或换图标的组件")
 			}
 			if op.Icon != "" && navIcons[op.Icon] == "" {
@@ -420,9 +437,12 @@ func validateRetiredFields(fields map[string]json.RawMessage, need func(string) 
 
 func ignoredManifestFields(kind string, fields map[string]json.RawMessage) []string {
 	allowed := []string{"name", "kind", "version", "title", "layout"}
-	if kind == "unit" {
+	switch kind {
+	case "unit":
 		allowed = append(allowed, "components", "strings", "default_style", "locks", "styles", "miniapps")
-	} else {
+	case "miniapp":
+		allowed = append(allowed, "components", "summary", "persona", "hooks", "collections", "triggers", "limits")
+	default:
 		allowed = append(allowed, "appearance", "preview", "summary")
 	}
 	var ignored []string
@@ -464,25 +484,36 @@ func applyManifestScope(m Manifest, fields map[string]json.RawMessage, builtin b
 			}
 		}
 	}
-	if m.Kind == "style" && (!builtin || (m.Name != "case-desk" && m.Name != "roundtable")) {
-		for _, op := range m.Layout {
-			if op.Op == "set" || op.Op == "add" {
-				if builtin {
-					return m, fmt.Errorf("内置皮肤不能使用 %s", op.Op)
-				}
-				m.Warnings = append(m.Warnings, "已忽略布局操作: "+op.Op)
-			}
-		}
-		m.Layout = slices.DeleteFunc(m.Layout, func(op Operation) bool { return op.Op == "set" || op.Op == "add" })
+	if m.Name == "original" {
+		return m, nil
 	}
-	if m.Kind == "unit" {
-		for _, c := range m.Components {
-			if c.Kind != "link" && c.Kind != "action" {
-				m.Warnings = append(m.Warnings, "已忽略组件: "+c.ID)
-			}
-		}
-		m.Components = slices.DeleteFunc(m.Components, func(c Component) bool { return c.Kind != "link" && c.Kind != "action" })
+	legacyBuiltinApp := builtin && (m.Name == "case-desk" || m.Name == "roundtable")
+	ignoreOperation := func(op Operation) bool {
+		return (op.Op == "set" && m.Kind != "unit") || m.Kind == "miniapp" ||
+			(op.Op == "add" && m.Kind == "style" && !legacyBuiltinApp)
 	}
+	ignoreComponent := func(c Component) bool {
+		unitEntry := c.Kind == "link" || c.Kind == "action"
+		return unitEntry != (m.Kind == "unit")
+	}
+	for _, op := range m.Layout {
+		if ignoreOperation(op) {
+			if builtin {
+				return m, fmt.Errorf("内置包不能使用 %s", op.Op)
+			}
+			m.Warnings = append(m.Warnings, "已忽略布局操作: "+op.Op)
+		}
+	}
+	for _, c := range m.Components {
+		if ignoreComponent(c) {
+			if builtin {
+				return m, fmt.Errorf("内置包不能声明此组件: %s", c.ID)
+			}
+			m.Warnings = append(m.Warnings, "已忽略组件: "+c.ID)
+		}
+	}
+	m.Layout = slices.DeleteFunc(m.Layout, ignoreOperation)
+	m.Components = slices.DeleteFunc(m.Components, ignoreComponent)
 	return m, nil
 }
 
@@ -492,7 +523,7 @@ func Resolve(original Manifest, packages []Package) Profile {
 	defaults := resolve(original, withoutPersonal(packages))
 	base := resolve(original, slices.DeleteFunc(slices.Clone(packages), func(p Package) bool { return p.Source != "unit" }))
 	for _, c := range original.Components {
-		if slices.Contains(base.Hidden, c.ID) || len(c.Regions) == 0 {
+		if c.ID == "sidebar.visits" || slices.Contains(base.Hidden, c.ID) || len(c.Regions) == 0 {
 			continue
 		}
 		r := c.Regions[0]
@@ -573,10 +604,11 @@ func resolve(original Manifest, packages []Package) Profile {
 		return a.Manifest.Name < b.Manifest.Name
 	})
 	hidden := map[string]bool{}
-	for _, id := range original.adminHidden {
-		hidden[id] = true
-	}
+	// Visit statistics are recorded regardless of this optional display.
 	unitHidden := map[string]bool{}
+	if _, exists := catalog["sidebar.visits"]; exists && !slices.Contains(original.Regions["sidebar.badges"], "sidebar.visits") {
+		unitHidden["sidebar.visits"] = true
+	}
 	for _, pkg := range packages {
 		if !pkg.Enabled {
 			continue
@@ -591,8 +623,19 @@ func resolve(original Manifest, packages []Package) Profile {
 		p.Packs = append(p.Packs, Summary{m.Name, m.Version, m.Title})
 		p.Warnings = append(p.Warnings, m.Warnings...)
 		for _, c := range m.Components {
-			if pkg.Source == "unit" && c.Kind != "link" && c.Kind != "action" {
+			if (pkg.Source == "unit") != (c.Kind == "link" || c.Kind == "action") {
 				continue
+			}
+			if c.Kind == "action" && (c.Action == nil || (c.Action.Type != "new_chat" && c.Action.Type != "open")) {
+				p.Warnings = append(p.Warnings, "已忽略不支持的快捷按钮: "+c.ID)
+				continue
+			}
+			if isLegacyLinkID(c.ID) {
+				if pkg.Source != "unit" || m.Name != UnitName || c.Kind != "link" || c.ID == legacyLinkPrefix {
+					p.Warnings = append(p.Warnings, m.Name+": 旧外链编号仅供单位底版使用 ("+c.ID+")")
+					continue
+				}
+				c.Reserved = true
 			}
 			if _, exists := catalog[c.ID]; exists {
 				p.Warnings = append(p.Warnings, m.Name+": 组件名称已存在，已跳过 ("+c.ID+")")
@@ -601,13 +644,26 @@ func resolve(original Manifest, packages []Package) Profile {
 			c.Pack = m.Name
 			catalog[c.ID] = c
 		}
-		for _, op := range m.Layout {
+		layout := m.Layout
+		if pkg.Source == "builtin" && m.Name == "chat-only" {
+			// The chat-only skin closes optional shortcuts from the unit as
+			// well as built-in entries. Personal settings may restore them.
+			layout = slices.Clone(layout)
+			for _, region := range []string{"nav", "composer", "composer.more"} {
+				for _, c := range p.Regions[region] {
+					if c.Pack == UnitName && !c.Reserved {
+						layout = append(layout, Operation{Op: "hide", Target: c.ID, Region: region})
+					}
+				}
+			}
+		}
+		for _, op := range layout {
+			if (op.Op == "set" && pkg.Source != "unit") || (op.Op == "add" && pkg.Source == "style") || m.Kind == "miniapp" {
+				continue
+			}
 			id := op.Target
 			if id == "" {
 				id = op.Component
-			}
-			if slices.Contains(original.adminHidden, id) {
-				continue
 			}
 			if unitHidden[id] && pkg.Source != "unit" {
 				if op.Op != "hide" {
@@ -624,11 +680,14 @@ func resolve(original Manifest, packages []Package) Profile {
 				warn("未知组件，已跳过")
 				continue
 			}
-			if c.Reserved {
+			if c.Reserved && !(pkg.Source == "unit" && isLegacyLinkID(c.ID)) {
 				warn("保留入口不可调整")
 				continue
 			}
 			if op.Op == "set" {
+				if id == "right.files" {
+					continue
+				}
 				if slices.Contains(original.Regions["fixed"], id) {
 					warn("此区域暂不支持调整")
 					continue
@@ -638,6 +697,9 @@ func resolve(original Manifest, packages []Package) Profile {
 				}
 				if op.Icon != "" {
 					c.Icon = op.Icon
+				}
+				if op.OpenMode != "" && c.Pack == "" && slices.Contains(c.Regions, "nav") {
+					c.OpenMode = op.OpenMode
 				}
 				catalog[id] = c
 				for _, cs := range p.Regions {
@@ -727,7 +789,7 @@ func resolve(original Manifest, packages []Package) Profile {
 			p.StyleLocked = m.Locks.Style
 			for _, id := range m.Locks.Hidden {
 				c, ok := catalog[id]
-				if c.Reserved || slices.Contains(original.Regions["fixed"], id) {
+				if (c.Reserved && !(c.Pack == UnitName && isLegacyLinkID(id))) || slices.Contains(original.Regions["fixed"], id) {
 					p.Warnings = append(p.Warnings, m.Name+": 无法锁定隐藏此入口 ("+id+")")
 					continue
 				}

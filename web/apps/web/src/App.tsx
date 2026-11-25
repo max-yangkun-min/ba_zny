@@ -157,6 +157,7 @@ export function App() {
   const user = useAuthStore((s) => s.user)
 
   const gateMainRoutes = Boolean(user) && !isEmbed
+  const styleEnabled = gateMainRoutes && !/^\/(share|anonymous|debug|admin|studio|projects|p|elite-design|plan-dev|chat-dev)(\/|$)/.test(pathname)
   const routeLoaders = gateMainRoutes ? PAGE_ROUTES : [anonymousSessionPageRoute, ...SHELL_PAGE_ROUTES]
 
   usePageViewTracking()
@@ -166,8 +167,8 @@ export function App() {
   }, [search])
 
   return (
-    <BrandingThemeProvider>
-      <StyleThemeProvider enabled={gateMainRoutes && !/^\/(share|anonymous|debug|admin|studio|projects|p|elite-design|plan-dev|chat-dev)(\/|$)/.test(pathname)} />
+    <BrandingThemeProvider styleEnabled={styleEnabled}>
+      <StyleThemeProvider enabled={styleEnabled} />
       <ConnectorActionsProvider value={connectorActions}>
         <WeChatBrowserGuide />
         <NetworkStatusBanner />

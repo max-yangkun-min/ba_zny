@@ -1,3 +1,4 @@
+import { useAgentAppearance } from "@/agent/api/public-config"
 import { Code2, X } from "lucide-react"
 import { useState } from "react"
 import {
@@ -18,6 +19,7 @@ export function QuickScenarioCards({
   onSelectScenarioPrompt,
   onSelectAppDev,
 }: QuickScenarioCardsProps) {
+  const { softwareFactoryTitle } = useAgentAppearance()
   const [hiddenBuiltins, setHiddenBuiltins] = useState<string[]>(() => readHiddenBuiltins())
 
   const rememberHiddenBuiltins = (next: string[]) => {
@@ -65,7 +67,7 @@ export function QuickScenarioCards({
             className="home-scenario-in flex h-[34px] items-center gap-1.5 rounded-xl border border-border px-3 transition-colors hover:bg-accent"
           >
             <Code2 size={16} className="text-muted-foreground" aria-hidden="true" />
-            <span className="text-[12px] font-medium text-secondary-foreground">软件工厂</span>
+            <span className="text-[12px] font-medium text-secondary-foreground">{softwareFactoryTitle}</span>
           </button>
 
           <a

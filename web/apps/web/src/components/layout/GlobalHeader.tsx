@@ -1,3 +1,4 @@
+import { useAgentAppearance } from "@/agent/api/public-config"
 import { isReadOnlySession } from "@blade-hq/agent-client/internal"
 import { getSessionTitleWithoutInternalId, withPersonalAgentIntentPrefix } from "../session/session-list-utils"
 import {
@@ -10,7 +11,7 @@ import {
   useSessionMode,
   useSessionStore,
 } from "@/agent"
-import { resolveAppScene } from "@/lib/app-scene"
+import { getSceneSessionTitle, resolveAppScene } from "@/lib/app-scene"
 import { Lightbulb, Pencil } from "lucide-react"
 import { useQueryClient } from "@tanstack/react-query"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -55,11 +56,9 @@ export function GlobalHeader() {
   const saveTitleGenRef = useRef(0)
   const titleSessionRef = useRef<string | null | undefined>(undefined)
 
+  const { skillEditorTitle } = useAgentAppearance()
   const sessionIntent = session ? getSessionTitleWithoutInternalId(session, "") : ""
-  const title =
-    session?.solution?.id === "skill_editor" && sessionIntent === "Skill Editor"
-      ? session.solution.name
-      : sessionIntent || "Blade"
+  const title = getSceneSessionTitle(session?.solution_id ?? session?.solution?.id, sessionIntent, skillEditorTitle) || "Blade"
   const isOwner = !isReadOnlySession(null, session)
   const bizRoleName = useMemo(() => {
     const bizRoleId = session?.biz_role_id?.trim()

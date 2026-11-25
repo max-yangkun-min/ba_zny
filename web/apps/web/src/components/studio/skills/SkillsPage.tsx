@@ -11,6 +11,7 @@ import { SceneBrand } from "@/components/layout/SceneBrand"
 import { AssistantHomeLink } from "@/components/layout/AssistantHomeLink"
 import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import { SKILL_EDITOR_SCENE } from "@/lib/app-scene"
+import { useAgentAppearance } from "@/agent/api/public-config"
 import { queryKeys } from "@/lib/query-keys"
 import { useConfirmDialog } from "@blade-hq/ui/composites/confirm-dialog"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
@@ -111,6 +112,8 @@ export function SkillEditorLanding() {
   const [query, setQuery] = useState("")
   const [showCreatePanel, setShowCreatePanel] = useState(false)
   const queryClient = useQueryClient()
+  const { skillEditorTitle } = useAgentAppearance()
+  const editorHeading = skillEditorTitle === SKILL_EDITOR_SCENE.title ? "技能编辑器" : skillEditorTitle
   const { confirm, dialog: confirmDialog } = useConfirmDialog()
 
   const [importingSkillId, setImportingSkillId] = useState<string | null>(null)
@@ -296,7 +299,7 @@ export function SkillEditorLanding() {
       <div className="mx-auto flex w-full max-w-7xl flex-col gap-8 px-6 py-8">
         <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-5">
           <div>
-            <h1 className="text-2xl font-semibold">技能编辑器</h1>
+            <h1 className="text-2xl font-semibold">{editorHeading}</h1>
             <p className="mt-1 text-sm text-muted-foreground">
               查看已有技能编辑记录，也可以从资料开始创建新技能。
             </p>
@@ -447,7 +450,7 @@ export function SkillEditorLanding() {
             onClick={() => setImportError(null)}
             className="mt-6 inline-flex h-10 items-center justify-center rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground hover:opacity-90"
           >
-            返回技能编辑器
+            返回{editorHeading}
           </button>
         </DialogContent>
       </Dialog>

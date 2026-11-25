@@ -59,8 +59,7 @@
     ],
     "composer.more": [],
     "sidebar.badges": [
-      "sidebar.version",
-      "sidebar.visits"
+      "sidebar.version"
     ]
   },
   "components": [

@@ -1,3 +1,5 @@
+import { useAgentAppearance } from "@/agent/api/public-config"
+import { getSceneSessionTitle } from "@/lib/app-scene"
 import { isReadOnlySession } from "@blade-hq/agent-client/internal"
 import { getSessionTitleWithoutInternalId, withPersonalAgentIntentPrefix } from "../session/session-list-utils"
 import {
@@ -25,11 +27,9 @@ export function SessionTitleBar() {
   const saveTitleGenRef = useRef(0)
   const titleSessionRef = useRef<string | null | undefined>(undefined)
 
+  const { skillEditorTitle } = useAgentAppearance()
   const sessionIntent = session ? getSessionTitleWithoutInternalId(session, "") : ""
-  const title =
-    session?.solution?.id === "skill_editor" && sessionIntent === "Skill Editor"
-      ? session.solution.name
-      : sessionIntent || "Blade"
+  const title = getSceneSessionTitle(session?.solution_id ?? session?.solution?.id, sessionIntent, skillEditorTitle) || "Blade"
   const isOwner = !isReadOnlySession(null, session)
 
   const beginEditTitle = useCallback(() => {

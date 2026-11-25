@@ -67,7 +67,7 @@ func TestRuntimeConfigDefaults(t *testing.T) {
 	for _, field := range []string{
 		"sentryDsn", "sentryEnvironment", "asrEnabled", "asrProvider", "gisMapUrl",
 		"bladeOsPath", "publicSharingEnabled", "memoryEnabled", "checkpointsEnabled",
-		"navTabs", "siteVisitsVisible", "siteNotice", "hubEnabled", "osEnabled",
+		"siteNotice", "hubEnabled", "osEnabled",
 	} {
 		if _, ok := payload[field]; !ok {
 			t.Fatalf("missing field %q in %v", field, payload)
@@ -78,9 +78,6 @@ func TestRuntimeConfigDefaults(t *testing.T) {
 	}
 	if payload["asrProvider"] != "volcengine" {
 		t.Fatalf("asrProvider=%v", payload["asrProvider"])
-	}
-	if tabs, ok := payload["navTabs"].([]any); !ok || len(tabs) != 0 {
-		t.Fatalf("navTabs must be an empty array, got %#v", payload["navTabs"])
 	}
 }
 
@@ -151,7 +148,7 @@ func TestRuntimeConfigASRAvailabilityByProvider(t *testing.T) {
 
 func TestRuntimeConfigCorruptPreferenceFallsBack(t *testing.T) {
 	prefs := newTestPrefs(t)
-	for _, key := range []string{preferenceNavSettings, preferenceSentrySettings, preferenceASRSettings, preferenceSiteVisits, preferenceSiteNotice} {
+	for _, key := range []string{preferenceSentrySettings, preferenceASRSettings, preferenceSiteNotice} {
 		setPlatformPreference(t, prefs, key, "{not json")
 	}
 	handler := NewRuntimeConfigHandler(prefs, nil, nil)
@@ -160,35 +157,8 @@ func TestRuntimeConfigCorruptPreferenceFallsBack(t *testing.T) {
 	// A corrupt preference must not fail the route: the frontend swallows
 	// errors and would lose every switch.
 	payload := serveRuntimeConfig(t, handler.Handler())
-	if tabs, ok := payload["navTabs"].([]any); !ok || len(tabs) != 0 {
-		t.Fatalf("navTabs=%#v", payload["navTabs"])
-	}
-	if payload["siteVisitsVisible"] != false {
-		t.Fatalf("siteVisitsVisible=%v", payload["siteVisitsVisible"])
-	}
 	if notice, ok := payload["siteNotice"].(map[string]any); !ok || notice["enabled"] != false || notice["notice_id"] != "" {
 		t.Fatalf("siteNotice=%#v", payload["siteNotice"])
-	}
-}
-
-func TestRuntimeConfigNavTabsAndSiteVisits(t *testing.T) {
-	prefs := newTestPrefs(t)
-	setPlatformPreference(t, prefs, preferenceNavSettings, `{"schema_version":1,"tabs":[{"id":"kb","name":"知识库","visible":true}]}`)
-	setPlatformPreference(t, prefs, preferenceSiteVisits, `{"visible":true}`)
-	handler := NewRuntimeConfigHandler(prefs, nil, nil)
-	handler.env = func(string) string { return "" }
-
-	payload := serveRuntimeConfig(t, handler.Handler())
-	tabs, ok := payload["navTabs"].([]any)
-	if !ok || len(tabs) != 1 {
-		t.Fatalf("navTabs=%#v", payload["navTabs"])
-	}
-	tab, _ := tabs[0].(map[string]any)
-	if tab["id"] != "kb" || tab["name"] != "知识库" {
-		t.Fatalf("tab=%v", tab)
-	}
-	if payload["siteVisitsVisible"] != true {
-		t.Fatalf("siteVisitsVisible=%v", payload["siteVisitsVisible"])
 	}
 }
 

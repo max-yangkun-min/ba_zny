@@ -65,6 +65,7 @@ export function resolveTabMeta(id: string): { label: string; icon: LucideIcon } 
 
 export function FileAreaTabBar({
   tabs,
+  presentation,
   activeTab,
   onSelect,
   unreadTabs,
@@ -72,6 +73,7 @@ export function FileAreaTabBar({
   actions,
 }: {
   tabs: FileAreaTab[]
+  presentation?: Partial<Record<FileAreaTab, { label?: string; icon?: LucideIcon }>>
   activeTab: FileAreaTab
   onSelect: (tab: FileAreaTab) => void
   unreadTabs?: FileAreaTab[]
@@ -86,7 +88,8 @@ export function FileAreaTabBar({
     >
       <TabsList className="flex min-w-0 items-center gap-1 overflow-x-auto">
         {tabs.map((tab) => {
-          const { label, icon: Icon } = TAB_META[tab]
+          const label = presentation?.[tab]?.label ?? TAB_META[tab].label
+          const Icon = presentation?.[tab]?.icon ?? TAB_META[tab].icon
           const active = tab === activeTab
           const unread = !active && Boolean(unreadTabs?.includes(tab))
           const running = Boolean(runningTabs?.includes(tab))

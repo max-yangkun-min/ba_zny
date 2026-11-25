@@ -14,6 +14,7 @@ import { unitWriteInit } from "@/agent/api/unit-change"
 import { queryKeys } from "@/lib/query-keys"
 import { useAuthStore } from "@/agent/stores/auth-store"
 import { SkinThumbnail } from "@/components/settings/SkinThumbnail"
+import { NavConfigPanel, invalidUnitEntry } from "@/components/settings/NavConfigPanel"
 import { rightComponentId, rightTabRegistry, workspaceRightTabLabels } from "@/agent/lib/right-tab-registry"
 import { useUnitAdminState } from "./unit-admin-state"
 
@@ -68,6 +69,7 @@ const tabs: {
   fields: (keyof UnitPatch)[]
   Panel: ComponentType<TabProps>
 }[] = [
+  { id: "entries", label: "入口", fields: ["layout", "components", "locks"], Panel: NavConfigPanel },
   { id: "styles", label: "皮肤", fields: ["default_style", "locks", "styles"], Panel: StyleSettings },
 ]
 
@@ -115,11 +117,18 @@ export function UnitAdminPanel() {
     + previousUnavailable.filter((name) => !nextUnavailable.includes(name)).length
     + nextUnavailable.filter((name) => !previousUnavailable.includes(name)).length
   const busy = write.isPending || delivery.isPending
+  const invalidEntries = settings.components?.some(invalidUnitEntry)
+  const fieldChanged = (tab: string, field: keyof UnitPatch) => {
+    if (field !== "locks") return changed.includes(field)
+    if (tab === "entries") return JSON.stringify(settings.locks?.hidden ?? []) !== JSON.stringify(data.settings.locks?.hidden ?? [])
+    return Boolean(settings.locks?.style) !== Boolean(data.settings.locks?.style)
+  }
   const stale = draft !== null && draft.version !== data.version
   const update = (patch: UnitPatch) => {
     setDraft((old) => {
       const next = { ...old?.values, ...patch }
       const changedFields = (Object.keys(next) as (keyof UnitPatch)[]).filter((key) => {
+        if (key === "components" || key === "layout") return JSON.stringify(next[key] ?? []) !== JSON.stringify(data.settings[key] ?? [])
         if (key === "default_style") return (next.default_style || "clean") !== (data.settings.default_style || "clean")
         if (key === "locks") return Boolean(next.locks?.style) !== Boolean(data.settings.locks?.style)
           || JSON.stringify(next.locks?.hidden ?? []) !== JSON.stringify(data.settings.locks?.hidden ?? [])
@@ -175,7 +184,7 @@ export function UnitAdminPanel() {
     <Tabs defaultValue={tabs[0].id} onValueChange={clearError}>
       <TabsList variant="line" aria-label="单位定制" className="h-auto w-full justify-start gap-2 border-b border-border p-0">
         {tabs.map((tab) => <TabsTrigger key={tab.id} value={tab.id} className="h-auto flex-none rounded-none px-3 py-2 data-[state=active]:text-foreground after:inset-x-0 after:-bottom-px after:h-0.5 after:bg-primary data-[state=active]:after:opacity-100">
-          {tab.label}{tab.fields.some((field) => changed.includes(field)) && <span aria-label="有未保存修改" className="size-1.5 shrink-0 rounded-full bg-primary" />}
+          {tab.label}{tab.fields.some((field) => fieldChanged(tab.id, field)) && <span aria-label="有未保存修改" className="size-1.5 shrink-0 rounded-full bg-primary" />}
         </TabsTrigger>)}
       </TabsList>
       {tabs.map(({ id, Panel }) => <TabsContent key={id} value={id} className="mt-4">
@@ -188,7 +197,7 @@ export function UnitAdminPanel() {
     {draft && <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-3 rounded-t-lg border bg-card p-3 shadow-lg sm:p-4">
       <span className="mr-auto text-sm">{stale ? "单位设置已更新，请放弃未保存的修改后重新编辑。" : `${changeCount} 项未保存修改`}</span>
       <Button variant="outline" disabled={busy} onClick={() => setDraft(null)}>放弃</Button>
-      <Button disabled={busy || stale} onClick={async () => {
+      <Button disabled={busy || stale || invalidEntries} onClick={async () => {
         try {
           await write.mutateAsync((init) => unit.patch(values, draft.version, init))
           setDraft(null)

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -20,7 +22,7 @@ func TestUnitPublicationLifecycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			raw := json.RawMessage(`{"name":"unit","kind":"unit","version":"作者版本","title":"单位","layout":[{"op":"hide","target":"nav.missing"}]}`)
-			files := map[string]string{"assets/mark.png": "aW1hZ2U="}
+			files := map[string]string{}
 			if err := s.SavePlatform(ctx, "unit", raw, files); err != nil {
 				t.Fatal(err)
 			}
@@ -116,5 +118,166 @@ func TestUnitDeliveryRoundTripAndInvalidInput(t *testing.T) {
 				t.Fatal(p.Style, p.Hidden, err)
 			}
 		})
+	}
+}
+
+func TestUnitNavigationEntryLimit(t *testing.T) {
+	s := styleStore(t, false)
+	ctx := context.Background()
+	manifest := Manifest{Name: UnitName, Kind: "unit", Version: "1", Title: "单位"}
+	for i := range MaxUnitNavEntries - len(s.Original.Regions["nav"]) {
+		manifest.Components = append(manifest.Components, Component{
+			ID: "unit.link-" + strconv.Itoa(i), Title: "链接", Kind: "link", URL: "https://example.com/",
+			Regions: []string{"nav"},
+		})
+	}
+	if err := s.SavePlatform(ctx, "unit", mustJSON(manifest), nil); err != nil {
+		t.Fatal(err)
+	}
+	manifest.Components = append(manifest.Components, Component{
+		ID: "unit.overflow", Title: "额外链接", Kind: "link", URL: "https://example.com/",
+		Regions: []string{"nav"},
+	})
+	if err := s.PatchUnit(ctx, "1", map[string]json.RawMessage{"components": mustJSON(manifest.Components)}); err == nil ||
+		!strings.Contains(err.Error(), "64 个导航入口") {
+		t.Fatalf("expected a clear limit error, got %v", err)
+	}
+	if err := s.SavePlatform(ctx, "unit", mustJSON(manifest), nil); err == nil ||
+		!strings.Contains(err.Error(), "64 个导航入口") {
+		t.Fatalf("expected the same limit for import, got %v", err)
+	}
+	// A migration writes the immutable release and can inherit more than 64.
+	manifest.Version = "2"
+	raw, files := mustJSON(manifest), []byte("{}")
+	if err := s.write(ctx, PlatformUser, func(q queryer) error {
+		return s.save(ctx, q, PlatformUser, "unit", manifest, raw, files, packageDigest(raw, files), "2026-11-23T00:00:00Z")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PatchUnit(ctx, "2", map[string]json.RawMessage{"default_style": json.RawMessage(`"full"`)}); err != nil {
+		t.Fatalf("editing an inherited configuration should work: %v", err)
+	}
+}
+
+func TestUnitControlsSiteVisitsBadge(t *testing.T) {
+	base := original(t)
+	skin := Package{Source: "style", Enabled: true, Manifest: Manifest{
+		Name: "skin", Layout: []Operation{{Op: "show", Target: "sidebar.visits"}},
+	}}
+	visitsVisible := func(profile Profile) bool {
+		return slices.ContainsFunc(profile.Regions["sidebar.badges"], func(c Component) bool { return c.ID == "sidebar.visits" })
+	}
+	if visitsVisible(Resolve(base, []Package{skin})) {
+		t.Fatal("a skin must not enable visit statistics before the unit enables them")
+	}
+	unit := Package{Source: "unit", Enabled: true, Manifest: Manifest{
+		Name: UnitName, Layout: []Operation{{Op: "show", Target: "sidebar.visits"}},
+	}}
+	if !visitsVisible(Resolve(base, []Package{unit, skin})) {
+		t.Fatal("the unit's visit badge was not applied")
+	}
+	unit.Manifest.Locks = &Locks{Hidden: []string{"sidebar.visits"}}
+	if visitsVisible(Resolve(base, []Package{unit, skin})) {
+		t.Fatal("a skin must not restore a unit-hidden badge")
+	}
+}
+
+func TestMigratedUnitPreservesNavigationOverridesAcrossSkins(t *testing.T) {
+	ctx := context.Background()
+	store := styleStore(t, false)
+	raw := []byte(`{
+	  "name":"unit","kind":"unit","title":"单位设置",
+	  "components":[
+	    {"id":"admin-link.office","title":"办公系统","kind":"link","url":"https://office.example","regions":["nav"]},
+	    {"id":"admin-link.hidden","title":"未开放","kind":"link","url":"https://hidden.example","regions":["nav"]}
+	  ],
+	  "layout":[
+	    {"op":"set","target":"nav.factory","title":"智能工厂","icon":"rocket","open_mode":"panel"},
+	    {"op":"add","component":"admin-link.office","region":"nav","first":true},
+	    {"op":"add","component":"admin-link.hidden","region":"nav","after":"admin-link.office"},
+	    {"op":"move","target":"nav.factory","region":"nav","after":"admin-link.office"}
+	  ],
+	  "locks":{"hidden":["admin-link.hidden","nav.apps"]}
+	}`)
+	if err := store.SavePlatform(ctx, "unit", raw, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, skin := range []string{"full", "discussion-room"} {
+		profile, err := store.SelectStyle(ctx, "alice", skin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nav := profile.Regions["nav"]
+		office := slices.IndexFunc(nav, func(c Component) bool { return c.ID == "admin-link.office" })
+		factoryIndex := slices.IndexFunc(nav, func(c Component) bool { return c.ID == "nav.factory" })
+		if office < 0 || (skin == "full" && factoryIndex != office+1) {
+			t.Fatalf("%s lost the migrated entries or order: %v", skin, nav)
+		}
+		if factoryIndex < 0 {
+			profile, err = store.ApplyLayout(ctx, "alice", []Operation{{Op: "show", Target: "nav.factory"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			nav = profile.Regions["nav"]
+			factoryIndex = slices.IndexFunc(nav, func(c Component) bool { return c.ID == "nav.factory" })
+			if factoryIndex < 0 {
+				t.Fatal("member could not restore an entry hidden only by the skin")
+			}
+		}
+		factory := nav[factoryIndex]
+		if factory.Title != "智能工厂" || factory.Icon != "rocket" || factory.OpenMode != "panel" {
+			t.Fatalf("%s lost migrated factory settings: %+v", skin, factory)
+		}
+		for _, id := range []string{"admin-link.hidden", "nav.apps"} {
+			if !slices.Contains(profile.Hidden, id) || slices.ContainsFunc(nav, func(c Component) bool { return c.ID == id }) {
+				t.Fatalf("%s restored %s", skin, id)
+			}
+		}
+	}
+}
+
+func TestUnitShortcutsAcrossSkinsAndPersonalRestore(t *testing.T) {
+	ctx := context.Background()
+	store := styleStore(t, false)
+	raw := []byte(`{
+	  "name":"unit","kind":"unit","title":"单位设置",
+	  "components":[
+	    {"id":"unit.portal","title":"办公","kind":"link","url":"https://office.example","regions":["nav"]},
+	    {"id":"unit.nav-action","title":"日报","kind":"action","action":{"type":"new_chat","prompt":"写日报"},"regions":["nav"]},
+	    {"id":"unit.more-action","title":"润色","kind":"action","action":{"type":"new_chat","prompt":"润色报告","send":true},"regions":["composer.more"]}
+	  ],
+	  "layout":[
+	    {"op":"add","region":"nav","component":"unit.portal"},
+	    {"op":"add","region":"nav","component":"unit.nav-action"},
+	    {"op":"add","region":"composer.more","component":"unit.more-action"}
+	  ],
+	  "locks":{"hidden":["unit.nav-action"]}
+	}`)
+	if err := store.SavePlatform(ctx, "unit", raw, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, skin := range []string{"full", "military", "win98", "chat-only"} {
+		profile, err := store.SelectStyle(ctx, "alice", skin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		has := func(region, id string) bool {
+			return slices.ContainsFunc(profile.Regions[region], func(c Component) bool { return c.ID == id })
+		}
+		if has("nav", "unit.portal") != (skin != "chat-only") || has("composer.more", "unit.more-action") != (skin != "chat-only") ||
+			has("nav", "unit.nav-action") {
+			t.Fatalf("wrong shortcut visibility for %s", skin)
+		}
+	}
+	profile, err := store.ApplyLayout(ctx, "alice", []Operation{{Op: "show", Target: "unit.portal"}, {Op: "show", Target: "unit.more-action"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(profile.Regions["nav"], func(c Component) bool { return c.ID == "unit.portal" }) ||
+		!slices.ContainsFunc(profile.Regions["composer.more"], func(c Component) bool { return c.ID == "unit.more-action" }) {
+		t.Fatal("personal layout could not restore shortcuts hidden by the skin")
+	}
+	if _, err := store.ApplyLayout(ctx, "alice", []Operation{{Op: "show", Target: "unit.nav-action"}}); err == nil {
+		t.Fatal("personal layout restored a shortcut hidden by the unit")
 	}
 }

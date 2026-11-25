@@ -1,3 +1,4 @@
+import type { LucideIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Tabs, TabsList, TabsTrigger } from "@blade-hq/ui/composites/tabs"
 import { FileText } from "lucide-react"
@@ -6,6 +7,7 @@ import { resolveTabMeta } from "../FileAreaTabBar"
 
 export function WorkspaceTabBar({
   tabs,
+  tabIcons,
   tab,
   setTab,
   unreadTabs,
@@ -13,6 +15,7 @@ export function WorkspaceTabBar({
   fileIcon: FileIcon,
 }: {
   tabs: [string, string][]
+  tabIcons?: Record<string, LucideIcon | undefined>
   tab: string
   setTab: (tab: string) => void
   unreadTabs?: string[]
@@ -29,7 +32,7 @@ export function WorkspaceTabBar({
         {tabs.map(([id, label]) => {
           // 图标与普通聊天的 tab bar 共用同一份定义（resolveTabMeta）：
           // 同一页签两边必须长得一样。files 例外，按调用方给的代码/文件图标。
-          const Icon = id === "files" ? FileIcon : (resolveTabMeta(id)?.icon ?? FileText)
+          const Icon = tabIcons?.[id] ?? (id === "files" ? FileIcon : resolveTabMeta(id)?.icon ?? FileText)
           const active = tab === id
           return (
             <TabsTrigger

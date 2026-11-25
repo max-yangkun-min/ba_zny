@@ -45,13 +45,20 @@ export function resolveBrandingTheme(value: unknown): BrandingThemePreset {
   return THEME_PRESETS[value as BrandingThemeId] ?? THEME_PRESETS.blue
 }
 
-export function applyBrandingTheme(preset: BrandingThemePreset): void {
+export function applyBrandingTheme(preset: BrandingThemePreset | null): void {
   if (typeof document === "undefined") return
   const root = document.documentElement
-  root.dataset.brandingTheme = preset.id
-  root.style.setProperty("--branding-primary-light", preset.lightPrimary)
-  root.style.setProperty("--branding-primary-hover-light", preset.lightPrimaryHover)
-  root.style.setProperty("--branding-primary-dark", preset.darkPrimary)
-  root.style.setProperty("--branding-primary-hover-dark", preset.darkPrimaryHover)
-  setBrandingThemeMode(preset.mode)
+  const colors = {
+    "--branding-primary-light": preset?.lightPrimary,
+    "--branding-primary-hover-light": preset?.lightPrimaryHover,
+    "--branding-primary-dark": preset?.darkPrimary,
+    "--branding-primary-hover-dark": preset?.darkPrimaryHover,
+  }
+  for (const [name, color] of Object.entries(colors)) {
+    if (color) root.style.setProperty(name, color)
+    else root.style.removeProperty(name)
+  }
+  if (preset) root.dataset.brandingTheme = preset.id
+  else delete root.dataset.brandingTheme
+  setBrandingThemeMode(preset?.mode ?? null)
 }

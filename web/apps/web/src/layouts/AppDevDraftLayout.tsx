@@ -1,3 +1,4 @@
+import { useAgentAppearance } from "@/agent/api/public-config"
 import {
   patchSessionCaches,
   sendSessionMessage,
@@ -38,6 +39,7 @@ interface AppDevDraftLayoutProps {
 }
 
 export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps) {
+  const { softwareFactoryTitle } = useAgentAppearance()
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
@@ -75,7 +77,7 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
   const saveAsProject = () => {
     void sendSessionMessage(
       sessionId,
-      "请把当前成果保存为一个长期维护的软件工厂项目。请先读取 project-management Skill，并严格按照 Skill 的流程执行。",
+      "请把当前成果保存为一个长期维护的项目。请先读取 project-management Skill，并严格按照 Skill 的流程执行。",
       "executing",
     )
   }
@@ -83,7 +85,7 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
   if (activeSessionId !== sessionId) {
     return (
       <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">
-        <p>加载软件工厂草稿中...</p>
+        <p>加载{softwareFactoryTitle}草稿中...</p>
       </div>
     )
   }
@@ -164,7 +166,7 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
             open={showLeftPanel}
             onOpenChange={setShowLeftPanel}
             side="left"
-            title="软件工厂"
+            title={softwareFactoryTitle}
             showHeader={false}
           >
             {factorySidebar}

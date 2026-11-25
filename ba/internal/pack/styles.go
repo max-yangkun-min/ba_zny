@@ -186,10 +186,6 @@ func (s *Store) ListStyles(ctx context.Context, user string) (StyleList, error) 
 	if err != nil {
 		return StyleList{}, err
 	}
-	base, err := s.base(ctx, s.DB)
-	if err != nil {
-		return StyleList{}, err
-	}
 	list := StyleList{Items: []StyleSummary{}, Locked: catalog.locked()}
 	for name, p := range catalog.styles {
 		if !catalog.selectable(name) || (list.Locked && name != current) {
@@ -197,7 +193,7 @@ func (s *Store) ListStyles(ctx context.Context, user string) (StyleList, error) 
 		}
 		list.Items = append(list.Items, StyleSummary{
 			Name: name, Title: p.Manifest.Title, Summary: p.Manifest.Summary, Preview: skinPreviewURL(p),
-			Current: name == current, HasTriggers: len(p.Manifest.Triggers) > 0, UnavailableReason: styleUnavailableReason(name, base),
+			Current: name == current, HasTriggers: len(p.Manifest.Triggers) > 0, UnavailableReason: catalog.unavailableReason(name),
 			Source: p.Source, Default: name == catalog.defaultStyle(),
 		})
 	}
@@ -218,11 +214,7 @@ func (s *Store) SelectStyle(ctx context.Context, user, name string) (Profile, er
 		if !catalog.selectable(name) {
 			return ErrNotFound
 		}
-		base, err := s.base(ctx, q)
-		if err != nil {
-			return err
-		}
-		if reason := styleUnavailableReason(name, base); reason != "" {
+		if reason := catalog.unavailableReason(name); reason != "" {
 			return errors.New(reason)
 		}
 		if _, err = q.ExecContext(ctx, `INSERT INTO user_preferences(user_id,"key",value) VALUES (`+s.bind(1)+`,`+s.bind(2)+`,`+s.bind(3)+`) ON CONFLICT(user_id,"key") DO UPDATE SET value=excluded.value`, user, CurrentStyleKey, name); err != nil {
@@ -318,8 +310,8 @@ func (s *Store) ActivePackages(ctx context.Context, user string) ([]Package, err
 
 // A default-hidden entry can be shown by a style. An explicit administrator hide
 // wins, including for an already selected style, without changing stored data.
-func styleUnavailableReason(name string, base Manifest) string {
-	if name == "discussion-room" && slices.Contains(base.adminHidden, "nav.group-chat") {
+func (c styleCatalog) unavailableReason(name string) string {
+	if name == "discussion-room" && c.unit != nil && c.unit.Locks != nil && slices.Contains(c.unit.Locks.Hidden, "nav.group-chat") {
 		return "本单位未开放协同，讨论室暂不可用。"
 	}
 	return ""

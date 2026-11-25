@@ -22,7 +22,6 @@ type Action struct {
 	Type   string `json:"type"`
 	Prompt string `json:"prompt,omitempty"`
 	Send   bool   `json:"send,omitempty"`
-	Tag    string `json:"tag,omitempty"`
 	Target string `json:"target,omitempty"`
 }
 
@@ -55,14 +54,14 @@ func validLinkURL(raw string) bool {
 	return true
 }
 
-func validatePackEntry(c Component, components []Component, need func(string) bool) error {
+func validatePackEntry(c Component, components []Component, need func(string) bool, miniapp bool) error {
 	if c.Icon != "" && navIcons[c.Icon] == "" {
 		return fmt.Errorf("未知的组件图标: %s", c.Icon)
 	}
 	switch c.Kind {
 	case "iframe":
-		if !slices.Equal(c.Regions, []string{"nav"}) || !need(c.Entry) {
-			return fmt.Errorf("包页面须在导航中提供页面文件")
+		if !(slices.Equal(c.Regions, []string{"nav"}) || miniapp && slices.Equal(c.Regions, []string{"right"})) || !need(c.Entry) {
+			return fmt.Errorf("请为入口区域提供页面文件")
 		}
 	case "link":
 		if !slices.Equal(c.Regions, []string{"nav"}) || !validLinkURL(c.URL) {
@@ -73,11 +72,11 @@ func validatePackEntry(c Component, components []Component, need func(string) bo
 		}
 	case "action":
 		if len(c.Regions) == 0 || len(c.Regions) > 3 {
-			return fmt.Errorf("请指定动作按钮的位置")
+			return fmt.Errorf("请指定快捷按钮的位置")
 		}
 		for i, region := range c.Regions {
 			if !slices.Contains([]string{"nav", "composer", "composer.more"}, region) || slices.Contains(c.Regions[:i], region) {
-				return fmt.Errorf("动作按钮的位置无效: %s", region)
+				return fmt.Errorf("快捷按钮的位置无效: %s", region)
 			}
 		}
 		return validateAction(c.Action, components)
@@ -97,9 +96,7 @@ func validateAction(action *Action, components []Component) error {
 			return fmt.Errorf("提示内容最多 2000 字，立即发送时不能为空")
 		}
 	case "open_tag":
-		if strings.TrimSpace(action.Tag) == "" || len(action.Tag) > 256 {
-			return fmt.Errorf("对话标签无效")
-		}
+		return fmt.Errorf("快捷按钮仅支持新建对话或打开页面，不能按标签打开对话")
 	case "open":
 		if !slices.Contains([]string{"nav.connectors", "nav.skills", "nav.knowledge", "nav.apps", "nav.factory", "nav.group-chat"}, action.Target) &&
 			!slices.ContainsFunc(components, func(c Component) bool { return c.ID == action.Target && c.Kind == "iframe" }) {

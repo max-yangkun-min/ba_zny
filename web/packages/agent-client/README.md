@@ -1148,7 +1148,9 @@ BA 默认提供内置定时任务。应用自行管理定时安排时，可在�
 
 管理员可通过 `client.admin.unit` 读取单位设置、保存部分表单、暂停与恢复，或导出和导入 `blade-unit/1` 文件。保存时将读取到的 `version` 传给 `patch(fields, version)`，遇到 409 后重新读取。调用 `previewImport(file)` 读取差异并由管理端确认后，再调用 `import(file)` 应用。单位文件包含底版与上传的皮肤，交付格式预留的 `miniapps` 数组当前为空。
 
-管理员使用 `client.admin.styles.preview(file)` 预览皮肤的隐藏入口、外观和忽略项，确认后调用 `upload(file)` 安装。可通过单位设置保存不可选名单，或调用 `remove(name)` 移除单位上传的皮肤。 从文件读取时，可把原始 JSON 文本传给上述预览和写入方法，由服务端检查格式和重复字段。
+单位底版的 `components` 可声明外链和快捷按钮，`layout` 的 `set` 可更改入口展示。外链只在新标签页打开。快捷按钮支持 `new_chat`（预填或发送）和 `open`，可放在导航或输入框。皮肤和小程序的同类声明只进入预览的忽略项。
+
+管理员使用 `client.admin.styles.preview(file)` 预览皮肤的隐藏入口、外观和忽略项，确认后调用 `upload(file)` 安装。可通过单位设置保存不可选名单，或调用 `remove(name)` 移除单位上传的皮肤。从文件读取时，可把原始 JSON 文本传给上述预览和写入方法，由服务端检查格式和重复字段。
 
 SDK 的 `UnitResource` 与 `UnitStylesResource` 分别负责底版和皮肤管理。`UnitOverview` 包含当前设置与 `AdminSkinSummary` 列表。`UnitPatch` 与 `UnitLocks` 描述可保存的字段和锁定状态。`UnitDelivery` 是交付文件，`UnitPackageFile` 是带清单和素材的皮肤包。`UnitImportPreview` 按类别返回 `DeliveryChanges`，`SkinUploadPreview` 描述单个皮肤的安装预览。`SkinHiddenGroup` 按区域组织皮肤隐藏的界面入口。
 
@@ -1176,3 +1178,17 @@ if (!capability.enabled) throw new BrowserDisabledError(capability.source)
 ### 平台能力快照
 
 `client.capabilities` 是 `CapabilitiesResource`。`await client.capabilities.get({ signal })` 返回 `CapabilitySnapshot`：`status` 为 `known` 或 `unknown`，`capabilities` 为能力 key 列表，`expires_at` 为绝对有效期。空的 known 列表表示未开通，unknown 表示暂时无法确认；不能把过期的 allow 当作当前授权。资源服务在实际调用时仍会校验资格。
+
+Pack profiles can include navigation components of kind `link` and controls of
+kind `action`. Links open HTTP or HTTPS URLs in a new tab. Actions use the
+`PackAction` type for `new_chat` and `open`. The host owns how
+these components are presented and invokes its existing conversation flow.
+
+A `UnitPatch` can include a `files` map of image paths to base64 strings.
+Use `null` to remove an image from the new package version.
+
+`UnitOverview.navigation_migration` is an optional notice displayed after the
+deployment's legacy navigation was imported into a unit package.
+
+`UnitLibraryResource.upload` and each entry in `UnitOverview.library` can
+return `warnings` from the style manifest.

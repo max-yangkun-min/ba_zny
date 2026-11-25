@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 
-import { seedOriginalProfile } from "@/agent/test/pack-profile-fixture"
+import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
+import { originalProfile, seedOriginalProfile } from "@/agent/test/pack-profile-fixture"
 
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
-  visible: false,
   refreshSiteVisits: vi.fn(),
   summary: null as
     | { today_uv: number; today_pv: number; total_pv: number; as_of: string }
@@ -19,11 +19,6 @@ vi.mock("@/lib/site-visits", () => ({
   useSiteVisitsSummary: () => mocks.summary,
 }))
 
-vi.mock("@/agent/stores/runtime-features-store", () => ({
-  useRuntimeFeaturesStore: (selector: (state: { siteVisitsVisible: boolean }) => unknown) =>
-    selector({ siteVisitsVisible: mocks.visible }),
-}))
-
 import { SiteVisitsBadge } from "./SiteVisitsBadge"
 
 let container: HTMLDivElement
@@ -33,7 +28,6 @@ beforeEach(() => {
   seedOriginalProfile()
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   vi.clearAllMocks()
-  mocks.visible = false
   mocks.summary = null
   container = document.createElement("div")
   document.body.appendChild(container)
@@ -44,6 +38,12 @@ afterEach(() => {
   act(() => root.unmount())
   container.remove()
 })
+
+function showVisits() {
+  const profile = originalProfile()
+  profile.regions["sidebar.badges"].push({ id: "sidebar.visits", title: "访问量", regions: ["sidebar.badges"] })
+  usePackProfileStore.setState({ profile })
+}
 
 function render() {
   act(() => {
@@ -62,7 +62,7 @@ describe("SiteVisitsBadge", () => {
   })
 
   it("管理员打开后在 Chat 顶部展示三项统计", () => {
-    mocks.visible = true
+    showVisits()
     mocks.summary = { today_uv: 1, today_pv: 2, total_pv: 18, as_of: "2026-09-11T00:00:00Z" }
 
     render()
@@ -76,7 +76,7 @@ describe("SiteVisitsBadge", () => {
   })
 
   it("打开但首次读取还没成功时保持隐藏，不显示假零", () => {
-    mocks.visible = true
+    showVisits()
 
     render()
 
@@ -84,18 +84,15 @@ describe("SiteVisitsBadge", () => {
   })
 })
 
-it("stops its refresh when the profile hides visits and still allows the settings view", async () => {
- const { originalProfile } = await import("@/agent/test/pack-profile-fixture")
- const { usePackProfileStore } = await import("@/agent/stores/pack-profile-store")
- mocks.visible = true
- mocks.summary = { today_uv: 1, today_pv: 2, total_pv: 3, as_of: "" }
- const clear = vi.spyOn(window,"clearInterval")
- render()
- const profile = originalProfile();profile.regions["sidebar.badges"] = []
- act(() => usePackProfileStore.setState({profile}))
- expect(container.textContent).toBe("")
- expect(clear).toHaveBeenCalled()
- act(() => root.render(<SiteVisitsBadge inSettings />))
- expect(container.textContent).toContain("总访问")
- clear.mockRestore()
+it("stops polling when the profile hides visits, including in settings", () => {
+  showVisits()
+  mocks.summary = { today_uv: 1, today_pv: 2, total_pv: 3, as_of: "" }
+  const clear = vi.spyOn(window, "clearInterval")
+  render()
+  act(() => usePackProfileStore.setState({ profile: originalProfile() }))
+  expect(container.textContent).toBe("")
+  expect(clear).toHaveBeenCalled()
+  act(() => root.render(<SiteVisitsBadge inSettings />))
+  expect(container.textContent).toBe("")
+  clear.mockRestore()
 })

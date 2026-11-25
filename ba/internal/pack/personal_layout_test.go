@@ -99,7 +99,7 @@ func TestCleanAndFullLayouts(t *testing.T) {
 	if !slices.Equal(ids(clean.Regions["composer.more"]), []string{"composer.model", "composer.mode", "composer.workspace"}) || len(clean.Regions["sidebar.badges"]) != 0 {
 		t.Fatal(clean.Regions)
 	}
-	if !slices.Equal(clean.Hidden, []string{"nav.apps", "nav.factory", "nav.group-chat", "nav.store", "right.outline", "right.phone", "sidebar.version", "sidebar.visits"}) || len(clean.Warnings) != 0 {
+	if !slices.Equal(clean.Hidden, []string{"nav.apps", "nav.factory", "nav.group-chat", "nav.store", "right.outline", "right.phone", "sidebar.version"}) || len(clean.Warnings) != 0 {
 		t.Fatal("clean differs from the design", clean.Hidden, clean.Warnings)
 	}
 	if !slices.Equal(ids(clean.Regions["composer"]), []string{"composer.upload", "composer.reference", "composer.voice", "composer.send"}) {

@@ -71,10 +71,8 @@ from .routes import (
     admin_env,
     config,
     admin_sandbox_limits,
-    admin_nav,
     admin_web_access,
     admin_sentry,
-    admin_site_visits,
     admin_site_notice,
     admin_phone_connector,
     admin_ops,
@@ -976,10 +974,8 @@ def create_app(
             include_in_schema=False,
         )
     app.include_router(admin_sandbox_limits.router)
-    app.include_router(admin_nav.router)
     app.include_router(admin_web_access.router)
     app.include_router(admin_sentry.router)
-    app.include_router(admin_site_visits.router)
     app.include_router(admin_site_notice.router)
     app.include_router(admin_phone_connector.router)
     app.include_router(admin_ops.router)

@@ -1,3 +1,4 @@
+import { useAgentAppearance } from "@/agent/api/public-config"
 import { ComposerControls, ComposerControlMenu, hasCustomComposerPlacement } from "@blade-hq/agent-react/rich-input"
 import { useComposerPlacement } from "@/agent/hooks/use-composer-placement"
 import { PluginMention, isPluginSuggestionItem, getPluginSuggestionItems, collectMessageMentions } from "@blade-hq/agent-react/rich-input"
@@ -192,8 +193,10 @@ export function HomeInput({
   insertion,
   onInsertionConsumed,
 }: HomeInputProps) {
+  const { softwareFactoryTitle } = useAgentAppearance()
   const controlPlacement = useComposerPlacement()
   const customPlacement = hasCustomComposerPlacement(controlPlacement)
+  const disabledPluginHint = `${softwareFactoryTitle}会先启动项目，本次用不了待选插件`
   const [uncontrolledValue, setUncontrolledValue] = useState("")
   const [attachments, setAttachments] = useState<HomeAttachment[]>([])
   const [oversizedFiles, setOversizedFiles] = useState<OversizedFileInfo[]>([])
@@ -929,9 +932,10 @@ export function HomeInput({
                               onChange={setReasoningLevelPreference}
                             />
                           ) : null}</>)
+  const presentation = controlPlacement?.presentation
   const modelControl = (<><div className="flex items-center gap-2 px-3 py-2">
-                            <Sparkles size={14} className="shrink-0" aria-hidden="true" />
-                            <span className="shrink-0">模型</span>
+                            {presentation?.model?.icon ?? <Sparkles size={14} className="shrink-0" aria-hidden="true" />}
+                            <span className="shrink-0">{presentation?.model?.label ?? "模型"}</span>
                             <ModelSelector
                               value={selectedModel}
                               onValueChange={(model) => {
@@ -947,9 +951,9 @@ export function HomeInput({
                   type="button"
                   onClick={voice.toggle}
                   disabled={isSubmitting}
-                  aria-label={isRecording ? "停止语音输入" : "开始语音输入"}
-                  title={isRecording ? "停止语音输入" : "语音输入"}
-                  className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                  aria-label={isRecording ? "停止语音输入" : presentation?.voice?.label ?? "开始语音输入"}
+                  title={isRecording ? "停止语音输入" : presentation?.voice?.label ?? "语音输入"}
+                  className={`flex h-8 ${presentation?.voice?.label ? "gap-1 px-2 text-xs" : "w-8"} items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                     isRecording
                       ? "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
                       : "text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -958,12 +962,14 @@ export function HomeInput({
                   {isRecording ? (
                     <VoiceWaveform level={voiceLevel} size={17} />
                   ) : (
-                    <Mic size={17} aria-hidden="true" />
+                    presentation?.voice?.icon ?? <Mic size={17} aria-hidden="true" />
                   )}
+                  {presentation?.voice?.label}
                 </button>
               ) : null)
   const workspaceControl = (showWorkspaceTray ? (
           <div className="flex min-h-7 flex-wrap items-center gap-2 px-2.5 pt-1 pb-0.5 text-xs text-muted-foreground">
+            {presentation?.workspace?.label ? <span>{presentation.workspace.label}</span> : null}
             <Select
               value={selectedTopicId || "none"}
               disabled={isSubmitting || topics.isLoading}
@@ -977,7 +983,7 @@ export function HomeInput({
             >
               <SelectTrigger
                 id="home-topic-select"
-                aria-label="选择工作空间"
+                aria-label={presentation?.workspace?.label ?? "选择工作空间"}
                 size="sm"
                 className={`h-6 max-w-64 gap-1.5 rounded-full border-0 bg-transparent px-2 text-xs shadow-none hover:bg-foreground/[0.06] dark:bg-transparent dark:hover:bg-foreground/[0.08] [&>svg:last-child]:size-3.5 [&>svg:last-child]:opacity-70 ${
                   selectedTopicId
@@ -985,7 +991,7 @@ export function HomeInput({
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                <Folder className="size-3.5 shrink-0 opacity-75" aria-hidden="true" />
+                {presentation?.workspace?.icon ?? <Folder className="size-3.5 shrink-0 opacity-75" aria-hidden="true" />}
                 <SelectValue>
                   {selectedTopicId ? (selectedTopicName ?? "工作空间") : "工作空间"}
                 </SelectValue>
@@ -1066,13 +1072,13 @@ export function HomeInput({
                 <div className="flex items-center">
                   <div className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground">
                     <Code2 size={13} aria-hidden="true" />
-                    <span>软件工厂</span>
+                    <span>{softwareFactoryTitle}</span>
                     <button
                       type="button"
                       onClick={onClearAppDevMode}
                       className="ml-0.5 rounded-full transition-colors hover:text-foreground"
-                      aria-label="取消软件工厂模式"
-                      title="取消软件工厂模式"
+                      aria-label={`取消${softwareFactoryTitle}模式`}
+                      title={`取消${softwareFactoryTitle}模式`}
                     >
                       <X size={12} />
                     </button>
@@ -1192,9 +1198,9 @@ export function HomeInput({
                 {...({ webkitdirectory: "" } as any)}
               />
               <ComposerControls placement={controlPlacement} controls={{
-                upload: <ComposerControlMenu label="上传" icon={<Paperclip size={16} />}>                    {uploadControls}
+                upload: <ComposerControlMenu label={presentation?.upload?.label ?? "上传"} icon={presentation?.upload?.icon ?? <Paperclip size={16} />}>                    {uploadControls}
 </ComposerControlMenu>,
-                reference: <ComposerControlMenu label="引用与技能" icon={<Sparkles size={16} />}>                    <ConnectButton
+                reference: <ComposerControlMenu label={presentation?.reference?.label ?? "引用与技能"} icon={presentation?.reference?.icon ?? <Sparkles size={16} />}>                    <ConnectButton
                       variant="submenu"
                       sessionId={null}
                       open={actionSubmenu === "connectors"}
@@ -1205,7 +1211,7 @@ export function HomeInput({
                       onPendingPluginsChange={(next) => void selectPlugins(next)}
                       pendingPluginsDisabledReason={
                         isAppDevMode
-                          ? "软件工厂会先启动项目，本次用不了待选插件"
+                          ? disabledPluginHint
                           : checkingPlugin || configuringPlugin
                             ? "正在检查插件配置"
                             : null
@@ -1246,7 +1252,7 @@ export function HomeInput({
 
                   <button type="button" onClick={() => editorRef.current?.chain().focus().insertContent("@").run()} className="block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-accent">引用文件</button>
                 </ComposerControlMenu>,
-                mode: <ComposerControlMenu label="模式" icon={<Settings2 size={16} />}>{modeControls}</ComposerControlMenu>,
+                  mode: <ComposerControlMenu label={presentation?.mode?.label ?? "模式"} icon={presentation?.mode?.icon ?? <Settings2 size={16} />}>{modeControls}</ComposerControlMenu>,
                 model: modelControl,
                 workspace: workspaceControl,
                 voice: (voiceControl),
@@ -1291,7 +1297,7 @@ export function HomeInput({
                       onPendingPluginsChange={(next) => void selectPlugins(next)}
                       pendingPluginsDisabledReason={
                         isAppDevMode
-                          ? "软件工厂会先启动项目，本次用不了待选插件"
+                          ? disabledPluginHint
                           : checkingPlugin || configuringPlugin
                             ? "正在检查插件配置"
                             : null

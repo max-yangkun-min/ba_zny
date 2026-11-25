@@ -1,17 +1,7 @@
 import { create } from "zustand"
-import { shallow } from "zustand/shallow"
 import { createClientActions, type ClientAwareState } from "./client-aware"
 
 export type AsrProvider = "volcengine" | "qwen"
-
-export interface NavTabSetting {
-  id: string
-  visible?: boolean
-  name?: string
-  icon?: string
-  open_mode?: string
-  url?: string
-}
 
 export interface SiteNotice {
   enabled: boolean
@@ -28,10 +18,8 @@ interface RuntimeFeaturesState extends ClientAwareState {
   publicSharingEnabled: boolean
   memoryEnabled: boolean
   checkpointsEnabled: boolean
-  navTabs: NavTabSetting[]
   hubEnabled: boolean
   osEnabled: boolean
-  siteVisitsVisible: boolean
   /** 首页顶部的全站通知条；管理员没开或没有内容时 enabled=false。 */
   siteNotice: SiteNotice
   setFeatures: (features: {
@@ -40,10 +28,8 @@ interface RuntimeFeaturesState extends ClientAwareState {
     publicSharingEnabled?: boolean
     memoryEnabled?: boolean
     checkpointsEnabled?: boolean
-    navTabs?: NavTabSetting[]
     hubEnabled?: boolean
     osEnabled?: boolean
-    siteVisitsVisible?: boolean
     siteNotice?: SiteNotice
   }) => void
 }
@@ -55,10 +41,8 @@ export const useRuntimeFeaturesStore = create<RuntimeFeaturesState>((set) => ({
   publicSharingEnabled: false,
   memoryEnabled: false,
   checkpointsEnabled: false,
-  navTabs: [],
   hubEnabled: false,
   osEnabled: false,
-  siteVisitsVisible: false,
   siteNotice: NO_SITE_NOTICE,
   setFeatures: (features) =>
     set((prev) => ({
@@ -68,12 +52,8 @@ export const useRuntimeFeaturesStore = create<RuntimeFeaturesState>((set) => ({
         features.publicSharingEnabled ?? prev.publicSharingEnabled,
       memoryEnabled: features.memoryEnabled ?? prev.memoryEnabled,
       checkpointsEnabled: features.checkpointsEnabled ?? prev.checkpointsEnabled,
-      navTabs: features.navTabs && (features.navTabs.length !== prev.navTabs.length ||
-        features.navTabs.some((tab, index) => !shallow(tab, prev.navTabs[index])))
-        ? features.navTabs : prev.navTabs,
       hubEnabled: features.hubEnabled ?? prev.hubEnabled,
       osEnabled: features.osEnabled ?? prev.osEnabled,
-      siteVisitsVisible: features.siteVisitsVisible ?? prev.siteVisitsVisible,
       siteNotice: features.siteNotice ?? prev.siteNotice,
     })),
 }))

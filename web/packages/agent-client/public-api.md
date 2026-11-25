@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 244 个公开声明。
+共 245 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -1523,6 +1523,14 @@ normalizePluginRefs: (value: unknown) => PluginRef[]
 normalizeTopicAssetRefs: (value: unknown) => TopicAssetRef[]
 ```
 
+## `PackAction` (type)
+
+```ts
+export type PackAction =
+  | { type: "new_chat"; prompt?: string; send?: boolean }
+  | { type: "open"; target: string }
+```
+
 ## `PackEvent` (interface)
 
 ```ts
@@ -1545,6 +1553,7 @@ component: string | undefined
 first: boolean | undefined
 icon: string | undefined
 op: "hide" | "show" | "add" | "move" | "set"
+open_mode: "window" | "panel" | undefined
 region: string | undefined
 target: string | undefined
 title: string | undefined
@@ -1558,7 +1567,7 @@ collections: { name: string; title?: string; fields: Record<string, string>; }[]
 components: ProfileComponent[] | undefined
 default_style: string | undefined
 hooks: Record<string, unknown[]> | undefined
-kind: "style" | "unit" | undefined
+kind: "style" | "unit" | "miniapp" | undefined
 layout: PackLayoutOperation[] | undefined
 limits: { daily_wakeups: number; consecutive_event_turns: number; } | undefined
 locks: UnitLocks | undefined
@@ -1811,15 +1820,18 @@ export type ProfileChangedPayload = ProfileChangedPayloadSchema.ProfileChangedPa
 ## `ProfileComponent` (interface)
 
 ```ts
+action: PackAction | undefined
 entry: string | undefined
 icon: string | undefined
 id: string
-kind: "iframe" | undefined
+kind: "link" | "iframe" | "action" | undefined
+open_mode: "window" | "panel" | undefined
 pack: string | undefined
 regions: string[]
 reserved: boolean | undefined
 title: string
 title_override: boolean | undefined
+url: string | undefined
 ```
 
 ## `ProfileResource` (class)

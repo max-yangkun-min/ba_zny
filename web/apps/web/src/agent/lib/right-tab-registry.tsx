@@ -1,4 +1,5 @@
 import type { PackProfile } from "@blade-hq/agent-client"
+import { NAV_TAB_ICONS } from "@/lib/nav-tabs"
 import { lazy, type ComponentType } from "react"
 import { usePackProfileStore } from "../stores/pack-profile-store"
 
@@ -61,11 +62,21 @@ export function availableRightTabs(context: RightTabContext, extra: { id: string
   return (profile?.regions.right ?? []).flatMap((component): [string, string][] => {
     const def = rightTabRegistry.find((entry) => entry.id === component.id)
     if (def?.available(context)) {
-      const title = def.tab === "files" && context.isAppDev ? "代码"
+      const title = def.tab === "files" ? (context.isAppDev ? "代码" : def.title)
+        : component.title_override ? component.title
         : def.tab === "browser" && context.isAppDev && context.agentBrowserActive ? "AI 正在使用电脑" : component.title
       return [[def.tab, title]]
     }
     const host = extra.find((entry) => rightComponentId(entry.id) === component.id)
-    return host ? [[host.id, host.label]] : []
+    return host ? [[host.id, component.title_override ? component.title : host.label]] : []
   })
+}
+
+export function rightTabPresentation(profile: PackProfile | null, tab: string) {
+  const id = rightComponentId(tab)
+  const component = id === "right.files" ? undefined : profile?.regions.right?.find((entry) => entry.id === id)
+  return {
+    label: component?.title_override ? component.title : undefined,
+    icon: NAV_TAB_ICONS[component?.icon ?? ""],
+  }
 }

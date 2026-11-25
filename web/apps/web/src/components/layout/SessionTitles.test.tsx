@@ -12,6 +12,9 @@ const fixture = vi.hoisted(() => {
   update: vi.fn(),
   })
 })
+vi.mock("@/agent/api/public-config", () => ({
+  useAgentAppearance: () => ({ skillEditorTitle: "技能工坊" }),
+}))
 vi.mock("@/agent", () => {
   const connection = { status: "connected", reconnectAttempt: 0, hasEverConnected: true, lastConnectedAt: null, lastDisconnectedAt: null }
   return {
@@ -36,7 +39,12 @@ vi.mock("../session/SessionSettingsMenu", () => ({ SessionSettingsMenu: () => nu
 const container = document.createElement("div")
 document.body.append(container)
 let root = createRoot(container)
-afterEach(() => { act(() => root.unmount()); root = createRoot(container) })
+const originalSession = { ...fixture.session }
+afterEach(() => {
+  act(() => root.unmount())
+  root = createRoot(container)
+  Object.assign(fixture.session, originalSession)
+})
 
 it.each([SessionTitleBar, GlobalHeader])("%s 展示/编辑不带内部 ID，保存仍保留身份前缀", async (Header) => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -54,4 +62,11 @@ it.each([SessionTitleBar, GlobalHeader])("%s 展示/编辑不带内部 ID，保�
   })
   await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
   expect(fixture.update).toHaveBeenLastCalledWith("pa", { intent: "personal-agent:private-id 新标题" })
+})
+
+it.each([SessionTitleBar, GlobalHeader])("%s 对技能开发的默认会话标题应用品牌", async (Header) => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  Object.assign(fixture.session, { intent: "技能开发", solution_id: "skill_editor" })
+  await act(async () => root.render(<QueryClientProvider client={new QueryClient()}><Header /></QueryClientProvider>))
+  expect(container.textContent).toContain("技能工坊")
 })

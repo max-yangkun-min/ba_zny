@@ -1,13 +1,11 @@
 import { useEffect } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { queryKeys } from "@/lib/query-keys"
-import { publicConfigQueryKey } from "../api/public-config"
 import { isLocalUnitChange } from "../api/unit-change"
 import { getClient } from "../api/client"
 import { useAuthStore } from "../stores/auth-store"
 import { usePackProfileStore } from "../stores/pack-profile-store"
 import { useUiStore } from "../stores/ui-store"
-import { useRuntimeFeaturesStore } from "../stores/runtime-features-store"
 import { canRevealRightTab } from "../lib/right-tab-registry"
 
 export function usePackProfileSync(ready: boolean) {
@@ -37,7 +35,6 @@ export function usePackProfileSync(ready: boolean) {
     }
     const off = client.profile.onChanged((event) => {
       refresh()
-      if (!event) void queryClient.invalidateQueries({ queryKey: publicConfigQueryKey })
       if (!event || event.scope === "unit") {
         if (!isLocalUnitChange(event?.unit_change_origin)) {
           void queryClient.invalidateQueries({ queryKey: queryKeys.admin.unit })
@@ -45,10 +42,7 @@ export function usePackProfileSync(ready: boolean) {
         void queryClient.invalidateQueries({ queryKey: ["account-styles"] })
       }
     })
-    const offNavigation = useRuntimeFeaturesStore.subscribe((state, previous) => {
-      if (state.navTabs !== previous.navTabs) refresh()
-    })
     refresh()
-    return () => { disposed = true; controller?.abort(); off(); offNavigation() }
+    return () => { disposed = true; controller?.abort(); off() }
   }, [userId, ready, queryClient])
 }

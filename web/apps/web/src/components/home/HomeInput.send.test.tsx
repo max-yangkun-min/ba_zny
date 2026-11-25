@@ -121,10 +121,11 @@ async function pressEnter(editor: HTMLElement) {
   })
 }
 
-async function selectTopic() {
-  await vi.waitFor(() => expect(container.querySelector<HTMLButtonElement>('[aria-label="选择工作空间"]')?.disabled).toBe(false))
+async function selectTopic(label = "选择工作空间") {
+  const trigger = () => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)
+  await vi.waitFor(() => expect(trigger()?.disabled).toBe(false))
   await act(async () => {
-    container.querySelector('[aria-label="选择工作空间"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }))
+    trigger()!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }))
   })
   await vi.waitFor(() => expect(document.querySelector('[role="option"][data-state="unchecked"]')).not.toBeNull())
   await act(async () => {
@@ -284,4 +285,40 @@ it("places workspace, model and mode in the shared more menu", async () => {
  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="更多"]')!.click())
  expect(document.body.querySelector('[aria-label="选择工作空间"]')).not.toBeNull()
  expect(document.body.querySelector('[data-composer-control="model"]')).not.toBeNull()
+})
+
+it("renders the profile's label and icon on the native upload control", async () => {
+  const { originalProfile } = await import("@/agent/test/pack-profile-fixture")
+  const { usePackProfileStore } = await import("@/agent/stores/pack-profile-store")
+  const profile = originalProfile()
+  profile.regions.composer = profile.regions.composer.map((component) => component.id === "composer.upload"
+    ? { ...component, title: "添加材料", title_override: true, icon: "folder" } : component)
+  usePackProfileStore.setState({ profile })
+  try {
+    await renderInput(vi.fn())
+    const upload = container.querySelector('[aria-label="添加材料"]')
+    expect(upload?.querySelector("svg.lucide-folder-kanban")).not.toBeNull()
+  } finally {
+    await act(async () => usePackProfileStore.setState({ profile: null }))
+  }
+})
+
+it("replaces the folder icon inside the workspace selector", async () => {
+  const { originalProfile } = await import("@/agent/test/pack-profile-fixture")
+  const { usePackProfileStore } = await import("@/agent/stores/pack-profile-store")
+  const profile = originalProfile()
+  profile.regions.composer = profile.regions.composer.map((component) => component.id === "composer.workspace"
+    ? { ...component, title: "业务空间", title_override: true, icon: "rocket" } : component)
+  usePackProfileStore.setState({ profile })
+  try {
+    await renderInput(vi.fn())
+    const selector = container.querySelector('[aria-label="业务空间"]')
+    expect(selector?.querySelector("svg.lucide-rocket")).not.toBeNull()
+    expect(selector?.querySelector("svg.lucide-folder")).toBeNull()
+    expect(selector?.textContent).toContain("工作空间")
+    await selectTopic("业务空间")
+    expect(container.querySelector('[aria-label="业务空间"]')?.textContent).toContain("季度计划")
+  } finally {
+    await act(async () => usePackProfileStore.setState({ profile: null }))
+  }
 })

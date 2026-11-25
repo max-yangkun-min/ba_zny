@@ -25,9 +25,7 @@ const (
 
 	preferenceRuntimeModelConfig = "llm.runtime_config"
 	preferenceASRSettings        = "asr.settings"
-	preferenceNavSettings        = "nav.runtime_config"
 	preferenceSentrySettings     = "sentry.runtime_config"
-	preferenceSiteVisits         = "site_visits.runtime_config"
 	preferenceSiteNotice         = "site_notice.runtime_config"
 
 	// Service endpoints come from the deployment projection, not ad-hoc
@@ -48,8 +46,6 @@ type RuntimeConfig struct {
 	PublicSharingEnabled bool       `json:"publicSharingEnabled"`
 	MemoryEnabled        bool       `json:"memoryEnabled"`
 	CheckpointsEnabled   bool       `json:"checkpointsEnabled"`
-	NavTabs              []NavTab   `json:"navTabs"`
-	SiteVisitsVisible    bool       `json:"siteVisitsVisible"`
 	SiteNotice           SiteNotice `json:"siteNotice"`
 	HubEnabled           bool       `json:"hubEnabled"`
 	OSEnabled            bool       `json:"osEnabled"`
@@ -63,18 +59,6 @@ type SiteNotice struct {
 	Title    string `json:"title"`
 	Body     string `json:"body"`
 	NoticeID string `json:"notice_id"`
-}
-
-// NavTab is one administrator-configured navigation entry. Every field is
-// always serialised: the frontend reads them unconditionally and treats an
-// empty string as "use the built-in default".
-type NavTab struct {
-	ID       string `json:"id"`
-	Visible  bool   `json:"visible"`
-	Name     string `json:"name"`
-	Icon     string `json:"icon"`
-	OpenMode string `json:"open_mode"`
-	URL      string `json:"url"`
 }
 
 // RuntimeConfigHandler serves the startup configuration routes.
@@ -125,8 +109,8 @@ func (h *RuntimeConfigHandler) Handler() http.Handler {
 
 func (h *RuntimeConfigHandler) runtimeConfig(ctx context.Context) RuntimeConfig {
 	prefs, _ := h.prefs.Preferences(ctx, platformUserID, []string{
-		preferenceSentrySettings, preferenceASRSettings, preferenceNavSettings,
-		preferenceSiteVisits, preferenceSiteNotice,
+		preferenceSentrySettings, preferenceASRSettings,
+		preferenceSiteNotice,
 	})
 	sentry := h.sentrySettings(prefs[preferenceSentrySettings])
 	asr := asrSettingsFrom(prefs[preferenceASRSettings])
@@ -140,8 +124,6 @@ func (h *RuntimeConfigHandler) runtimeConfig(ctx context.Context) RuntimeConfig 
 		PublicSharingEnabled: strings.EqualFold(h.env("BLADE_PUBLIC_SHARING"), "true"),
 		MemoryEnabled:        true,
 		CheckpointsEnabled:   strings.EqualFold(h.env("BLADE_CHECKPOINTS_ENABLED"), "true"),
-		NavTabs:              navTabs(prefs[preferenceNavSettings]),
-		SiteVisitsVisible:    siteVisitsVisible(prefs[preferenceSiteVisits]),
 		SiteNotice:           siteNotice(prefs[preferenceSiteNotice]),
 		HubEnabled:           h.serviceConfigured(serviceEnvHub),
 		OSEnabled:            h.serviceConfigured(serviceEnvOS),
@@ -226,40 +208,6 @@ func asrSettingsFrom(raw string) asrSettings {
 		settings.Enabled = settings.APIKey != ""
 	}
 	return settings
-}
-
-// navTabs reads the same envelope the admin store writes. A bare array is not
-// accepted: nothing produces that shape, so treating it as empty keeps a
-// corrupt row visible instead of half-applying it.
-func navTabs(raw string) []NavTab {
-	tabs := []NavTab{}
-	if raw == "" {
-		return tabs
-	}
-	var envelope struct {
-		SchemaVersion int      `json:"schema_version"`
-		Tabs          []NavTab `json:"tabs"`
-	}
-	if json.Unmarshal([]byte(raw), &envelope) != nil {
-		return []NavTab{}
-	}
-	if envelope.Tabs == nil {
-		return tabs
-	}
-	return envelope.Tabs
-}
-
-func siteVisitsVisible(raw string) bool {
-	if raw == "" {
-		return false
-	}
-	var stored struct {
-		Visible bool `json:"visible"`
-	}
-	if json.Unmarshal([]byte(raw), &stored) != nil {
-		return false
-	}
-	return stored.Visible
 }
 
 // siteNotice reads the same envelope the admin store writes. A corrupt row

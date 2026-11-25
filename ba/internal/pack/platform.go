@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 )
 
@@ -43,6 +44,11 @@ func (s *Store) savePlatform(ctx context.Context, q queryer, kind string, raw []
 			p, readErr := s.unitInstall(ctx, q)
 			err = readErr
 			preservePause = p.Manifest.Name != "" && !p.Enabled
+			navEntries := len(s.Original.Regions["nav"]) + unitNavEntryCount(m)
+			if err == nil && navEntries > MaxUnitNavEntries &&
+				navEntries > len(s.Original.Regions["nav"])+unitNavEntryCount(p.Manifest) {
+				err = fmt.Errorf("单位定制最多可配置 %d 个导航入口", MaxUnitNavEntries)
+			}
 		}
 	}
 	if err != nil {
@@ -142,4 +148,14 @@ func (s *Store) platformInstall(ctx context.Context, q queryer, name, source str
 		err = ErrNotFound
 	}
 	return p, raw, err
+}
+
+func unitNavEntryCount(manifest Manifest) int {
+	count := 0
+	for _, component := range manifest.Components {
+		if slices.Contains(component.Regions, "nav") {
+			count++
+		}
+	}
+	return count
 }

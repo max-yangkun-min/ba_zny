@@ -12,7 +12,9 @@ import { useQueryClient } from "@tanstack/react-query"
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
 import { ChevronDown, Folder, FolderOpen, Loader2, LogIn, LogOut, MessageSquarePlus, Plus, Settings, ShieldCheck, X } from "lucide-react"
 import { queryKeys } from "@/lib/query-keys"
-import { useNavEntries, type ResolvedNavTab } from "@/lib/nav-tabs"
+import { usePackAction } from "@/agent/hooks/use-pack-action"
+import { useNavEntries } from "@/hooks/use-nav-entries"
+import type { ResolvedNavTab } from "@/lib/nav-tabs"
 import { useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
 import {
@@ -82,6 +84,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
   const savedView = useSidebarViewStore((state) => state.views[user?.id ?? "anonymous"])
   const showSdk = (savedView ?? getSidebarView(user?.id ?? "anonymous")).showSdk
   const navEntries = useNavEntries()
+  const runPackAction = usePackAction()
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
@@ -158,6 +161,11 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
   }
 
   const openNavTab = (tab: ResolvedNavTab) => {
+    if (tab.component) {
+      onOpenChange(false)
+      void runPackAction(tab.component)
+      return
+    }
     if (tab.openMode === "window") {
       window.open(tab.href, "_blank", "noopener,noreferrer")
       onOpenChange(false)

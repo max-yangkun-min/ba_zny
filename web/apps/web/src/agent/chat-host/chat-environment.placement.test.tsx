@@ -5,7 +5,11 @@ import { expect, it, vi } from "vitest"
 import { useChatEnvironment } from "@blade-hq/agent-react/internal"
 import { originalProfile } from "../test/pack-profile-fixture"
 import { usePackProfileStore } from "../stores/pack-profile-store"
-const captured=vi.hoisted(()=>({placement:undefined as unknown}))
+const captured=vi.hoisted(()=>{
+ Object.defineProperty(window,"matchMedia",{value:()=>({matches:false,addEventListener:()=>{}})})
+ return {placement:undefined as unknown}
+})
+vi.mock("../hooks/use-pack-action",()=>({usePackAction:()=>()=>{}}))
 vi.mock("../stores/session-store",()=>({useSessionStore:(select:(state:{activeSessionId:string})=>unknown)=>select({activeSessionId:"ordinary"})}))
 vi.mock("@blade-hq/agent-react/rich-input",()=>({ChatInput:(props:{controlPlacement:unknown})=>{captured.placement=props.controlPlacement;return <p>会话输入框</p>}}))
 vi.mock("./markdown-environment",()=>({markdownEnvironment:{}}))
@@ -23,7 +27,11 @@ it("injects profile placement at the Web runtime composer for ordinary and facto
   expect(captured.placement).toEqual({direct:["upload","reference","voice"],more:["model","mode","workspace"]})
   const Factory=withChatRuntimeEnvironment(SessionComposer)
   await act(async()=>root.render(<Factory/>));expect(captured.placement).toEqual({direct:["upload","reference","voice"],more:["model","mode","workspace"]})
-  const next={...p,regions:{...p.regions,composer:p.regions.composer.filter(c=>c.id!=="composer.voice")}}
-  await act(async()=>usePackProfileStore.setState({profile:next}));expect(captured.placement).toEqual({direct:["upload","reference"],more:["model","mode","workspace"]})
+  const next=originalProfile()
+  next.regions.composer=p.regions.composer.filter(c=>c.id!=="composer.voice")
+  next.regions["composer.more"]=[...p.regions["composer.more"], {
+    id:"unit.start", title:"提问", regions:["composer.more"], pack:"unit", kind:"action", action:{type:"new_chat"},
+  }]
+  await act(async()=>usePackProfileStore.setState({profile:next}));expect(captured.placement).toMatchObject({direct:["upload","reference"],more:["model","mode","workspace"],extra:[{id:"unit.start",region:"more",index:3}]})
  }finally{act(()=>root.unmount());div.remove()}
 })

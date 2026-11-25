@@ -18,7 +18,7 @@ export function PackPage() {
   const { name, component } = useParams<{ name: string; component: string }>()
   const userId = useAuthStore((state) => state.user?.id)
   const profile = usePackProfileStore((state) => state.profile)
-  const entry = profile?.regions.nav?.find((c) => c.pack === name && c.id === component)
+  const entry = profile?.regions.nav?.find((c) => c.kind === "iframe" && c.pack === name && c.id === component)
   const missingPage = profile !== null && !entry
   const [content, setContent] = useState<{ key: string; html: string } | null>(null)
   const [error, setError] = useState(false)

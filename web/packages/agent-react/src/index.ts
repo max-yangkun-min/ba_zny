@@ -50,3 +50,5 @@ export type { ConnectorDetailOptions, ConnectorDetailAction } from "./components
 export { ConfigConnection } from "./components/ConfigConnection"
 
 export { useCapabilities } from "./hooks/use-capabilities"
+
+export type { ComposerAction, ComposerControl, ComposerControlPresentation, ComposerPlacement } from "./rich-input/ComposerControls"

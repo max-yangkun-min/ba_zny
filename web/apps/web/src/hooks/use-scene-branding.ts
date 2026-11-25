@@ -1,7 +1,7 @@
 import { applyAgentAppearance, resolveAppScene } from "@/lib/app-scene"
-import { useAgentAppearance } from "@/agent/api/public-config"
+import { useAgentAppearanceQuery } from "@/agent/api/public-config"
 import { PUBLIC_ASSET_RECOVERY_INTERVAL } from "@/lib/public-assets"
-import { useEffect } from "react"
+import { useLayoutEffect } from "react"
 import { useLocation } from "wouter"
 
 export function updateDocumentBranding(title: string, icon: string, fallbackIcon: string) {
@@ -36,13 +36,15 @@ export function updateDocumentBranding(title: string, icon: string, fallbackIcon
 /** 按当前场景切换浏览器标签的标题和图标。挂在路由外层，全应用只需要调用一次。 */
 export function useSceneBranding() {
   const [location] = useLocation()
-  const branding = useAgentAppearance()
+  const { appearance: branding, isPending } = useAgentAppearanceQuery()
   const defaultScene = resolveAppScene(location)
   const scene = applyAgentAppearance(defaultScene, branding)
   const title = scene.id === "assistant" ? branding.browserTitle : scene.title
   const icon = scene.id === "assistant" ? branding.faviconUrl : scene.icon
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // Leave the HTML title in place until the first response (or terminal error).
+    if (isPending) return
     return updateDocumentBranding(title, icon, defaultScene.icon)
-  }, [defaultScene.icon, icon, title])
+  }, [defaultScene.icon, icon, isPending, title])
 }

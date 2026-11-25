@@ -8,7 +8,6 @@ import { create } from "zustand"
 import { queryKeys } from "@/lib/query-keys"
 import { unitWriteInit } from "../api/unit-change"
 import { originalProfile } from "../test/pack-profile-fixture"
-import { useRuntimeFeaturesStore } from "../stores/runtime-features-store"
 import { usePackProfileStore } from "../stores/pack-profile-store"
 
 const fixtures = vi.hoisted(() => ({ get: vi.fn(), onChanged: vi.fn(), off: vi.fn() }))
@@ -49,16 +48,20 @@ it("waits for identity, then applies notifications without a page reload", async
   next.regions.right = next.regions.right.filter((c) => c.id !== "right.browser")
   fixtures.get.mockResolvedValue(next)
   queryClient.setQueryData(publicConfigQueryKey, { values: {}, assets: {} })
-  queryClient.setQueryData(queryKeys.admin.unit, { current: null })
+  queryClient.setQueryData(["effective-config", "alice"], { values: {}, assets: {} })
+  queryClient.setQueryData(queryKeys.admin.unit, { version: "0" })
   queryClient.setQueryData(["account-styles", "alice"], { items: [] })
   await act(async () => refresh({ scope: "unit" }))
   expect(queryClient.getQueryState(publicConfigQueryKey)?.isInvalidated).toBe(false)
+  expect(queryClient.getQueryState(["effective-config", "alice"])?.isInvalidated).toBe(false)
   expect(queryClient.getQueryState(["account-styles", "alice"])?.isInvalidated).toBe(true)
   expect(queryClient.getQueryState(queryKeys.admin.unit)?.isInvalidated).toBe(true)
   expect(usePackProfileStore.getState().profile?.version).toBe("clean")
   expect(usePackProfileStore.getState().profile?.regions.right.some((c) => c.id === "right.browser")).toBe(false)
   await act(async () => refresh(undefined))
-  expect(queryClient.getQueryState(publicConfigQueryKey)?.isInvalidated).toBe(true)
+  expect(fixtures.get).toHaveBeenCalledTimes(3)
+  expect(queryClient.getQueryState(publicConfigQueryKey)?.isInvalidated).toBe(false)
+  expect(queryClient.getQueryState(["effective-config", "alice"])?.isInvalidated).toBe(false)
 })
 it("aborts old identity reads and removes its notification listener", async () => {
   let resolve!: (profile: ReturnType<typeof originalProfile>) => void
@@ -78,7 +81,7 @@ it("refreshes the server base after administrator navigation changes without cle
   await act(async () => root.render(<Harness />))
   let resolve!: (profile: ReturnType<typeof originalProfile>) => void
   fixtures.get.mockImplementationOnce(() => new Promise((done) => { resolve = done }))
-  await act(async () => useRuntimeFeaturesStore.setState({ navTabs: [{ id: "apps" }] }))
+  await act(async () => refresh({ scope: "unit" }))
   expect(fixtures.get).toHaveBeenCalledTimes(2)
   expect(usePackProfileStore.getState().profile?.version).toBe("original-test")
   await act(async () => resolve({ ...originalProfile(), version: "configured" }))
@@ -89,7 +92,7 @@ it("refreshes the server base after administrator navigation changes without cle
 it("leaves the local admin refresh to the write response while honoring other tabs and reconnects", async () => {
   fixtures.get.mockResolvedValue(originalProfile())
   await act(async () => root.render(<Harness />))
-  queryClient.setQueryData(queryKeys.admin.unit, { current: null })
+  queryClient.setQueryData(queryKeys.admin.unit, { version: "0" })
   const origin = new Headers(unitWriteInit().headers).get("X-Blade-Unit-Change-Origin")
   expect(origin).toBeTruthy()
   await act(async () => refresh({ scope: "unit", unit_change_origin: origin }))
@@ -97,7 +100,7 @@ it("leaves the local admin refresh to the write response while honoring other ta
   expect(fixtures.get).toHaveBeenCalledTimes(2)
   await act(async () => refresh({ scope: "unit", unit_change_origin: "another-tab" }))
   expect(queryClient.getQueryState(queryKeys.admin.unit)?.isInvalidated).toBe(true)
-  queryClient.setQueryData(queryKeys.admin.unit, { current: null })
+  queryClient.setQueryData(queryKeys.admin.unit, { version: "0" })
   await act(async () => refresh())
   expect(queryClient.getQueryState(queryKeys.admin.unit)?.isInvalidated).toBe(true)
 })

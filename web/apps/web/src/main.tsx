@@ -100,10 +100,8 @@ async function loadRuntimeConfig() {
       publicSharingEnabled,
       memoryEnabled,
       checkpointsEnabled,
-      navTabs,
       hubEnabled,
       osEnabled,
-      siteVisitsVisible,
       siteNotice,
     } = await client.json<{
       sentryDsn?: string
@@ -113,17 +111,8 @@ async function loadRuntimeConfig() {
       publicSharingEnabled?: boolean
       memoryEnabled?: boolean
       checkpointsEnabled?: boolean
-      navTabs?: Array<{
-        id: string
-        visible?: boolean
-        name?: string
-        icon?: string
-        open_mode?: string
-        url?: string
-      }>
       hubEnabled?: boolean
       osEnabled?: boolean
-      siteVisitsVisible?: boolean
       siteNotice?: {
         enabled?: boolean
         title?: string
@@ -138,10 +127,8 @@ async function loadRuntimeConfig() {
       publicSharingEnabled: !!publicSharingEnabled,
       memoryEnabled: !!memoryEnabled,
       checkpointsEnabled: !!checkpointsEnabled,
-      navTabs: Array.isArray(navTabs) ? navTabs : [],
       hubEnabled: !!hubEnabled,
       osEnabled: !!osEnabled,
-      siteVisitsVisible: !!siteVisitsVisible,
       siteNotice: {
         enabled: !!siteNotice?.enabled,
         title: siteNotice?.title ?? "",

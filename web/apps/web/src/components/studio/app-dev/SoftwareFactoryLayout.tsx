@@ -1,3 +1,4 @@
+import { useAgentAppearance } from "@/agent/api/public-config"
 import type { FactoryDraftSession } from "@/components/agent-board/api/types"
 import { FactoryWorkspaceSidebar } from "@/components/agent-board/FactoryWorkspaceSidebar"
 import { MobileFactoryPanelDrawer } from "@/components/mobile/factory/MobileFactoryPanelDrawer"
@@ -27,6 +28,7 @@ export function SoftwareFactoryLayout({
   onRemoveSession: (projectId: number, sessionId: string) => Promise<void>
   children: ReactNode
 }) {
+  const { softwareFactoryTitle } = useAgentAppearance()
   const [location] = useLocation()
   const isMobile = useMediaQuery("(max-width: 1024px)")
   const [sidebarVisible, setSidebarVisible] = useState(
@@ -66,7 +68,7 @@ export function SoftwareFactoryLayout({
             open={sidebarVisible}
             onOpenChange={setSidebarVisible}
             side="left"
-            title="软件工厂"
+            title={softwareFactoryTitle}
             showHeader={false}
           >
             <FactoryWorkspaceSidebar

@@ -1,5 +1,5 @@
 import { solutionIdFromRoute } from "./solution-route"
-import type { AgentAppearance } from "@/agent/api/public-config"
+import { DEFAULT_AGENT_APPEARANCE, type AgentAppearance } from "./agent-appearance"
 
 /**
  * 入口场景。和 Blade OS 桌面上的三个应用一一对应：智能助手 / 技能开发 / 软件工厂。
@@ -22,14 +22,14 @@ export const ASSISTANT_SCENE: AppScene = {
 
 export const SKILL_EDITOR_SCENE: AppScene = {
   id: "skill-editor",
-  title: "技能开发",
-  icon: "/images/scenes/skill-editor.png",
+  title: DEFAULT_AGENT_APPEARANCE.skillEditorTitle,
+  icon: DEFAULT_AGENT_APPEARANCE.skillEditorLogoUrl,
 }
 
 export const SOFTWARE_FACTORY_SCENE: AppScene = {
   id: "software-factory",
-  title: "软件工厂",
-  icon: "/images/scenes/software-factory.png",
+  title: DEFAULT_AGENT_APPEARANCE.softwareFactoryTitle,
+  icon: DEFAULT_AGENT_APPEARANCE.softwareFactoryLogoUrl,
 }
 
 export function applyAgentAppearance(scene: AppScene, appearance: AgentAppearance): AppScene {
@@ -50,8 +50,15 @@ export function applyAgentAppearance(scene: AppScene, appearance: AgentAppearanc
   return scene
 }
 
-const SKILL_EDITOR_SOLUTION_ID = "skill_editor"
+export const SKILL_EDITOR_SOLUTION_ID = "skill_editor"
 const SOFTWARE_FACTORY_SOLUTION_ID = "app-dev"
+
+export function getSceneSessionTitle(solutionId: string | null | undefined, title: string, skillEditorTitle: string): string {
+  if (solutionId === SKILL_EDITOR_SOLUTION_ID && (title === SKILL_EDITOR_SCENE.title || title === "Skill Editor")) {
+    return skillEditorTitle
+  }
+  return title
+}
 
 const SKILL_EDITOR_PREFIXES = ["/studio/skill-editor"]
 

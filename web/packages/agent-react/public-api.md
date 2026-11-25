@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 51 个公开声明。
+共 55 个公开声明。
 
 ## `AskUserQuestionData` (interface)
 
@@ -137,6 +137,39 @@ userMessage: ((props: UserMessageRendererProps) => ReactNode | null) | undefined
 emptyState: ReactNode
 footer: ReactNode
 header: ReactNode
+```
+
+## `ComposerAction` (interface)
+
+```ts
+icon: ReactNode
+id: string
+index: number | undefined
+onSelect: () => void
+region: "direct" | "more"
+title: string
+```
+
+## `ComposerControl` (type)
+
+```ts
+export type ComposerControl = "upload" | "reference" | "voice" | "model" | "mode" | "workspace"
+```
+
+## `ComposerControlPresentation` (interface)
+
+```ts
+icon: ReactNode
+label: string | undefined
+```
+
+## `ComposerPlacement` (interface)
+
+```ts
+direct: ComposerControl[]
+extra: ComposerAction[] | undefined
+more: ComposerControl[]
+presentation: Partial<Record<ComposerControl, ComposerControlPresentation>> | undefined
 ```
 
 ## `ConfigConnection` (function)

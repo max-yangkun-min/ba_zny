@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils"
-import { APP_VERSION } from "@/lib/app-version"
+import { VersionBadge } from "./VersionBadge"
 import { BrandLogoImages, useBrandLogoState } from "./BrandLogos"
 
 export function SidebarBrandMark({ className }: { className?: string }) {
@@ -27,9 +27,7 @@ export function SidebarBrandMark({ className }: { className?: string }) {
         <span className="truncate text-[13px] font-semibold text-foreground">
           {branding.name}
         </span>
-        <span className="mt-0.5 truncate font-mono text-[10px] leading-none text-muted-foreground opacity-70">
-          {APP_VERSION}
-        </span>
+        <VersionBadge className="mt-0.5 truncate" />
       </span>
     </span>
   )

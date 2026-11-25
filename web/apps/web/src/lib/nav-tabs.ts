@@ -1,6 +1,5 @@
 import navIcons from "../../../../../ba/internal/pack/nav-icons.json"
-import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
-import { useMemo } from "react"
+import { DEFAULT_AGENT_APPEARANCE } from "./agent-appearance"
 import type { PackProfile, ProfileComponent } from "@blade-hq/agent-client"
 import type { LucideIcon } from "lucide-react"
 import {
@@ -21,7 +20,6 @@ import {
   Wrench,
   Link2,
 } from "lucide-react"
-import { useRuntimeFeaturesStore, type NavTabSetting } from "@/agent"
 import { resolveAppUrl } from "@/lib/published-apps"
 
 export type NavTabOpenMode = "panel" | "window"
@@ -72,7 +70,7 @@ export const NAV_TABS: NavTabDef[] = [
   },
   {
     id: "factory",
-    defaultName: "软件工厂",
+    defaultName: DEFAULT_AGENT_APPEARANCE.softwareFactoryTitle,
     defaultIcon: Code2,
     href: "/projects",
     matchPaths: ["/projects", "/projects/new", "/studio/app-dev"],
@@ -103,7 +101,8 @@ export interface ResolvedNavTab {
   href: string
   matchPaths: string[]
   openMode: NavTabOpenMode
-  kind: "builtin" | "link"
+  kind: "builtin" | "link" | "action"
+  component?: ProfileComponent
   url?: string
 }
 
@@ -121,21 +120,6 @@ export interface NavStoreGroup {
 
 export type NavEntry = ResolvedNavTab | NavStoreGroup
 
-export function groupNavEntries(
-  tabs: ResolvedNavTab[],
-  groupIntoStore: boolean,
-): NavEntry[] {
-  const group = createStoreGroup(tabs, groupIntoStore)
-  if (!group) return tabs
-  const entries: NavEntry[] = []
-  let placed = false
-  for (const tab of tabs) {
-    if (!group.tabs.includes(tab)) { entries.push(tab); continue }
-    if (!placed) { entries.push(group); placed = true }
-  }
-  return entries
-}
-
 function navPresentation(component: ProfileComponent | undefined, name: string, Icon: LucideIcon) {
   return {
     name: component?.title_override ? component.title : name,
@@ -148,22 +132,15 @@ function createStoreGroup(tabs: ResolvedNavTab[], enabled: boolean, component?: 
   const members = tabs.filter((tab) => tab.kind === "builtin" && NAV_STORE_GROUP_TAB_IDS.includes(tab.id))
   if (members.length < 2) return null
 
-  // id 在这里只当 React key（三个渲染入口都拿它当 key），所以必须和列表里已有的
-  // 页签 id 都不同。管理员自定义链接页签的 id 是任意的（面板生成 `link-xxx`，但
-  // 服务端不校验未知 id，手写配置可以是任何字符串），撞上就会出现两个同 key 的
-  // 条目，列表复用错元素。让合成的那一个让位，管理员给的数据不动。
-  let groupId = NAV_STORE_GROUP_ID
-  while (tabs.some((tab) => tab.id === groupId)) groupId = `${groupId}-group`
-
   return {
     kind: "store",
-    id: groupId,
+    id: NAV_STORE_GROUP_ID,
     ...navPresentation(component, NAV_STORE_GROUP_NAME, Store),
     tabs: members,
   }
 }
 
-export const MAX_NAV_TABS = 32
+export const MAX_NAV_TABS = 64
 
 /** 该地址解析后是否与当前站点同源。同源地址不允许做链接页签：内嵌时 sandbox
  * 失效、新窗口打开时不可信内容（如智能体产出的工作区 HTML）会带着 ba 的
@@ -190,100 +167,56 @@ export function isValidLinkTabUrl(url: string): boolean {
   }
 }
 
-function resolveLink(setting: NavTabSetting): ResolvedNavTab | null {
-  const url = setting.url?.trim() ?? ""
-  if (!isValidLinkTabUrl(url)) return null
-  // 链接页签一律新开标签。内嵌（右侧打开）已明确砍掉：iframe 的
-  // allow-scripts+allow-same-origin 挡不住内嵌应用加载后自行跳转回 ba
-  // 同源地址执行不可信内容，收益配不上这个面。
-  return {
-    id: setting.id,
-    name: setting.name?.trim() || "链接",
-    Icon: (setting.icon && NAV_TAB_ICONS[setting.icon]) || Link2,
-    href: resolveAppUrl(url),
-    matchPaths: [],
-    openMode: "window",
-    kind: "link",
-    url,
-  }
+export function getNavDefaultName(def: NavTabDef, softwareFactoryTitle?: string): string {
+  return def.id === "factory" ? softwareFactoryTitle ?? def.defaultName : def.defaultName
 }
 
-function resolveOpenMode(def: NavTabDef, setting: NavTabSetting | undefined): NavTabOpenMode {
-  if (setting?.open_mode === "panel" || setting?.open_mode === "window") return setting.open_mode
-  return def.defaultOpenMode ?? "panel"
-}
-
-function resolveOne(def: NavTabDef, setting: NavTabSetting | undefined): ResolvedNavTab {
-  return {
-    id: def.id,
-    name: setting?.name?.trim() || def.defaultName,
-    Icon: (setting?.icon && NAV_TAB_ICONS[setting.icon]) || def.defaultIcon,
-    href: def.href,
-    matchPaths: def.matchPaths,
-    openMode: resolveOpenMode(def, setting),
-    kind: "builtin",
-  }
-}
-
-export interface NavCapabilities {
+interface NavOptions {
   hubEnabled?: boolean
+  softwareFactoryTitle?: string
 }
 
-function capabilityMet(def: NavTabDef, capabilities: NavCapabilities): boolean {
-  if (def.requires === "hub") return Boolean(capabilities.hubEnabled)
-  return true
-}
-
-export function resolveNavTabs(
-  configured: NavTabSetting[],
-  capabilities: NavCapabilities = { hubEnabled: true },
-  profile: PackProfile | null = null,
-): ResolvedNavTab[] {
-  const defs = new Map(NAV_TABS.map((def) => [def.id, def]))
-  const result: ResolvedNavTab[] = []
-  const seen = new Set<string>()
-  for (const setting of configured) {
-    if (seen.has(setting.id)) continue
-    const def = defs.get(setting.id)
-    if (!def) {
-      const link = resolveLink(setting)
-      if (link) {
-        seen.add(setting.id)
-        if (setting.visible !== false) result.push(link)
-      }
-      continue
-    }
-    seen.add(def.id)
-    if (setting.visible === false || !capabilityMet(def, capabilities)) continue
-    result.push(resolveOne(def, setting))
-  }
-  for (const def of NAV_TABS) {
-    if (seen.has(def.id) || !capabilityMet(def, capabilities)) continue
-    // With a profile, Go has already resolved defaults and explicit style shows.
-    if (profile ? !profile.regions.nav?.some(component => component.id === `nav.${def.id}`) : def.defaultVisible === false) continue
-    result.push(resolveOne(def, undefined))
-  }
-  return result
-}
-
-function useNavTabs(profile: PackProfile | null): ResolvedNavTab[] {
-  const configured = useRuntimeFeaturesStore((state) => state.navTabs)
-  const hubEnabled = useRuntimeFeaturesStore((state) => state.hubEnabled)
-  return useMemo(() => resolveNavTabs(configured, { hubEnabled }, profile), [configured, hubEnabled, profile])
-}
-
-/** The profile supplies ordering, including fixed administrator links and the
- * optional store slot. Renderer availability and labels still come from tabs. */
-export function resolveNavEntries(tabs: ResolvedNavTab[], profile: PackProfile | null): NavEntry[] {
+export function resolveNavEntries(
+  profile: PackProfile | null,
+  options: NavOptions = { hubEnabled: true },
+): NavEntry[] {
   const components = profile?.regions.nav ?? []
+  const definitions = new Map(NAV_TABS.map((def) => [`nav.${def.id}`, def]))
   const byId = new Map<string, ResolvedNavTab>()
   for (const component of components) {
-    if (component.pack && component.kind === "iframe") {
-      const href = `/pack/${encodeURIComponent(component.pack)}/${encodeURIComponent(component.id)}`
-      byId.set(component.id, { id: component.id, name: component.title, Icon: NAV_TAB_ICONS[component.icon ?? ""] ?? LayoutGrid, href, matchPaths: [href], openMode: "panel", kind: "builtin" })
-    } else {
-      const tab = tabs.find((tab) => `${tab.kind === "link" ? "admin-link" : "nav"}.${tab.id}` === component.id)
-      if (tab) byId.set(component.id, { ...tab, ...navPresentation(component, tab.name, tab.Icon) })
+    const icon = NAV_TAB_ICONS[component.icon ?? ""]
+    const entry = { id: component.id, name: component.title, matchPaths: [] }
+    switch (component.kind) {
+      case "iframe": {
+        if (!component.pack) break
+        const href = packPageHref(component.pack, component.id)
+        byId.set(component.id, { ...entry, Icon: icon ?? LayoutGrid, href, matchPaths: [href], openMode: "panel", kind: "builtin" })
+        break
+      }
+      case "link": {
+        const url = component.url ?? ""
+        if (isValidLinkTabUrl(url) && !isSameOriginLinkUrl(url)) {
+          byId.set(component.id, { ...entry, Icon: icon ?? Link2, href: resolveAppUrl(url), openMode: "window", kind: "link", url })
+        }
+        break
+      }
+      case "action":
+        if (component.action && component.pack) {
+          byId.set(component.id, { ...entry, Icon: icon ?? Rocket, href: "", openMode: "panel", kind: "action", component })
+        }
+        break
+      default: {
+        const def = definitions.get(component.id)
+        if (!def || (def.requires === "hub" && !options.hubEnabled)) break
+        byId.set(component.id, {
+          id: def.id,
+          ...navPresentation(component, getNavDefaultName(def, options.softwareFactoryTitle), def.defaultIcon),
+          href: def.href,
+          matchPaths: def.matchPaths,
+          openMode: component.open_mode ?? def.defaultOpenMode ?? "panel",
+          kind: "builtin",
+        })
+      }
     }
   }
   const store = components.find((component) => component.id === "nav.store")
@@ -296,8 +229,6 @@ export function resolveNavEntries(tabs: ResolvedNavTab[], profile: PackProfile |
   })
 }
 
-export function useNavEntries(): NavEntry[] {
-  const profile = usePackProfileStore((state) => state.profile)
-  const tabs = useNavTabs(profile)
-  return useMemo(() => resolveNavEntries(tabs, profile), [tabs, profile])
+export function packPageHref(pack: string, id: string): string {
+  return `/pack/${encodeURIComponent(pack)}/${encodeURIComponent(id)}`
 }

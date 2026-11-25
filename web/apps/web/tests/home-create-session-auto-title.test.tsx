@@ -49,6 +49,9 @@ vi.mock("../src/agent/stores/auth-store", () => ({
 vi.mock("../src/agent/api/client", () => ({
   getClient: () => ({ token: "token", plugins: { ensureCatalog: async () => ({ plugins: [] }) } }),
 }))
+vi.mock("@/agent/api/public-config", () => ({
+  useAgentAppearance: () => ({ softwareFactoryTitle: "软件工厂" }),
+}))
 vi.mock("wouter", () => ({ useLocation: () => ["/", mocks.navigate] }))
 vi.mock("../src/components/layout/ChatRouteBridge", () => ({ ChatRouteBridge: () => null }))
 

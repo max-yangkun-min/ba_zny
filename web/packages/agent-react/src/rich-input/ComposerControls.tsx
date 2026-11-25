@@ -3,11 +3,29 @@ import { Popover } from "radix-ui"
 import { type ReactNode, useState } from "react"
 
 export type ComposerControl = "upload" | "reference" | "voice" | "model" | "mode" | "workspace"
-export interface ComposerPlacement { direct: ComposerControl[]; more: ComposerControl[] }
+export interface ComposerAction {
+  id: string
+  title: string
+  icon?: ReactNode
+  onSelect: () => void
+  region: "direct" | "more"
+  /** Position among visible controls, starting at zero. */
+  index?: number
+}
+export interface ComposerControlPresentation {
+  label?: string
+  icon?: ReactNode
+}
+export interface ComposerPlacement {
+  presentation?: Partial<Record<ComposerControl, ComposerControlPresentation>>
+  direct: ComposerControl[]
+  more: ComposerControl[]
+  extra?: ComposerAction[]
+}
 const originalOrder: ComposerControl[] = ["upload", "reference", "voice", "model", "mode", "workspace"]
 /** The unchanged original arrangement keeps the existing compact controls. */
 export function hasCustomComposerPlacement(placement?: ComposerPlacement): placement is ComposerPlacement {
-  return Boolean(placement && (placement.more.length || placement.direct.length !== originalOrder.length || placement.direct.some((id, index) => id !== originalOrder[index])))
+  return Boolean(placement && (Object.keys(placement.presentation ?? {}).length || placement.extra?.length || placement.more.length || placement.direct.length !== originalOrder.length || placement.direct.some((id, index) => id !== originalOrder[index])))
 }
 
 export function ComposerControlMenu({ label, icon, children }: { label: string; icon: ReactNode; children: ReactNode }) {
@@ -26,13 +44,30 @@ export function ComposerControls({ placement, controls, moreContent, children }:
 }) {
   const [open, setOpen] = useState(false)
   if (!hasCustomComposerPlacement(placement)) return children
-  const more = placement.more.filter((id) => controls[id])
+  const entriesFor = (region: "direct" | "more") => {
+    const entries: { id: string; element: ReactNode }[] = placement[region].map((id) => ({ id, element: controls[id] }))
+    for (const action of placement.extra ?? []) {
+      if (action.region !== region) continue
+      entries.splice(action.index ?? entries.length, 0, {
+        id: action.id,
+        element: <button type="button" title={action.title} onClick={() => {
+          if (region === "more") setOpen(false)
+          action.onSelect()
+        }} className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-2 text-xs hover:bg-[hsl(var(--accent))]">
+          {action.icon}{action.title}
+        </button>,
+      })
+    }
+    return entries.flatMap(({ id, element }) => element ? [<div key={id} data-composer-control={id}>{element}</div>] : [])
+  }
+  const direct = entriesFor("direct")
+  const more = entriesFor("more")
   return <div className="flex min-w-0 flex-wrap items-center gap-1" aria-label="输入选项">
-    {placement.direct.filter((id) => controls[id]).map((id) => <div key={id} data-composer-control={id}>{controls[id]}</div>)}
+    {direct}
     {more.length || moreContent ? <Popover.Root open={open} onOpenChange={setOpen}><Popover.Trigger asChild>
       <button type="button" aria-label="更多" title="更多" className="inline-flex h-8 items-center gap-1 rounded-full px-2 text-xs text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"><MoreHorizontal size={17} /><span className="hidden sm:inline">更多</span></button>
     </Popover.Trigger><Popover.Portal><Popover.Content side="top" align="start" sideOffset={8} collisionPadding={12} className="z-40 max-h-[70vh] w-[min(320px,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-2 text-[hsl(var(--popover-foreground))] shadow-lg [&_[data-composer-label]]:inline">
-      {more.map((id) => <div key={id} data-composer-control={id}>{controls[id]}</div>)}
+      {more}
       {moreContent}
     </Popover.Content></Popover.Portal></Popover.Root> : null}
   </div>

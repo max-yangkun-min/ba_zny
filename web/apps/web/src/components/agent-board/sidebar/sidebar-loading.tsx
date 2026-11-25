@@ -1,3 +1,4 @@
+import { useAgentAppearance } from "@/agent/api/public-config"
 export function FactorySidebarProjectsLoading({ count = 5 }: { count?: number }) {
   return (
     <div
@@ -34,8 +35,9 @@ export function FactorySidebarSessionsLoading() {
 }
 
 export function FactorySearchResultsLoading() {
+  const { softwareFactoryTitle } = useAgentAppearance()
   return (
-    <div aria-label="正在搜索软件工厂内容" aria-busy="true" className="space-y-2 px-3 py-3 animate-pulse">
+    <div aria-label={`正在搜索${softwareFactoryTitle}内容`} aria-busy="true" className="space-y-2 px-3 py-3 animate-pulse">
       {Array.from({ length: 4 }).map((_, index) => (
         <div key={index} aria-hidden="true" className="flex h-10 items-center gap-3">
           <div className="h-7 w-7 shrink-0 rounded-[8px] bg-accent" />

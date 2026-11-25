@@ -543,3 +543,12 @@ PA 等只需要授权界面的宿主可从 `@blade-hq/agent-react/connectors` �
 ### 平台能力展示
 
 `useCapabilities(client)` 消费共享 SDK 的能力快照，在有效期届满时刷新，失败不保留过期的 allow。返回 `null` 或 `status: "unknown"` 时表示暂时无法确认，known 且缺少对应 key 才表示未开通。内置 Web 的平台浏览器入口使用同一 hook；外部宿主可据此提供自己的入口，实际调用仍由资源服务鉴权。
+
+`ComposerPlacement` arranges each built-in `ComposerControl`.
+Pass `controlPlacement.extra` to add host-defined buttons to the composer.
+Each `ComposerAction` supplies an `id`, `title`, optional `icon`, an
+`onSelect` callback, and a `region` of `direct` or `more`. An optional
+zero-based `index` positions the action among other controls in that region.
+
+`ComposerPlacement.presentation` accepts optional `ComposerControlPresentation`
+labels and icons for built-in composer controls, keyed by control ID.

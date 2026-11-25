@@ -150,7 +150,7 @@ export { ProfileResource, PacksResource } from "./resources/profile"
 export { PackRecordsResource } from "./resources/pack-records"
 export type { PackRecord, PackRecordQuery } from "./resources/pack-records"
 export { attachPackPageBridge } from "./pack-page-bridge"
-export type { PackEvent, PackProfile, ProfileAdjustment, PersonalLayoutOperation, StyleSummary, StyleAppearance, ProfileComponent, PackManifest, PackLayoutOperation, InstalledPack } from "./resources/profile"
+export type { PackEvent, PackProfile, ProfileAdjustment, PersonalLayoutOperation, StyleSummary, StyleAppearance, ProfileComponent, PackAction, PackManifest, PackLayoutOperation, InstalledPack } from "./resources/profile"
 
 export { CapabilitiesResource } from "./resources/capabilities"
 export type { CapabilitySnapshot } from "./resources/capabilities"

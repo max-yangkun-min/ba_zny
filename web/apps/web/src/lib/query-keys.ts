@@ -174,7 +174,6 @@ export const queryKeys = {
   },
   admin: {
     unit: ["admin", "unit"] as const,
-    nav: ["admin-nav"] as const,
     admins: ["admin-list"] as const,
     dashboardSummary: (range: string) => ["admin-dashboard-summary", range] as const,
     dashboardTrends: (range: string, bucket: string) =>
@@ -183,7 +182,6 @@ export const queryKeys = {
       ["cache-stats", range, interval, source] as const,
     asrSettings: ["asr-settings"] as const,
     sentrySettings: ["sentry-settings"] as const,
-    siteVisitsSettings: ["site-visits-settings"] as const,
     siteNotice: ["site-notice-settings"] as const,
     webAccess: ["web-access"] as const,
     ops: {

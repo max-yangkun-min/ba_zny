@@ -83,10 +83,7 @@ func (s *Store) ApplyLayout(ctx context.Context, user string, ops []Operation) (
 		if err != nil {
 			return err
 		}
-		base, err := s.base(ctx, q)
-		if err != nil {
-			return err
-		}
+		base := s.base()
 		if err = validatePersonal(base, packages, ops); err != nil {
 			return err
 		}

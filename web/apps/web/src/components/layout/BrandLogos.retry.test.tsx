@@ -113,6 +113,27 @@ describe("useBrandLogoState asset recovery", () => {
     expect(container.querySelector("img")?.getAttribute("src")).toBe("/images/logo-icon.png")
   })
 
+  it("renders the profile's version icon in the expanded sidebar brand mark", async () => {
+    const { originalProfile } = await import("@/agent/test/pack-profile-fixture")
+    const { usePackProfileStore } = await import("@/agent/stores/pack-profile-store")
+    const { APP_VERSION } = await import("@/lib/app-version")
+    const profile = originalProfile()
+    profile.regions["sidebar.badges"] = profile.regions["sidebar.badges"].map((component) =>
+      component.id === "sidebar.version" ? { ...component, icon: "rocket" } : component)
+    mocks.appearance.name = "客户智能"
+    try {
+      act(() => {
+        usePackProfileStore.setState({ profile })
+        root?.render(<SidebarBrandMark />)
+      })
+      const icon = container.querySelector("svg.lucide-rocket")
+      expect(icon).not.toBeNull()
+      expect(icon?.parentElement?.textContent).toBe(APP_VERSION)
+    } finally {
+      act(() => usePackProfileStore.setState({ profile: null }))
+    }
+  })
+
   it.each([
     { name: "header", mark: <BrandLogos /> },
     { name: "home", mark: <HomeBrandMark /> },

@@ -56,10 +56,7 @@ func (s *Store) UnitOverview(ctx context.Context, user string) (UnitOverview, er
 		return out, err
 	}
 	if !out.Paused && out.Version != "0" {
-		base, err := s.base(ctx, s.DB)
-		if err != nil {
-			return out, err
-		}
+		base := s.base()
 		out.Warnings = resolve(base, []Package{{Enabled: true, Source: "unit", Manifest: out.Settings}}).Warnings
 	}
 	return out, nil

@@ -4,9 +4,18 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, expect, it, vi } from "vitest"
 import { Router, useLocation } from "wouter"
 import { memoryLocation } from "wouter/memory-location"
+import { normalizePublicConfig } from "@/agent/api/public-config"
 import { SkillsPage } from "../studio/skills/SkillsPage"
 import { GlobalHeader } from "./GlobalHeader"
 
+const branding = vi.hoisted(() => ({ values: {} as Record<string, string> }))
+vi.hoisted(() => {
+  window.matchMedia ??= ((query: string) => ({
+    matches: false, media: query, onchange: null,
+    addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false,
+  })) as typeof window.matchMedia
+})
+vi.mock("@/agent/api/client", () => ({ apiFetch: vi.fn(), apiFetchResponse: vi.fn() }))
 vi.mock("@/agent", () => {
   const connection = { status: "connected", reconnectAttempt: 0, hasEverConnected: true, lastConnectedAt: null, lastDisconnectedAt: null }
   return {
@@ -21,7 +30,11 @@ vi.mock("@/agent", () => {
   }
 })
 vi.mock("@tanstack/react-query", () => ({
-  useQuery: () => ({ data: [], isLoading: false, isError: false }),
+  useQuery: ({ queryKey }: { queryKey: readonly unknown[] }) => ({
+    data: queryKey[0] === "public-config" ? normalizePublicConfig(branding) : [],
+    isLoading: false,
+    isError: false,
+  }),
   useQueryClient: () => ({ invalidateQueries: vi.fn() }),
 }))
 vi.mock("./HeaderActions", () => ({ HeaderActions: () => null }))
@@ -35,6 +48,7 @@ vi.mock("./SessionGroupBreadcrumb", () => ({ SessionGroupBreadcrumb: () => null 
 const roots: Root[] = []
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount())
+  branding.values = {}
 })
 function LocationProbe() {
   const [location] = useLocation()
@@ -47,13 +61,15 @@ it.each([
   { path: "/ba/studio/skill-editor", base: "/ba", Page: SkillsPage },
   { path: "/ba/sol/skill_editor/sess/example", base: "/ba", Page: GlobalHeader },
 ])("$path 的顶栏能回到同一部署的主页", ({ path, base, Page }) => {
+  branding.values = { product_name: "办公助手" }
   const memory = memoryLocation({ path })
   const container = document.createElement("div")
   const root = createRoot(container)
   roots.push(root)
   act(() => root.render(<Router hook={memory.hook} base={base}><Page /><LocationProbe /></Router>))
-  const link = container.querySelector<HTMLAnchorElement>('a[aria-label="返回 Blade Agent 主页"]')
+  const link = container.querySelector<HTMLAnchorElement>('a[aria-label="返回 办公助手 主页"]')
   expect(link).not.toBeNull()
+  expect(link?.title).toBe("返回 办公助手 主页")
   expect(link!.getAttribute("href")).toBe(`${base}/chat`)
   for (const origin of ["http://localhost:5927", "http://192.168.130.54:8020", "https://agent.example.com"]) {
     const url = new URL(link!.getAttribute("href")!, origin)
@@ -65,11 +81,24 @@ it.each([
   expect(container.querySelector("output")?.textContent).toBe("/chat")
 })
 
+it.each([
+  [{}, "技能编辑器"],
+  [{ skill_editor_title: "技能工坊" }, "技能工坊"],
+] as const)("uses the configured skill editor heading with the original fallback", (values, heading) => {
+  branding.values = values
+  const container = document.createElement("div")
+  const root = createRoot(container)
+  roots.push(root)
+  const { hook } = memoryLocation({ path: "/studio/skill-editor" })
+  act(() => root.render(<Router hook={hook}><SkillsPage /></Router>))
+  expect(container.querySelector("h1")?.textContent).toBe(heading)
+})
+
 it.each(["/chat", "/sol/app-dev/sess/example"])("%s 不增加技能编辑器的主页入口", (path) => {
   const memory = memoryLocation({ path })
   const container = document.createElement("div")
   const root = createRoot(container)
   roots.push(root)
   act(() => root.render(<Router hook={memory.hook}><GlobalHeader /></Router>))
-  expect(container.querySelector('a[aria-label="返回 Blade Agent 主页"]')).toBeNull()
+  expect(container.querySelector('a[href="/chat"][aria-label^="返回"]')).toBeNull()
 })

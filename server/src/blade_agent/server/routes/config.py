@@ -41,7 +41,6 @@ from blade_agent.server.runtime_model_config import (
     RuntimeModelSettings,
     startup_model_auth_mode,
 )
-from blade_agent.server.nav_config import NavTabSetting
 from blade_agent.server.sentry_config import SentrySettings
 from blade_agent.server.sentry_filter import sentry_environment
 
@@ -68,9 +67,7 @@ class RuntimeConfig(BaseModel):
     memoryEnabled: bool = False
     checkpointsEnabled: bool = False
     # 管理员配置的导航页签（空 = 全用前端默认）。页签语义由前端注册表定义。
-    navTabs: list[NavTabSetting] = Field(default_factory=list)
     # Chat 顶部统计条是否展示。默认不展示；访问记录始终开启，不受它影响。
-    siteVisitsVisible: bool = False
     # 首页顶部的全站通知条。enabled=false 或没有内容时前端不渲染。
     siteNotice: SiteNoticePayload = Field(default_factory=SiteNoticePayload)
     # 是否接入了能力中心（blade_hub）。没接入的部署里，依赖它的导航页签
@@ -108,20 +105,6 @@ class ModelsConfig(BaseModel):
 
 def _clear_model_capability_overrides_for_tests() -> None:
     clear_model_capability_overrides()
-
-
-def _public_nav_tabs() -> list[NavTabSetting]:
-    try:
-        return deps.get_nav_store().load()
-    except AssertionError:
-        return []
-
-
-def _public_site_visits_visible() -> bool:
-    try:
-        return deps.get_site_visits_store().load().visible
-    except AssertionError:
-        return False
 
 
 def _public_sentry_settings() -> SentrySettings:

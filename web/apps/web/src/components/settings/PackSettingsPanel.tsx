@@ -7,7 +7,6 @@ import { LockKeyhole } from "lucide-react"
 import { useConfirmDialog } from "@blade-hq/ui/composites/confirm-dialog"
 import { getClient } from "@/agent/api/client"
 import { useAuthStore } from "@/agent/stores/auth-store"
-import { useRuntimeFeaturesStore } from "@/agent/stores/runtime-features-store"
 import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
 import { toast } from "sonner"
 import { SkinThumbnail } from "./SkinThumbnail"
@@ -16,11 +15,10 @@ export function PackSettingsPanel() {
   const userId = useAuthStore((state) => state.user?.id)
   const profile = usePackProfileStore((state) => state.profile)
   const queryClient = useQueryClient()
-  const navTabs = useRuntimeFeaturesStore(state => state.navTabs)
   const [busy, setBusy] = useState(false)
   const { confirm, dialog } = useConfirmDialog()
   const key = ["account-styles", userId]
-  const { data, isLoading, error } = useQuery({ queryKey: [...key, navTabs], queryFn: () => getClient().styles.list(), enabled: Boolean(userId) })
+  const { data, isLoading, error } = useQuery({ queryKey: key, queryFn: () => getClient().styles.list(), enabled: Boolean(userId) })
   const locked = Boolean(data?.locked || profile?.style_locked)
   const styles = data?.items.filter((style) => !locked || (data.locked ? style.current : style.name === profile?.style.name))
   const current = data?.items.find((style) => style.name === profile?.style.name)

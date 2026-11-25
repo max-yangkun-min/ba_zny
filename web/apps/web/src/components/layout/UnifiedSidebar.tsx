@@ -30,7 +30,8 @@ import {
   Folder,
   FolderOpen,
 } from "lucide-react"
-import { useNavEntries } from "@/lib/nav-tabs"
+import { usePackAction } from "@/agent/hooks/use-pack-action"
+import { useNavEntries } from "@/hooks/use-nav-entries"
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
@@ -210,6 +211,7 @@ export function UnifiedSidebar({
   const view = savedView ?? getSidebarView(user?.id ?? "anonymous")
   const updateView = (change: Partial<typeof view>) => useSidebarViewStore.getState().update(user?.id ?? "anonymous", change)
   const navEntries = useNavEntries()
+  const runPackAction = usePackAction()
   const [location, navigate] = useLocation()
   const queryClient = useQueryClient()
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
@@ -599,6 +601,10 @@ export function UnifiedSidebar({
                 variant="rail"
                 triggerClassName={railButtonLayoutClass}
               />
+            ) : entry.component ? (
+              <button key={entry.id} type="button" onClick={() => entry.component && void runPackAction(entry.component)} className={railButtonClass} title={entry.name} aria-label={entry.name}>
+                <entry.Icon size={16} aria-hidden="true" />
+              </button>
             ) : entry.openMode === "window" ? (
               <a key={entry.id} href={entry.href} target="_blank" rel="noreferrer" className={railButtonClass} title={entry.name} aria-label={entry.name}>
                 <entry.Icon size={16} aria-hidden="true" />
@@ -718,6 +724,11 @@ export function UnifiedSidebar({
               variant="expanded"
               triggerClassName={cn(SIDEBAR_NAV_ITEM_CLASS, "font-medium")}
             />
+          ) : entry.component ? (
+            <button key={entry.id} type="button" onClick={() => entry.component && void runPackAction(entry.component)} className={cn(SIDEBAR_NAV_ITEM_CLASS, "w-full font-medium text-foreground/92 hover:bg-sidebar-item-hover hover:text-foreground")}>
+              <entry.Icon size={18} aria-hidden="true" />
+              <span className="@max-[176px]:hidden min-w-0 flex-1 truncate text-left">{entry.name}</span>
+            </button>
           ) : entry.openMode === "window" ? (
             <a
               key={entry.id}

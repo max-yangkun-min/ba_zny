@@ -1,17 +1,19 @@
 import { useAgentAppearance } from "@/agent/api/public-config"
 import { applyBrandingTheme, resolveBrandingTheme } from "@/agent/theme/branding-theme"
-import { setBrandingThemeMode } from "@/agent/stores/ui-store"
+import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
 import { useEffect, type ReactNode } from "react"
 import { SceneAppearanceProvider } from "./SceneAppearanceContext"
 
-export function BrandingThemeProvider({ children }: { children: ReactNode }) {
+export function BrandingThemeProvider({ children, styleEnabled }: { children: ReactNode; styleEnabled: boolean }) {
   const branding = useAgentAppearance()
 
-  useEffect(() => {
-    applyBrandingTheme(resolveBrandingTheme(branding.theme))
-  }, [branding.theme])
+  const customStyle = usePackProfileStore((state) => styleEnabled &&
+    (state.profile?.appearance.theme === "military" || state.profile?.appearance.theme === "win98"))
 
-  useEffect(() => () => setBrandingThemeMode(null), [])
+  useEffect(() => {
+    applyBrandingTheme(customStyle ? null : resolveBrandingTheme(branding.theme))
+  }, [branding.theme, customStyle])
+  useEffect(() => () => applyBrandingTheme(null), [])
 
   return <SceneAppearanceProvider appearance={branding}>{children}</SceneAppearanceProvider>
 }

@@ -193,7 +193,7 @@ PR-B 已实现，保留：
 
 - Alembic 迁移把 `nav.runtime_config` 一次性转进单位底版（顺序 → `move`，隐藏 → `locks.hidden`，改名图标 → `set`，外链 → `link` 组件并保留 `admin-link.<id>`）；旧键改名为只读备份，降版时恢复；只在迁移进程执行。
 - Python `admin_nav.py`、`nav_config.py`、`/api/config` 的 `navTabs` 和 Go `NavTabs` 下线；Web 从 profile 读名称、图标、外链。
-- `link` 只放 `nav`、只新标签打开，地址规则沿用 `isValidLinkTabUrl`。`action` 支持 `new_chat`（`prompt`、`send`）、`open_tag`、`open`；放在 `nav`、`composer`、`composer.more`；`agent-react` 的 `ComposerPlacement.extra` 先进 SDK，内置 Web 注入。
+- `link` 只放 `nav`、只新标签打开，地址规则沿用 `isValidLinkTabUrl`。`action` 支持 `new_chat`（`prompt`、`send`）和`open`；放在 `nav`、`composer`、`composer.more`；`agent-react` 的 `ComposerPlacement.extra` 先进 SDK，内置 Web 注入。
 
 本次调整：`link` / `action` / `set` 只允许出现在单位底版（矩阵见第 2 节）；访问统计开关并入「侧栏角标」，删掉 Python 侧原有开关的管理入口，取值改为读 profile 里 `sidebar.visits` 的显隐。
 

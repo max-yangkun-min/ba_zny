@@ -9,7 +9,7 @@ import {
   useUiStore,
 } from "@/agent"
 import { extractLatestPlanMessages } from "@/agent/components/plan"
-import { availableRightTabs, canRevealRightTab, rightTabViews } from "@/agent/lib/right-tab-registry"
+import { availableRightTabs, canRevealRightTab, rightTabPresentation, rightTabViews } from "@/agent/lib/right-tab-registry"
 import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
 import { FileAreaTabBar, type FileAreaTab } from "./FileAreaTabBar"
 import { Code, File, PanelRightOpen } from "lucide-react"
@@ -214,6 +214,8 @@ export function RightPanel({
   }, [profile, workspaceMode, hasPlan, hasSkillTest, isAppDev, showAppDevBoard, extraTabs, activeSessionId,
     hasExtraTabs, hasBrowserMirror, hasPhonePreview, agentUsedBrowser, agentBrowserActive, appDevBoardProject])
 
+  const tabIcons = Object.fromEntries(tabs.map(([id]) => [id, rightTabPresentation(profile, id).icon]))
+
   const effectiveTab = useMemo(
     () => resolveEffectiveTab(tab, tabs.map(([id]) => id), workspaceDefaultTab),
     [tab, tabs, workspaceDefaultTab],
@@ -270,10 +272,15 @@ export function RightPanel({
   if (tabs.length === 0 && !isPlainChat) return <div className="h-full" />
 
   if (isPlainChat && activeSessionId) {
+    // Preview and source are separate modes of the same file tab.
+    const presentation = Object.fromEntries(plainTabs
+      .filter((id) => id !== "preview" && id !== "code")
+      .map((id) => [id, rightTabPresentation(profile, id === "board" ? "vibe-board" : id)]))
     return (
       <div className="flex h-full min-h-0 flex-col bg-background">
         <FileAreaTabBar
           tabs={plainTabs}
+          presentation={presentation}
           activeTab={activePlainTab}
           onSelect={handlePlainTabSelect}
           unreadTabs={[
@@ -314,6 +321,7 @@ export function RightPanel({
         <WorkspaceTabBar
           fileIcon={isAppDev ? Code : File}
           tabs={tabs}
+          tabIcons={tabIcons}
           tab={effectiveTab}
           setTab={setTab}
           unreadTabs={unreadTabs}
@@ -322,6 +330,7 @@ export function RightPanel({
       ) : (
         <TabBar
           tabs={tabs}
+          tabIcons={tabIcons}
           tab={effectiveTab}
           setTab={setTab}
           unreadTabs={unreadTabs}

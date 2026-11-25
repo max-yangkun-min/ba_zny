@@ -203,9 +203,16 @@ func TestStore(t *testing.T) {
 					t.Fatal("original component collision saved", id)
 				}
 			}
-			// Administrator order participates in both the base and cache key.
-			config := `{"tabs":[{"id":"group-chat","visible":true},{"id":"apps"},{"id":"portal","name":"Portal","url":"https://example.com"},{"id":"connectors"},{"id":"skills"},{"id":"knowledge"},{"id":"factory"}]}`
-			if _, e = db.Exec(`INSERT INTO user_preferences(user_id,"key",value) VALUES (`+s.bind(1)+`,`+s.bind(2)+`,`+s.bind(3)+`)`, "__platform__", "nav.runtime_config", config); e != nil {
+			// Unit navigation participates in composition and the cache key.
+			config := `{"name":"unit","kind":"unit","version":"1","title":"单位",
+				"components":[{"id":"unit.portal","kind":"link","title":"Portal","url":"https://example.com","regions":["nav"]}],
+				"layout":[
+					{"op":"set","target":"nav.factory","title":"智能工厂","open_mode":"panel"},
+					{"op":"move","target":"nav.group-chat","region":"nav","first":true},
+					{"op":"move","target":"nav.apps","region":"nav","after":"nav.group-chat"},
+					{"op":"add","component":"unit.portal","region":"nav","after":"nav.apps"}
+				]}`
+			if e = s.SavePlatform(ctx, "unit", []byte(config), nil); e != nil {
 				t.Fatal(e)
 			}
 			configured, e := s.Profile(ctx, "carol")
@@ -216,7 +223,7 @@ func TestStore(t *testing.T) {
 			for _, c := range configured.Regions["nav"] {
 				ids = append(ids, c.ID)
 			}
-			if !slices.Equal(ids, []string{"nav.group-chat", "nav.apps", "admin-link.portal", "nav.connectors", "nav.skills", "nav.knowledge", "nav.factory"}) {
+			if !slices.Equal(ids, []string{"nav.group-chat", "nav.apps", "unit.portal", "nav.connectors", "nav.skills", "nav.knowledge", "nav.factory"}) {
 				t.Fatal("administrator order lost", ids)
 			}
 			if _, e = s.ApplyLayout(ctx, "carol", []Operation{{Op: "move", Target: "nav.store", Region: "nav", After: "nav.factory"}}); e == nil {
@@ -227,7 +234,13 @@ func TestStore(t *testing.T) {
 			if e != nil || restored.Version != configured.Version {
 				t.Fatal("reset lost administrator base", e)
 			}
-			if _, e = db.Exec(`UPDATE user_preferences SET value=`+s.bind(1)+` WHERE user_id=`+s.bind(2), `{"tabs":[{"id":"factory"}]}`, "__platform__"); e != nil {
+			factory := configured.Regions["nav"][len(ids)-1]
+			if factory.ID != "nav.factory" || factory.OpenMode != "panel" || factory.Title != "智能工厂" {
+				t.Fatal("unit name or opening mode lost", factory)
+			}
+			if e = s.PatchUnit(ctx, "1", map[string]json.RawMessage{
+				"layout": json.RawMessage(`[{"op":"move","target":"nav.factory","region":"nav","first":true}]`),
+			}); e != nil {
 				t.Fatal(e)
 			}
 			updated, e := s.Profile(ctx, "carol")
@@ -274,5 +287,152 @@ func TestOriginalComponentIdentityCannotBeOverwritten(t *testing.T) {
 		if id != "nav.skills" && slices.Contains(p.Hidden, id) {
 			t.Fatal("reserved marker lost", id)
 		}
+	}
+}
+
+func TestPackEntryValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name, component string
+		ok              bool
+	}{
+		{"placeholder", `"kind":"link","url":"https://{HOST}:443/oa","regions":["nav"]`, true},
+		{"window", `"kind":"link","url":"https://oa.example","open_mode":"window","regions":["nav"]`, true},
+		{"panel", `"kind":"link","url":"https://oa.example","open_mode":"panel","regions":["nav"]`, false},
+		{"scheme", `"kind":"link","url":"javascript:alert(1)","regions":["nav"]`, false},
+		{"host", `"kind":"link","url":"https:///oa","regions":["nav"]`, false},
+		{"port", `"kind":"link","url":"https://oa.example:99999","regions":["nav"]`, false},
+		{"prefill", `"kind":"action","action":{"type":"new_chat","prompt":"你好"},"regions":["nav","composer","composer.more"]`, true},
+		{"send-empty", `"kind":"action","action":{"type":"new_chat","send":true},"regions":["composer"]`, false},
+		{"open-native", `"kind":"action","action":{"type":"open","target":"nav.factory"},"regions":["nav"]`, true},
+		{"open-foreign", `"kind":"action","action":{"type":"open","target":"another.page"},"regions":["nav"]`, false},
+		{"right", `"kind":"action","action":{"type":"new_chat"},"regions":["right"]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(`{"name":"unit","kind":"unit","version":"1","title":"工作台","components":[{"id":"unit.entry","title":"入口",` + tc.component + `}]}`)
+			if _, err := Parse(raw, nil, TrustPlatform); (err == nil) != tc.ok {
+				t.Fatalf("Parse() = %v, want success %v", err, tc.ok)
+			}
+		})
+	}
+}
+
+func TestUnitShortcutRejectsOpeningChatsByTag(t *testing.T) {
+	raw := []byte(`{"name":"unit","kind":"unit","title":"单位","components":[{"id":"unit.shortcut","kind":"action","title":"打开对话","action":{"type":"open_tag","tag":"work"},"regions":["nav"]}],"layout":[{"op":"add","component":"unit.shortcut","region":"nav"}]}`)
+	if _, err := Parse(raw, nil, TrustPlatform); err == nil || !strings.Contains(err.Error(), "不能按标签打开对话") {
+		t.Fatalf("expected a readable shortcut validation error, got %v", err)
+	}
+	stored, err := ReadStoredManifest(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := Resolve(original(t), []Package{{Manifest: stored, Source: "unit", Enabled: true}})
+	if slices.ContainsFunc(profile.Regions["nav"], func(c Component) bool { return c.ID == "unit.shortcut" }) {
+		t.Fatal("stored unsupported shortcut appeared in navigation")
+	}
+}
+
+func TestSidebarBadgeTitleOverrideWarns(t *testing.T) {
+	raw := []byte(`{"name":"unit","kind":"unit","version":"1","title":"单位","layout":[{"op":"set","target":"sidebar.version","title":"特别版","icon":"rocket"}]}`)
+	manifest, err := Parse(raw, nil, TrustPlatform)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Warnings) != 1 || !strings.Contains(manifest.Warnings[0], "sidebar.version") {
+		t.Fatalf("missing badge title warning: %v", manifest.Warnings)
+	}
+	stored, err := ReadStoredManifest(raw)
+	if err != nil || !slices.Equal(stored.Warnings, manifest.Warnings) {
+		t.Fatalf("warning lost when reading stored manifest: %v %v", err, stored.Warnings)
+	}
+}
+
+func TestLegacyLinkIDRequiresUnitLink(t *testing.T) {
+	for _, tc := range []struct {
+		name, manifest, kind, id string
+		trust                    Trust
+		allowed                  bool
+	}{
+		{"unit link", "unit", "unit", "admin-link.办公 系统", TrustPlatform, true},
+		{"empty legacy id", "unit", "unit", "admin-link.", TrustPlatform, false},
+		{"builtin link", "admin-link", "style", "admin-link.office", TrustBuiltin, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := Component{ID: tc.id, Title: "办公", Kind: "link", URL: "https://oa.example", Regions: []string{"nav"}}
+			raw := mustJSON(Manifest{Name: tc.manifest, Kind: tc.kind, Version: "1", Title: "导航", Components: []Component{entry}})
+			_, err := Parse(raw, map[string]string{"office.html": "<p>办公</p>"}, tc.trust)
+			if (err == nil) != tc.allowed {
+				t.Fatalf("Parse() error = %v, allowed = %v", err, tc.allowed)
+			}
+		})
+	}
+}
+
+func TestFileModePresentationCannotBeOverridden(t *testing.T) {
+	raw := []byte(`{"name":"unit","kind":"unit","version":"1","title":"单位","layout":[{"op":"set","target":"right.files","title":"项目文件","icon":"rocket"}]}`)
+	manifest, err := Parse(raw, nil, TrustPlatform)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(manifest.Warnings, func(warning string) bool {
+		return strings.Contains(warning, "right.files") && strings.Contains(warning, "改名或换图标")
+	}) {
+		t.Fatalf("file presentation warning missing: %v", manifest.Warnings)
+	}
+	profile := Resolve(original(t), []Package{{Manifest: manifest, Source: "unit", Enabled: true}})
+	for _, component := range profile.Regions["right"] {
+		if component.ID == "right.files" {
+			if component.TitleOverride || component.Icon != "" {
+				t.Fatalf("applied an unsupported file mode override: %+v", component)
+			}
+			return
+		}
+	}
+	t.Fatal("file modes missing")
+}
+
+func TestUnitEntryScopeForUploadsAndStoredPackages(t *testing.T) {
+	rename := "不应生效"
+	for _, kind := range []string{"style", "miniapp"} {
+		t.Run(kind, func(t *testing.T) {
+			input := Manifest{
+				Kind: kind, Name: "demo", Version: "1", Title: "演示",
+				Components: []Component{
+					{ID: "demo.link", Kind: "link", URL: "https://portal.example", Regions: []string{"nav"}, Title: "外链"},
+					{ID: "demo.action", Kind: "action", Action: &Action{Type: "new_chat"}, Regions: []string{"composer.more"}, Title: "快捷"},
+				},
+				Layout: []Operation{
+					{Op: "set", Target: "nav.factory", Title: &rename},
+					{Op: "add", Component: "demo.link", Region: "nav"},
+					{Op: "add", Component: "demo.action", Region: "composer.more"},
+				},
+			}
+			files := map[string]string{}
+			if kind == "miniapp" {
+				input.Components = append(input.Components, Component{ID: "demo.panel", Kind: "iframe", Entry: "panel.html", Regions: []string{"right"}, Title: "面板"})
+				files["panel.html"] = "<h1>面板</h1>"
+			}
+			parsed, err := Parse(mustJSON(input), files, TrustPlatform)
+			if err != nil || len(parsed.Layout) != 0 {
+				t.Fatalf("layout was not ignored: %+v %v", parsed, err)
+			}
+			for _, c := range parsed.Components {
+				if c.Kind == "link" || c.Kind == "action" {
+					t.Fatalf("unit entry survived parsing: %+v", c)
+				}
+			}
+			warnings := strings.Join(parsed.Warnings, "\n")
+			if !strings.Contains(warnings, "set") || !strings.Contains(warnings, "components") &&
+				(!strings.Contains(warnings, "demo.link") || !strings.Contains(warnings, "demo.action")) {
+				t.Fatalf("missing preview warnings: %s", warnings)
+			}
+			profile := Resolve(original(t), []Package{{Manifest: input, Source: kind, Enabled: true}})
+			for _, region := range []string{"nav", "composer.more"} {
+				if slices.ContainsFunc(profile.Regions[region], func(c Component) bool {
+					return c.Title == rename || c.ID == "demo.link" || c.ID == "demo.action"
+				}) {
+					t.Fatalf("out-of-scope stored entries reached %s", region)
+				}
+			}
+		})
 	}
 }

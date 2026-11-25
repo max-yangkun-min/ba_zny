@@ -30,16 +30,6 @@ func loadRuntimeConfigGolden(t *testing.T) map[string]any {
 
 func TestRuntimeConfigMatchesPythonGolden(t *testing.T) {
 	prefs := newTestPrefs(t)
-	// Seed exactly what the recording environment had stored.
-	setPlatformPreference(t, prefs, preferenceNavSettings, `{"schema_version":1,"tabs":[
-		{"id":"skills","visible":true,"name":"","icon":"","open_mode":"panel","url":""},
-		{"id":"knowledge","visible":true,"name":"","icon":"","open_mode":"panel","url":""},
-		{"id":"apps","visible":true,"name":"","icon":"","open_mode":"panel","url":""},
-		{"id":"factory","visible":true,"name":"","icon":"","open_mode":"window","url":""},
-		{"id":"group-chat","visible":true,"name":"","icon":"","open_mode":"panel","url":""},
-		{"id":"scheduled","visible":true,"name":"","icon":"","open_mode":"panel","url":""}
-	]}`)
-
 	handler := NewRuntimeConfigHandler(prefs, nil, nil)
 	env := map[string]string{
 		"BLADE_OS_PATH":       "http://localhost/",

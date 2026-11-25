@@ -7,6 +7,7 @@ import { UnitAdminPanel } from "./UnitAdminPanel"
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), patch: vi.fn(), pause: vi.fn(), resume: vi.fn(), previewImport: vi.fn(), import: vi.fn() }))
 const skins = vi.hoisted(() => ({ preview: vi.fn(), upload: vi.fn(), remove: vi.fn() }))
+vi.mock("@/agent/api/public-config", () => ({ useAgentAppearance: () => ({ softwareFactoryTitle: "软件工厂" }) }))
 vi.mock("@/agent/api/client", () => ({ getClient: () => ({ admin: { unit: mocks, styles: skins } }) }))
 vi.mock("@/agent/stores/auth-store", () => ({ useAuthStore: () => "alice" }))
 
@@ -44,17 +45,24 @@ async function mount() {
 function button(label: string) {
   return Array.from(document.body.querySelectorAll("button")).find((item) => item.textContent === label)!
 }
+async function selectTab(label: string) {
+  const tab = [...container.querySelectorAll('[role="tab"]')].find((item) => item.textContent === label)!
+  await act(async () => tab.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })))
+}
 async function click(button: HTMLElement) {
   await act(async () => button.click())
 }
 
 it("keeps edits in the draft until saving and only exposes implemented tabs", async () => {
   await mount()
-  expect(Array.from(container.querySelectorAll('[role="tab"]'), (item) => item.textContent)).toEqual(["皮肤"])
+  expect(Array.from(container.querySelectorAll('[role="tab"]'), (item) => item.textContent)).toEqual(["入口", "皮肤"])
+  expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("入口")
+  await selectTab("皮肤")
   await click(container.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1])
   expect(container.textContent).toContain("1 项未保存修改")
   expect(mocks.patch).not.toHaveBeenCalled()
-  expect(container.querySelector('[role="tab"] [aria-label="有未保存修改"]')).not.toBeNull()
+  expect(container.querySelector('[role="tab"][aria-selected="true"] [aria-label="有未保存修改"]')).not.toBeNull()
+  expect(container.querySelector('[role="tab"][aria-selected="false"] [aria-label="有未保存修改"]')).toBeNull()
   await click(button("放弃"))
   expect(button("保存并生效")).toBeUndefined()
   await click(container.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1])
@@ -77,7 +85,7 @@ it("groups member entry names once and changes skin availability in the draft", 
     { region: "sidebar", entries: [{ id: "sidebar.version", title: "版本号" }] },
   ] }] })
   await mount()
-  expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("皮肤")
+  await selectTab("皮肤")
   expect(container.textContent).toContain("左侧导航：智能工厂；右侧页签：手机、预览、版本记录；侧栏角标：版本号")
   expect(container.textContent).not.toContain("预览、预览")
   expect(container.textContent).not.toContain("、成员")
@@ -125,6 +133,7 @@ it("previews a skin and installs only after confirmation", async () => {
   skins.preview.mockResolvedValue({ title: "夜读", appearance: { theme: "win98", detail: "lite" }, hidden_groups: [{ region: "nav", entries: [{ id: "nav.apps", title: "应用市场" }] }], ignored: ["landing"] })
   skins.upload.mockResolvedValue({ ok: true })
   await mount()
+  await selectTab("皮肤")
   expect(container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="清爽版可选"]')?.disabled).toBe(true)
   expect(container.textContent).toContain("2 人在用")
   const input = container.querySelector<HTMLInputElement>('input[aria-label="皮肤包文件"]')!
@@ -146,8 +155,69 @@ it.each([
   const preview = kind === "unit" ? mocks.previewImport : skins.preview
   preview.mockRejectedValueOnce(new Error("百变包清单包含重复字段"))
   await mount()
+  if (kind === "skin") await selectTab("皮肤")
   const input = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
   Object.defineProperty(input, "files", { value: [{ size: raw.length, text: async () => raw }] })
   await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })))
   expect(preview).toHaveBeenCalledWith(raw)
+})
+
+
+it("saves the visit badge and skin edits together through the shared save bar", async () => {
+  await mount()
+  expect(container.textContent).toContain("左侧导航")
+  expect(container.textContent).toContain("输入框「更多」")
+  expect(container.textContent).toContain("侧栏角标")
+  const visits = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="访问统计"]')!
+  expect(visits.getAttribute("aria-checked")).toBe("false")
+  await click(visits)
+  expect(visits.getAttribute("aria-checked")).toBe("true")
+  expect(mocks.patch).not.toHaveBeenCalled()
+  await selectTab("皮肤")
+  await click(container.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1])
+  mocks.patch.mockResolvedValue({ ok: true })
+  await click(button("保存并生效"))
+  expect(mocks.patch).toHaveBeenCalledWith({
+    layout: [{ op: "show", target: "sidebar.visits" }],
+    locks: { style: true },
+  }, "1", expect.any(Object))
+})
+
+it("adds a navigation shortcut and a composer shortcut in the same draft", async () => {
+  await mount()
+  await click(button("添加导航快捷按钮"))
+  expect((button("保存并生效") as HTMLButtonElement).disabled).toBe(true)
+  const writeText = (input: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+    const prototype = input instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype
+    const setter = Object.getOwnPropertyDescriptor(prototype, "value")!.set!
+    act(() => {
+      setter.call(input, value)
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+  }
+  writeText(container.querySelector<HTMLInputElement>('[aria-label="导航快捷按钮名称"]')!, "写日报")
+  expect(container.querySelector('textarea[aria-label="快捷按钮内容"]')).toBeNull()
+  await click(container.querySelector<HTMLButtonElement>('button[aria-label="编辑「写日报」"]')!)
+  writeText(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="快捷按钮内容"]')!, "帮我写日报")
+  await click(button("添加更多快捷按钮"))
+  writeText(container.querySelector<HTMLInputElement>('[aria-label="更多快捷按钮名称"]')!, "润色")
+  expect(container.querySelectorAll('textarea[aria-label="快捷按钮内容"]')).toHaveLength(1)
+  await click(container.querySelector<HTMLButtonElement>('button[aria-label="编辑「润色」"]')!)
+  const prompts = container.querySelectorAll<HTMLTextAreaElement>('textarea[aria-label="快捷按钮内容"]')
+  writeText(prompts[1], "润色报告")
+  const send = [...container.querySelectorAll<HTMLLabelElement>("label")].filter((label) => label.textContent?.includes("直接发送"))[1]
+  await click(send)
+  expect(mocks.patch).not.toHaveBeenCalled()
+  mocks.patch.mockResolvedValue({ ok: true })
+  await click(button("保存并生效"))
+  expect(mocks.patch).toHaveBeenCalledTimes(1)
+  const patch = mocks.patch.mock.calls[0][0]
+  expect(patch.components).toMatchObject([
+    { kind: "action", title: "写日报", regions: ["nav"], action: { type: "new_chat", prompt: "帮我写日报" } },
+    { kind: "action", title: "润色", regions: ["composer.more"], action: { type: "new_chat", prompt: "润色报告", send: true } },
+  ])
+  expect(patch.layout).toEqual(expect.arrayContaining([
+    expect.objectContaining({ op: "add", component: patch.components[0].id, region: "nav" }),
+    expect.objectContaining({ op: "add", component: patch.components[1].id, region: "composer.more" }),
+  ]))
 })

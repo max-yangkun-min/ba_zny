@@ -1125,66 +1125,6 @@
     ]
    }
   },
-  "/api/admin/nav": {
-   "get": {
-    "operationId": "read_nav_config_api_admin_nav_get",
-    "responses": {
-     "200": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/NavConfigPayload"
-        }
-       }
-      },
-      "description": "Successful Response"
-     }
-    },
-    "summary": "Read Nav Config",
-    "tags": [
-     "admin-nav"
-    ]
-   },
-   "put": {
-    "operationId": "update_nav_config_api_admin_nav_put",
-    "requestBody": {
-     "content": {
-      "application/json": {
-       "schema": {
-        "$ref": "#/components/schemas/NavConfigPayload"
-       }
-      }
-     },
-     "required": true
-    },
-    "responses": {
-     "200": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/NavConfigPayload"
-        }
-       }
-      },
-      "description": "Successful Response"
-     },
-     "422": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/HTTPValidationError"
-        }
-       }
-      },
-      "description": "Validation Error"
-     }
-    },
-    "summary": "Update Nav Config",
-    "tags": [
-     "admin-nav"
-    ]
-   }
-  },
   "/api/admin/ops/batches": {
    "get": {
     "operationId": "batches_api_admin_ops_batches_get",
@@ -2451,66 +2391,6 @@
     "summary": "Update Site Notice",
     "tags": [
      "admin-site-notice"
-    ]
-   }
-  },
-  "/api/admin/site-visits": {
-   "get": {
-    "operationId": "read_site_visits_api_admin_site_visits_get",
-    "responses": {
-     "200": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/SiteVisitsResponse"
-        }
-       }
-      },
-      "description": "Successful Response"
-     }
-    },
-    "summary": "Read Site Visits",
-    "tags": [
-     "admin-site-visits"
-    ]
-   },
-   "put": {
-    "operationId": "update_site_visits_api_admin_site_visits_put",
-    "requestBody": {
-     "content": {
-      "application/json": {
-       "schema": {
-        "$ref": "#/components/schemas/SiteVisitsInput"
-       }
-      }
-     },
-     "required": true
-    },
-    "responses": {
-     "200": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/SiteVisitsResponse"
-        }
-       }
-      },
-      "description": "Successful Response"
-     },
-     "422": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/HTTPValidationError"
-        }
-       }
-      },
-      "description": "Validation Error"
-     }
-    },
-    "summary": "Update Site Visits",
-    "tags": [
-     "admin-site-visits"
     ]
    }
   },
@@ -25715,10 +25595,6 @@
   "/api/admin/feedback/{thread_id}/status": [
    "POST"
   ],
-  "/api/admin/nav": [
-   "GET",
-   "PUT"
-  ],
   "/api/admin/ops/batches": [
    "GET"
   ],
@@ -25789,10 +25665,6 @@
    "PUT"
   ],
   "/api/admin/site-notice": [
-   "GET",
-   "PUT"
-  ],
-  "/api/admin/site-visits": [
    "GET",
    "PUT"
   ],
@@ -32007,65 +31879,6 @@
    "title": "MovePairRequest",
    "type": "object"
   },
-  "NavConfigPayload": {
-   "properties": {
-    "tabs": {
-     "items": {
-      "$ref": "#/components/schemas/NavTabSetting"
-     },
-     "maxItems": 64,
-     "title": "Tabs",
-     "type": "array"
-    }
-   },
-   "title": "NavConfigPayload",
-   "type": "object"
-  },
-  "NavTabSetting": {
-   "description": "一个导航页签的管理员配置。\n\n页签的语义（路由、默认名称、默认图标、有哪些页签）由前端注册表定义，\n服务端只存差量：name/icon 为空串表示用前端默认值。前端会忽略它不认识\n的 id，所以这里不校验 id 是否存在。",
-   "properties": {
-    "icon": {
-     "default": "",
-     "maxLength": 64,
-     "title": "Icon",
-     "type": "string"
-    },
-    "id": {
-     "maxLength": 64,
-     "minLength": 1,
-     "title": "Id",
-     "type": "string"
-    },
-    "name": {
-     "default": "",
-     "maxLength": 32,
-     "title": "Name",
-     "type": "string"
-    },
-    "open_mode": {
-     "default": "",
-     "maxLength": 16,
-     "title": "Open Mode",
-     "type": "string"
-    },
-    "url": {
-     "default": "",
-     "maxLength": 2048,
-     "title": "Url",
-     "type": "string"
-    },
-    "visible": {
-     "default": true,
-     "title": "Visible",
-     "type": "boolean"
-    }
-   },
-   "required": [
-    "id"
-   ],
-   "title": "NavTabSetting",
-   "type": "object"
-  },
   "OkResponse": {
    "properties": {
     "ok": {
@@ -35947,32 +35760,6 @@
     "notice_id"
    ],
    "title": "SiteNoticeResponse",
-   "type": "object"
-  },
-  "SiteVisitsInput": {
-   "properties": {
-    "visible": {
-     "title": "Visible",
-     "type": "boolean"
-    }
-   },
-   "required": [
-    "visible"
-   ],
-   "title": "SiteVisitsInput",
-   "type": "object"
-  },
-  "SiteVisitsResponse": {
-   "properties": {
-    "visible": {
-     "title": "Visible",
-     "type": "boolean"
-    }
-   },
-   "required": [
-    "visible"
-   ],
-   "title": "SiteVisitsResponse",
    "type": "object"
   },
   "SkillAddResourceRequest": {

@@ -2053,9 +2053,10 @@ export function ChatInput({
                                 onChange={model.setReasoningLevel}
                               />
                             ) : null}</>)
+  const presentation = controlPlacement?.presentation
   const modelControl = (<><div className="flex items-center gap-2 rounded-lg px-3 py-2">
-                              <Sparkles size={14} className="shrink-0" aria-hidden="true" />
-                              <span className="shrink-0">模型</span>
+                              {presentation?.model?.icon ?? <Sparkles size={14} className="shrink-0" aria-hidden="true" />}
+                              <span className="shrink-0">{presentation?.model?.label ?? "模型"}</span>
                               <ModelSelector
                                 disabled={isModelLoading}
                                 value={selectedModel}
@@ -2068,9 +2069,9 @@ export function ChatInput({
                   <button
                     type="button"
                     onClick={voice.toggle}
-                    aria-label={isRecording || isVoiceStarting ? "停止语音输入" : "开始语音输入"}
-                    title={isVoiceStarting ? "正在连接语音输入，点击取消" : isRecording ? "停止语音输入" : "语音输入"}
-                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors duration-150 disabled:opacity-40 ${
+                    aria-label={isRecording || isVoiceStarting ? "停止语音输入" : presentation?.voice?.label ?? "开始语音输入"}
+                    title={isVoiceStarting ? "正在连接语音输入，点击取消" : isRecording ? "停止语音输入" : presentation?.voice?.label ?? "语音输入"}
+                    className={`flex h-9 ${presentation?.voice?.label ? "gap-1 px-2 text-xs" : "w-9"} shrink-0 items-center justify-center rounded-full transition-colors duration-150 disabled:opacity-40 ${
                       isRecording
                         ? "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
                         : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
@@ -2081,8 +2082,9 @@ export function ChatInput({
                     ) : isRecording ? (
                       <VoiceWaveform level={voiceLevel} size={18} />
                     ) : (
-                      <Mic size={19} strokeWidth={1.85} />
+                      presentation?.voice?.icon ?? <Mic size={19} strokeWidth={1.85} />
                     )}
+                    {presentation?.voice?.label}
                   </button>
                 ) : null)
   const customPlacement = hasCustomComposerPlacement(controlPlacement)
@@ -2300,10 +2302,10 @@ export function ChatInput({
                   {...({ webkitdirectory: "" } as any)}
                 />
                 <ComposerControls placement={controlPlacement} controls={{
-                  upload: <ComposerControlMenu label="上传" icon={<Paperclip size={16} />}>
+                  upload: <ComposerControlMenu label={presentation?.upload?.label ?? "上传"} icon={presentation?.upload?.icon ?? <Paperclip size={16} />}>
                     {uploadControls}
 </ComposerControlMenu>,
-                  reference: <ComposerControlMenu label="引用与技能" icon={<Sparkles size={16} />}>                    <ConnectButton
+                  reference: <ComposerControlMenu label={presentation?.reference?.label ?? "引用与技能"} icon={presentation?.reference?.icon ?? <Sparkles size={16} />}>                    <ConnectButton
                       variant="submenu"
                       sessionId={activeSessionId}
                       open={connectMenuOpen}
@@ -2316,7 +2318,7 @@ export function ChatInput({
                     <button type="button" onClick={() => editor?.chain().focus().insertContent("@").run()} className="block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-[hsl(var(--accent))]">引用文件</button>
                     <button type="button" onClick={() => editor?.chain().focus().insertContent("/").run()} className="block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-[hsl(var(--accent))]">选择技能</button>
                   </ComposerControlMenu>,
-                  mode: <ComposerControlMenu label="模式" icon={<SlidersHorizontal size={16} />}>{modeControls}</ComposerControlMenu>,
+                  mode: <ComposerControlMenu label={presentation?.mode?.label ?? "模式"} icon={presentation?.mode?.icon ?? <SlidersHorizontal size={16} />}>{modeControls}</ComposerControlMenu>,
                   model: modelControl,
                   voice: (voiceControl),
                 }} moreContent={((onCommand && canCreateBoardTask) || activeSessionId) ? (

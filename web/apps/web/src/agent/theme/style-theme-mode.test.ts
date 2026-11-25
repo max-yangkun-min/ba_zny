@@ -43,3 +43,18 @@ it("forces Win98 to light without overwriting a saved dark preference", () => {
   setStyleTheme("default")
   expect(document.documentElement.dataset.theme).toBe("dark")
 })
+
+it("removes branding colors for a custom style and restores the palette afterward", () => {
+  const root = document.documentElement
+  applyBrandingTheme(THEME_PRESETS.green)
+  expect(root.style.getPropertyValue("--branding-primary-light")).toBe(THEME_PRESETS.green.lightPrimary)
+  for (const style of ["military", "win98"] as const) {
+    setStyleTheme(style)
+    applyBrandingTheme(null)
+    expect(root.dataset.brandingTheme).toBeUndefined()
+    expect(root.style.getPropertyValue("--branding-primary-light")).toBe("")
+    applyBrandingTheme(THEME_PRESETS.green)
+    setStyleTheme("default")
+    expect(root.style.getPropertyValue("--branding-primary-light")).toBe(THEME_PRESETS.green.lightPrimary)
+  }
+})

@@ -75,7 +75,7 @@ vi.mock("@/agent", () => ({
   reconcileSidebarSessionPage: (page: unknown) => page,
 }))
 
-vi.mock("@/lib/nav-tabs", () => ({ useNavEntries: () => [] }))
+vi.mock("@/hooks/use-nav-entries", () => ({ useNavEntries: () => [] }))
 vi.mock("react-intersection-observer", () => ({
   useInView: () => ({ ref: vi.fn(), inView: false }),
 }))

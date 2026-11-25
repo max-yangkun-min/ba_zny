@@ -3,11 +3,18 @@ import type { UnitLocks } from "./unit"
 import type { BladeClient } from "../blade-client"
 import { PackRecordsResource } from "./pack-records"
 
+export type PackAction =
+  | { type: "new_chat"; prompt?: string; send?: boolean }
+  | { type: "open"; target: string }
+
 export interface ProfileComponent {
   id: string
   title: string
   regions: string[]
-  kind?: "iframe"
+  kind?: "iframe" | "link" | "action"
+  url?: string
+  open_mode?: "panel" | "window"
+  action?: PackAction
   entry?: string
   pack?: string
   icon?: string
@@ -23,6 +30,7 @@ export interface PackLayoutOperation {
   component?: string
   after?: string
   first?: boolean
+  open_mode?: "panel" | "window"
 }
 export interface PersonalLayoutOperation {
   op: "hide" | "show"
@@ -50,7 +58,7 @@ export interface StyleSummary {
   unavailable_reason?: string
 }
 export interface PackManifest {
-  kind?: "style" | "unit"
+  kind?: "style" | "unit" | "miniapp"
   default_style?: string
   styles?: { unavailable?: string[] }
   miniapps?: { name: string; open: boolean }[]

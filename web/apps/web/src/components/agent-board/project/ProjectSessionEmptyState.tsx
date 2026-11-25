@@ -1,9 +1,11 @@
+import { useAgentAppearance } from "@/agent/api/public-config"
 import { chatErrorForDisplay } from "@blade-hq/agent-client"
 import { useConnectionStore, useSessionDetail, useSessionState } from "@/agent"
 import { Loader2, MessageSquare, RefreshCw } from "lucide-react"
 import { useEffect, useState } from "react"
 
 export function ProjectSessionEmptyState({ sessionId }: { sessionId: string }) {
+  const { softwareFactoryTitle } = useAgentAppearance()
   const connectionStatus = useConnectionStore((state) => state.status)
   const isStreaming = useSessionState(sessionId, (state) => state.isStreaming)
   const liveStatus = useSessionState(sessionId, (state) => state.status)
@@ -77,7 +79,7 @@ export function ProjectSessionEmptyState({ sessionId }: { sessionId: string }) {
             onClick={() => window.location.assign("/projects")}
             className="rounded-[8px] px-3 py-2 text-xs font-semibold text-muted-foreground hover:bg-muted"
           >
-            返回软件工厂
+            返回{softwareFactoryTitle}
           </button>
         </div>
       ) : null}

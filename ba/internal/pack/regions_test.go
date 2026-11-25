@@ -10,7 +10,7 @@ import (
 func TestShellRegionsAndReservedControls(t *testing.T) {
 	base := original(t)
 	p := Resolve(base, nil)
-	if len(p.Regions["settings"]) != 6 || len(p.Regions["settings.advanced"]) != 2 || len(p.Regions["composer"]) != 7 || len(p.Regions["sidebar.badges"]) != 2 {
+	if len(p.Regions["settings"]) != 6 || len(p.Regions["settings.advanced"]) != 2 || len(p.Regions["composer"]) != 7 || len(p.Regions["sidebar.badges"]) != 1 {
 		t.Fatal(p.Regions)
 	}
 	m := Manifest{Name: "arrange", Version: "1", Title: "界面", Layout: []Operation{{Op: "move", Target: "settings.runtime", Region: "settings.advanced"}, {Op: "move", Target: "composer.model", Region: "composer.more"}, {Op: "hide", Target: "sidebar.version"}, {Op: "hide", Target: "settings.style"}, {Op: "hide", Target: "composer.send"}}}

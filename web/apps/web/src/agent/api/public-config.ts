@@ -2,6 +2,9 @@ import { useQuery, useQueries } from "@tanstack/react-query"
 import { apiFetch, apiFetchResponse } from "./client"
 import { useEffect, useState } from "react"
 import { useAuthStore } from "../stores/auth-store"
+import { DEFAULT_AGENT_APPEARANCE, type AgentAppearance } from "@/lib/agent-appearance"
+
+export { DEFAULT_AGENT_APPEARANCE, type AgentAppearance }
 
 interface PublicConfigResponse {
   version?: unknown
@@ -19,36 +22,10 @@ export interface PublicConfig {
   assets: Record<string, PublicConfigAsset>
 }
 
-export interface AgentAppearance {
-  name: string
-  productName: string
-  browserTitle: string
-  logoUrl: string
-  faviconUrl: string
-  softwareFactoryTitle: string
-  softwareFactoryLogoUrl: string
-  skillEditorTitle: string
-  skillEditorLogoUrl: string
-  theme: string
-}
-
 export const EMPTY_PUBLIC_CONFIG: PublicConfig = {
   version: 1,
   values: {},
   assets: {},
-}
-
-export const DEFAULT_AGENT_APPEARANCE: AgentAppearance = {
-  name: "领铄智能",
-  productName: "Blade AI",
-  browserTitle: "Blade Agent",
-  logoUrl: "/images/logo-icon.png",
-  faviconUrl: "/images/scenes/assistant.png",
-  softwareFactoryTitle: "软件工厂",
-  softwareFactoryLogoUrl: "/images/scenes/software-factory.png",
-  skillEditorTitle: "技能开发",
-  skillEditorLogoUrl: "/images/scenes/skill-editor.png",
-  theme: "blue",
 }
 
 export const publicConfigQueryKey = ["public-config", "agent"] as const
@@ -156,7 +133,12 @@ export function usePublicConfigAutoRefresh(): void {
 }
 
 export function useAgentAppearance(): AgentAppearance {
-  return selectAgentAppearance(usePublicConfig())
+  return useAgentAppearanceQuery().appearance
+}
+
+export function useAgentAppearanceQuery(): { appearance: AgentAppearance; isPending: boolean } {
+  const { data, isPending } = useQuery(publicConfigQueryOptions)
+  return { appearance: selectAgentAppearance(data ?? EMPTY_PUBLIC_CONFIG), isPending }
 }
 
 export function useEffectivePublicConfig(): PublicConfig {

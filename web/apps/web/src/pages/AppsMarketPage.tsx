@@ -1,3 +1,4 @@
+import { useAgentAppearance } from "@/agent/api/public-config"
 import { useEffect, useMemo, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { ExternalLink, LayoutGrid, Rocket, Search, Star } from "lucide-react"
@@ -139,6 +140,7 @@ function useDebouncedValue(value: string, delayMs = 300): string {
 }
 
 function MarketListingsGrid({ keyword }: { keyword: string }) {
+  const { softwareFactoryTitle } = useAgentAppearance()
   const q = useDebouncedValue(keyword.trim())
   const query = useQuery({
     queryKey: ["market-listings", q],
@@ -196,7 +198,7 @@ function MarketListingsGrid({ keyword }: { keyword: string }) {
       <EmptyBlock
         icon={<LayoutGrid size={22} className="mx-auto text-muted-foreground" />}
         title={keyword.trim() ? "没有匹配的应用" : "市场里还没有应用"}
-        hint={keyword.trim() ? "换个关键词试试" : "同事从软件工厂发布应用后，这里就能看到"}
+        hint={keyword.trim() ? "换个关键词试试" : `同事从${softwareFactoryTitle}发布应用后，这里就能看到`}
       />
     )
   }
@@ -265,6 +267,7 @@ function MarketListingsGrid({ keyword }: { keyword: string }) {
 }
 
 function OwnAppsGrid({ keyword, onManage }: { keyword: string; onManage: () => void }) {
+  const { softwareFactoryTitle } = useAgentAppearance()
   const query = useQuery({
     queryKey: ["published-apps"],
     queryFn: () => publishedAppsApi.listPublishedApps(),
@@ -286,7 +289,7 @@ function OwnAppsGrid({ keyword, onManage }: { keyword: string; onManage: () => v
       <EmptyBlock
         icon={<Rocket size={22} className="mx-auto text-muted-foreground" />}
         title={keyword.trim() ? "没有匹配的应用" : "还没有发布过应用"}
-        hint={keyword.trim() ? "换个关键词试试" : "在软件工厂里开发并发布应用后，这里就能看到"}
+        hint={keyword.trim() ? "换个关键词试试" : `在${softwareFactoryTitle}里开发并发布应用后，这里就能看到`}
       />
     )
   }

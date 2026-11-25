@@ -277,3 +277,19 @@ it("保留 main 的消息脉络页签，并按最终清单控制显示", async (
   expect(container.querySelector('[aria-label="脉络"]')).toBeNull()
   expect(container.querySelector('[data-testid="message-outline"]')).toBeNull()
 })
+
+it("keeps the ordinary file preview and source controls distinct when the file tab is customized", async () => {
+  const { usePackProfileStore } = await import("@/agent/stores/pack-profile-store")
+  const profile = usePackProfileStore.getState().profile!
+  usePackProfileStore.setState({ profile: {
+    ...profile,
+    regions: { ...profile.regions, right: profile.regions.right.map((component) => component.id === "right.files"
+      ? { ...component, title: "项目文件", title_override: true, icon: "rocket" }
+      : component) },
+  } })
+  seedSession("file-mode-labels")
+  await renderPanel()
+  expect(container.querySelector('[role="tab"][aria-label="预览"]')?.textContent).toContain("预览")
+  expect(container.querySelector('[role="tab"][aria-label="原文"]')?.textContent).toContain("原文")
+  expect(container.querySelector('[role="tab"][aria-label="项目文件"]')).toBeNull()
+})

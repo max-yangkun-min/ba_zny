@@ -243,10 +243,7 @@ func (s *Store) profile(ctx context.Context, q queryer, user string) (Profile, e
 	if e != nil {
 		return Profile{}, e
 	}
-	base, e := s.base(ctx, q)
-	if e != nil {
-		return Profile{}, e
-	}
+	base := s.base()
 	type packageKey struct {
 		Source, Name, Version, Digest string
 		Enabled                       bool
@@ -262,9 +259,8 @@ func (s *Store) profile(ctx context.Context, q queryer, user string) (Profile, e
 	}
 	keyRaw := mustJSON(struct {
 		Base     Manifest
-		Hidden   []string
 		Packages []packageKey
-	}{base, base.adminHidden, keys})
+	}{base, keys})
 	sum := sha256.Sum256(keyRaw)
 	key := hex.EncodeToString(sum[:])
 	s.mu.Lock()
@@ -313,10 +309,7 @@ func (s *Store) SaveFixture(ctx context.Context, user string, raw []byte, files 
 func (s *Store) save(ctx context.Context, q queryer, user, source string, m Manifest, mb, fb []byte, digest, now string) error {
 
 	if len(m.Components) > 0 {
-		base, e := s.base(ctx, q)
-		if e != nil {
-			return e
-		}
+		base := s.base()
 		for _, component := range m.Components {
 			for _, original := range base.Components {
 				if component.ID == original.ID {

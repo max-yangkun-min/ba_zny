@@ -35,8 +35,11 @@ import { queryKeys } from "@/lib/query-keys"
 import { cn } from "@/lib/utils"
 import { isDefaultSessionWorkspace } from "@/components/session/session-utils"
 import { solutionRouteSegment } from "@/lib/solution-route"
+import { useAgentAppearance } from "@/agent/api/public-config"
+import { getSceneSessionTitle, SKILL_EDITOR_SOLUTION_ID } from "@/lib/app-scene"
 
 export function SolutionsPage() {
+  const { skillEditorTitle } = useAgentAppearance()
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
@@ -55,6 +58,8 @@ export function SolutionsPage() {
 
   const selectedSolution =
     solutions.find((solution) => solution.id === selectedSolutionId) ?? solutions[0] ?? null
+  const displayName = (solution: Solution) =>
+    solution.source === "builtin" && solution.id === SKILL_EDITOR_SOLUTION_ID ? skillEditorTitle : solution.name
   const sessionsQuery = useQuery({
     queryKey: queryKeys.solutions.sessions(selectedSolution?.id ?? null),
     queryFn: () => loadAllSolutionSessions(selectedSolution!.id),
@@ -147,6 +152,7 @@ export function SolutionsPage() {
                   <SolutionNavItem
                     key={solution.id}
                     solution={solution}
+                    name={displayName(solution)}
                     active={solution.id === selectedSolution.id}
                     sessionCount={solution.id === selectedSolution.id ? solutionSessions.length : undefined}
                     onSelect={() => {
@@ -166,7 +172,7 @@ export function SolutionsPage() {
               <div className="flex shrink-0 items-start justify-between gap-4 border-b border-border px-5 py-4">
                 <div className="min-w-0">
                   <div className="flex min-w-0 items-center gap-2">
-                    <h2 className="truncate text-base font-semibold">{selectedSolution.name}</h2>
+                    <h2 className="truncate text-base font-semibold">{displayName(selectedSolution)}</h2>
                     <SolutionSourceBadge source={selectedSolution.source} />
                   </div>
                   {selectedSolution.description ? (
@@ -241,6 +247,7 @@ export function SolutionsPage() {
                         key={session.id}
                         session={session}
                         solution={selectedSolution}
+                        solutionName={displayName(selectedSolution)}
                         onOpen={() => openSession(selectedSolution, session)}
                         onRename={(nextName) => {
                           queryClient.setQueryData<SessionInfo[]>(
@@ -290,11 +297,13 @@ export function SolutionsPage() {
 
 function SolutionNavItem({
   solution,
+  name,
   active,
   sessionCount,
   onSelect,
 }: {
   solution: Solution
+  name: string
   active: boolean
   sessionCount?: number
   onSelect: () => void
@@ -312,7 +321,7 @@ function SolutionNavItem({
     >
       <span className="min-w-0">
         <span className="flex min-w-0 items-center gap-2">
-          <span className="truncate text-sm font-medium">{solution.name}</span>
+          <span className="truncate text-sm font-medium">{name}</span>
           <SolutionSourceBadge source={solution.source} compact />
         </span>
         {solution.description ? (
@@ -356,18 +365,21 @@ function SolutionSourceBadge({
 function SessionRow({
   session,
   solution,
+  solutionName,
   onOpen,
   onRename,
   onDelete,
 }: {
   session: SessionInfo
   solution: Solution
+  solutionName: string
   onOpen: () => void
   onRename: (nextName: string) => void
   onDelete: (deleteWorkspace: boolean) => Promise<void>
 }) {
   const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState(session.intent || solution.name)
+  const editableTitle = session.intent || solutionName
+  const [draft, setDraft] = useState(editableTitle)
   const [saving, setSaving] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -379,15 +391,15 @@ function SessionRow({
 
   useEffect(() => {
     if (!editing) {
-      setDraft(session.intent || solution.name)
+      setDraft(editableTitle)
     }
-  }, [editing, session.intent, solution.name])
+  }, [editableTitle, editing])
 
   const submitRename = async () => {
     const nextName = draft.trim()
     if (!nextName || nextName === (session.intent || "")) {
       setEditing(false)
-      setDraft(session.intent || solution.name)
+      setDraft(editableTitle)
       return
     }
     setSaving(true)
@@ -433,7 +445,7 @@ function SessionRow({
                 if (event.key === "Escape") {
                   event.preventDefault()
                   setEditing(false)
-                  setDraft(session.intent || solution.name)
+                  setDraft(editableTitle)
                 }
               }}
               disabled={saving}
@@ -452,7 +464,7 @@ function SessionRow({
               disabled={saving}
               onClick={() => {
                 setEditing(false)
-                setDraft(session.intent || solution.name)
+                setDraft(editableTitle)
               }}
               className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
               title="取消"
@@ -463,7 +475,9 @@ function SessionRow({
         ) : (
           <button type="button" onClick={onOpen} className="block w-full min-w-0 text-left">
             <span className="flex items-center gap-2">
-              <span className="truncate text-sm font-medium">{session.intent || solution.name}</span>
+              <span className="truncate text-sm font-medium">
+                {getSceneSessionTitle(solution.source === "builtin" ? solution.id : null, session.intent, solutionName) || solutionName}
+              </span>
               {roleName ? (
                 <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
                   {roleName}

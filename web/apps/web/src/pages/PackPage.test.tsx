@@ -68,6 +68,15 @@ it("waits for the profile before replacing a missing deep link with the chat hom
   expect(fetcher).not.toHaveBeenCalled()
 })
 
+it.each(["link", "action"] as const)("returns home when the same ID is now a %s", async (kind) => {
+  const profile = usePackProfileStore.getState().profile!
+  profile.regions.nav.find((entry) => entry.id === "cases.board")!.kind = kind
+  await mount()
+  expect(mocks.navigate).toHaveBeenCalledWith("/chat", { replace: true })
+  expect(container.querySelector("iframe")).toBeNull()
+  expect(fetcher).not.toHaveBeenCalled()
+})
+
 it("aborts in-flight reads and ignores their replies after an identity change", async () => {
   await mount()
   const source = container.querySelector("iframe")!.contentWindow!

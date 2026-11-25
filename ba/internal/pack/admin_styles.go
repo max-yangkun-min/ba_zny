@@ -44,10 +44,7 @@ func (s *Store) PreviewStyle(ctx context.Context, input PackageInput) (SkinUploa
 	if err != nil {
 		return out, err
 	}
-	base, err := s.base(ctx, s.DB)
-	if err != nil {
-		return out, err
-	}
+	base := s.base()
 	unit, err := s.unitInstall(ctx, s.DB)
 	if err != nil {
 		return out, err
@@ -125,10 +122,7 @@ func skinPreviewURL(p Package) string {
 }
 
 func (s *Store) adminSkins(ctx context.Context, packages []Package, settings Manifest) ([]SkinSummary, error) {
-	base, err := s.base(ctx, s.DB)
-	if err != nil {
-		return nil, err
-	}
+	base := s.base()
 	unit := Package{Manifest: settings, Source: "unit", Enabled: true}
 	before := resolve(base, []Package{unit})
 	catalog := s.styleCatalog(packages)

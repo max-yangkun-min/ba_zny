@@ -1,3 +1,4 @@
+import { useAgentAppearance } from "@/agent/api/public-config"
 import type { TopicAssetRef } from "@blade-hq/agent-client"
 import {
   apiFetch,
@@ -92,7 +93,7 @@ function createBladeFrontendSession(request: InternalCreateSessionRequest) {
   return sessionsApi.createSessionWithRequest(request)
 }
 
-export async function createSessionInGroup(groupId: string): Promise<string | null> {
+export async function createEmptyChat(groupId?: string): Promise<string | null> {
   const identity = captureCreateIdentity()
   if (!identity) return null
   const { session_id: sessionId } = await createBladeFrontendSession({
@@ -117,6 +118,10 @@ export async function createSessionInGroup(groupId: string): Promise<string | nu
   return sessionId
 }
 
+export function createSessionInGroup(groupId: string): Promise<string | null> {
+  return createEmptyChat(groupId)
+}
+
 export async function createSessionInGroupAndEnter(
   groupId: string,
   enter: (sessionId: string) => void,
@@ -129,6 +134,7 @@ export async function createSessionInGroupAndEnter(
 }
 
 export function useCreateSession() {
+  const { softwareFactoryTitle } = useAgentAppearance()
   const setMode = useSessionStore((state) => state.setMode)
   const [, navigate] = useLocation()
 
@@ -177,7 +183,7 @@ export function useCreateSession() {
           sessionId = reusable.sessionId
           sessionPath = reusable.sessionPath
         } else if (isAppDevMode) {
-          if (refs?.some((ref) => ref.provider === "plugin")) throw new Error("软件工厂本次用不了所选插件条目，请移除后发送")
+          if (refs?.some((ref) => ref.provider === "plugin")) throw new Error(`${softwareFactoryTitle}本次用不了所选插件条目，请移除后发送`)
           const finalText = text
           const form = new FormData()
           form.set("description", "")
@@ -309,6 +315,6 @@ export function useCreateSession() {
         throw error
       }
     },
-    [navigate, setMode],
+    [navigate, setMode, softwareFactoryTitle],
   )
 }

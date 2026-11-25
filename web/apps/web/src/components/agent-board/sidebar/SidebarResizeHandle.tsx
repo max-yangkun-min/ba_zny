@@ -1,3 +1,4 @@
+import { useAgentAppearance } from "@/agent/api/public-config"
 import { cn } from "@/lib/utils"
 import {
   FACTORY_SIDEBAR_COLLAPSED_WIDTH,
@@ -18,6 +19,7 @@ export function SidebarResizeHandle({
   peekOverlayVisible: boolean
   resize: ReturnType<typeof useSidebarResize>
 }) {
+  const { softwareFactoryTitle } = useAgentAppearance()
   const {
     sidebarWidth,
     sidebarResizing,
@@ -28,7 +30,7 @@ export function SidebarResizeHandle({
   } = resize
   return (
     <hr
-      aria-label={collapsed ? "拖动展开软件工厂侧栏" : "调整软件工厂侧栏宽度"}
+      aria-label={collapsed ? `拖动展开${softwareFactoryTitle}侧栏` : `调整${softwareFactoryTitle}侧栏宽度`}
       aria-orientation="vertical"
       aria-valuemin={FACTORY_SIDEBAR_COLLAPSED_WIDTH}
       aria-valuemax={FACTORY_SIDEBAR_MAX_WIDTH}

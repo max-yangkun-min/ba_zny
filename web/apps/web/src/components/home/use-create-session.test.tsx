@@ -19,6 +19,9 @@ const mock = vi.hoisted(() => ({
 vi.mock("../../agent/stores/auth-store", () => ({
   useAuthStore: { getState: () => mock.auth },
 }))
+vi.mock("@/agent/api/public-config", () => ({
+  useAgentAppearance: () => ({ softwareFactoryTitle: "智能工厂" }),
+}))
 vi.mock("@/agent", () => ({
   apiFetch: mock.project,
   buildMessageContent: (text: string) => text,

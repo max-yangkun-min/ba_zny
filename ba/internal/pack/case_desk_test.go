@@ -12,8 +12,8 @@ func TestCaseDeskLandingWithConnectorsHidden(t *testing.T) {
 		t.Run(fmt.Sprint(pg), func(t *testing.T) {
 			s := styleStore(t, pg)
 			ctx := context.Background()
-			config := `{"tabs":[{"id":"connectors","visible":false}]}`
-			if _, err := s.DB.ExecContext(ctx, `INSERT INTO user_preferences(user_id,"key",value) VALUES ('__platform__','nav.runtime_config',`+s.bind(1)+`)`, config); err != nil {
+			config := `{"name":"unit","kind":"unit","version":"1","title":"单位","locks":{"hidden":["nav.connectors"]}}`
+			if err := s.SavePlatform(ctx, "unit", []byte(config), nil); err != nil {
 				t.Fatal(err)
 			}
 			profile, err := s.SelectStyle(ctx, "alice", "case-desk")

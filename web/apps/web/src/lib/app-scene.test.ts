@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { DEFAULT_AGENT_APPEARANCE } from "@/agent/api/public-config"
-import { applyAgentAppearance, resolveAppScene } from "./app-scene"
+import { applyAgentAppearance, getSceneSessionTitle, resolveAppScene } from "./app-scene"
 
 describe("resolveAppScene", () => {
   it("recognizes skill editor entries", () => {
@@ -69,5 +69,12 @@ describe("resolveAppScene", () => {
     expect(applyAgentAppearance(resolveAppScene("/chat"), appearance)).toEqual(
       resolveAppScene("/chat"),
     )
+  })
+
+  it("brands the default skill development session title and keeps custom titles", () => {
+    expect(getSceneSessionTitle("skill_editor", "Skill Editor", "技能工坊")).toBe("技能工坊")
+    expect(getSceneSessionTitle("skill_editor", "技能开发", "技能工坊")).toBe("技能工坊")
+    expect(getSceneSessionTitle("skill_editor", "自定义标题", "技能工坊")).toBe("自定义标题")
+    expect(getSceneSessionTitle("general_chat", "技能开发", "技能工坊")).toBe("技能开发")
   })
 })

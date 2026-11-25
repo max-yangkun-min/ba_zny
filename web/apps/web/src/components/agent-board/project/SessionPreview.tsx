@@ -1,3 +1,4 @@
+import { useAgentAppearance } from "@/agent/api/public-config"
 import {
   type MessageContent,
   patchSessionCaches,
@@ -75,6 +76,7 @@ export function SessionPreview({
   const [editingProjectName, setEditingProjectName] = useState(false)
   const [projectNameValue, setProjectNameValue] = useState("")
   const existingMessages = useSessionState(sessionId, (state) => state.messages)
+  const { softwareFactoryTitle } = useAgentAppearance()
   const isFirstSend = (existingMessages?.length ?? 0) === 0
   const syncedDescriptionRef = useRef<string | null>(null)
 
@@ -189,7 +191,7 @@ export function SessionPreview({
             </div>
           ) : (
             <div className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-[15px] font-semibold">{project ? getProjectDisplayName(project) : "软件工厂"}</span>
+              <span className="truncate text-[15px] font-semibold">{project ? getProjectDisplayName(project) : softwareFactoryTitle}</span>
               {onProjectNameChange ? (
                 <button type="button" className="grid h-6 w-6 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted" onClick={startProjectNameEdit} title="修改项目名称">
                   <Pencil size={12} />

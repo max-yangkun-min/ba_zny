@@ -709,3 +709,14 @@ it.each([
     fake.dispose()
   }
 })
+
+it("renders a host's native upload label and icon in the original control order", () => {
+  render(<ChatInput onSend={() => true} onStop={() => {}} isStreaming={false} controlPlacement={{
+    direct: ["upload", "reference", "voice", "model", "mode", "workspace"],
+    more: [],
+    presentation: { upload: { label: "添加材料", icon: <span data-testid="custom-upload-icon" /> } },
+  }} />)
+  const upload = container.querySelector('[aria-label="添加材料"]')
+  expect(upload?.textContent).toBe("添加材料")
+  expect(upload?.querySelector('[data-testid="custom-upload-icon"]')).not.toBeNull()
+})

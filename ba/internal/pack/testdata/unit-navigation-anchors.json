@@ -1,0 +1,59 @@
+{
+  "legacy": {
+    "tabs": [
+      {"id": "office", "name": "办公系统", "url": "https://oa.example"},
+      {"id": "apps", "visible": false}
+    ]
+  },
+  "previous_unit": {
+    "name": "unit",
+    "kind": "unit",
+    "version": "1",
+    "title": "单位",
+    "components": [
+      {"id": "unit.office-page", "kind": "iframe", "title": "办公页", "entry": "office.html", "regions": ["nav"]},
+      {"id": "unit.apps-page", "kind": "iframe", "title": "应用页", "entry": "apps.html", "regions": ["nav"]}
+    ],
+    "layout": [
+      {"op": "hide", "target": "admin-link.office"},
+      {"op": "show", "target": "nav.apps"},
+      {"op": "add", "component": "unit.office-page", "region": "nav", "after": "admin-link.office"},
+      {"op": "add", "component": "unit.apps-page", "region": "nav", "after": "nav.apps"}
+    ]
+  },
+  "files": {"office.html": "<p>办公页</p>", "apps.html": "<p>应用页</p>"},
+  "style": {
+    "name": "office-style",
+    "kind": "style",
+    "version": "1",
+    "title": "办公风格",
+    "landing": "office-style.page",
+    "components": [
+      {"id": "office-style.page", "kind": "iframe", "title": "风格首页", "entry": "style.html", "regions": ["nav"]}
+    ],
+    "layout": [
+      {"op": "hide", "target": "admin-link.office"},
+      {"op": "add", "component": "office-style.page", "region": "nav", "after": "admin-link.office"}
+    ]
+  },
+  "style_files": {"style.html": "<p>风格首页</p>"},
+  "style_ids": [
+    "admin-link.office", "office-style.page", "unit.office-page", "nav.connectors", "nav.skills", "nav.knowledge", "nav.factory"
+  ],
+  "style_landing": "/pack/office-style/office-style.page",
+  "migrated_link": {"id": "admin-link.office", "kind": "link", "title": "办公系统", "url": "https://oa.example", "open_mode": "window", "regions": ["nav"]},
+  "migrated_layout": [
+    {"op": "add", "component": "admin-link.office", "region": "nav", "first": true},
+    {"op": "move", "target": "nav.apps", "region": "nav", "after": "admin-link.office"},
+    {"op": "move", "target": "nav.connectors", "region": "nav", "after": "nav.apps"},
+    {"op": "move", "target": "nav.skills", "region": "nav", "after": "nav.connectors"},
+    {"op": "move", "target": "nav.knowledge", "region": "nav", "after": "nav.skills"},
+    {"op": "move", "target": "nav.factory", "region": "nav", "after": "nav.knowledge"},
+    {"op": "hide", "target": "nav.apps"},
+    {"op": "add", "component": "unit.office-page", "region": "nav", "after": "admin-link.office"},
+    {"op": "add", "component": "unit.apps-page", "region": "nav", "after": "nav.apps"}
+  ],
+  "previous_ids": [
+    "admin-link.office", "unit.office-page", "nav.connectors", "nav.skills", "nav.knowledge", "nav.factory"
+  ]
+}
