@@ -54,7 +54,7 @@ func newDaemonChannelFixture(t *testing.T, store *users.Store) daemonChannelFixt
 	if _, err := store.DB.Exec("INSERT INTO user_preferences VALUES ($1,'daemon.key',$2)", user, testDaemonKey); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.DB.Exec("INSERT INTO user_api_keys VALUES ('daemon-pat',$1,$2,NULL,NULL)", user, fmt.Sprintf("%x", sha256.Sum256([]byte(browserTestPAT)))); err != nil {
+	if _, err := store.DB.Exec("INSERT INTO user_api_keys(id,user_id,key_hash,revoked_at,last_used_at) VALUES ('daemon-pat',$1,$2,NULL,NULL)", user, fmt.Sprintf("%x", sha256.Sum256([]byte(browserTestPAT)))); err != nil {
 		t.Fatal(err)
 	}
 

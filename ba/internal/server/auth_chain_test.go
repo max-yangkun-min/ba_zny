@@ -41,7 +41,7 @@ func authChainStore(t *testing.T) *users.Store {
 	for _, statement := range []string{
 		`CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL DEFAULT '',avatar_url TEXT,display_name TEXT,org_id TEXT,created_at TEXT NOT NULL)`,
 		`CREATE TABLE oauth_accounts(id INTEGER PRIMARY KEY,user_id TEXT NOT NULL,provider TEXT NOT NULL,provider_user_id TEXT NOT NULL,union_id TEXT,provider_username TEXT,avatar_url TEXT,created_at TEXT NOT NULL,UNIQUE(provider,provider_user_id))`,
-		`CREATE TABLE user_api_keys(id TEXT PRIMARY KEY,user_id TEXT,key_hash TEXT UNIQUE,revoked_at TEXT,last_used_at TEXT)`,
+		`CREATE TABLE user_api_keys(id TEXT PRIMARY KEY,user_id TEXT,key_hash TEXT UNIQUE,revoked_at TEXT,last_used_at TEXT,created_at TEXT NOT NULL DEFAULT '2026-01-01')`,
 	} {
 		if _, err := database.Exec(statement); err != nil {
 			t.Fatal(err)

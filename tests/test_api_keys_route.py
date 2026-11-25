@@ -813,6 +813,9 @@ def test_last_used_buffered_and_flushed(tmp_path: Path) -> None:
     record = deps.get_api_key_store().get_by_id(record_id)
     assert record is not None
     assert record.last_used_at is not None
+    resp = client.get("/api/user/api-keys/", headers=_bearer(plaintext))
+    assert resp.status_code == 200
+    assert flush_buffer_once(deps.get_api_key_store(), buffer) == 0
 
 
 def test_runtime_pat_sync_readopts_revoked_row(tmp_path: Path) -> None:

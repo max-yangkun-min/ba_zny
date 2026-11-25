@@ -143,7 +143,7 @@ func (c *localAuthChain) browserIdentity(ctx context.Context, token string) (str
 	}
 	ctx, cancel := context.WithTimeout(ctx, auth.AuthenticationBudget)
 	defer cancel()
-	keyID, err := c.checkLocalRevocation(ctx, token)
+	key, err := c.checkLocalRevocation(ctx, token)
 	if err != nil {
 		return "", "", err
 	}
@@ -156,8 +156,8 @@ func (c *localAuthChain) browserIdentity(ctx context.Context, token string) (str
 		return "", "", userResolutionError(err)
 	}
 	accesslog.SetIdentity(ctx, user.ID, "first_frame")
-	if keyID != "" {
-		if err := c.users.TouchLastUsed(ctx, map[string]time.Time{keyID: time.Now()}); err != nil {
+	if key != nil {
+		if err := c.users.RecordLastUsed(ctx, key, time.Now()); err != nil {
 			slog.Warn("could not record browser API key use", "error", err)
 		}
 	}

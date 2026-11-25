@@ -601,9 +601,8 @@ def create_app(
             )
         network_startup = asyncio.create_task(engine._network_monitor.start())
         api_key_buffer = get_api_key_last_used_buffer()
-        flush_task = asyncio.create_task(
-            run_flush_loop(api_key_store, api_key_buffer, interval_seconds=5.0)
-        )
+        stop_api_key_flush = asyncio.Event()
+        flush_task = asyncio.create_task(run_flush_loop(api_key_store, api_key_buffer, stop=stop_api_key_flush))
         asset_cleanup_task = asyncio.create_task(
             _run_asset_cleanup(engine.session_asset_store)
         )
@@ -699,18 +698,13 @@ def create_app(
             await _cancel_and_await(asset_cleanup_task)
             if trends_rollup_task is not None:
                 await _cancel_and_await(trends_rollup_task)
-            await _cancel_and_await(flush_task)
+            stop_api_key_flush.set()
+            await flush_task
             await get_runner_adapter().client.close()
             await get_runner_redis().aclose()
             await close_license_client()
             await close_auth()
             await engine._network_monitor.stop(network_startup)
-            try:
-                from .api_key_middleware import flush_buffer_once
-
-                flush_buffer_once(api_key_store, api_key_buffer)
-            except Exception:
-                logger.debug("final api key flush failed", exc_info=True)
             try:
                 await session_port_proxy.close_proxy_client()
             except Exception:

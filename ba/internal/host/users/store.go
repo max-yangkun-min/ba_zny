@@ -8,7 +8,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	mrand "math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +38,10 @@ type Store struct {
 
 	writerOnce sync.Once
 	writer     chan struct{}
+
+	lastUsedMu    sync.Mutex
+	lastUsed      map[apiKeyVersion]time.Time
+	lastUsedSweep time.Time
 }
 
 // serializeWriter queues the writers inside this process instead of letting
@@ -384,8 +390,8 @@ func retryable(err error) bool {
 }
 
 type PATStatus struct {
-	ID, UserID string
-	Revoked    bool
+	ID, UserID, CreatedAt string
+	Revoked               bool
 }
 
 // CheckPAT only checks local status. nil means no local record, which does not
@@ -397,7 +403,7 @@ func (s *Store) CheckPAT(ctx context.Context, token string) (*PATStatus, error) 
 	hash := sha256.Sum256([]byte(token))
 	var revokedAt sql.NullString
 	record := &PATStatus{}
-	err := s.DB.QueryRowContext(ctx, s.query(`SELECT id,user_id,revoked_at FROM user_api_keys WHERE key_hash=?`), hex.EncodeToString(hash[:])).Scan(&record.ID, &record.UserID, &revokedAt)
+	err := s.DB.QueryRowContext(ctx, s.query(`SELECT id,user_id,created_at,revoked_at FROM user_api_keys WHERE key_hash=?`), hex.EncodeToString(hash[:])).Scan(&record.ID, &record.UserID, &record.CreatedAt, &revokedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -407,10 +413,56 @@ func (s *Store) CheckPAT(ctx context.Context, token string) (*PATStatus, error) 
 	record.Revoked = revokedAt.Valid
 	return record, nil
 }
+
+const lastUsedWindow = 5 * time.Minute
+
+// Managed PAT rotation can reuse the row ID while resetting its usage time.
+type apiKeyVersion struct{ id, createdAt string }
+
+// RecordLastUsed records a sampled use without issuing SQL for every reconnect.
+func (s *Store) RecordLastUsed(ctx context.Context, key *PATStatus, when time.Time) error {
+	version := apiKeyVersion{key.ID, key.CreatedAt}
+	s.lastUsedMu.Lock()
+	if until, ok := s.lastUsed[version]; ok && when.Before(until) {
+		s.lastUsedMu.Unlock()
+		return nil
+	}
+	if !when.Before(s.lastUsedSweep) {
+		maps.DeleteFunc(s.lastUsed, func(_ apiKeyVersion, until time.Time) bool { return !when.Before(until) })
+		s.lastUsedSweep = when.Add(lastUsedWindow)
+	}
+	if s.lastUsed == nil {
+		s.lastUsed = make(map[apiKeyVersion]time.Time)
+	}
+	until := when.Add(lastUsedWindow)
+	s.lastUsed[version] = until
+	s.lastUsedMu.Unlock()
+
+	err := s.TouchLastUsed(ctx, map[string]time.Time{key.ID: when})
+	if err != nil {
+		s.lastUsedMu.Lock()
+		if s.lastUsed[version] == until {
+			delete(s.lastUsed, version)
+		}
+		s.lastUsedMu.Unlock()
+	}
+	return err
+}
+
 func (s *Store) TouchLastUsed(ctx context.Context, updates map[string]time.Time) error {
-	for id, when := range updates {
-		stamp := when.UTC().Format("2006-01-02T15:04:05.000000+00:00")
-		_, err := s.DB.ExecContext(ctx, s.query(`UPDATE user_api_keys SET last_used_at=? WHERE id=? AND (last_used_at IS NULL OR last_used_at<?)`), stamp, id, stamp)
+	// Match Python's ID order and keep each update in its own transaction.
+	// Older Python writers omitted the fractional part at whole UTC seconds.
+	const timestampFormat = "2006-01-02T15:04:05.000000+00:00"
+	for _, id := range slices.Sorted(maps.Keys(updates)) {
+		when := updates[id].UTC()
+		stamp := when.Format(timestampFormat)
+		cutoff := when.Add(-lastUsedWindow).Format(timestampFormat)
+		_, err := s.DB.ExecContext(ctx, s.query(`
+			UPDATE user_api_keys SET last_used_at=? WHERE id=? AND (
+				last_used_at IS NULL OR CASE WHEN length(last_used_at) = 25
+					THEN replace(last_used_at, '+00:00', '.000000+00:00')
+					ELSE last_used_at END < ?
+			)`), stamp, id, cutoff)
 		if err != nil {
 			return err
 		}

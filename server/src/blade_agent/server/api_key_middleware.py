@@ -9,7 +9,7 @@
    :func:`auth_setup.authenticate_request` 看到 ``request.state.api_key_user`` 后直接返回，
    绕过 SDK 的 cookie/JWT 解析。
 5. 未命中或已撤销：直接返回 401，不调 ``call_next``。
-6. 请求结束后把 ``(key_id, now)`` 推入进程内 buffer，由后台协程批量 flush 到 SQLite。
+6. 请求结束后把 ``(key_id, now)`` 推入进程内 buffer，由后台协程批量写入数据库。
 """
 
 from __future__ import annotations
@@ -17,14 +17,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
-from datetime import datetime, timezone
-from typing import Iterable
+from datetime import datetime, timedelta, timezone
+from time import monotonic
 
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from .api_keys import KEY_PREFIX, KEY_V3_PREFIX, ApiKeyRecord, ApiKeyStore
+from .api_keys import KEY_PREFIX, KEY_V3_PREFIX, LAST_USED_WINDOW, ApiKeyRecord, ApiKeyStore
 from .auth import UserDB, claims_to_dict
 from blade_auth_client.errors import InvalidTokenError
 from fastapi import HTTPException
@@ -71,23 +71,38 @@ _AUTH_WHITELIST: tuple[str, ...] = (
 
 
 class LastUsedBuffer:
-    """进程内 ``{key_id: latest_ts}`` 合并队列；线程安全。"""
+    """Keep one usage sample per key per window, including after a drain."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, window: timedelta = LAST_USED_WINDOW) -> None:
         self._lock = threading.Lock()
+        self._window_seconds = window.total_seconds()
         self._pending: dict[str, datetime] = {}
+        self._recent: dict[str, tuple[float, datetime, datetime | None]] = {}
 
-    def push(self, key_id: str, when: datetime) -> None:
+    def push(self, key_id: str, when: datetime, *, created_at: datetime | None = None) -> None:
         with self._lock:
-            current = self._pending.get(key_id)
-            if current is None or when > current:
-                self._pending[key_id] = when
+            now = monotonic()
+            recent = self._recent.get(key_id)
+            # Managed PAT rotation can reuse an ID and reset its usage time.
+            if recent is not None and recent[2] == created_at and now < recent[0]:
+                return
+            self._recent[key_id] = (now + self._window_seconds, when, created_at)
+            self._pending[key_id] = when
 
     def drain(self) -> dict[str, datetime]:
         with self._lock:
+            now = monotonic()
+            self._recent = {key_id: entry for key_id, entry in self._recent.items() if now < entry[0]}
             snapshot = self._pending
             self._pending = {}
         return snapshot
+
+    def release_failed(self, updates: dict[str, datetime]) -> None:
+        with self._lock:
+            for key_id, when in updates.items():
+                recent = self._recent.get(key_id)
+                if recent is not None and recent[1] is when:
+                    del self._recent[key_id]
 
     def is_empty(self) -> bool:
         with self._lock:
@@ -209,15 +224,19 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
             return overload_response()
         response = await call_next(request)
         if record is not None:
-            self._buffer.push(record.id, datetime.now(timezone.utc))
+            self._buffer.push(record.id, datetime.now(timezone.utc), created_at=record.created_at)
         return response
 
 
 def flush_buffer_once(store: ApiKeyStore, buffer: LastUsedBuffer) -> int:
-    """把 buffer 中累积的更新一次性写入；返回写入条数。"""
+    """Flush queued samples and return the number submitted to the store."""
     pending = buffer.drain()
     if pending:
-        store.touch_last_used(pending)
+        try:
+            store.touch_last_used(pending)
+        except Exception:
+            buffer.release_failed(pending)
+            raise
     return len(pending)
 
 
@@ -225,22 +244,19 @@ async def run_flush_loop(
     store: ApiKeyStore,
     buffer: LastUsedBuffer,
     *,
-    interval_seconds: float = 5.0,
-    iterations: Iterable[int] | None = None,
+    stop: asyncio.Event,
+    interval_seconds: float = 30.0,
 ) -> None:
-    """后台协程：每 ``interval_seconds`` 秒 flush 一次。
-
-    ``iterations`` 仅供测试注入有限循环；生产环境传 None 进入无限循环。
-    """
-    counter = iter(iterations) if iterations is not None else None
+    """Flush periodically and drain once more after shutdown is requested."""
     while True:
-        await asyncio.sleep(interval_seconds)
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=interval_seconds)
+        except TimeoutError:
+            pass
+        stopped = stop.is_set()
         try:
             await asyncio.to_thread(flush_buffer_once, store, buffer)
         except Exception:
             logger.exception("api key last_used flush failed")
-        if counter is not None:
-            try:
-                next(counter)
-            except StopIteration:
-                return
+        if stopped:
+            return

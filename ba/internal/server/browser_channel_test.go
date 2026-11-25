@@ -60,7 +60,7 @@ func newBrowserChannelFixture(t *testing.T, authTimeout, commandTimeout time.Dur
 	if _, err := store.DB.Exec(`INSERT INTO sessions VALUES ('owned',$1),('second',$1),('foreign',$2)`, owner, other); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.DB.Exec(`INSERT INTO user_api_keys VALUES ('browser-key',$1,$2,NULL,NULL)`, owner, fmt.Sprintf("%x", sha256.Sum256([]byte(browserTestPAT)))); err != nil {
+	if _, err := store.DB.Exec(`INSERT INTO user_api_keys(id,user_id,key_hash,revoked_at,last_used_at) VALUES ('browser-key',$1,$2,NULL,NULL)`, owner, fmt.Sprintf("%x", sha256.Sum256([]byte(browserTestPAT)))); err != nil {
 		t.Fatal(err)
 	}
 

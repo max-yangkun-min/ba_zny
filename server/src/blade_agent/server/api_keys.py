@@ -13,7 +13,7 @@ import threading
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import cast
 
@@ -26,6 +26,8 @@ from .db_models import UserApiKey
 
 KEY_PREFIX = "sk-blade-"
 """所有合法 key 的固定前缀。Bearer 不以此前缀开头时 middleware 应当放行给 cookie 鉴权。"""
+
+LAST_USED_WINDOW = timedelta(minutes=5)
 
 KEY_V3_PREFIX = "sk-blade-v3-"
 """当前唯一的 PAT 前缀。blade-oauth 中心化校验。
@@ -514,8 +516,8 @@ class ApiKeyStore:
     def touch_last_used(self, updates: dict[str, datetime]) -> None:
         """批量更新 ``last_used_at``。由 middleware 的 flush 协程调用。
 
-        ``updates`` 是 ``{key_id: latest_ts}``；调用方(``flush_buffer_once``)负责
-        swallow 失败，因为它只更新统计字段，丢失个别样本不影响业务。
+        ``updates`` 是 ``{key_id: latest_ts}``。后台 flush 循环记录失败，
+        个别统计样本丢失不影响业务。
         """
         if not updates:
             return
@@ -526,17 +528,30 @@ class ApiKeyStore:
         # __table__ 的静态声明类型是宽泛的 FromClause;运行时实际是 Table,
         # cast 一下让 sa.update() 的类型检查通过。
         table = cast(sa.Table, UserApiKey.__table__)
+        last_used_at = table.c.last_used_at
+        # Older Python writers omitted the fractional part at whole UTC seconds.
+        comparable_stamp = sa.case(
+            (sa.func.length(last_used_at) == 25, sa.func.replace(last_used_at, "+00:00", ".000000+00:00")),
+            else_=last_used_at,
+        )
         stmt = (
             sa.update(table)
             .where(table.c.id == sa.bindparam("kid"))
-            .where(sa.or_(table.c.last_used_at.is_(None), table.c.last_used_at < sa.bindparam("lu")))
+            .where(sa.or_(last_used_at.is_(None), comparable_stamp < sa.bindparam("cutoff")))
             .values(last_used_at=sa.bindparam("lu"))
         )
+        # PostgreSQL holds row locks until commit. Every worker must acquire
+        # them in the same order, regardless of request arrival order.
+        params = []
+        for key_id, when in sorted(updates.items()):
+            when = when.astimezone(timezone.utc)
+            params.append({
+                "kid": key_id,
+                "lu": when.isoformat(timespec="microseconds"),
+                "cutoff": (when - LAST_USED_WINDOW).isoformat(timespec="microseconds"),
+            })
         with self._lock, self._session() as s:
-            s.execute(stmt, [
-                {"kid": key_id, "lu": when.astimezone(timezone.utc).isoformat(timespec="microseconds")}
-                for key_id, when in updates.items()
-            ])
+            s.execute(stmt, params)
             s.commit()
 
 

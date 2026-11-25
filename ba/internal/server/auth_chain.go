@@ -143,16 +143,16 @@ func (c *localAuthChain) resolveVerified(
 	return user.ID, credential, verified.Claims, nil
 }
 
-func (c *localAuthChain) checkLocalRevocation(ctx context.Context, token string) (string, error) {
+func (c *localAuthChain) checkLocalRevocation(ctx context.Context, token string) (*users.PATStatus, error) {
 	if !strings.HasPrefix(token, bladeauth.PATPrefix) {
-		return "", nil
+		return nil, nil
 	}
 	status, err := c.users.CheckPAT(ctx, token)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
-			return "", err
+			return nil, err
 		}
-		return "", &auth.UpstreamError{
+		return nil, &auth.UpstreamError{
 			Status: http.StatusServiceUnavailable,
 			Header: http.Header{"Retry-After": []string{"1"}},
 			Detail: "key status is unavailable",
@@ -161,12 +161,12 @@ func (c *localAuthChain) checkLocalRevocation(ctx context.Context, token string)
 	}
 	if status != nil && !status.Revoked {
 		accesslog.SetKeyID(ctx, status.ID)
-		return status.ID, nil
+		return status, nil
 	}
 	if status != nil && status.Revoked {
-		return "", &auth.UpstreamError{Status: http.StatusUnauthorized, Detail: "Unauthorized"}
+		return nil, &auth.UpstreamError{Status: http.StatusUnauthorized, Detail: "Unauthorized"}
 	}
-	return "", nil
+	return nil, nil
 }
 
 func identityFromClaims(claims *bladeauth.Claims) users.Identity {

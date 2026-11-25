@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -168,6 +169,35 @@ def test_auth_and_api_keys_roundtrip() -> None:
         aks.create_with_plaintext(u1.id, "dup", plaintext)
     aks.revoke(u1.id, rec.id)
     assert aks.lookup_by_plaintext(plaintext) is None
+
+
+def test_pg_overlapping_api_key_flushes_only_write_one_sample(tmp_path: Path) -> None:
+    from blade_agent.server.api_keys import ApiKeyStore
+
+    path = tmp_path / "unused-pg.db"
+    older_writer, newer_writer = ApiKeyStore(path), ApiKeyStore(path)
+    ids = sorted(
+        older_writer.create_with_plaintext("user", f"key-{i}", f"sk-blade-v3-test-{i}")[0].id
+        for i in range(12)
+    )
+    older = datetime(2026, 11, 25, tzinfo=timezone.utc)
+    newer = older + timedelta(microseconds=1)
+    start = threading.Barrier(2, timeout=5)
+
+    def flush(store, key_ids, stamp):
+        start.wait()
+        store.touch_last_used(dict.fromkeys(key_ids, stamp))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        newest = pool.submit(flush, newer_writer, reversed(ids), newer)
+        stale = pool.submit(flush, older_writer, ids, older)
+        newest.result(timeout=10)
+        stale.result(timeout=10)
+    stamps = {record.last_used_at for record in older_writer.list_active("user")}
+    assert stamps in ({older}, {newer})
+    later = newer + timedelta(minutes=5, microseconds=1)
+    older_writer.touch_last_used(dict.fromkeys(ids, later))
+    assert {record.last_used_at for record in newer_writer.list_active("user")} == {later}
 
 
 def test_admin_bootstrap_concurrent_race_serializes_via_advisory_lock() -> None:

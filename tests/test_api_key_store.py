@@ -1,10 +1,13 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import asyncio
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+import sqlalchemy as sa
 
+from blade_agent.server import api_key_middleware, db
 from blade_agent.server.api_keys import (
     KEY_PREFIX,
     KEY_V3_PREFIX,
@@ -185,6 +188,35 @@ def test_touch_last_used_empty_is_noop(store: ApiKeyStore) -> None:
     store.touch_last_used({})
 
 
+def test_last_used_buffer_samples_each_key_and_flushes_on_shutdown(store, monkeypatch):
+    start = datetime(2026, 11, 25, tzinfo=timezone.utc)
+    elapsed = 0
+    monkeypatch.setattr(api_key_middleware, "monotonic", lambda: elapsed)
+    first, _ = _create(store, "u1", "first")
+    second, _ = _create(store, "u1", "second")
+    buffer = api_key_middleware.LastUsedBuffer()
+    buffer.push(first.id, start)
+    elapsed = 1
+    buffer.push(first.id, start + timedelta(seconds=elapsed))
+    assert api_key_middleware.flush_buffer_once(store, buffer) == 1
+    buffer.push(first.id, start + timedelta(seconds=elapsed))
+    assert buffer.is_empty()
+
+    elapsed = 301
+    later = start + timedelta(seconds=elapsed)
+    buffer.push(first.id, later)
+    buffer.push(second.id, later)
+
+    async def shutdown():
+        stop = asyncio.Event()
+        stop.set()
+        await api_key_middleware.run_flush_loop(store, buffer, stop=stop)
+
+    asyncio.run(shutdown())
+    assert buffer.is_empty()
+    assert {record.last_used_at for record in store.list_active("u1")} == {later}
+
+
 def test_hash_uniqueness_via_distinct_keys(store: ApiKeyStore) -> None:
     _, k1 = _create(store, "u1", "a")
     _, k2 = _create(store, "u1", "b")
@@ -200,3 +232,32 @@ def test_delayed_last_used_flush_cannot_move_time_backwards(store):
     store.touch_last_used({record.id: latest})
     store.touch_last_used({record.id: older})
     assert store.list_active("u1")[0].last_used_at == latest
+
+
+def test_touch_last_used_orders_batch_and_skips_unchanged_rows(store, db_path):
+    first, second, third = sorted(_create(store, "u1", name)[0].id for name in ("a", "b", "c"))
+    whole_second = datetime(2026, 11, 25, tzinfo=timezone.utc)
+    cutoff_boundary = whole_second + timedelta(minutes=5)
+    later = cutoff_boundary + timedelta(microseconds=1)
+    engine = db.get_engine(db_path)
+    with engine.begin() as conn:
+        conn.execute(
+            sa.text("UPDATE user_api_keys SET last_used_at = :stamp WHERE id IN (:first, :third)"),
+            {"stamp": whole_second.isoformat(), "first": first, "third": third},
+        )
+        conn.exec_driver_sql("CREATE TABLE last_used_writes (id TEXT)")
+        conn.exec_driver_sql("""
+            CREATE TRIGGER log_last_used AFTER UPDATE OF last_used_at ON user_api_keys
+            BEGIN INSERT INTO last_used_writes VALUES (NEW.id); END
+        """)
+
+    store.touch_last_used({third: later, second: later, first: cutoff_boundary})
+    store.touch_last_used({third: whole_second, second: later})
+
+    with engine.connect() as conn:
+        assert conn.exec_driver_sql("SELECT id FROM last_used_writes ORDER BY rowid").scalars().all() == [
+            second, third,
+        ]
+    assert store.get_by_id(first).last_used_at == whole_second
+    assert store.get_by_id(second).last_used_at == later
+    assert store.get_by_id(third).last_used_at == later

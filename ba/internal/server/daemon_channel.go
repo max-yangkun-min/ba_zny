@@ -14,6 +14,7 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/admission"
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/host/users"
 	"github.com/blade-hq/blade-agent/daemonrpc"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -32,7 +33,7 @@ type daemonChannel struct {
 	capture      func(context.Context, string, string, json.RawMessage) error
 
 	handshakes map[string]*daemonHandshake
-	checkKey   func(context.Context, string) (string, error)
+	checkKey   func(context.Context, string) (*users.PATStatus, error)
 
 	// Serialize registration and persisted changes with connection control.
 	stateMu     sync.Mutex

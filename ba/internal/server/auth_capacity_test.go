@@ -240,7 +240,7 @@ func postgresStore(t *testing.T) *users.Store {
 		`CREATE TABLE ` + schema + `.oauth_accounts(id SERIAL PRIMARY KEY,user_id TEXT NOT NULL,provider TEXT NOT NULL,
 			provider_user_id TEXT NOT NULL,union_id TEXT,provider_username TEXT,avatar_url TEXT,created_at TEXT NOT NULL,
 			CONSTRAINT uq_oauth_provider_sub UNIQUE(provider,provider_user_id))`,
-		`CREATE TABLE ` + schema + `.user_api_keys(id TEXT PRIMARY KEY,user_id TEXT,key_hash TEXT UNIQUE,revoked_at TEXT,last_used_at TEXT)`,
+		`CREATE TABLE ` + schema + `.user_api_keys(id TEXT PRIMARY KEY,user_id TEXT,key_hash TEXT UNIQUE,revoked_at TEXT,last_used_at TEXT,created_at TEXT NOT NULL DEFAULT '2026-01-01')`,
 	} {
 		if _, err := database.Exec(statement); err != nil {
 			t.Fatal(err)

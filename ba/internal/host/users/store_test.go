@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -30,7 +31,7 @@ func sqliteStore(t *testing.T) *Store {
 	for _, stmt := range []string{
 		`CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL DEFAULT '',avatar_url TEXT,display_name TEXT,org_id TEXT,created_at TEXT NOT NULL)`,
 		`CREATE TABLE oauth_accounts(id INTEGER PRIMARY KEY,user_id TEXT NOT NULL,provider TEXT NOT NULL,provider_user_id TEXT NOT NULL,union_id TEXT,provider_username TEXT,avatar_url TEXT,created_at TEXT NOT NULL,UNIQUE(provider,provider_user_id))`,
-		`CREATE TABLE user_api_keys(id TEXT PRIMARY KEY,user_id TEXT,key_hash TEXT UNIQUE,revoked_at TEXT,last_used_at TEXT)`,
+		`CREATE TABLE user_api_keys(id TEXT PRIMARY KEY,user_id TEXT,key_hash TEXT UNIQUE,revoked_at TEXT,last_used_at TEXT,created_at TEXT NOT NULL DEFAULT '2026-01-01')`,
 	} {
 		if _, err = db.Exec(stmt); err != nil {
 			t.Fatal(err)
@@ -155,6 +156,100 @@ func TestPATLocalStatusAndMonotonicStatistics(t *testing.T) {
 	}
 	if _, err = s.CheckPAT(ctx, "sk-blade-old"); err == nil {
 		t.Fatal("legacy PAT admitted")
+	}
+}
+
+func TestTouchLastUsedOrdersBatchAndSkipsUnchangedRows(t *testing.T) {
+	s := sqliteStore(t)
+	ctx := context.Background()
+	wholeSecond := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
+	boundary := wholeSecond.Add(lastUsedWindow)
+	later := boundary.Add(time.Microsecond)
+	for _, stmt := range []string{
+		`CREATE TABLE last_used_writes(id TEXT)`,
+		`CREATE TRIGGER log_last_used AFTER UPDATE OF last_used_at ON user_api_keys
+			BEGIN INSERT INTO last_used_writes VALUES (NEW.id); END`,
+		`INSERT INTO user_api_keys(id,last_used_at) VALUES
+			('newer','2026-11-25T00:00:00+00:00'), ('equal','2026-11-25T00:00:00+00:00')`,
+	} {
+		if _, err := s.DB.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	updates := map[string]time.Time{"equal": boundary, "newer": later, "missing": later}
+	want := []string{"newer"}
+	for i := 9; i >= 0; i-- {
+		id := fmt.Sprintf("key-%02d", i)
+		if _, err := s.DB.Exec(`INSERT INTO user_api_keys(id) VALUES(?)`, id); err != nil {
+			t.Fatal(err)
+		}
+		updates[id] = later
+		want = append(want, id)
+	}
+	slices.Sort(want)
+	if err := s.TouchLastUsed(ctx, updates); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TouchLastUsed(ctx, map[string]time.Time{"newer": wholeSecond, "key-00": later}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.DB.Query(`SELECT id FROM last_used_writes ORDER BY rowid`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("written IDs = %v, want %v", got, want)
+	}
+}
+
+func TestRecordLastUsedThrottlesReconnectsAndReleasesFailedWrites(t *testing.T) {
+	s := sqliteStore(t)
+	ctx := context.Background()
+	if _, err := s.DB.Exec(`INSERT INTO user_api_keys(id) VALUES('key')`); err != nil {
+		t.Fatal(err)
+	}
+	key := &PATStatus{ID: "key", CreatedAt: "original"}
+	when := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
+	if err := s.RecordLastUsed(ctx, key, when); err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := s.RecordLastUsed(canceled, key, when.Add(time.Minute)); err != nil {
+		t.Fatalf("reconnect should skip SQL: %v", err)
+	}
+	next := when.Add(lastUsedWindow + time.Microsecond)
+	if err := s.RecordLastUsed(canceled, key, next); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected a write after the window, got %v", err)
+	}
+	if err := s.RecordLastUsed(ctx, key, next); err != nil {
+		t.Fatal(err)
+	}
+	var stamp string
+	if err := s.DB.QueryRow(`SELECT last_used_at FROM user_api_keys WHERE id='key'`).Scan(&stamp); err != nil || stamp != "2026-11-25T00:05:00.000001+00:00" {
+		t.Fatalf("failed write did not release the window: %q, %v", stamp, err)
+	}
+	if _, err := s.DB.Exec(`UPDATE user_api_keys SET last_used_at=NULL WHERE id='key'`); err != nil {
+		t.Fatal(err)
+	}
+	key.CreatedAt = "rotated"
+	if err := s.RecordLastUsed(ctx, key, next.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow(`SELECT last_used_at FROM user_api_keys WHERE id='key'`).Scan(&stamp); err != nil || stamp != "2026-11-25T00:05:01.000001+00:00" {
+		t.Fatalf("rotation should record first use: %q, %v", stamp, err)
 	}
 }
 
