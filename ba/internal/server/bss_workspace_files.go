@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
@@ -190,49 +191,67 @@ func (d *bssWorkspaceFiles) ListDirWithHidden(ctx context.Context, raw string, s
 	return items, nil
 }
 
-func (d *bssWorkspaceFiles) ReadFile(ctx context.Context, raw string) (DaemonFile, error) {
+func (d *bssWorkspaceFiles) OpenFile(ctx context.Context, raw string, metadataOnly bool) (DaemonFileStream, error) {
 	if err := d.ensure(ctx); err != nil {
-		return DaemonFile{}, err
+		return DaemonFileStream{}, workspaceFileFailure{reason: "bss_ensure_created", err: err}
 	}
 	full, err := d.resolve(raw)
 	if err != nil {
-		return DaemonFile{}, err
+		return DaemonFileStream{}, err
 	}
-	st, err := d.client.Stat(d.rpcContext(ctx), &bsspb.StatRequest{ContainerId: d.containerIDValue(), Path: full, WorkspaceRoot: d.confinementRoot()})
+	containerID, root := d.containerIDValue(), d.confinementRoot()
+	st, err := d.client.Stat(d.rpcContext(ctx), &bsspb.StatRequest{ContainerId: containerID, Path: full, WorkspaceRoot: root})
 	if err != nil {
-		return DaemonFile{}, err
+		return DaemonFileStream{}, workspaceFileFailure{reason: "bss_stat", err: err}
 	}
-	if !st.GetExists() {
-		return DaemonFile{}, fs.ErrNotExist
+	if !st.GetExists() || st.GetIsDir() {
+		return DaemonFileStream{}, workspace.ErrNotRegular
 	}
-	if st.GetIsDir() {
-		return DaemonFile{}, fs.ErrInvalid
+	if st.GetSizeBytes() < 0 {
+		return DaemonFileStream{}, workspaceFileFailure{reason: "bss_stat", err: errWorkspaceFileSize}
 	}
-	if st.GetSizeBytes() > 32<<20 {
-		return DaemonFile{}, fmt.Errorf("file exceeds 32 MB read limit")
+	file := DaemonFileStream{Name: path.Base(full), Size: st.GetSizeBytes()}
+	if st.GetMtimeUnix() != 0 {
+		file.ModTime = time.Unix(st.GetMtimeUnix(), 0)
+	}
+	if metadataOnly {
+		return file, nil
 	}
 	stream, err := d.client.ReadWorkspaceFile(d.rpcContext(ctx), &bsspb.ReadFileRequest{
-		ContainerId: d.containerIDValue(), Path: full, WorkspaceRoot: d.confinementRoot(),
+		ContainerId: containerID, Path: full, WorkspaceRoot: root,
 	})
 	if err != nil {
-		return DaemonFile{}, err
+		return DaemonFileStream{}, workspaceFileFailure{reason: "bss_open_read_stream", err: err}
 	}
-	const maxRead = 32 << 20
-	content := make([]byte, 0)
-	for {
-		chunk, readErr := stream.Recv()
-		if errors.Is(readErr, io.EOF) {
-			break
-		}
-		if readErr != nil {
-			return DaemonFile{}, readErr
-		}
-		if len(content)+len(chunk.GetData()) > maxRead {
-			return DaemonFile{}, fmt.Errorf("file exceeds 32 MB read limit")
-		}
-		content = append(content, chunk.GetData()...)
+	file.Content = &bssFileReader{stream: stream}
+	return file, nil
+}
+
+type bssFileReader struct {
+	stream  bsspb.FileService_ReadWorkspaceFileClient
+	pending []byte
+}
+
+func (r *bssFileReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
 	}
-	return DaemonFile{Name: path.Base(full), Content: content}, nil
+	for len(r.pending) == 0 {
+		chunk, err := r.stream.Recv()
+		if errors.Is(err, io.EOF) {
+			return 0, io.EOF
+		}
+		if err != nil {
+			return 0, workspaceFileFailure{reason: "bss_receive_read_stream", err: err}
+		}
+		r.pending = chunk.GetData()
+	}
+	n := copy(p, r.pending)
+	r.pending = r.pending[n:]
+	if len(r.pending) == 0 {
+		r.pending = nil
+	}
+	return n, nil
 }
 
 func (d *bssWorkspaceFiles) ArchivePath(ctx context.Context, raw string) (string, string, error) {
@@ -508,4 +527,5 @@ func (d *bssWorkspaceFiles) Upload(ctx context.Context, raw string, files []Daem
 }
 
 var _ DaemonFileDelegate = (*bssWorkspaceFiles)(nil)
+var _ DaemonFileStreamDelegate = (*bssWorkspaceFiles)(nil)
 var _ DaemonMutationDelegate = (*bssWorkspaceFiles)(nil)

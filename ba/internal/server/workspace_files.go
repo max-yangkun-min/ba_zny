@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"database/sql"
@@ -14,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -49,13 +51,29 @@ var (
 	ErrDaemonDownloadUnsupported   = errors.New("daemon workspace directory download is unsupported")
 )
 
-// DaemonFileDelegate is the narrow RPC boundary needed by the four read
-// endpoints. Implementations should perform path validation and authorization
+// DaemonFileDelegate identifies a remote workspace and provides directory
+// listings. Implementations should perform path validation and authorization
 // in the daemon's own workspace; this server must not inspect a daemon path on
 // local disk.
 type DaemonFileDelegate interface {
 	ListDir(context.Context, string) ([]workspace.ListEntry, error)
+}
+
+type daemonBufferedFileDelegate interface {
 	ReadFile(context.Context, string) (DaemonFile, error)
+}
+
+// DaemonFileStreamDelegate opens a sequential file. The caller cancels ctx
+// when it stops reading. Metadata-only requests leave Content nil.
+type DaemonFileStreamDelegate interface {
+	OpenFile(ctx context.Context, path string, metadataOnly bool) (DaemonFileStream, error)
+}
+
+type DaemonFileStream struct {
+	Name    string
+	Size    int64
+	ModTime time.Time
+	Content io.Reader
 }
 
 type DaemonHiddenFileDelegate interface {
@@ -314,12 +332,7 @@ func (h *WorkspaceFileHandlers) readFile(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if daemon {
-		file, readErr := delegate.ReadFile(r.Context(), rawPath)
-		if readErr != nil {
-			writeWorkspaceError(w, readErr, false)
-			return
-		}
-		serveDaemonFile(w, r, file, false)
+		serveDelegatedFile(w, r, delegate, rawPath, false)
 		return
 	}
 	if err := h.Resolver.ServeFileForUser(r.Context(), authenticatedUserID(r.Context()), sessionID, rawPath, w, r, false); err != nil {
@@ -339,12 +352,7 @@ func (h *WorkspaceFileHandlers) serveFile(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if daemon {
-		file, readErr := delegate.ReadFile(r.Context(), rawPath)
-		if readErr != nil {
-			writeWorkspaceError(w, readErr, false)
-			return
-		}
-		serveDaemonFile(w, r, file, true)
+		serveDelegatedFile(w, r, delegate, rawPath, true)
 		return
 	}
 	if err := h.Resolver.ServeFileForUser(r.Context(), authenticatedUserID(r.Context()), sessionID, rawPath, w, r, true); err != nil {
@@ -401,6 +409,137 @@ func serveWorkspaceArchive(w http.ResponseWriter, r *http.Request, archivePath, 
 	filename = escapeFilename(filename)
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
 	http.ServeContent(w, r, filename, info.ModTime(), f)
+}
+
+func serveDelegatedFile(w http.ResponseWriter, r *http.Request, delegate DaemonFileDelegate, path string, preserveNativeMIME bool) {
+	if stream, ok := delegate.(DaemonFileStreamDelegate); ok {
+		serveDaemonFileStream(w, r, stream, path, preserveNativeMIME)
+		return
+	}
+	buffered, ok := delegate.(daemonBufferedFileDelegate)
+	if !ok {
+		writeWorkspaceError(w, ErrDaemonDelegateUnavailable, false)
+		return
+	}
+	file, err := buffered.ReadFile(r.Context(), path)
+	if err != nil {
+		writeWorkspaceError(w, err, false)
+		return
+	}
+	serveDaemonFile(w, r, file, preserveNativeMIME)
+}
+
+const workspaceUTF8Sample = 64 << 10
+
+var errWorkspaceFileSize = errors.New("workspace file size did not match stat")
+
+func serveDaemonFileStream(w http.ResponseWriter, r *http.Request, delegate DaemonFileStreamDelegate, path string, preserveNativeMIME bool) {
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	head := r.Method == http.MethodHead
+	file, err := delegate.OpenFile(ctx, path, head)
+	if err != nil {
+		writeWorkspaceError(w, err, false)
+		return
+	}
+	typeName := workspace.ContentType(file.Name)
+	if typeName == "" {
+		typeName = "application/octet-stream"
+	}
+	native := preserveNativeMIME || isNativeMIME(typeName, file.Name)
+
+	var reader *bufio.Reader
+	if !head {
+		reader = bufio.NewReaderSize(file.Content, workspaceUTF8Sample+utf8.UTFMax-1)
+		peekSize := 1
+		if !native {
+			// Include enough bytes to validate a rune crossing the sample boundary.
+			peekSize = int(max(1, min(file.Size, workspaceUTF8Sample+utf8.UTFMax-1)))
+		}
+		sample, err := reader.Peek(peekSize)
+		switch {
+		case err != nil && err != io.EOF:
+			writeWorkspaceError(w, err, false)
+			return
+		case (err == io.EOF && int64(len(sample)) != file.Size) || int64(len(sample)) > file.Size:
+			writeWorkspaceError(w, workspaceFileFailure{reason: "file_size_mismatch", err: errWorkspaceFileSize}, false)
+			return
+		}
+		if !native && validWorkspaceUTF8Sample(sample) {
+			typeName = "text/plain; charset=utf-8"
+		}
+	} else if !native && file.Size == 0 {
+		typeName = "text/plain; charset=utf-8"
+	}
+	w.Header().Set("Content-Type", typeName)
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Content-Length", strconv.FormatInt(file.Size, 10))
+	if !file.ModTime.IsZero() {
+		w.Header().Set("Last-Modified", file.ModTime.UTC().Format(http.TimeFormat))
+	}
+	// The source is sequential. A Range request receives the full representation.
+	w.WriteHeader(http.StatusOK)
+	if head || file.Size == 0 {
+		return
+	}
+	if err := writeWorkspaceFileStream(w, reader, file.Size); err != nil {
+		reportWorkspaceFileError(http.StatusOK, "Workspace file transfer interrupted", err, false)
+		panic(http.ErrAbortHandler)
+	}
+}
+
+func validWorkspaceUTF8Sample(sample []byte) bool {
+	for offset := 0; offset < min(len(sample), workspaceUTF8Sample); {
+		r, size := utf8.DecodeRune(sample[offset:])
+		if r == utf8.RuneError && size == 1 {
+			return false
+		}
+		offset += size
+	}
+	return true
+}
+
+func writeWorkspaceFileStream(w io.Writer, reader *bufio.Reader, remaining int64) error {
+	// Keep the last byte until gRPC confirms EOF. Even if all advertised data
+	// arrives before a terminal RPC error, the HTTP client must see a short body.
+	for remaining > 1 {
+		if _, err := reader.Peek(1); err != nil {
+			return workspaceStreamLengthError(err)
+		}
+		n := int(min(remaining-1, int64(reader.Buffered())))
+		data, _ := reader.Peek(n)
+		if err := writeWorkspaceFileChunk(w, data); err != nil {
+			return err
+		}
+		_, _ = reader.Discard(n)
+		remaining -= int64(n)
+	}
+	last, err := reader.ReadByte()
+	if err != nil {
+		return workspaceStreamLengthError(err)
+	}
+	if _, err := reader.Peek(1); err != io.EOF {
+		return workspaceStreamLengthError(err)
+	}
+	return writeWorkspaceFileChunk(w, []byte{last})
+}
+
+func workspaceStreamLengthError(err error) error {
+	if err == nil || err == io.EOF {
+		return workspaceFileFailure{reason: "file_size_mismatch", err: errWorkspaceFileSize}
+	}
+	return err
+}
+
+func writeWorkspaceFileChunk(w io.Writer, data []byte) error {
+	n, err := w.Write(data)
+	if err == nil && n != len(data) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		return workspaceFileFailure{reason: "http_write_stream", err: err}
+	}
+	return nil
 }
 
 func serveDaemonFile(w http.ResponseWriter, r *http.Request, file DaemonFile, preserveNativeMIME bool) {
@@ -516,7 +655,7 @@ func writeWorkspaceError(w http.ResponseWriter, err error, archive bool) {
 		status, message = http.StatusConflict, "Too many conflicting files"
 	case errors.Is(err, ErrAuthDependenciesUnavailable):
 		status, message = http.StatusServiceUnavailable, "Workspace authorization is unavailable"
-	case errors.Is(err, workspace.ErrOutsideRoot):
+	case errors.Is(err, workspace.ErrOutsideRoot), errors.Is(err, fs.ErrPermission), rpcCode == codes.PermissionDenied:
 		status, message = http.StatusForbidden, "Access denied"
 	case errors.Is(err, workspace.ErrSymlink):
 		status, message = http.StatusBadRequest, "Symbolic links are not supported"
@@ -528,7 +667,7 @@ func writeWorkspaceError(w http.ResponseWriter, err error, archive bool) {
 		status, message = http.StatusBadRequest, "Unsupported file type"
 	case errors.Is(err, workspace.ErrArchiveTooLarge):
 		status, message = http.StatusRequestEntityTooLarge, "Directory is too large to download"
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, fs.ErrNotExist), rpcCode == codes.NotFound:
 		if archive {
 			status, message = http.StatusNotFound, "Directory not found"
 		} else {
@@ -555,13 +694,32 @@ func writeWorkspaceError(w http.ResponseWriter, err error, archive bool) {
 	case rpcCode == codes.Unavailable, rpcCode == codes.ResourceExhausted:
 		status, message = http.StatusServiceUnavailable, "Workspace backend is unavailable"
 	}
-	if status >= 500 {
-		// Raw errors can contain credentials or user-controlled paths and payloads.
-		diag.Report("workspace_file_error", fmt.Errorf(
-			"status=%d detail=%q rpc_code=%s cause_type=%T archive=%t", status, message, rpcCode, err, archive,
-		), diag.Fields{})
+	var failure workspaceFileFailure
+	if status >= 500 || errors.As(err, &failure) {
+		reportWorkspaceFileError(status, message, err, archive)
 	}
 	writeDetailError(w, status, message)
+}
+
+type workspaceFileFailure struct {
+	reason string
+	err    error
+}
+
+func (e workspaceFileFailure) Error() string { return e.reason }
+func (e workspaceFileFailure) Unwrap() error { return e.err }
+
+func reportWorkspaceFileError(status int, message string, err error, archive bool) {
+	reason := "workspace_operation"
+	var failure workspaceFileFailure
+	if errors.As(err, &failure) {
+		reason = failure.reason
+	}
+	// Do not log the upstream error text. It can contain paths or credentials.
+	diag.Report("workspace_file_error", fmt.Errorf(
+		"status=%d detail=%q rpc_code=%s cause_type=%T archive=%t reason=%s",
+		status, message, grpcstatus.Code(err), err, archive, reason,
+	), diag.Fields{})
 }
 
 func writeDetailError(w http.ResponseWriter, status int, detail string) {

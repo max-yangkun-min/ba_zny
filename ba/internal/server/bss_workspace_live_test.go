@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"io"
 	"os"
 	"path"
 	"strings"
@@ -85,9 +86,16 @@ func TestLiveBSSWorkspaceMutations(t *testing.T) {
 	if err != nil || shared != ".share/team/shared.txt" {
 		t.Fatalf("share: %q %v", shared, err)
 	}
-	file, err := d.ReadFile(ctx, shared)
-	if err != nil || string(file.Content) != "hello" {
-		t.Fatalf("shared read: %q %v", file.Content, err)
+	readCtx, cancelRead := context.WithCancel(ctx)
+	defer cancelRead()
+	file, err := d.OpenFile(readCtx, shared, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := io.ReadAll(file.Content)
+	cancelRead()
+	if err != nil || string(content) != "hello" {
+		t.Fatalf("shared read: %q %v", content, err)
 	}
 	if err := d.RemovePath(ctx, copied); err != nil {
 		t.Fatal(err)

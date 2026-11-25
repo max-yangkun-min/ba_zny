@@ -1334,8 +1334,9 @@ func TestNginxWildcardLocationsAllowEmptyPathConverter(t *testing.T) {
 func TestNginxActionLocationsDispatchOverlappingMethods(t *testing.T) {
 	output := captureStdout(t, generateNginxMaps)
 	for _, want := range []string{
-		"map $request_method $ba_delete_get_post_put {",
+		"map $request_method $ba_delete_get_head_post_put {",
 		"    GET http://blade_agent_go;",
+		"    HEAD http://blade_agent_go;",
 		"    PUT http://blade_agent_go;",
 		"    DELETE http://blade_agent_go;",
 		"    POST http://blade_agent_go;",

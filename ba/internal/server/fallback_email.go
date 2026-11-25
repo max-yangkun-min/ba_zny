@@ -147,17 +147,7 @@ func fallbackEmailAttachmentReader(files *WorkspaceFileHandlers) func(context.Co
 				return nil, e
 			}
 			if remote {
-				if delegate == nil {
-					return nil, ErrDaemonDelegateUnavailable
-				}
-				f, e := delegate.ReadFile(ctx, name)
-				if e != nil {
-					return nil, e
-				}
-				if len(f.Content) > pluginconfig.EmailAttachmentLimit {
-					return nil, errors.New("邮件附件合计不能超过 20 MB")
-				}
-				return f.Content, nil
+				return readRemoteEmailAttachment(ctx, delegate, name)
 			}
 		}
 		f, info, _, e := files.Resolver.OpenRegularForUser(ctx, id.UserID, id.SessionID, name)
@@ -170,4 +160,36 @@ func fallbackEmailAttachmentReader(files *WorkspaceFileHandlers) func(context.Co
 		}
 		return io.ReadAll(io.LimitReader(f, pluginconfig.EmailAttachmentLimit+1))
 	}
+}
+
+func readRemoteEmailAttachment(ctx context.Context, delegate DaemonFileDelegate, name string) ([]byte, error) {
+	tooLarge := errors.New("邮件附件合计不能超过 20 MB")
+	if stream, ok := delegate.(DaemonFileStreamDelegate); ok {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		file, err := stream.OpenFile(ctx, name, false)
+		if err != nil {
+			return nil, err
+		}
+		if file.Size > pluginconfig.EmailAttachmentLimit {
+			return nil, tooLarge
+		}
+		content, err := io.ReadAll(io.LimitReader(file.Content, pluginconfig.EmailAttachmentLimit+1))
+		if len(content) > pluginconfig.EmailAttachmentLimit {
+			return nil, tooLarge
+		}
+		return content, err
+	}
+	buffered, ok := delegate.(daemonBufferedFileDelegate)
+	if !ok {
+		return nil, ErrDaemonDelegateUnavailable
+	}
+	file, err := buffered.ReadFile(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if len(file.Content) > pluginconfig.EmailAttachmentLimit {
+		return nil, tooLarge
+	}
+	return file.Content, nil
 }
