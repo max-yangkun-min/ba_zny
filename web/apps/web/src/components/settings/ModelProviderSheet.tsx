@@ -33,6 +33,7 @@ export function ModelProviderSheet({
   providerId,
   api,
   allowLastProviderDelete = false,
+  allowedAuthModes,
   onClose,
   onCollection,
   onSaved,
@@ -45,6 +46,8 @@ export function ModelProviderSheet({
   api: ModelConfigApi
   /** A user's last provider can be deleted; the platform always keeps one. */
   allowLastProviderDelete?: boolean
+  /** Omit modes the caller's route rejects (the personal surface has no gateway auth). */
+  allowedAuthModes?: readonly ModelAuthMode[]
   onClose: () => void
   onCollection: (collection: RuntimeModelConfigCollection) => void
   onSaved: (providerId: string) => void
@@ -52,6 +55,9 @@ export function ModelProviderSheet({
   onCandidates: (result: { models: string[]; service_name: string } | null) => void
 }) {
   const provider = collection.providers?.find((item) => item.id === providerId)
+  const authModeOptions = allowedAuthModes
+    ? AUTH_MODE_OPTIONS.filter((option) => allowedAuthModes.includes(option.value))
+    : AUTH_MODE_OPTIONS
   const [providerEnabledForm, setProviderEnabledForm] = useState(provider?.enabled ?? true)
   const [providerNameForm, setProviderNameForm] = useState(provider?.name ?? "")
   const [providerHeadersForm, setProviderHeadersForm] = useState(
@@ -199,7 +205,7 @@ export function ModelProviderSheet({
                 id="runtime-model-auth-mode"
                 aria-label="访问方式"
                 value={serviceForm.authMode}
-                options={AUTH_MODE_OPTIONS}
+                options={authModeOptions}
                 onValueChange={(authMode) => markServiceChanged((value) => ({ ...value, authMode }))}
                 className="h-10 w-full rounded-lg border border-border bg-transparent px-3 text-xs font-normal"
               />

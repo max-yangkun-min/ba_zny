@@ -57,6 +57,8 @@ export default function ModelSettingsPage({ params }: { params: { providerId?: s
             canRunProbe={false}
             showInspector={false}
             allowLastProviderDelete
+            // The personal endpoint rejects the platform gateway identity.
+            allowedAuthModes={["fixed_key", "none"]}
             onProviderDeleted={(next, deletedProviderId) => {
               // The route names a provider that no longer exists.
               if (

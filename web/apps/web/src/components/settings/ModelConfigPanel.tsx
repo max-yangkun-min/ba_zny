@@ -1,5 +1,6 @@
 import {
   modelConfigApi,
+  type ModelAuthMode,
   type RuntimeModelConfig,
   type RuntimeModelConfigCollection,
   type UpdateRuntimeModelConfig,
@@ -54,6 +55,7 @@ export function ModelConfigPanel({
   canRunProbe = true,
   showInspector = true,
   allowLastProviderDelete = false,
+  allowedAuthModes,
   onProviderDeleted,
 }: {
   active?: boolean
@@ -68,6 +70,8 @@ export function ModelConfigPanel({
   showInspector?: boolean
   /** A user may delete their last provider; the platform always keeps one. */
   allowLastProviderDelete?: boolean
+  /** Auth modes the caller's routes accept; omitted means every mode. */
+  allowedAuthModes?: readonly ModelAuthMode[]
   /** Observe provider deletion; the user page leaves when the routed one is gone. */
   onProviderDeleted?: (
     collection: RuntimeModelConfigCollection,
@@ -507,6 +511,7 @@ export function ModelConfigPanel({
         <ModelProviderSheet
           api={configApi}
           allowLastProviderDelete={allowLastProviderDelete}
+          allowedAuthModes={allowedAuthModes}
           collection={collection}
           providerId={providerSheet.providerId}
           onClose={() => setProviderSheet(null)}
