@@ -22,3 +22,7 @@ services:
       - ../runtime/blade-agent-proxy.conf:/etc/nginx/blade-agent-proxy.conf:ro
       - ../../web/apps/web/dist:/usr/share/nginx/html:ro
       - ../../data/frontend_config:/usr/share/nginx/frontend_config:ro
+      # 连接程序的六平台二进制，由 make -C builtin/clis/blade-cli build-daemon 生成。
+      # nginx 直发，不再回 Python（见 app-localhost.conf 的 /api/daemon/download/）。
+      # 没跑过 build-daemon 时这个目录不存在或只有宿主平台，这条下载会 404。
+      - ../../builtin/clis/blade-cli/dist:/usr/share/nginx/blade-cli-dist:ro

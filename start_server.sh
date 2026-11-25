@@ -6,7 +6,16 @@ cd "$(dirname "$0")"
 
 redis_password="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
 redis_name="blade-agent-redis-$$"
-trap 'docker rm -f "$redis_name" >/dev/null 2>&1 || true' EXIT
+# 同一个 EXIT 里累积清理。后面 BLADE_LOCAL_NGINX 还要再加一件：再写一次
+# trap ... EXIT 会把这里覆盖掉，redis 或 nginx 就留在那里了。
+cleanup_local_nginx=false
+on_exit() {
+  docker rm -f "$redis_name" >/dev/null 2>&1 || true
+  if [[ "$cleanup_local_nginx" == "true" ]]; then
+    docker compose -f docker/nginx/docker-compose.local.yaml down >/dev/null 2>&1 || true
+  fi
+}
+trap on_exit EXIT
 docker run -d --rm --name "$redis_name" \
   -p 127.0.0.1:16379:6379 \
   redis:7.4-alpine redis-server --save "" --appendonly no \
@@ -34,6 +43,35 @@ export no_proxy="${no_proxy:+$no_proxy,}localhost,127.0.0.1,::1"
 
 if [ -d builtin/clis/blade-cli ]; then
   make -C builtin/clis/blade-cli build-all
+fi
+
+# 连接程序下载由 nginx 直接发盘（本地也是，见 docker/nginx/app-localhost.conf.example），
+# 而 start_server.sh 自己只起 Go 网关 + uvicorn，没有 nginx。默认仍然只跑直连，
+# 想验下载/安装这条链时用 BLADE_LOCAL_NGINX=1 把前面那层拉起来。
+#
+# dist 里需要 build-daemon 产出的六个平台目录，那个要交叉编译，比 build-all 慢很多，
+# 所以不默认跑；没有就只是这条下载 404，不影响其他接口。
+if [[ "${BLADE_LOCAL_NGINX:-0}" == "1" ]]; then
+  local_nginx_conf="docker/nginx/app-localhost.conf"
+  if [[ ! -f "$local_nginx_conf" ]]; then
+    echo "blade-agent: 缺少 $local_nginx_conf，先 cp docker/nginx/app-localhost.conf.example $local_nginx_conf" >&2
+    exit 66
+  fi
+  # 这份 conf 是 gitignore 的本地副本，不会跟着 example 更新。旧副本没有
+  # /api/daemon/download/ 那一段，nginx 起来后下载依然 404，而日志里只有一条
+  # 代理错误，不看 conf 很难想到。
+  if ! grep -q "api/daemon/download" "$local_nginx_conf"; then
+    echo "blade-agent: $local_nginx_conf 里没有 /api/daemon/download/ 配置，下载会 404；请对照 app-localhost.conf.example 补上" >&2
+  fi
+  if [[ ! -d builtin/clis/blade-cli/dist/windows-arm64 ]]; then
+    echo "blade-agent: dist 里没有分平台二进制，下载会 404；需要时跑 make -C builtin/clis/blade-cli build-daemon" >&2
+  fi
+  # 先置位再起容器：这一步之后还有 .env 读取和端口校验会 exit，而 compose 服务带
+  # restart: unless-stopped，漏了会留下一个占着 80 端口、上游全是死的 nginx。
+  # 不叫 stop_children——它引用的进程 pid 这时还没赋值，set -u 会直接报错。
+  cleanup_local_nginx=true
+  docker compose -f docker/nginx/docker-compose.local.yaml up -d >/dev/null
+  echo "blade-agent: local nginx on http://agent.ba.test (dist 挂载见 docker-compose.local.yaml)" >&2
 fi
 
 # .env 可选：新检出的仓库只带 .env.example，没有 .env 时 uv --env-file
@@ -81,7 +119,7 @@ stop_children() {
   stop_process_group "$python_pid"
   stop_process_group "$go_pid"
   stop_process_group "$runner_pid"
-  docker rm -f "$redis_name" >/dev/null 2>&1 || true
+  # redis 与本地 nginx 的清理统一在 on_exit，这里不重复做。
 }
 
 handle_signal() {

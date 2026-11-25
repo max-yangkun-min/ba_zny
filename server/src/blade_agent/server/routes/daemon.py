@@ -12,7 +12,7 @@ import re
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
 from blade_agent.server import deps
@@ -689,10 +689,12 @@ def _binary_checksum(path: Path) -> str | None:
 
 
 def _platform_binary(platform: str) -> Path | None:
-    entry = _PLATFORM_MAP.get(platform)
-    if entry is None:
+    filename = _PLATFORM_MAP.get(platform)
+    if filename is None:
         return None
-    return _cli_dist_dir() / entry[0]
+    # 目录名是规范化后的平台名（x86_64 → amd64），文件名由 _PLATFORM_MAP 给。
+    directory = platform.replace("x86_64", "amd64")
+    return _cli_dist_dir() / directory / filename
 
 
 def _busy_reason(probe: dict) -> str:
@@ -824,48 +826,31 @@ def daemon_install_version() -> dict:
     return data if isinstance(data, dict) else {"name": "blade-daemon", "version": "development"}
 
 
+# 平台名 → 安装脚本里的兜底文件名。二进制本身由 nginx 用 alias 直接发盘
+# （见 docker/runtime/nginx.conf.template 的 /api/daemon/download/），这里只用来
+# 决定 install-script 生成哪个文件名，别再在这里加下载路由——那会把 13MB 的
+# 传输放回 uvicorn。
 _PLATFORM_MAP = {
-    "darwin-arm64": ("darwin-arm64/blade", "blade"),
-    "darwin-amd64": ("darwin-amd64/blade", "blade"),
-    "darwin-x86_64": ("darwin-amd64/blade", "blade"),
-    "linux-arm64": ("linux-arm64/blade", "blade"),
-    "linux-amd64": ("linux-amd64/blade", "blade"),
-    "linux-x86_64": ("linux-amd64/blade", "blade"),
-    "windows-amd64": ("windows-amd64/blade.exe", "blade.exe"),
-    "windows-x86_64": ("windows-amd64/blade.exe", "blade.exe"),
-    "windows-arm64": ("windows-arm64/blade.exe", "blade.exe"),
+    "darwin-arm64": "blade",
+    "darwin-amd64": "blade",
+    "darwin-x86_64": "blade",
+    "linux-arm64": "blade",
+    "linux-amd64": "blade",
+    "linux-x86_64": "blade",
+    "windows-amd64": "blade.exe",
+    "windows-x86_64": "blade.exe",
+    "windows-arm64": "blade.exe",
 }
-
-
-@router.get("/download/{platform}")
-def download_daemon_binary(platform: str) -> FileResponse:
-    entry = _PLATFORM_MAP.get(platform)
-    if entry is None:
-        raise HTTPException(404, f"unsupported platform: {platform}")
-    rel_path, filename = entry
-    bin_path = _cli_dist_dir() / rel_path
-    if not bin_path.is_file():
-        raise HTTPException(
-            404,
-            f"binary not built for {platform}, "
-            f"run: cd builtin/clis/blade-cli && make build-daemon",
-        )
-    return FileResponse(
-        bin_path,
-        media_type="application/octet-stream",
-        filename=filename,
-    )
 
 
 @router.get("/install-script/{platform}", response_class=PlainTextResponse)
 def install_script(platform: str, fetch: str = "curl") -> PlainTextResponse:
     """Return a self-contained installer for the selected daemon platform."""
-    entry = _PLATFORM_MAP.get(platform)
-    if entry is None:
+    filename = _PLATFORM_MAP.get(platform)
+    if filename is None:
         raise HTTPException(404, f"unsupported platform: {platform}")
     if fetch not in {"curl", "wget"}:
         raise HTTPException(400, "fetch must be curl or wget")
-    _, filename = entry
     download_url = f'${{BACKEND%/}}/api/daemon/download/{platform}'
 
     if platform.startswith("windows"):
@@ -882,6 +867,11 @@ def install_script(platform: str, fetch: str = "curl") -> PlainTextResponse:
         #
         # .old 删两次：动手前删上一轮的残留，装完再删这一轮的——后一次此时旧进程
         # 已经被 connect 停掉，通常能删掉；删不掉也不影响使用，下次安装会清。
+        #
+        # 下载用 curl.exe（Win10 1803+ 自带）而不是 Invoke-WebRequest：后者走 .NET
+        # 的流式读取，13MB 的 exe 要爬很久，用户看到的是「正在接收 Web 数据流」
+        # 卡在那里。curl.exe 是原生传输，和浏览器直下同一量级。
+        # 失败时两种都不报原因，所以统一检查退出码并提示。
         script = f'''param([Parameter(Mandatory=$true)][string]$Backend, [Parameter(Mandatory=$true)][string]$Key);
 $ErrorActionPreference = "Stop";
 $dir = Join-Path $HOME ".local\\bin";
@@ -890,7 +880,8 @@ $target = Join-Path $dir "{filename}";
 $staged = "$target.new";
 $backup = "$target.old";
 Remove-Item $backup -Force -ErrorAction SilentlyContinue;
-Invoke-WebRequest -UseBasicParsing -Uri "{download_url}" -OutFile $staged;
+& curl.exe -fsSL "{download_url}" -o "$staged";
+if ($LASTEXITCODE -ne 0) {{ Remove-Item $staged -Force -ErrorAction SilentlyContinue; throw "下载失败（curl 退出码 $LASTEXITCODE），请检查网络或代理后重试"; }};
 if (Test-Path $target) {{ try {{ Move-Item $target $backup -Force -ErrorAction Stop; }} catch {{ Remove-Item $staged -Force -ErrorAction SilentlyContinue; throw "{filename} 正在使用中且无法挪开，请先停止连接程序再重装"; }}; }};
 Move-Item $staged $target -Force;
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User");

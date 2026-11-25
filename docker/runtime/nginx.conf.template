@@ -207,6 +207,36 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
         # The plain prefix is outranked by regex locations, which is safe only
         # while no other regex claims Go-owned API paths. The hidden-file
         # rule below excludes /api(?:/|$) for exactly that reason.
+        # 连接程序二进制由 nginx 直接发盘，不经 Python。镜像里 dist 是构建产物，
+        # 内容只随镜像变化，没有任何需要进程状态的逻辑；走 uvicorn 时 FileResponse
+        # 要在线程池逐块 read + await send，一个 13MB 下载就把 worker 占住好几秒，
+        # 用户那边表现为 wget / Invoke-WebRequest 慢、浏览器（多连接）反而快。
+        #
+        # 正则 location 在这里不受上面「/api/ 必须是普通前缀」的约束：那条警告针对的是
+        # Go 路由表生成的位置，而 download 是静态路径，不会和它们抢。用 regex 而不是
+        # alias 前缀，是因为平台名不等于文件名：windows-arm64 要落到
+        # windows-arm64/blade.exe，x86_64 要归一成 amd64。
+        #
+        # gzip 必须在这里再说一次：^ 优先级更高的 location 不会继承
+        # /api/daemon/ 的 gzip off，漏了就会对 exe 做压缩，白白烧 CPU。
+        #
+        # 未知平台直接 404，不能让它落回 /api/daemon/ 代理：Python 已经不再提供
+        # 下载路由，落下去只会得到 502，而这个地址是 CLI 自升级拼出来的。
+        location ~ ^/api/daemon/download/(?<daemon_platform>darwin|linux|windows)-(?<daemon_arch>arm64|amd64|x86_64)$ {
+            gzip off;
+            set $daemon_binary blade;
+            if ($daemon_platform = windows) { set $daemon_binary blade.exe; }
+            if ($daemon_arch = x86_64) { set $daemon_arch amd64; }
+            alias "${BLADE_AGENT_DAEMON_DIST_DIR}/$daemon_platform-$daemon_arch/$daemon_binary";
+            default_type application/octet-stream;
+            add_header Content-Disposition "attachment; filename=$daemon_binary" always;
+            add_header Cache-Control "no-store" always;
+            add_header X-Request-ID $request_id always;
+        }
+        # 这里故意用普通前缀：`^~` 是「最长匹配后直接绕过所有 regex」，会让上面那条
+        # alias 永远不生效，下载又跌回代理。普通前缀的优先级低于 regex，正则先选，
+        # 只有匹配不上的才落到这里。
+        location /api/daemon/download/ { return 404; }
         # Install scripts are piped into a shell and downloads are executed as
         # binaries. Their bytes must stay raw even when an outer proxy requests
         # compression. The terminal and transfer regex locations must take precedence.

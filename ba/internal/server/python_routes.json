@@ -7402,46 +7402,6 @@
     ]
    }
   },
-  "/api/daemon/download/{platform}": {
-   "get": {
-    "operationId": "download_daemon_binary_api_daemon_download__platform__get",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "platform",
-      "required": true,
-      "schema": {
-       "title": "Platform",
-       "type": "string"
-      }
-     }
-    ],
-    "responses": {
-     "200": {
-      "content": {
-       "application/json": {
-        "schema": {}
-       }
-      },
-      "description": "Successful Response"
-     },
-     "422": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/HTTPValidationError"
-        }
-       }
-      },
-      "description": "Validation Error"
-     }
-    },
-    "summary": "Download Daemon Binary",
-    "tags": [
-     "daemon"
-    ]
-   }
-  },
   "/api/daemon/install-script/version": {
    "get": {
     "description": "Return metadata generated alongside the downloadable daemon binaries.",
@@ -26130,9 +26090,6 @@
    "GET"
   ],
   "/api/config/public/assets/{key}": [
-   "GET"
-  ],
-  "/api/daemon/download/{platform}": [
    "GET"
   ],
   "/api/daemon/install-script/version": [

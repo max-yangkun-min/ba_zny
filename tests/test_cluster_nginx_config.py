@@ -64,7 +64,7 @@ def test_runtime_nginx_lets_go_route_regexes_own_api() -> None:
     assert regex_openers, "模板不再有任何 regex location，断言需要重写"
     for opener in regex_openers:
         expression = opener[len("location ~") :].strip().rstrip("{").strip()
-        pattern = re.compile(expression)
+        pattern = re.compile(_nginx_regex_to_python(expression))
         for sample in samples:
             assert not pattern.search(sample), f"{opener} 会抢走 {sample}"
 
@@ -481,6 +481,15 @@ def _location_block(config: str, opener: str) -> str:
     raise AssertionError(f"location 块没有闭合: {opener}")
 
 
+def _nginx_regex_to_python(pattern: str) -> str:
+    """把 nginx PCRE 的命名捕获写成 Python re 认的写法。
+
+    nginx 用 `(?<name>...)`，Python 只认 `(?P<name>...)`。不改的话，任何带命名
+    捕获的 location 都会让这里抛 re.error，而不是悄悄选错 owner。
+    """
+    return re.sub(r"\(\?<([A-Za-z_][A-Za-z0-9_]*)>", r"(?P<\1>", pattern)
+
+
 def _nginx_request_owner(config: str, method: str, uri: str) -> str:
     """Select from shipped flat locations/maps, without starting nginx.
 
@@ -515,7 +524,11 @@ def _nginx_request_owner(config: str, method: str, uri: str) -> str:
                 item
                 for item in locations
                 if item[0] in ("~", "~*")
-                and re.search(item[1], path, re.I if item[0] == "~*" else 0)
+                and re.search(
+                    _nginx_regex_to_python(item[1]),
+                    path,
+                    re.I if item[0] == "~*" else 0,
+                )
             ),
             prefix,
         )
@@ -687,6 +700,68 @@ def test_runtime_nginx_daemon_websocket_and_raw_downloads() -> None:
         location = _location_block(routes, f"location ~ {route} {{")
         assert "proxy_pass $ba_get;" in location
         assert "include /etc/nginx/blade-agent-proxy.conf;" in location
+
+
+def test_runtime_nginx_serves_daemon_binaries_without_python() -> None:
+    """13MB 的连接程序必须由 nginx 发盘，不能回到 uvicorn。
+
+    走过 FileResponse 时每个下载都在线程池里逐块 read + send，一次 13MB 就占住
+    一个 worker 好几秒；用户看到的是 wget / Invoke-WebRequest 慢，而浏览器因为
+    多连接和本地缓存反而快。任何一个地方把这条请求转回 proxy_pass，都只会安静地
+    退回到那个慢得多的路径，不报错。
+    """
+    template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
+    download = _location_block(
+        template, "location ~ ^/api/daemon/download/(?<daemon_platform>"
+    )
+    assert "alias " in download
+    assert "${BLADE_AGENT_DAEMON_DIST_DIR}" in download
+    # ^~ 与 regex 的优先级不同，/api/daemon/ 的 gzip off 不会继承下来。
+    assert "gzip off;" in download
+    assert "proxy_pass" not in download
+    # 平台名不等于目录名/文件名：windows 是 blade.exe，x86_64 要归一成 amd64。
+    assert "if ($daemon_platform = windows)" in download
+    assert "if ($daemon_arch = x86_64)" in download
+    assert "$daemon_platform-$daemon_arch/$daemon_binary" in download
+    # 下载靠 Content-Disposition 触发，缺了浏览器会直接渲染而不是保存。
+    assert "Content-Disposition" in download
+
+    # 未知平台必须自己 404。Python 的下载路由已经删了，落回代理只会变成 502，
+    # 而这个地址是 CLI 自升级拼出来的。
+    assert "location /api/daemon/download/ { return 404; }" in template
+
+
+def test_local_nginx_serves_daemon_binaries_from_the_mounted_dist() -> None:
+    """本地 dev 没有 entrypoint 的 envsubst，这份 conf 只能写死挂载点。
+
+    start_server.sh 不起 nginx，本地要用 docker/nginx/docker-compose.local.yaml 那份。
+    两边路径必须一致：compose 把 dist 挂到 /usr/share/nginx/blade-cli-dist，这里就会
+    alias 到那里；改了一边忘了另一边，本地只会得到 404，而生产是好的。
+    """
+    config = APP_LOCALHOST_NGINX_CONFIG.read_text(encoding="utf-8")
+    download = _location_block(
+        config, "location ~ ^/api/daemon/download/(?<daemon_platform>"
+    )
+    assert "alias /usr/share/nginx/blade-cli-dist/" in download
+    assert "gzip off;" in download
+    assert "if ($daemon_platform = windows)" in download
+    assert "if ($daemon_arch = x86_64)" in download
+    assert "location /api/daemon/download/ { return 404; }" in config
+
+    compose = (
+        REPO_ROOT / "docker" / "nginx" / "docker-compose.local.yaml"
+    ).read_text(encoding="utf-8")
+    assert "builtin/clis/blade-cli/dist:/usr/share/nginx/blade-cli-dist" in compose
+
+
+def test_runtime_entrypoint_exports_daemon_dist_dir() -> None:
+    entrypoint = RUNTIME_ENTRYPOINT.read_text(encoding="utf-8")
+    assert "BLADE_AGENT_DAEMON_DIST_DIR" in entrypoint
+    # envsubst 的变量白名单是显式列出的，漏掉就会渲染成空字符串，alias 指向根目录。
+    envsubst_line = next(
+        line for line in entrypoint.splitlines() if line.startswith("envsubst ")
+    )
+    assert "${BLADE_AGENT_DAEMON_DIST_DIR}" in envsubst_line
 
 
 def test_runtime_nginx_drops_retired_phone_routes() -> None:

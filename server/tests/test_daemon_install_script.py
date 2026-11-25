@@ -16,18 +16,30 @@ def windows_script() -> str:
 
 def test_windows_never_downloads_onto_the_running_binary() -> None:
     script = windows_script()
-    assert "-OutFile $staged" in script
-    assert "-OutFile $target" not in script
+    assert '-o "$staged"' in script
+    assert '-o "$target"' not in script
 
 
 def test_windows_moves_the_running_binary_aside_before_replacing_it() -> None:
     # Windows 不让写正在运行的 exe，但允许改名。顺序必须是：下到 .new →
     # 把在跑的挪到 .old → 再把 .new 移到位。
     script = windows_script()
-    download = script.index("Invoke-WebRequest")
+    download = script.index("curl.exe")
     move_aside = script.index("Move-Item $target $backup")
     move_in = script.index("Move-Item $staged $target")
     assert download < move_aside < move_in
+
+
+def test_windows_downloads_with_curl_not_invoke_webrequest() -> None:
+    """Invoke-WebRequest 走 .NET 流式读取，13MB 的 exe 会卡在「正在接收 Web 数据流」。
+
+    curl.exe 是 Win10 1803+ 自带，和浏览器直下同一量级；退回去只会静默地变慢。
+    """
+    script = windows_script()
+    assert "curl.exe" in script
+    assert "Invoke-WebRequest" not in script
+    # curl 失败时 PowerShell 默认不报错，必须自己查退出码，否则会把空文件当成安装成功。
+    assert "$LASTEXITCODE" in script
 
 
 def test_windows_tells_the_user_what_to_do_when_the_binary_is_locked() -> None:
