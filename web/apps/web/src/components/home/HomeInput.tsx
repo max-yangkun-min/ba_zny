@@ -108,7 +108,6 @@ interface HomeInputProps {
   onValueChange?: (text: string) => void
   isAppDevMode?: boolean
   onClearAppDevMode?: () => void
-  lite?: boolean
   fixedTopicId?: string
   insertion?: { text?: string; asset?: TopicAssetRef } | null
   onInsertionConsumed?: () => void
@@ -183,20 +182,12 @@ const GUIDING_PLACEHOLDERS = [
   "需要定期跟进的日报、竞品动态或数据巡检，交给我定时自动完成…",
 ] as const
 
-const LITE_GUIDING_PLACEHOLDERS = [
-  "今天帮你做些什么？输入 @ 引用文件与知识库，或直接把任务交给我",
-  "把合同、制度或长文档发给我，逐条审阅风险点并生成修改建议…",
-  "上传零散表格或业务数据，自动清洗汇总并输出可视化分析报告…",
-  "告诉我汇报主题与对象，快速起草方案大纲、周报或演示文稿…",
-] as const
-
 export function HomeInput({
   onSend,
   value,
   onValueChange,
   isAppDevMode = false,
   onClearAppDevMode,
-  lite = false,
   fixedTopicId,
   insertion,
   onInsertionConsumed,
@@ -775,12 +766,11 @@ export function HomeInput({
     useVoiceInput,
   })
   const { isRecording, level: voiceLevel } = voice
-  const guidingPrompts = lite ? LITE_GUIDING_PLACEHOLDERS : GUIDING_PLACEHOLDERS
   const showGuidingPlaceholder =
     isEditorEmpty && !isComposing && draft.length === 0 && !isRecording
 
   useEffect(() => {
-    if (!showGuidingPlaceholder || guidingPrompts.length <= 1) {
+    if (!showGuidingPlaceholder) {
       setLeavingPromptIndex(null)
       return
     }
@@ -792,13 +782,13 @@ export function HomeInput({
     let clearLeaveTimer: number | null = null
     const interval = window.setInterval(() => {
       setPromptIndex((current) => {
-        const currentBounded = current % guidingPrompts.length
+        const currentBounded = current % GUIDING_PLACEHOLDERS.length
         setLeavingPromptIndex(currentBounded)
         if (clearLeaveTimer !== null) window.clearTimeout(clearLeaveTimer)
         clearLeaveTimer = window.setTimeout(() => {
           setLeavingPromptIndex(null)
         }, 400)
-        return (currentBounded + 1) % guidingPrompts.length
+        return (currentBounded + 1) % GUIDING_PLACEHOLDERS.length
       })
     }, 4200)
 
@@ -806,11 +796,7 @@ export function HomeInput({
       window.clearInterval(interval)
       if (clearLeaveTimer !== null) window.clearTimeout(clearLeaveTimer)
     }
-  }, [guidingPrompts.length, showGuidingPlaceholder])
-
-  useEffect(() => {
-    if (lite) setIsPlanningMode(false)
-  }, [lite])
+  }, [showGuidingPlaceholder])
 
   const handleSend = async () => {
     if (isSubmitting || (!isAppDevMode && (checkingPlugin || configuringPlugin))) {
@@ -861,8 +847,8 @@ export function HomeInput({
       const outcome = await onSend(
         text,
         attachments,
-        lite ? false : isPlanningMode,
-        lite ? false : isAppDevMode,
+        isPlanningMode,
+        isAppDevMode,
         selectedModel || null,
         thinkingAvailable && selectedReasoningLevel ? true : undefined,
         thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
@@ -899,7 +885,7 @@ export function HomeInput({
   const hasTopAddon =
     ((!isModelLoading || bannerModelPickerOpen) && !hasAvailableModel) ||
     attachments.length > 0 ||
-    (!lite && isAppDevMode)
+    isAppDevMode
   const showWorkspaceTray = !isAppDevMode && fixedTopicId === undefined
   const visibleTopics = (topics.data ?? []).filter((topic) => topic.initiator !== "sdk")
   const selectedTopicName = selectedTopicId
@@ -1033,9 +1019,9 @@ export function HomeInput({
           </div>
         ) : null)
 
-  const activePrompt = guidingPrompts[promptIndex % guidingPrompts.length]
+  const activePrompt = GUIDING_PLACEHOLDERS[promptIndex % GUIDING_PLACEHOLDERS.length]
   const leavingPrompt =
-    leavingPromptIndex !== null ? guidingPrompts[leavingPromptIndex % guidingPrompts.length] : null
+    leavingPromptIndex !== null ? GUIDING_PLACEHOLDERS[leavingPromptIndex % GUIDING_PLACEHOLDERS.length] : null
 
   return (
     <>
@@ -1076,7 +1062,7 @@ export function HomeInput({
                   />
                 </div>
               ) : null}
-              {!lite && isAppDevMode ? (
+              {isAppDevMode ? (
                 <div className="flex items-center">
                   <div className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground">
                     <Code2 size={13} aria-hidden="true" />
@@ -1227,43 +1213,40 @@ export function HomeInput({
                       excludedComputers={excludedComputers}
                       onExcludedComputersChange={setExcludedComputers}
                     />
-                    {!lite ? (
-                      <SkillActionMenu
-                        open={actionSubmenu === "skills"}
-                        onOpenChange={(open) => setSubmenuOpen("skills", open)}
-                        renderMode={resolveSkillVisibilityMode(useRenderModeStore.getState())}
-                        disabled={isSubmitting}
-                        onManage={() => {
-                          setActionMenuOpen(false)
-                          navigate("/skills")
-                        }}
-                        onSelect={(item) => {
-                          if (item.type !== "skill") return
-                          setActionMenuOpen(false)
-                          editorRef.current
-                            ?.chain()
-                            .insertContent([
-                              {
-                                type: "skillMention",
-                                attrs: {
-                                  skillId: item.skillId,
-                                  displayName: skillDisplayName(item),
-                                  description: item.description,
-                                  local: item.local !== false,
-                                  installed: item.installed !== false,
-                                },
+                    <SkillActionMenu
+                      open={actionSubmenu === "skills"}
+                      onOpenChange={(open) => setSubmenuOpen("skills", open)}
+                      renderMode={resolveSkillVisibilityMode(useRenderModeStore.getState())}
+                      disabled={isSubmitting}
+                      onManage={() => {
+                        setActionMenuOpen(false)
+                        navigate("/skills")
+                      }}
+                      onSelect={(item) => {
+                        if (item.type !== "skill") return
+                        setActionMenuOpen(false)
+                        editorRef.current
+                          ?.chain()
+                          .insertContent([
+                            {
+                              type: "skillMention",
+                              attrs: {
+                                skillId: item.skillId,
+                                displayName: skillDisplayName(item),
+                                description: item.description,
+                                local: item.local !== false,
+                                installed: item.installed !== false,
                               },
-                              { type: "text", text: " " },
-                            ])
-                            .run()
-                        }}
-                      />
-                    ) : null}
+                            },
+                            { type: "text", text: " " },
+                          ])
+                          .run()
+                      }}
+                    />
 
                   <button type="button" onClick={() => editorRef.current?.chain().focus().insertContent("@").run()} className="block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-accent">引用文件</button>
                 </ComposerControlMenu>,
-                mode: !lite ? <ComposerControlMenu label="模式" icon={<Settings2 size={16} />}>                          {modeControls}
-</ComposerControlMenu> : null,
+                mode: <ComposerControlMenu label="模式" icon={<Settings2 size={16} />}>{modeControls}</ComposerControlMenu>,
                 model: modelControl,
                 workspace: workspaceControl,
                 voice: (voiceControl),
@@ -1316,52 +1299,48 @@ export function HomeInput({
                       excludedComputers={excludedComputers}
                       onExcludedComputersChange={setExcludedComputers}
                     />
-                    {!lite ? (
-                      <SkillActionMenu
-                        open={actionSubmenu === "skills"}
-                        onOpenChange={(open) => setSubmenuOpen("skills", open)}
-                        renderMode={resolveSkillVisibilityMode(useRenderModeStore.getState())}
-                        disabled={isSubmitting}
-                        onManage={() => {
-                          setActionMenuOpen(false)
-                          navigate("/skills")
-                        }}
-                        onSelect={(item) => {
-                          if (item.type !== "skill") return
-                          setActionMenuOpen(false)
-                          editorRef.current
-                            ?.chain()
-                            .insertContent([
-                              {
-                                type: "skillMention",
-                                attrs: {
-                                  skillId: item.skillId,
-                                  displayName: skillDisplayName(item),
-                                  description: item.description,
-                                  local: item.local !== false,
-                                  installed: item.installed !== false,
-                                },
+                    <SkillActionMenu
+                      open={actionSubmenu === "skills"}
+                      onOpenChange={(open) => setSubmenuOpen("skills", open)}
+                      renderMode={resolveSkillVisibilityMode(useRenderModeStore.getState())}
+                      disabled={isSubmitting}
+                      onManage={() => {
+                        setActionMenuOpen(false)
+                        navigate("/skills")
+                      }}
+                      onSelect={(item) => {
+                        if (item.type !== "skill") return
+                        setActionMenuOpen(false)
+                        editorRef.current
+                          ?.chain()
+                          .insertContent([
+                            {
+                              type: "skillMention",
+                              attrs: {
+                                skillId: item.skillId,
+                                displayName: skillDisplayName(item),
+                                description: item.description,
+                                local: item.local !== false,
+                                installed: item.installed !== false,
                               },
-                              { type: "text", text: " " },
-                            ])
-                            .run()
-                        }}
-                      />
-                    ) : null}
-                    {!lite ? (
-                      <InputActionSubmenu
-                        label="更多选项"
-                        icon={<Settings2 size={16} aria-hidden="true" />}
-                        open={actionSubmenu === "mode"}
-                        onOpenChange={(open) => setSubmenuOpen("mode", open)}
-                        disabled={isSubmitting}
-                      >
-                        <div className="flex flex-col gap-0.5 py-0.5 text-xs">
-                          {modeControls}
-                          {modelControl}
-                        </div>
-                      </InputActionSubmenu>
-                    ) : null}
+                            },
+                            { type: "text", text: " " },
+                          ])
+                          .run()
+                      }}
+                    />
+                    <InputActionSubmenu
+                      label="更多选项"
+                      icon={<Settings2 size={16} aria-hidden="true" />}
+                      open={actionSubmenu === "mode"}
+                      onOpenChange={(open) => setSubmenuOpen("mode", open)}
+                      disabled={isSubmitting}
+                    >
+                      <div className="flex flex-col gap-0.5 py-0.5 text-xs">
+                        {modeControls}
+                        {modelControl}
+                      </div>
+                    </InputActionSubmenu>
                     {fixedTopicId === undefined ? (
                       <>
                         <div className="my-1 border-t border-border" />

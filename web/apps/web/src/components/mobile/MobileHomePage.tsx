@@ -9,7 +9,7 @@ import { SiteVisitsBadge } from "../layout/SiteVisitsBadge"
 import { MobileScenarioCards } from "./MobileScenarioCards"
 import { MobileShell } from "./MobileShell"
 
-export function MobileHomePage({ lite = false }: { lite?: boolean }) {
+export function MobileHomePage() {
   const clearActiveSession = useSessionStore((state) => state.clearActiveSession)
   const createSession = useCreateSession()
   const [draft, setDraft] = useState("")
@@ -27,15 +27,10 @@ export function MobileHomePage({ lite = false }: { lite?: boolean }) {
       <SiteNoticeBanner className="mx-3 mt-2 shrink-0" scrollBody />
       <div className="flex min-h-0 flex-1 flex-col justify-center gap-5 overflow-y-auto px-4 py-6 [&_h1]:text-[22px]">
         <GreetingHeader />
-        {!lite ? <MobileScenarioCards
-            onSelectPrompt={(prompt) => {
-              setDraft(prompt)
-            }}
-          /> : null}
+        <MobileScenarioCards onSelectPrompt={setDraft} />
       </div>
       <div className="ba-mobile-home-input mobile-input-compact border-t border-border bg-background px-3 pt-1.5 pb-[calc(env(safe-area-inset-bottom)+6px)]">
         <HomeInput
-          lite={lite}
           value={draft}
           onValueChange={setDraft}
           onSend={(

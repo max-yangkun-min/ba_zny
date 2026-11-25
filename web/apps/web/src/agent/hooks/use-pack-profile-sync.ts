@@ -1,4 +1,3 @@
-import { applyStyleDetail } from "@/stores/render-mode-store"
 import { useEffect } from "react"
 import { getClient } from "../api/client"
 import { useAuthStore } from "../stores/auth-store"
@@ -9,9 +8,8 @@ import { canRevealRightTab } from "../lib/right-tab-registry"
 
 export function usePackProfileSync(ready: boolean) {
   const userId = useAuthStore((state) => state.user?.id)
-  useEffect(() => usePackProfileStore.subscribe((state,previous) => {
+  useEffect(() => usePackProfileStore.subscribe((state) => {
     if (!state.profile) return
-    applyStyleDetail(state.profile.appearance.detail, Boolean(previous.profile && previous.profile.style.name !== state.profile.style.name))
     const ui = useUiStore.getState()
     useUiStore.setState({ rightPanelUnreadTabs: ui.rightPanelUnreadTabs.filter(canRevealRightTab) })
   }), [])

@@ -1,4 +1,3 @@
-import { applyStyleDetail } from "@/stores/render-mode-store"
 import { useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import type { PackProfile, StyleSummary } from "@blade-hq/agent-client"
@@ -48,7 +47,6 @@ export function PackSettingsPanel() {
     try {
       const next = await work()
       if (useAuthStore.getState().user?.id !== userId) return
-      if (message.startsWith("已更换") || message === "已回到清爽版") applyStyleDetail(next.appearance.detail,true)
       usePackProfileStore.setState({ profile: next, error: null })
       await queryClient.invalidateQueries({ queryKey: key })
       toast.success(message)

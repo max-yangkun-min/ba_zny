@@ -104,7 +104,7 @@ describe("SkillStatusBar", () => {
   })
 })
 
-it("普通和精简视角隐藏内置技能及数量，切到开发者视角立即恢复", async () => {
+it("普通视角隐藏内置技能及数量，切到开发者视角立即恢复", async () => {
   await render()
   expect(container.textContent).toContain("已加载 1 个技能")
   expect(container.textContent).toContain("我的技能")
@@ -115,7 +115,7 @@ it("普通和精简视角隐藏内置技能及数量，切到开发者视角立�
   expect(container.textContent).toContain("已加载 2 个技能")
   expect(container.textContent).toContain("Platform helper")
   expect(container.textContent).toContain("上下文统计不可用")
-  setTestRenderMode("lite")
+  setTestRenderMode("normal")
   act(() => root.render(ui("s1")))
   expect(container.textContent).toContain("已加载 1 个技能")
   expect(container.textContent).not.toContain("Platform helper")

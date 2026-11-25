@@ -932,7 +932,6 @@ export function ChatInput({
   slotBelowActions,
   initialDraft,
   initialDraftKey,
-  lite = false,
   canCreateBoardTask = false,
 }: ChatInputProps) {
   const developer = useChatRenderMode() === "developer"
@@ -2087,7 +2086,6 @@ export function ChatInput({
                   </button>
                 ) : null)
   const customPlacement = hasCustomComposerPlacement(controlPlacement)
-  const hasMoreOptions = !lite
 
   const showQueueShortcut = Boolean(input.trim()) && !isSendDisabled && !isStopping && !isRecording &&
     (!isStreaming || (queueWhileRunning && !hasRunningSendBlockers()))
@@ -2096,10 +2094,10 @@ export function ChatInput({
     <>
       <div className={`px-5 pb-3 pt-0 ${className ?? ""}`}>
         <div className={`mx-auto ${maxWidthClassName} ${innerClassName ?? ""}`}>
-          {(statusBarAddon || (!lite && activeSessionId)) ? (
+          {(statusBarAddon || activeSessionId) ? (
             <div className="mb-2 flex flex-wrap items-center gap-2 empty:mb-0">
               {statusBarAddon}
-              {!lite && activeSessionId ? (
+              {activeSessionId ? (
                 <BackgroundTasksPill sessionId={activeSessionId} />
               ) : null}
             </div>
@@ -2318,10 +2316,10 @@ export function ChatInput({
                     <button type="button" onClick={() => editor?.chain().focus().insertContent("@").run()} className="block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-[hsl(var(--accent))]">引用文件</button>
                     <button type="button" onClick={() => editor?.chain().focus().insertContent("/").run()} className="block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-[hsl(var(--accent))]">选择技能</button>
                   </ComposerControlMenu>,
-                  mode: !lite ? <ComposerControlMenu label="模式" icon={<SlidersHorizontal size={16} />}>{modeControls}</ComposerControlMenu> : null,
+                  mode: <ComposerControlMenu label="模式" icon={<SlidersHorizontal size={16} />}>{modeControls}</ComposerControlMenu>,
                   model: modelControl,
                   voice: (voiceControl),
-                }} moreContent={!lite && ((onCommand && canCreateBoardTask) || activeSessionId) ? (
+                }} moreContent={((onCommand && canCreateBoardTask) || activeSessionId) ? (
                   <>
                     {onCommand && canCreateBoardTask ? (
                       <PopoverPrimitive.Close asChild>
@@ -2389,55 +2387,51 @@ export function ChatInput({
                         if (open) setMoreOptionsOpen(false)
                       }}
                     />
-                    {hasMoreOptions ? (
-                      <>
-                        <div className="my-1 h-px bg-[hsl(var(--border)/0.75)]" />
-                        <InputActionSubmenu
-                          label="更多选项"
-                          icon={<SlidersHorizontal size={16} aria-hidden="true" />}
-                          open={moreOptionsOpen}
-                          onOpenChange={(open) => {
-                            setMoreOptionsOpen(open)
-                            if (open) setConnectMenuOpen(false)
-                          }}
-                        >
-                          <div className="flex flex-col gap-0.5 py-0.5 text-xs">
-                            {onCommand && canCreateBoardTask && !lite ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setMoreOptionsOpen(false)
-                                  setActionMenuOpen(false)
-                                  void onCommand("create_board_task")
-                                }}
-                                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs transition-colors hover:bg-[hsl(var(--accent))]"
-                              >
-                                <ListPlus size={14} className="shrink-0" />
-                                <span>创建后台任务</span>
-                              </button>
-                            ) : null}
-                            {modeControls}
-                            {modelControl}
-                            {activeSessionId && moreOptionsOpen ? (
-                              <div className="border-t border-[hsl(var(--border))] px-3 py-2.5">
-                                <SkillStatusBarComponent
-                                  sessionId={activeSessionId}
-                                  onOpenSkills={onOpenSkills}
-                                  vertical
-                                  className={skillStatusBarClassName}
-                                  innerClassName={skillStatusBarInnerClassName}
-                                />
-                                {composerHint ? (
-                                  <div className="mt-2 border-t border-[hsl(var(--border))] pt-2 text-[hsl(var(--muted-foreground))]">
-                                    {composerHint}
-                                  </div>
-                                ) : null}
+                    <div className="my-1 h-px bg-[hsl(var(--border)/0.75)]" />
+                    <InputActionSubmenu
+                      label="更多选项"
+                      icon={<SlidersHorizontal size={16} aria-hidden="true" />}
+                      open={moreOptionsOpen}
+                      onOpenChange={(open) => {
+                        setMoreOptionsOpen(open)
+                        if (open) setConnectMenuOpen(false)
+                      }}
+                    >
+                      <div className="flex flex-col gap-0.5 py-0.5 text-xs">
+                        {onCommand && canCreateBoardTask ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMoreOptionsOpen(false)
+                              setActionMenuOpen(false)
+                              void onCommand("create_board_task")
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs transition-colors hover:bg-[hsl(var(--accent))]"
+                          >
+                            <ListPlus size={14} className="shrink-0" />
+                            <span>创建后台任务</span>
+                          </button>
+                        ) : null}
+                        {modeControls}
+                        {modelControl}
+                        {activeSessionId && moreOptionsOpen ? (
+                          <div className="border-t border-[hsl(var(--border))] px-3 py-2.5">
+                            <SkillStatusBarComponent
+                              sessionId={activeSessionId}
+                              onOpenSkills={onOpenSkills}
+                              vertical
+                              className={skillStatusBarClassName}
+                              innerClassName={skillStatusBarInnerClassName}
+                            />
+                            {composerHint ? (
+                              <div className="mt-2 border-t border-[hsl(var(--border))] pt-2 text-[hsl(var(--muted-foreground))]">
+                                {composerHint}
                               </div>
                             ) : null}
                           </div>
-                        </InputActionSubmenu>
-                      </>
-                    ) : null}
+                        ) : null}
+                      </div>
+                    </InputActionSubmenu>
                   </PopoverPrimitive.Content>
                   </PopoverPrimitive.Portal>
                 </PopoverPrimitive.Root>

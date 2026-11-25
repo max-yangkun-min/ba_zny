@@ -1,5 +1,4 @@
 import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
-import { useRenderModeStore } from "@/stores/render-mode-store"
 import { useMemo } from "react"
 import type { PackProfile } from "@blade-hq/agent-client"
 import type { LucideIcon } from "lucide-react"
@@ -281,9 +280,7 @@ function useNavTabs(profile: PackProfile | null): ResolvedNavTab[] {
 
 /** The profile supplies ordering, including fixed administrator links and the
  * optional store slot. Renderer availability and labels still come from tabs. */
-export function resolveNavEntries(tabs: ResolvedNavTab[], profile: PackProfile | null, search = typeof window === "undefined" ? "" : window.location.search): NavEntry[] {
-  // URL lite is the established embedding mode; style lite only reduces detail.
-  if (new URLSearchParams(search).get("render_mode")==="lite") return []
+export function resolveNavEntries(tabs: ResolvedNavTab[], profile: PackProfile | null): NavEntry[] {
   const components = profile?.regions.nav ?? []
   const byId = new Map<string, ResolvedNavTab>()
   for (const component of components) {
@@ -307,10 +304,5 @@ export function resolveNavEntries(tabs: ResolvedNavTab[], profile: PackProfile |
 export function useNavEntries(): NavEntry[] {
   const profile = usePackProfileStore((state) => state.profile)
   const tabs = useNavTabs(profile)
-  const urlMode = useRenderModeStore(state=>state.urlRenderMode)
-  // A locally saved pre-style "lite" mode hid navigation. Keep that for existing
-  // users until they change style (which clears it); URL and developer view win.
-  const legacyLite = useRenderModeStore((state) => !state.developerView && state.legacyLite)
-  const mode = urlMode ?? (legacyLite ? "lite" : null)
-  return useMemo(() => resolveNavEntries(tabs, profile, mode ? `?render_mode=${mode}` : ""), [tabs, profile, mode])
+  return useMemo(() => resolveNavEntries(tabs, profile), [tabs, profile])
 }

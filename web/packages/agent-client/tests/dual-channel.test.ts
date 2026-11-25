@@ -169,17 +169,17 @@ describe("双通道等价性", () => {
 
   it("没有 token 增量时从完整响应构建文本", () => {
     const updates = new ClientProjectionBuilder().processBatch([
-      { type: "loop:turn", payload: { loop_name: "root", turn_id: "lite-turn" } },
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "unstreamed-turn" } },
       {
         type: "llm:response:done",
         payload: { loop_name: "root", content: "一次性完整回复", tool_calls: [] },
       },
     ])
     const final = updates.find(
-      (update) => update.kind === "upsert" && update.turn.turn_id === "lite-turn",
+      (update) => update.kind === "upsert" && update.turn.turn_id === "unstreamed-turn",
     )
 
-    if (!final || final.kind !== "upsert") throw new Error("missing lite turn")
+    if (!final || final.kind !== "upsert") throw new Error("missing unstreamed turn")
     expect(final.turn.status).toBe("completed")
     expect(final.turn.blocks).toEqual([{ type: "text", content: "一次性完整回复" }])
   })
@@ -267,7 +267,7 @@ describe("双通道等价性", () => {
     const updates = new ClientProjectionBuilder().processBatch([
       {
         type: "loop:turn",
-        payload: { loop_name: "root", turn_id: "interrupted-lite-turn" },
+        payload: { loop_name: "root", turn_id: "interrupted-unstreamed-turn" },
       },
       {
         type: "llm:content:complete",
@@ -277,7 +277,7 @@ describe("双通道等价性", () => {
     ])
     const final = updates.find(
       (update) =>
-        update.kind === "upsert" && update.turn.turn_id === "interrupted-lite-turn",
+        update.kind === "upsert" && update.turn.turn_id === "interrupted-unstreamed-turn",
     )
 
     if (!final || final.kind !== "upsert") throw new Error("missing interrupted turn")

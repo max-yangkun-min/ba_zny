@@ -1148,3 +1148,64 @@ def test_model_label_avoids_collision_with_configured_id_suffix() -> None:
     assert len(set(labels)) == 3
     assert labels[2] == "助手 (one)"
     assert [option.id for option in result.models] == ["one", "two", "three"]
+
+
+def test_get_models_config_populates_thinking_when_startup_profiles_only_have_fallback(
+    monkeypatch,
+) -> None:
+    """启动期跳过网关拉取时，后续实时目录发现的模型也必须拿到 thinkingAvailable 和档位。"""
+    from types import SimpleNamespace
+    from blade_agent.host.llm.config import EngineConfig
+    from blade_agent.server import deps
+    from blade_agent.server.runtime_model_config import RuntimeModelSettings
+
+    route_id = "default::deepseek-4.1-flash"
+    settings = RuntimeModelSettings(
+        service_config=EngineConfig(
+            model="deepseek-4.1-flash",
+            base_url="http://gateway.test:30000/v1",
+            api_key="",
+        ),
+        active_provider_id="default",
+        auth_mode="current_user",
+    )
+    catalog = EffectiveModelCatalog(
+        models=(
+            EffectiveModel(
+                id=route_id,
+                model_id="deepseek-4.1-flash",
+                provider_id="default",
+                supports_reasoning=True,
+                reasoning_effort_map={"low": "low", "high": "high"},
+            ),
+        )
+    )
+    # 模拟启动期仅初始化了兜底 profile（没有 enable_thinking / reasoning_effort_map）
+    fallback_profile = EngineConfig(model="deepseek-4.1-flash").create_profile()
+    fake_engine = SimpleNamespace(
+        _config=settings.service_config,
+        _profile=fallback_profile,
+        configured_model_profiles=lambda: (fallback_profile,),
+    )
+    monkeypatch.setattr(deps, "_engine", fake_engine)
+    monkeypatch.setattr(deps, "get_engine", lambda: fake_engine)
+    monkeypatch.setattr(deps, "get_startup_model_config", lambda: settings.service_config)
+    monkeypatch.setattr(
+        deps,
+        "get_runtime_model_config_store",
+        lambda: SimpleNamespace(load_settings=lambda _cfg: settings),
+    )
+    monkeypatch.setattr(
+        deps,
+        "get_model_catalog_service",
+        lambda: SimpleNamespace(get=lambda _settings, user_auth=None: catalog),
+    )
+
+    result = config.get_models_config(user_auth=("pat-token", {}))
+
+    assert result.thinkingAvailable is True
+    assert len(result.models) == 1
+    option = result.models[0]
+    assert option.id == route_id
+    assert option.thinkingAvailable is True
+    assert option.reasoningLevels == ["low", "high"]

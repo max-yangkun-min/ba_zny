@@ -22,7 +22,7 @@ const mockBladeClient = {
   },
 } as unknown as BladeClient
 
-const liteListState = vi.hoisted(() => ({
+const messageListState = vi.hoisted(() => ({
   onLoadOlder: undefined as ((beforeCommit?: () => void) => Promise<boolean>) | undefined,
   historyLoadRevision: 0,
 }))
@@ -60,13 +60,13 @@ const virtualizerStub = (() => ({}) as ChatVirtualizer) as () => ChatVirtualizer
 vi.mock("../../src/chat/ConnectionBanner", () => ({ ConnectionBanner: () => null }))
 vi.mock("../../src/chat/SessionReplayBar", () => ({ SessionReplayBar: () => null }))
 vi.mock("../../src/chat/CurrentPlanPanel", () => ({ CurrentPlanPanel: () => null }))
-vi.mock("../../src/chat/LiteMessageList", () => ({
-  LiteMessageList: (props: {
+vi.mock("../../src/chat/MessageList", () => ({
+  MessageList: (props: {
     onLoadOlder?: (beforeCommit?: () => void) => Promise<boolean>
     historyLoadRevision?: number
   }) => {
-    liteListState.onLoadOlder = props.onLoadOlder
-    liteListState.historyLoadRevision = props.historyLoadRevision ?? 0
+    messageListState.onLoadOlder = props.onLoadOlder
+    messageListState.historyLoadRevision = props.historyLoadRevision ?? 0
     return <div>消息列表</div>
   },
 }))
@@ -92,8 +92,8 @@ let container: HTMLDivElement
 let root: Root
 
 beforeEach(() => {
-  liteListState.onLoadOlder = undefined
-  liteListState.historyLoadRevision = 0
+  messageListState.onLoadOlder = undefined
+  messageListState.historyLoadRevision = 0
   chatWiring.send.mockClear()
   chatWiring.inputProps = undefined
   setTestEnvironment({ Composer: ComposerStub, useVirtualizer: virtualizerStub })
@@ -132,14 +132,14 @@ describe("ChatPanel", () => {
   it("后台整理在普通输入框里保持处理中和取消状态", () => {
     const session = fakeSession("compacting-session")
     act(() => session.update({ activeCompaction: { compaction_id: "cmp-1", turn_id: "cmp-1", status: "streaming" } }))
-    act(() => renderPanel(<ChatPanel sessionId="compacting-session" renderMode="lite" />))
+    act(() => renderPanel(<ChatPanel sessionId="compacting-session" />))
     expect(chatWiring.inputProps?.isStreaming).toBe(true)
     expect(chatWiring.inputProps?.isCompacting).toBe(true)
     expect(chatWiring.inputProps?.onStop).toEqual(expect.any(Function))
   })
   it("会话投影尚未初始化时仍能稳定渲染", () => {
     expect(() => {
-      act(() => renderPanel(<ChatPanel sessionId="new-session" renderMode="lite" />))
+      act(() => renderPanel(<ChatPanel sessionId="new-session" />))
     }).not.toThrow()
 
     expect(container.textContent).toContain("消息列表")
@@ -148,32 +148,32 @@ describe("ChatPanel", () => {
   it("游标更新与修复恢复时保持回调稳定并重试观察", () => {
     const s1 = fakeSession("s1")
     fakeSession("s2")
-    act(() => renderPanel(<ChatPanel sessionId="s1" renderMode="lite" />))
-    expect(liteListState.onLoadOlder).toBeUndefined()
+    act(() => renderPanel(<ChatPanel sessionId="s1" />))
+    expect(messageListState.onLoadOlder).toBeUndefined()
 
     act(() => s1.update({ nextBefore: "older-anchor", historyRevision: 1 }))
-    const first = liteListState.onLoadOlder
+    const first = messageListState.onLoadOlder
     expect(first).toEqual(expect.any(Function))
 
     act(() => s1.update({ nextBefore: "oldest-anchor" }))
-    expect(liteListState.onLoadOlder).toBe(first)
-    expect(liteListState.historyLoadRevision).toBe(1)
+    expect(messageListState.onLoadOlder).toBe(first)
+    expect(messageListState.historyLoadRevision).toBe(1)
 
     act(() => s1.update({ nextBefore: null }))
-    expect(liteListState.onLoadOlder).toBe(first)
-    expect(liteListState.historyLoadRevision).toBe(1)
+    expect(messageListState.onLoadOlder).toBe(first)
+    expect(messageListState.historyLoadRevision).toBe(1)
 
     act(() => s1.update({ nextBefore: "repaired-anchor", historyRevision: 2 }))
-    expect(liteListState.onLoadOlder).toBe(first)
-    expect(liteListState.historyLoadRevision).toBe(2)
+    expect(messageListState.onLoadOlder).toBe(first)
+    expect(messageListState.historyLoadRevision).toBe(2)
 
     act(() => s1.update({ nextBefore: null }))
 
-    act(() => renderPanel(<ChatPanel sessionId="s2" renderMode="lite" />))
-    expect(liteListState.onLoadOlder).toBeUndefined()
+    act(() => renderPanel(<ChatPanel sessionId="s2" />))
+    expect(messageListState.onLoadOlder).toBeUndefined()
 
-    act(() => renderPanel(<ChatPanel sessionId="s1" renderMode="lite" />))
-    expect(liteListState.onLoadOlder).toBeUndefined()
+    act(() => renderPanel(<ChatPanel sessionId="s1" />))
+    expect(messageListState.onLoadOlder).toBeUndefined()
   })
 })
 
@@ -228,7 +228,7 @@ describe("ChatPanel 队列面板", () => {
     }
 
     fakeSession("queue-session")
-    act(() => renderPanel(<ChatPanel sessionId="queue-session" renderMode="lite" />))
+    act(() => renderPanel(<ChatPanel sessionId="queue-session" />))
 
     expect(container.textContent).toContain("待执行 · 1")
     expect(container.textContent).toContain("补一条日志")
@@ -255,7 +255,7 @@ describe("ChatPanel 队列面板", () => {
     }
 
     fakeSession("queue-session")
-    act(() => renderPanel(<ChatPanel sessionId="queue-session" renderMode="lite" />))
+    act(() => renderPanel(<ChatPanel sessionId="queue-session" />))
 
     expect(chatWiring.inputProps?.mergesWithPanelAbove).toBe(true)
     expect(chatWiring.inputProps?.maxWidthClassName).toContain(
@@ -265,7 +265,7 @@ describe("ChatPanel 队列面板", () => {
 
   it("输入框默认发送引导消息", async () => {
     fakeSession("queue-session")
-    act(() => renderPanel(<ChatPanel sessionId="queue-session" renderMode="lite" />))
+    act(() => renderPanel(<ChatPanel sessionId="queue-session" />))
 
     expect(chatWiring.inputProps?.queueWhileRunning).toBe(true)
     const onSend = chatWiring.inputProps?.onSend as ComposerProps["onSend"]
@@ -289,7 +289,7 @@ describe("ChatPanel 队列面板", () => {
     }
 
     fakeSession("queue-session")
-    act(() => renderPanel(<ChatPanel sessionId="queue-session" renderMode="lite" />))
+    act(() => renderPanel(<ChatPanel sessionId="queue-session" />))
 
     expect(container.textContent).not.toContain("待执行")
     expect(chatWiring.inputProps?.mergesWithPanelAbove).toBe(false)

@@ -216,13 +216,6 @@ describe("profile navigation", () => {
   })
 })
 
-it("keeps profile navigation for lite detail but hides it for URL lite embedding",()=>{
- const profile=originalProfile();profile.appearance.detail="lite"
- const tabs=resolveNavTabs([])
- expect(resolveNavEntries(tabs,profile).length).toBeGreaterThan(0)
- expect(resolveNavEntries(tabs,profile,"?render_mode=lite")).toEqual([])
-})
-
 it("lets the discussion style reveal the default-hidden room entry, keeping explicit administrator hides", () => {
   const profile = originalProfile()
   const room = profile.regions.nav.find(component => component.id === "nav.group-chat")!

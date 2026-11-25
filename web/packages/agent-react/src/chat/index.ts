@@ -27,7 +27,6 @@ export {
 export { FinalArtifactCards } from "./FinalArtifactCards"
 export { ImageLightbox } from "./ImageLightbox"
 export { LightComposer } from "./LightComposer"
-export { buildLiteRows, LiteMessageList } from "./LiteMessageList"
 export { MessageActions } from "./MessageActions"
 export { MessageContextPills } from "./MessageContextPills"
 export { MessageFileAttachmentList } from "./MessageFileAttachmentList"

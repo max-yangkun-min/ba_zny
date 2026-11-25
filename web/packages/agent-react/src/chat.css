@@ -87,7 +87,7 @@
  * `.blade-chat-table-wrapper` 这个 class，但那只是引擎自己 SDK 包
  * （`@blade-hq/agent-react`）样式表里的 scoped 规则，挂在
  * `.blade-chat-markdown` 之下——内置 Web 这边套的是 `.chat-prose`/
- * `.prose`/`.lite-chat-markdown` 这几套外壳，从来没有 `.blade-chat-markdown`，
+ * `.prose` 这几套外壳，从来没有 `.blade-chat-markdown`，
  * 那条规则永远匹配不上，得在这里再补一条不依赖外壳类名的全局规则。 */
 .blade-chat-table-wrapper {
   max-width: 100%;

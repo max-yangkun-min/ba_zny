@@ -83,7 +83,6 @@ export interface ComposerProps {
   initialDraft?: string
   initialDraftKey?: string
   /** 精简附加控件（精简渲染模式）。 */
-  lite?: boolean
 }
 
 export interface ChatViewComponents {

@@ -20,7 +20,7 @@ import { type ComponentPropsWithoutRef, type ComponentType, createContext, type 
 import { useSessionHandle } from "./session-source"
 import type { CodeBlockOverrides } from "../../components/markdown"
 
-export type ChatRenderMode = "normal" | "lite" | "developer"
+export type ChatRenderMode = "normal" | "developer"
 
 /** `@tanstack/react-virtual` 的 `useVirtualizer` 里消息列表用到的那一部分。 */
 export interface ChatVirtualItem {

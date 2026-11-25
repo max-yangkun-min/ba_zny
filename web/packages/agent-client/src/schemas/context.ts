@@ -124,7 +124,7 @@ export function getContextDisplayState(
  * 把一段渲染序列里连续的 Context 归成组。
  *
  * 入参是序列里每一项的 context kind，非 Context 项传 null；返回每一段连续
- * Context 的下标数组。纯下标运算，不认识任何 UI 类型，所以调试日志、Lite 视图
+ * Context 的下标数组。纯下标运算，不认识任何 UI 类型，所以调试日志、聊天视图
  * 和 SDK 卡片可以共用同一份分组判定，各自只管排版。
  */
 export function groupAdjacentContextRuns(

@@ -35,8 +35,10 @@ from blade_agent.server.model_catalog import (
     is_batch_only_model_id,
     resolve_platform_default,
 )
+from blade_agent.server.model_runtime import build_engine_model_config
 from blade_agent.server.runtime_model_config import (
     DEFAULT_PROVIDER_ID,
+    RuntimeModelSettings,
     startup_model_auth_mode,
 )
 from blade_agent.server.nav_config import NavTabSetting
@@ -146,10 +148,30 @@ def _clear_direct_service(config: ModelsConfig) -> None:
     ]
 
 
+def _merge_runtime_catalog_profiles(
+    profiles: tuple[LLMProfile, ...],
+    settings: RuntimeModelSettings,
+    catalog: EffectiveModelCatalog,
+) -> tuple[LLMProfile, ...]:
+    """Ensure every runtime catalog model has a profile derived from current settings.
+
+    Startup skips gateway discovery (`refresh_provider_ids=set()`), so
+    `engine.configured_model_profiles()` may only contain a fallback profile or
+    a stale subset when `/api/config/models` later fetches the live catalog.
+    """
+    by_route = {(profile.config_id or profile.model): profile for profile in profiles}
+    for item in catalog.models:
+        engine_config = build_engine_model_config(settings, item)
+        if engine_config is not None:
+            by_route[item.id] = engine_config.create_profile()
+    return tuple(by_route.values())
+
+
 def get_models_config(
     user_auth: tuple[str, dict[str, str]] | None = None,
 ) -> ModelsConfig:
     runtime_catalog: EffectiveModelCatalog | None = None
+    runtime_settings: RuntimeModelSettings | None = None
     service_provider_id = DEFAULT_PROVIDER_ID
     service_auth_mode: str = "current_user"
     engine = None
@@ -173,6 +195,7 @@ def get_models_config(
         default_model, _ = resolve_platform_default(settings, catalog)
         models = catalog.as_extracted_models()
         runtime_catalog = catalog
+        runtime_settings = settings
         base_url = settings.service_config.base_url
         service_provider_id = settings.active_provider_id
         service_auth_mode = settings.auth_mode
@@ -190,6 +213,10 @@ def get_models_config(
     if callable(configured_profiles):
         profiles = cast(Callable[[], tuple[LLMProfile, ...]], configured_profiles)()
     if runtime_catalog is not None:
+        if runtime_settings is not None:
+            profiles = _merge_runtime_catalog_profiles(
+                profiles, runtime_settings, runtime_catalog
+            )
         return _with_base_url(
             _build_runtime_models_config(
                 default_model,

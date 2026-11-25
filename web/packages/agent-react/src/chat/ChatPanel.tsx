@@ -32,7 +32,6 @@ import {
 } from "./customization"
 import { FollowupInteractionProvider, type FollowupInteractionEvent } from "./followup-interaction"
 import { LightComposer } from "./LightComposer"
-import { LiteMessageList } from "./LiteMessageList"
 import { MessageList as FullMessageList } from "./MessageList"
 import {
   ChatEnvironmentProvider,
@@ -120,8 +119,7 @@ export interface ChatPanelProps extends ChatViewCustomization {
   /** 是否允许在全宽桌面容器中拖拽对话栏左右导轨调宽（侧栏/浮窗/外部嵌入默认关闭）。 */
   resizableColumns?: boolean
   /**
-   * 开发者视图专用的输入框底部统计插槽。宿主（内置 Web 页面）注入；普通与精简视图不会调用它，
-   * 因此也不会发出统计请求。
+   * 输入框底部的用量统计插槽，由宿主按显示偏好注入。
    */
   renderComposerStats?: (sessionId: string) => ReactNode
 }
@@ -169,13 +167,9 @@ export function ChatPanel({
   const environment = useChatEnvironment()
   const globalRenderMode = useChatRenderMode()
   const requested = requestedRenderMode ?? globalRenderMode
-  const renderMode: ChatRenderMode =
-    requested === "lite" && !environment.useVirtualizer
-      ? "normal"
-      : requested === "developer" && !environment.DeveloperMessageList
-        ? "normal"
-        : requested
-  const lite = renderMode === "lite"
+  const renderMode = requested === "developer" && !environment.DeveloperMessageList
+    ? "normal"
+    : requested
   const developer = renderMode === "developer"
   const scopedEnvironment = useMemo(() => ({ ...environment, renderMode }), [environment, renderMode])
   const DeveloperMessageList = environment.DeveloperMessageList
@@ -356,7 +350,7 @@ export function ChatPanel({
   const Composer = components?.Composer ?? environment.Composer ?? LightComposer
   const errorMessage = externalError ?? stateError ?? preparationError?.message
   const messagesAreaRef = useRef<HTMLDivElement>(null)
-  const columnsResizable = Boolean(resizableColumns) && !developer && !lite
+  const columnsResizable = Boolean(resizableColumns) && !developer
   const { width: chatColumnWidth, setWidth: setChatColumnWidth, resetWidth: resetChatColumnWidth } =
     useChatColumnWidth(columnsResizable)
   const observedContainerWidth = useObservedContainerWidth(messagesAreaRef, columnsResizable)
@@ -385,9 +379,9 @@ export function ChatPanel({
     onCommand,
     canCreateBoardTask,
     canShareSession,
-    planPanel: !lite ? (
+    planPanel: (
       <CurrentPlanPanel sessionId={sessionId} className="border-b border-[hsl(var(--border))] px-4" />
-    ) : null,
+    ),
     maxWidthClassName: cn("max-w-[var(--blade-chat-width,780px)]", classNames?.chatInputInner),
     mergesWithPanelAbove: queuePanelVisible && !composerBanner,
     className: classNames?.chatInputRoot,
@@ -404,7 +398,6 @@ export function ChatPanel({
     slotBelowActions: renderComposerStats ? renderComposerStats(sessionId) : null,
     initialDraft,
     initialDraftKey,
-    lite,
   }
 
   return (
@@ -477,22 +470,6 @@ export function ChatPanel({
                   onRevealingChange={setIsRevealing}
                   isReplay={isReplay}
                 />
-              ) : lite ? (
-                <LiteMessageList
-                  key={sessionId}
-                  sessionId={sessionId}
-                  messages={messages}
-                  followup={postChatFollowup}
-                  isViewer={isViewer}
-                  isLoadingHistory={isLoadingHistory}
-                  onLoadOlder={onLoadOlder}
-                  historyLoadRevision={historyLoadRevision}
-                  isStreaming={isStreaming}
-                  sessionStatus={sessionStatus ?? undefined}
-                  resultFeedbackByEntry={resultFeedbackByEntry}
-                  onResultFeedbackSaved={handleResultFeedbackSaved}
-                  onAnswer={isViewer ? undefined : answerQuestion}
-                />
               ) : (
                 <FullMessageList
                   key={sessionId}
@@ -519,7 +496,7 @@ export function ChatPanel({
                 />
               )}
             </div>
-            {isViewer && !lite ? (
+            {isViewer ? (
               <CurrentPlanPanel
                 sessionId={sessionId}
                 readOnly

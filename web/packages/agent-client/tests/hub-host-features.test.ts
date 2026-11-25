@@ -177,42 +177,42 @@ describe("经验引用保留", () => {
   })
 })
 
-describe("token 订阅偏好（精简模式）", () => {
+describe("token 订阅偏好", () => {
   const tokensOf = (socket: FakeSocket, sessionId: string) =>
     socket.subscribes(sessionId).map((entry) => (entry.data as { internal_stream_tokens?: boolean }).internal_stream_tokens)
 
   it("没设置时订阅不带字段；设置后空闲会话立即按新偏好重订阅", async () => {
     const socket = new FakeSocket()
     const hub = new SessionHub(makeClient(socket).client)
-    await hub.connect("lite-1")
-    expect(tokensOf(socket, "lite-1")).toEqual([undefined])
+    await hub.connect("token-subscription-1")
+    expect(tokensOf(socket, "token-subscription-1")).toEqual([undefined])
 
     hub.setStreamTokens(false)
     await settle()
-    expect(tokensOf(socket, "lite-1")).toEqual([undefined, false])
+    expect(tokensOf(socket, "token-subscription-1")).toEqual([undefined, false])
 
-    await hub.connect("lite-2")
-    expect(tokensOf(socket, "lite-2")).toEqual([false])
+    await hub.connect("token-subscription-2")
+    expect(tokensOf(socket, "token-subscription-2")).toEqual([false])
   })
 
   it("运行中不切换，这一轮结束后再重订阅", async () => {
     const socket = new FakeSocket()
     const hub = new SessionHub(makeClient(socket).client)
     hub.setStreamTokens(true)
-    const session = await hub.connect("lite-3")
-    socket.fire("chat:start", { session_id: "lite-3" })
+    const session = await hub.connect("token-subscription-3")
+    socket.fire("chat:start", { session_id: "token-subscription-3" })
     expect(session.getState().isStreaming).toBe(true)
 
     hub.setStreamTokens(false)
     await settle()
-    expect(tokensOf(socket, "lite-3")).toEqual([true])
+    expect(tokensOf(socket, "token-subscription-3")).toEqual([true])
 
-    await hub.connect("lite-4")
-    expect(tokensOf(socket, "lite-4")).toEqual([false])
+    await hub.connect("token-subscription-4")
+    expect(tokensOf(socket, "token-subscription-4")).toEqual([false])
 
-    socket.fire("chat:end", { session_id: "lite-3", status: "completed" })
+    socket.fire("chat:end", { session_id: "token-subscription-3", status: "completed" })
     await settle()
-    expect(tokensOf(socket, "lite-3")).toEqual([true, false])
+    expect(tokensOf(socket, "token-subscription-3")).toEqual([true, false])
   })
 })
 

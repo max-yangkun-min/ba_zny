@@ -1,9 +1,8 @@
 import { create } from "zustand"
 
-export type RenderMode = "developer" | "normal" | "lite"
+export type RenderMode = "developer" | "normal"
 export type SessionChatViewMode = "chat" | "trajectory"
 
-export const RENDER_MODE_STORAGE_KEY = "blade-render-mode"
 export const RENDER_MODE_QUERY_KEY = "render_mode"
 export const DEVELOPER_VIEW_STORAGE_KEY = "blade-ui:developer-view"
 export const VIEW_QUERY_KEY = "view"
@@ -13,17 +12,9 @@ export const SHOW_BUILTIN_SKILLS_STORAGE_KEY = "blade-ui:show-builtin-skills"
 const isBrowser = typeof window !== "undefined"
 
 export function parseRenderMode(value: string | null | undefined): RenderMode | null {
-  if (value === "lite" || value === "normal" || value === "developer") return value
+  if (value === "normal" || value === "developer") return value
   if (value === "full") return "normal"
   return null
-}
-
-function readLegacyMode(): RenderMode | null {
-  try {
-    return isBrowser ? parseRenderMode(localStorage.getItem(RENDER_MODE_STORAGE_KEY)) : null
-  } catch {
-    return null
-  }
 }
 
 function readUrlRenderMode(search = isBrowser ? window.location.search : ""): RenderMode | null {
@@ -59,8 +50,6 @@ function writeBooleanStorage(key: string, value: boolean): void {
 
 export interface RenderModeState {
   developerView: boolean
-  legacyLite: boolean
-  styleDetail: "normal" | "lite"
   urlRenderMode: RenderMode | null
   /** Detail preference is independent of the per-session trajectory view. */
   renderMode: RenderMode
@@ -116,18 +105,16 @@ export function resolveSkillVisibilityMode(
 }
 
 function effectiveMode(
-  state: Pick<RenderModeState, "urlRenderMode" | "developerView" | "legacyLite" | "styleDetail">,
+  state: Pick<RenderModeState, "urlRenderMode" | "developerView">,
 ): RenderMode {
   return state.urlRenderMode ?? (
-    state.developerView ? "developer" : state.legacyLite ? "lite" : state.styleDetail
+    state.developerView ? "developer" : "normal"
   )
 }
 
 export const useRenderModeStore = create<RenderModeState>()((set) => {
   const detail = {
     developerView: readBooleanStorage(DEVELOPER_VIEW_STORAGE_KEY),
-    legacyLite: readLegacyMode() === "lite",
-    styleDetail: "normal" as const,
     urlRenderMode: readUrlRenderMode(),
   }
   return {
@@ -211,25 +198,6 @@ export function syncRenderModeFromUrl(search = isBrowser ? window.location.searc
     urlRenderMode,
     renderMode: effectiveMode({ ...state, urlRenderMode }),
   }))
-}
-
-/** Changing styles clears the supported legacy lite override, not other local preferences. */
-export function applyStyleDetail(detail: "normal" | "lite", changed = false) {
-  if (changed && isBrowser) {
-    try {
-      if (readLegacyMode() === "lite") localStorage.removeItem(RENDER_MODE_STORAGE_KEY)
-    } catch {
-      // Ignore storage access errors
-    }
-  }
-  useRenderModeStore.setState((state) => {
-    const legacyLite = changed ? false : state.legacyLite
-    return {
-      styleDetail: detail,
-      legacyLite,
-      renderMode: effectiveMode({ ...state, styleDetail: detail, legacyLite }),
-    }
-  })
 }
 
 if (isBrowser) {

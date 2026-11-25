@@ -40,10 +40,9 @@ it("开发者保留全部，退出后下一次补全隐藏内置项", async () =
     "platform",
     "my-skill",
   ])
-  expect(ids(await getSkillSuggestions("", { client, sessionId: "a", renderMode: "lite" }))).toEqual(["my-skill"])
 })
 
-it.each(["normal", "lite", "developer"] as const)("%s 搜索在服务端限额前过滤", async (renderMode) => {
+it.each(["normal", "developer"] as const)("%s 搜索在服务端限额前过滤", async (renderMode) => {
   await getSkillSuggestions("skill", { client, sessionId: "a", renderMode })
   const searches = json.mock.calls.map(([, path]) => path).filter((path) => path.startsWith("/api/skills/search"))
   expect(searches.at(-1)).toContain(`include_builtin=${renderMode === "developer"}`)
