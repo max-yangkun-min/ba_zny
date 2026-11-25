@@ -185,7 +185,7 @@ func TestPlatformScopeAndUnitRetention(t *testing.T) {
 			if err = s.SavePlatform(ctx, "style", style, files); err != nil {
 				t.Fatal(err)
 			}
-			unit := []byte(`{"name":"unit","kind":"unit","title":"单位","layout":[{"op":"hide","target":"nav.apps"}],"miniapps":[{"name":"case-desk","open":true}],"brand":{"product_name":"ignored"}}`)
+			unit := []byte(`{"name":"unit","kind":"unit","title":"单位","layout":[{"op":"hide","target":"nav.apps"}],"miniapps":[{"name":"roundtable","open":true}],"brand":{"product_name":"ignored"}}`)
 			for range 23 {
 				if err = s.SavePlatform(ctx, "unit", unit, nil); err != nil {
 					t.Fatal(err)

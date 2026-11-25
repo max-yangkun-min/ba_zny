@@ -170,15 +170,14 @@ func (s *Store) compositionMetadata(ctx context.Context, q queryer, user string)
 }
 
 type StyleSummary struct {
-	Name              string `json:"name"`
-	Title             string `json:"title"`
-	Summary           string `json:"summary"`
-	Preview           string `json:"preview"`
-	Current           bool   `json:"current"`
-	HasTriggers       bool   `json:"has_triggers"`
-	UnavailableReason string `json:"unavailable_reason,omitempty"`
-	Source            string `json:"source"`
-	Default           bool   `json:"default"`
+	Name        string `json:"name"`
+	Title       string `json:"title"`
+	Summary     string `json:"summary"`
+	Preview     string `json:"preview"`
+	Current     bool   `json:"current"`
+	HasTriggers bool   `json:"has_triggers"`
+	Source      string `json:"source"`
+	Default     bool   `json:"default"`
 }
 
 type StyleList struct {
@@ -202,7 +201,7 @@ func (s *Store) ListStyles(ctx context.Context, user string) (StyleList, error) 
 		}
 		list.Items = append(list.Items, StyleSummary{
 			Name: name, Title: p.Manifest.Title, Summary: p.Manifest.Summary, Preview: skinPreviewURL(p),
-			Current: name == current, HasTriggers: len(p.Manifest.Triggers) > 0, UnavailableReason: catalog.unavailableReason(name),
+			Current: name == current, HasTriggers: len(p.Manifest.Triggers) > 0,
 			Source: p.Source, Default: name == catalog.defaultStyle(),
 		})
 	}
@@ -222,9 +221,6 @@ func (s *Store) SelectStyle(ctx context.Context, user, name string) (Profile, er
 		}
 		if !catalog.selectable(name) {
 			return ErrNotFound
-		}
-		if reason := catalog.unavailableReason(name); reason != "" {
-			return errors.New(reason)
 		}
 		if _, err = q.ExecContext(ctx, `INSERT INTO user_preferences(user_id,"key",value) VALUES (`+s.bind(1)+`,`+s.bind(2)+`,`+s.bind(3)+`) ON CONFLICT(user_id,"key") DO UPDATE SET value=excluded.value`, user, CurrentStyleKey, name); err != nil {
 			return err
@@ -285,13 +281,4 @@ func (s *Store) StyleFile(ctx context.Context, name, path string) (string, error
 func (s *Store) ActivePackages(ctx context.Context, user string) ([]Package, error) {
 	packages, err := s.composition(ctx, s.DB, user)
 	return slices.DeleteFunc(packages, func(p Package) bool { return !p.Enabled }), err
-}
-
-// A default-hidden entry can be shown by a style. An explicit administrator hide
-// wins, including for an already selected style, without changing stored data.
-func (c styleCatalog) unavailableReason(name string) string {
-	if name == "discussion-room" && c.unit != nil && c.unit.Locks != nil && slices.Contains(c.unit.Locks.Hidden, "nav.group-chat") {
-		return "本单位未开放协同，讨论室暂不可用。"
-	}
-	return ""
 }

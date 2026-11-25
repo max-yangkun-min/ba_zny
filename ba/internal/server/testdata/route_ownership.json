@@ -826,7 +826,7 @@
   {
     "name": "pack-public-hook",
     "method": "POST",
-    "uri": "/api/hooks/packs/case-desk/events",
+    "uri": "/api/hooks/packs/test-app/events",
     "development": "go",
     "runtime": "go",
     "upgrade": false

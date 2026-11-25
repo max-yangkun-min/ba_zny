@@ -154,14 +154,6 @@ func TestRestoreDefaultsIsScopedAndResetReturnsClean(t *testing.T) {
 	}
 }
 
-func TestChatOnlyLayout(t *testing.T) {
-	s := styleStore(t, false)
-	p, err := s.SelectStyle(context.Background(), "alice", "chat-only")
-	if err != nil || len(p.Regions["nav"]) != 0 || len(p.Regions["right"]) != 1 || p.Regions["right"][0].ID != "right.files" || p.Appearance.Detail != "lite" || len(p.Warnings) != 0 {
-		t.Fatal(err, p)
-	}
-}
-
 func TestEscapeKeepsOtherPersonalLayouts(t *testing.T) {
 	for _, pg := range []bool{false, true} {
 		t.Run(map[bool]string{false: "sqlite", true: "postgres"}[pg], func(t *testing.T) {

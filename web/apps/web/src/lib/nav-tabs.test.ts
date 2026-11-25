@@ -15,8 +15,8 @@ describe("profile navigation", () => {
     expect(resolveNavEntries(null)).toEqual([])
   })
 
-  it.each(navigationCases)("renders the composed $name profiles in their effective order", ({ full, discussion }) => {
-    for (const ids of [full, discussion]) {
+  it.each(navigationCases)("renders the composed $name profiles in their effective order", ({ full, collaboration }) => {
+    for (const ids of [full, collaboration]) {
       const profile = originalProfile()
       profile.regions.nav = ids.map((id) => profile.regions.nav.find((entry) => entry.id === id)!)
       expect(resolveNavEntries(profile).map((entry) => `nav.${entry.id}`)).toEqual(ids)

@@ -16,6 +16,9 @@ func TestPauseStopsBuiltInAppsUntilResume(t *testing.T) {
 		for _, name := range []string{"case-desk", "roundtable"} {
 			t.Run(map[bool]string{false: "sqlite", true: "postgres"}[pg]+"/"+name, func(t *testing.T) {
 				s := styleStore(t, pg)
+				if name == "case-desk" {
+					addCaseDeskFixture(t, s)
+				}
 				if err := s.SavePlatform(ctx, "unit", []byte(fmt.Sprintf(`{"name":"unit","kind":"unit","title":"单位","miniapps":[{"name":%q,"open":true}]}`, name)), nil); err != nil {
 					t.Fatal(err)
 				}

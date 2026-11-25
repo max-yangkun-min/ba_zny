@@ -262,7 +262,7 @@ function skinHiddenText(groups: SkinHiddenGroup[]) {
 
 function SkinImportChanges({ preview }: { preview: SkinUploadPreview }) {
   return <span className="block space-y-2">
-    <span className="block">外观：{appearanceLabels[preview.appearance.theme]}{preview.appearance.detail === "lite" && " · 精简布局"}</span>
+    <span className="block">外观：{appearanceLabels[preview.appearance.theme]}</span>
     <span className="block">{skinHiddenText(preview.hidden_groups)}</span>
     {preview.ignored.length > 0 && <span className="block">忽略项：{preview.ignored.join("、")}</span>}
   </span>

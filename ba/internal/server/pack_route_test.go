@@ -26,10 +26,10 @@ func TestPackPublicRoutesSelectSpecificHandler(t *testing.T) {
 		{"POST", "/api/styles/reset", stylesPath + "/reset"},
 		{"GET", "/api/styles/clean/files/preview.png", styleFilesPath},
 		{"POST", "/api/packs/cases/events", packEventsPath},
-		{"POST", "/api/hooks/packs/case-desk/events", packHookPath},
-		{"GET", "/api/packs/case-desk/hook-key", packHookKeyPath},
-		{"POST", "/api/packs/case-desk/hook-key", packHookKeyPath},
-		{"DELETE", "/api/packs/case-desk/simulated-records/cases", packSimulatedRecordsPath},
+		{"POST", "/api/hooks/packs/test-app/events", packHookPath},
+		{"GET", "/api/packs/test-app/hook-key", packHookKeyPath},
+		{"POST", "/api/packs/test-app/hook-key", packHookKeyPath},
+		{"DELETE", "/api/packs/test-app/simulated-records/cases", packSimulatedRecordsPath},
 		{"GET", "/api/packs/cases/events/one", packEventPath},
 		{"GET", "/api/packs/cases/records/cases", packRecordsPath},
 		{"POST", "/api/packs/cases/records/cases", packRecordsPath},
@@ -53,7 +53,7 @@ func TestPackPublicRoutesSelectSpecificHandler(t *testing.T) {
 			}
 		})
 	}
-	for _, path := range []string{"/api/packs", "/api/packs/case-desk/enable", "/api/packs/case-desk/disable", "/api/packs/import", "/api/admin/library", unitPath + "/enable", unitPath + "/disable", unitPath + "/rollback", unitPath} {
+	for _, path := range []string{"/api/packs", "/api/packs/test-app/enable", "/api/packs/test-app/disable", "/api/packs/import", "/api/admin/library", unitPath + "/enable", unitPath + "/disable", unitPath + "/rollback", unitPath} {
 		req := httptest.NewRequest(http.MethodPost, path, nil)
 		if goHandlerIn(table, req) != nil {
 			t.Errorf("retired route still bound: %s", path)

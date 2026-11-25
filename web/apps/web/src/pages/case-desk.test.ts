@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest"
 
 it("blocks repeated analysis clicks in flight and keeps sample simulation behavior", async () => {
   vi.useFakeTimers()
-  const html = readFileSync("../../../builtin/packs/miniapps/case-desk/ui/board.html", "utf8")
+  const html = readFileSync("../../../ba/internal/pack/testdata/case-desk/ui/board.html", "utf8")
   document.body.innerHTML = html.slice(html.indexOf("<main>"), html.indexOf("<script>"))
   const emitted: Array<{ dedupe_key: string; payload: { subject: string } }> = []
   const analysisRequests: Array<{ id: string; params: Record<string, unknown> }> = []

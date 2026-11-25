@@ -56,9 +56,8 @@ Tests use SQLite and `PACK_TEST_POSTGRES` (a PostgreSQL URL). The server integra
 fixture runs the real durable queue, Redis, history writer and Go loop, with
 controlled model/business preparation; it does not claim full sandbox E2E.
 
-The built-in `case-desk` style uses the same event chain. Its page owns sample
-mail timers; the server creates no simulation schedule. Samples mark resulting
-case records with `simulated: true` through the style persona.
+The built-in [roundtable miniapp](../../../builtin/packs/miniapps/roundtable/pack.json)
+uses the same event chain to deliver discussion prompts to seat sessions.
 
 The public hook entry accepts `X-Blade-Key` and never uses login or payload
 identity. Keys have 256 bits of random entropy; only their SHA-256 digests are

@@ -2628,7 +2628,6 @@ preview: string
 source: "builtin" | "style"
 summary: string
 title: string
-unavailable_reason: string | undefined
 ```
 
 ## `Subaccount` (interface)

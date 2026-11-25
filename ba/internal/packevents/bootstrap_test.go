@@ -57,9 +57,7 @@ prepare_sqlite_schema(Path(sys.argv[1]))
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if err = packs.SavePlatform(ctx, "unit", []byte(`{"name":"unit","kind":"unit","title":"单位","miniapps":[{"name":"case-desk","open":true}]}`), nil); err != nil {
-		t.Fatal(err)
-	}
+	openCaseDesk(t, ctx, packs)
 	s := Store{Store: packstate.Store{DB: database, Packs: packs}}
 	key, err := s.RotateHookKey(ctx, "u", "case-desk")
 	if err != nil || len(key) != 43 {

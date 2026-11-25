@@ -37,7 +37,7 @@ export function PackSettingsPanel() {
     } finally { setBusy(false) }
   }
   const select = async (style: StyleSummary) => {
-    if (locked || style.unavailable_reason || style.name === profile?.style.name) return
+    if (locked || style.name === profile?.style.name) return
     if (!await confirm({ title: `更换为「${style.title}」？`, description: "对话和数据都会保留。", confirmText: "更换" })) return
     if (useAuthStore.getState().user?.id !== userId) return
     await change(() => getClient().styles.select(style.name), `已更换为${style.title}`)
@@ -64,7 +64,7 @@ export function PackSettingsPanel() {
           {styles.map((style) => {
             const active = style.name === profile?.style.name
             return <button type="button" key={style.name} aria-pressed={active} aria-label={`选择${style.title}`}
-              disabled={locked || busy || Boolean(style.unavailable_reason) || active}
+              disabled={locked || busy || active}
               onClick={() => void select(style)}
               className="flex min-w-0 flex-col gap-2 rounded-xl border border-border bg-card p-2.5 text-left enabled:hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-pressed:border-primary aria-pressed:bg-primary/5 disabled:cursor-default sm:p-3">
               <SkinThumbnail style={style} userId={userId} />
@@ -75,7 +75,6 @@ export function PackSettingsPanel() {
                 {style.source === "style" && <span className="rounded bg-muted px-1.5 py-0.5 text-foreground/80">单位提供</span>}
               </div>}
               {style.summary && <p className="line-clamp-2 text-xs leading-relaxed text-foreground/80" title={style.summary}>{style.summary}</p>}
-              {style.unavailable_reason && <p className="text-xs leading-relaxed text-foreground/80">{style.unavailable_reason}</p>}
             </button>
           })}
         </div>}

@@ -749,20 +749,7 @@ func resolve(original Manifest, packages []Package) Profile {
 			}
 			catalog[c.ID] = c
 		}
-		layout := m.Layout
-		if pkg.Source == "builtin" && m.Name == "chat-only" {
-			// The chat-only skin closes optional shortcuts from the unit as
-			// well as built-in entries. Personal settings may restore them.
-			layout = slices.Clone(layout)
-			for _, region := range []string{"nav", "composer", "composer.more"} {
-				for _, c := range p.Regions[region] {
-					if c.Pack == UnitName && !c.Reserved {
-						layout = append(layout, Operation{Op: "hide", Target: c.ID, Region: region})
-					}
-				}
-			}
-		}
-		for _, op := range layout {
+		for _, op := range m.Layout {
 			if (op.Op == "set" && pkg.Source != "unit") || (op.Op == "add" && pkg.Source == "style") || m.Kind == "miniapp" {
 				continue
 			}

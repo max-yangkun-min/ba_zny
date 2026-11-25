@@ -115,7 +115,7 @@ func testRound1PlatformDelivery(t *testing.T, postgres bool) {
 
 	t.Run("platform uploads cannot use built-in names", func(t *testing.T) {
 		s := styleStore(t, postgres)
-		for _, name := range []string{"original", "full", "case-desk"} {
+		for _, name := range []string{"original", "full", "roundtable"} {
 			st := json.RawMessage(strings.ReplaceAll(string(style), "todo", name))
 			app := json.RawMessage(strings.ReplaceAll(string(input.Manifest), "todo", name))
 			if _, err := s.PreviewStyle(ctx, PackageInput{Manifest: st}); err == nil {

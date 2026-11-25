@@ -32,7 +32,7 @@
 
 - `name` 用小写字母、数字和连字符，组件 ID 以包名加点开头。每个组件选一个位置，`nav` 放左侧导航，`right` 放普通对话的右侧页签，每个位置最多一个页面。
 - `permissions` 可省略。每个名称只声明一次。安装预览会显示声明的用途。
-- 可选字段包括 `summary`、`icon`、`persona`、`collections`、`hooks`、`triggers` 和 `limits`。人设文件用于本小程序拥有的对话。集合按成员隔离，字段类型支持 `string`、`number`、`boolean`、`date`（YYYY-MM-DD）、`datetime`（RFC 3339）。包结构可参考案件台。 [案件台清单](../../builtin/packs/miniapps/case-desk/pack.json)
+- 可选字段包括 `summary`、`icon`、`persona`、`collections`、`hooks`、`triggers` 和 `limits`。人设文件用于本小程序拥有的对话。集合按成员隔离，字段类型支持 `string`、`number`、`boolean`、`date`（YYYY-MM-DD）、`datetime`（RFC 3339）。包结构可参考圆桌讨论室。 [圆桌讨论室清单](../../builtin/packs/miniapps/roundtable/pack.json)
 - 将 JS 和 CSS 内联到入口 HTML。页面在沙盒内通过消息使用宿主能力，CSP 禁止连接外部网络。图片可使用 `data:` 或 `blob:` URL。内置 Web 从左侧导航和右侧页签渲染页面，宿主桥接由 SDK 提供。
 
 ## 页面消息

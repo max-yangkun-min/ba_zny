@@ -3,12 +3,12 @@
     "name": "unconfigured",
     "layout": [],
     "full": ["nav.connectors", "nav.skills", "nav.knowledge", "nav.apps", "nav.factory"],
-    "discussion": ["nav.group-chat", "nav.connectors", "nav.skills", "nav.knowledge"]
+    "collaboration": ["nav.group-chat", "nav.connectors", "nav.skills", "nav.knowledge"]
   },
   {
     "name": "other-navigation",
     "layout": [{"op": "move", "target": "nav.knowledge", "region": "nav", "first": true}],
     "full": ["nav.knowledge", "nav.connectors", "nav.skills", "nav.apps", "nav.factory"],
-    "discussion": ["nav.group-chat", "nav.knowledge", "nav.connectors", "nav.skills"]
+    "collaboration": ["nav.group-chat", "nav.knowledge", "nav.connectors", "nav.skills"]
   }
 ]

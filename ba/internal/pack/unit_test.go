@@ -74,7 +74,7 @@ func TestUnitDeliveryRoundTripAndInvalidInput(t *testing.T) {
 			source := styleStore(t, pg)
 			target := styleStore(t, pg)
 			style := PackageInput{json.RawMessage(`{"kind":"style","name":"office","title":"办公","version":"1","preview":"preview.svg"}`), map[string]string{"preview.svg": "<svg/>"}}
-			input := UnitDelivery{Format: UnitDeliveryFormat, Unit: json.RawMessage(`{"name":"unit","title":"单位","kind":"unit","default_style":"office","locks":{"hidden":["nav.apps"]},"strings":{"home.title":"你好"},"miniapps":[{"name":"case-desk","open":true}]}`), Styles: []PackageInput{style}, Miniapps: []PackageInput{}}
+			input := UnitDelivery{Format: UnitDeliveryFormat, Unit: json.RawMessage(`{"name":"unit","title":"单位","kind":"unit","default_style":"office","locks":{"hidden":["nav.apps"]},"strings":{"home.title":"你好"},"miniapps":[{"name":"roundtable","open":true}]}`), Styles: []PackageInput{style}, Miniapps: []PackageInput{}}
 			if _, err := source.ImportUnit(ctx, input, false); err != nil {
 				t.Fatal(err)
 			}
@@ -90,7 +90,7 @@ func TestUnitDeliveryRoundTripAndInvalidInput(t *testing.T) {
 				t.Fatal(err)
 			}
 			preview, err := target.ImportUnit(ctx, exported, true)
-			if err != nil || !slices.Contains(preview.Entries.Added, "nav.apps") || !slices.Contains(preview.Styles.Added, "office") || !slices.Contains(preview.Copy.Added, "home.title") || !slices.Contains(preview.Miniapps.Added, "case-desk") {
+			if err != nil || !slices.Contains(preview.Entries.Added, "nav.apps") || !slices.Contains(preview.Styles.Added, "office") || !slices.Contains(preview.Copy.Added, "home.title") || !slices.Contains(preview.Miniapps.Added, "roundtable") {
 				t.Fatal(err, preview)
 			}
 			invalid := exported
@@ -203,7 +203,7 @@ func TestMigratedUnitPreservesNavigationOverridesAcrossSkins(t *testing.T) {
 	if err := store.SavePlatform(ctx, "unit", raw, nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, skin := range []string{"full", "discussion-room"} {
+	for _, skin := range []string{"full", "clean"} {
 		profile, err := store.SelectStyle(ctx, "alice", skin)
 		if err != nil {
 			t.Fatal(err)
@@ -257,7 +257,7 @@ func TestUnitShortcutsAcrossSkinsAndPersonalRestore(t *testing.T) {
 	if err := store.SavePlatform(ctx, "unit", raw, nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, skin := range []string{"full", "military", "win98", "chat-only"} {
+	for _, skin := range []string{"full", "military", "win98", "clean"} {
 		profile, err := store.SelectStyle(ctx, "alice", skin)
 		if err != nil {
 			t.Fatal(err)
@@ -265,18 +265,26 @@ func TestUnitShortcutsAcrossSkinsAndPersonalRestore(t *testing.T) {
 		has := func(region, id string) bool {
 			return slices.ContainsFunc(profile.Regions[region], func(c Component) bool { return c.ID == id })
 		}
-		if has("nav", "unit.portal") != (skin != "chat-only") || has("composer.more", "unit.more-action") != (skin != "chat-only") ||
+		if !has("nav", "unit.portal") || !has("composer.more", "unit.more-action") ||
 			has("nav", "unit.nav-action") {
 			t.Fatalf("wrong shortcut visibility for %s", skin)
 		}
 	}
-	profile, err := store.ApplyLayout(ctx, "alice", []Operation{{Op: "show", Target: "unit.portal"}, {Op: "show", Target: "unit.more-action"}})
+	profile, err := store.ApplyLayout(ctx, "alice", []Operation{{Op: "hide", Target: "unit.portal"}, {Op: "hide", Target: "unit.more-action"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(profile.Regions["nav"], func(c Component) bool { return c.ID == "unit.portal" }) ||
+		slices.ContainsFunc(profile.Regions["composer.more"], func(c Component) bool { return c.ID == "unit.more-action" }) {
+		t.Fatal("personal layout could not hide unit shortcuts")
+	}
+	profile, err = store.ApplyLayout(ctx, "alice", []Operation{{Op: "show", Target: "unit.portal"}, {Op: "show", Target: "unit.more-action"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.ContainsFunc(profile.Regions["nav"], func(c Component) bool { return c.ID == "unit.portal" }) ||
 		!slices.ContainsFunc(profile.Regions["composer.more"], func(c Component) bool { return c.ID == "unit.more-action" }) {
-		t.Fatal("personal layout could not restore shortcuts hidden by the skin")
+		t.Fatal("personal layout could not restore unit shortcuts")
 	}
 	if _, err := store.ApplyLayout(ctx, "alice", []Operation{{Op: "show", Target: "unit.nav-action"}}); err == nil {
 		t.Fatal("personal layout restored a shortcut hidden by the unit")

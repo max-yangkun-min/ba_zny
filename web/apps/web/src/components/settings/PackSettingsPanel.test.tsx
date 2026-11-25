@@ -90,19 +90,6 @@ it("groups personal changes by location with navigation first",async()=>{
  expect([...container.querySelectorAll("h4")].map(n=>n.textContent)).toEqual(["导航","右侧栏","输入框"])
 })
 
-it("explains a unit-disabled discussion style and prevents selecting it", async () => {
-  mocks.list.mockResolvedValue({ items: [
-    { name: "full", title: "完整版", summary: "完整界面", preview: "", current: false },
-    { name: "discussion-room", title: "讨论室", summary: "与同事和助手讨论", preview: "", current: false, unavailable_reason: "本单位未开放协同，讨论室暂不可用。" },
-  ] })
-  await mounted()
-  expect(button("选择讨论室").disabled).toBe(true)
-  expect(container.textContent).toContain("本单位未开放协同，讨论室暂不可用。")
-  await click("选择讨论室")
-  expect(mocks.select).not.toHaveBeenCalled()
-})
-
-
 it("shows only the enforced skin and hides the default action", async () => {
   const locked = { ...profiles.full, style_locked: true }
   usePackProfileStore.setState({ profile: locked })

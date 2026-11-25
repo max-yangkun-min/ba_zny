@@ -55,7 +55,6 @@ export interface StyleSummary {
   source: "builtin" | "style"
   default: boolean
   has_triggers: boolean
-  unavailable_reason?: string
 }
 export interface PackManifest {
   icon?: string

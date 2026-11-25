@@ -24,6 +24,13 @@ func TestPublicPackHookDoesNotUseLoginIdentity(t *testing.T) {
 	if _, err = s.store.DB.Exec(`CREATE TABLE pack_hook_key(user_id TEXT,pack TEXT,key_hash TEXT UNIQUE,minute BIGINT,requests INTEGER,PRIMARY KEY(user_id,pack))`); err != nil {
 		t.Fatal(err)
 	}
+	raw, files, err := pack.ImportDirectory("../pack/testdata/case-desk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = ps.SavePlatform(ctx, "miniapp", raw, files); err != nil {
+		t.Fatal(err)
+	}
 	if err = ps.SavePlatform(ctx, "unit", []byte(`{"name":"unit","kind":"unit","title":"单位","miniapps":[{"name":"case-desk","open":true}]}`), nil); err != nil {
 		t.Fatal(err)
 	}

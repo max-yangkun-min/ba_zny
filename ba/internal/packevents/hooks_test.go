@@ -8,16 +8,30 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/blade-hq/blade-agent/ba/internal/pack"
 )
+
+func openCaseDesk(t *testing.T, ctx context.Context, ps *pack.Store) {
+	t.Helper()
+	raw, files, err := pack.ImportDirectory("../pack/testdata/case-desk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = ps.SavePlatform(ctx, "miniapp", raw, files); err != nil {
+		t.Fatal(err)
+	}
+	if err = ps.SavePlatform(ctx, "unit", []byte(`{"name":"unit","kind":"unit","title":"单位","miniapps":[{"name":"case-desk","open":true}]}`), nil); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestHookKeyRotationIsolationAndSharedAdmission(t *testing.T) {
 	for _, pg := range []bool{false, true} {
 		t.Run(fmt.Sprint(pg), func(t *testing.T) {
 			s, ps, _ := fixture(t, pg, 50, 6)
 			ctx := context.Background()
-			if err := ps.SavePlatform(ctx, "unit", []byte(`{"name":"unit","kind":"unit","title":"单位","miniapps":[{"name":"case-desk","open":true}]}`), nil); err != nil {
-				t.Fatal(err)
-			}
+			openCaseDesk(t, ctx, ps)
 			key, err := s.RotateHookKey(ctx, "u", "case-desk")
 			if err != nil {
 				t.Fatal(err)
@@ -73,9 +87,7 @@ func TestHookRateLimitAcrossConcurrentCallers(t *testing.T) {
 		t.Run(fmt.Sprint(pg), func(t *testing.T) {
 			s, ps, _ := fixture(t, pg, 50, 6)
 			ctx := context.Background()
-			if err := ps.SavePlatform(ctx, "unit", []byte(`{"name":"unit","kind":"unit","title":"单位","miniapps":[{"name":"case-desk","open":true}]}`), nil); err != nil {
-				t.Fatal(err)
-			}
+			openCaseDesk(t, ctx, ps)
 			key, err := s.RotateHookKey(ctx, "u", "case-desk")
 			if err != nil {
 				t.Fatal(err)
@@ -115,15 +127,12 @@ func TestHookRateLimitAcrossConcurrentCallers(t *testing.T) {
 	}
 }
 
-func TestCaseDeskStyleUsesExistingRoutesLimitsAndProvenance(t *testing.T) {
+func TestCaseDeskFixtureUsesExistingRoutesLimitsAndProvenance(t *testing.T) {
 	for _, pg := range []bool{false, true} {
 		t.Run(fmt.Sprint(pg), func(t *testing.T) {
 			s, ps, queue := fixture(t, pg, 50, 6)
 			ctx := context.Background()
-			err := ps.SavePlatform(ctx, "unit", []byte(`{"name":"unit","kind":"unit","title":"单位","miniapps":[{"name":"case-desk","open":true}]}`), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			openCaseDesk(t, ctx, ps)
 			profile, err := ps.Profile(ctx, "u")
 			if err != nil {
 				t.Fatal(err)
