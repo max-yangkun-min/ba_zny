@@ -140,7 +140,7 @@ describe("SessionSearchDialog", () => {
       input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "黄" }))
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
-    expect(mocks.searchOwnedContent).toHaveBeenCalledExactlyOnceWith({ q: "黄", limit: 50 })
+    expect(mocks.searchOwnedContent).toHaveBeenCalledExactlyOnceWith({ q: "黄", limit: 50 }, { signal: expect.any(AbortSignal) })
     await vi.waitFor(() => {
       expect(document.body.textContent).toContain(normalSession.intent)
     })
@@ -159,7 +159,7 @@ describe("SessionSearchDialog", () => {
       input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "河" }))
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
-    expect(mocks.searchOwnedContent).toHaveBeenLastCalledWith({ q: "黄河", limit: 50 })
+    expect(mocks.searchOwnedContent).toHaveBeenLastCalledWith({ q: "黄河", limit: 50 }, { signal: expect.any(AbortSignal) })
   })
 
   it("refreshes cached results before showing them after a session is deleted", async () => {
@@ -183,7 +183,7 @@ describe("SessionSearchDialog", () => {
     })
     const input = document.body.querySelector("input") as HTMLInputElement
     await act(async () => setInputValue(input, "报告"))
-    expect(mocks.searchOwnedContent).toHaveBeenCalledExactlyOnceWith({ q: "报告", limit: 50 })
+    expect(mocks.searchOwnedContent).toHaveBeenCalledExactlyOnceWith({ q: "报告", limit: 50 }, { signal: expect.any(AbortSignal) })
     expect(document.body.textContent).not.toContain(normalSession.intent)
 
     await act(async () => {
@@ -194,6 +194,41 @@ describe("SessionSearchDialog", () => {
     await vi.waitFor(() => {
       expect(document.body.textContent).toContain("没有匹配的对话或文件")
     })
+  })
+
+  it("cancels queries on keyword change, close and unmount", async () => {
+    const signals = new Map<string, AbortSignal>()
+    mocks.searchOwnedContent.mockImplementation(({ q }, { signal }) => {
+      signals.set(q, signal)
+      if (q === "新词") return Promise.resolve({ items: [], truncated: false, indexing: true })
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+      })
+    })
+    const render = (open: boolean, mounted = true) => act(async () => root.render(
+      <QueryClientProvider client={queryClient}>
+        {mounted && <SessionSearchDialog open={open} onClose={mocks.onClose} />}
+      </QueryClientProvider>,
+    ))
+    const enter = (value: string) => act(async () => {
+      setInputValue(document.body.querySelector("input")!, value)
+    })
+    await render(true)
+    await enter("旧词")
+    expect(signals.get("旧词")?.aborted).toBe(false)
+    await enter("新词")
+    expect(signals.get("旧词")?.aborted).toBe(true)
+    await vi.waitFor(() => expect(document.body.textContent).toContain("较早内容仍在整理"))
+    expect(document.body.textContent).not.toContain("搜索失败")
+    await enter("关闭")
+    expect(signals.get("关闭")?.aborted).toBe(false)
+    await render(false)
+    expect(signals.get("关闭")?.aborted).toBe(true)
+    await render(true)
+    await enter("卸载")
+    expect(signals.get("卸载")?.aborted).toBe(false)
+    await render(true, false)
+    expect(signals.get("卸载")?.aborted).toBe(true)
   })
 
   it("keeps the indexing notice when no results are ready yet", async () => {
@@ -266,7 +301,7 @@ describe("SessionSearchDialog", () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
 
-    expect(mocks.searchOwnedContent).toHaveBeenCalledWith({ q: "报告", limit: 50 })
+    expect(mocks.searchOwnedContent).toHaveBeenCalledWith({ q: "报告", limit: 50 }, { signal: expect.any(AbortSignal) })
     expect(document.body.textContent).toContain("对话")
     expect(document.body.textContent).toContain("文件")
     expect(document.body.textContent).toContain("较早内容仍在整理")

@@ -57,6 +57,12 @@ async def test_pa_model_recovery_real_path(tmp_path, replay_public_binary):  # n
     await run_pa_path(tmp_path, replay_public_binary, 'pa-model-recovery-real-path.ts', latency=True, extra_sessions=('pa-bot-recovery01',))
 
 
+@pytest.mark.parametrize("phase", ("inputs", "predecessor"))
+async def test_pa_history_preemption_real_path(tmp_path, replay_public_binary, phase):  # noqa: F811
+    await run_pa_path(tmp_path, replay_public_binary, 'pa-history-preemption-real-path.ts',
+                      latency=True, fixture_args=(phase,))
+
+
 async def test_pa_schedules_real_path(tmp_path, replay_public_binary):  # noqa: F811
     await run_pa_path(tmp_path, replay_public_binary, 'pa-schedules-real-path.ts')
 
@@ -84,7 +90,7 @@ async def test_pa_economical_compaction_real_path(tmp_path, replay_public_binary
     await run_pa_path(tmp_path, replay_public_binary, 'pa-economical-real-path.ts', extra_sessions=('economic-wait01',))
 
 
-async def run_pa_path(tmp_path, public_binary, script, *, seed_board=False, extra_sessions=(), latency=False, history_path=None, worker=False, samples=3, profile=False, production=False, continuity=False):
+async def run_pa_path(tmp_path, public_binary, script, *, seed_board=False, extra_sessions=(), latency=False, history_path=None, worker=False, samples=3, profile=False, production=False, continuity=False, fixture_args=()):
     root = Path(__file__).parents[1]
     manager = SessionManager(tmp_path / 'workspace')
     bind_offline_history(manager)
@@ -143,7 +149,7 @@ async def run_pa_path(tmp_path, public_binary, script, *, seed_board=False, extr
                     except httpx.HTTPError:
                         pass
                     await asyncio.sleep(.02)
-        command = [str(root / 'apps/personal-agent/node_modules/.bin/tsx'), *(['--cpu-prof', f'--cpu-prof-dir={tmp_path}', '--cpu-prof-name=pa-node.cpuprofile'] if profile else []), f'tests/{script}', json.loads(ready.read_text())['socket'], str(tmp_path / 'pa'), str(manager.workspace), *(['--worker'] if worker else []), *(['--production'] if production else []), f'--samples={samples}']
+        command = [str(root / 'apps/personal-agent/node_modules/.bin/tsx'), *(['--cpu-prof', f'--cpu-prof-dir={tmp_path}', '--cpu-prof-name=pa-node.cpuprofile'] if profile else []), f'tests/{script}', json.loads(ready.read_text())['socket'], str(tmp_path / 'pa'), str(manager.workspace), *(['--worker'] if worker else []), *(['--production'] if production else []), f'--samples={samples}', *fixture_args]
         node = await asyncio.create_subprocess_exec(*command, cwd=root / 'apps/personal-agent', stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         processes.append(node)
         stdout, stderr = await asyncio.wait_for(node.communicate(), 90 + samples * 30)

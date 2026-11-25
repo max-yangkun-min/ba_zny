@@ -15,8 +15,7 @@ export class Watchdog {
       WHERE task_id IS NOT NULL AND reported=0 AND status IN ('completed','failed','interrupted') AND (? IS NULL OR owner=?) LIMIT 50`, owner ?? null, owner ?? null)) {
       findings.push({finding:'result_pending',evidenceRefs:{commandId:row.command_id,requestId:row.request_id,executionId:row.execution_id,conversationId:row.conversation_id},recoveryAction:'settle_original',result:'pending'});
     }
-    for (const row of dueSchedules(this.store, new Date(at))) {
-      if (owner && row.owner !== owner) continue;
+    for (const row of dueSchedules(this.store, new Date(at), owner)) {
       findings.push({finding:'schedule_due',evidenceRefs:{scheduleId:row.id,scheduledAt:row.next_at,conversationId:row.recipientConversationId},recoveryAction:'resume_schedule',result:'pending'});
     }
     return findings;

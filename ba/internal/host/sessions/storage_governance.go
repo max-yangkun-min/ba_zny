@@ -140,6 +140,10 @@ func (s StorageGovernance) Size(ctx context.Context, id string) (StorageSize, er
 }
 
 func (s StorageGovernance) Scan(ctx context.Context, filter StorageFilter) (StorageScan, error) {
+	return s.scan(ctx, filter, s.Size)
+}
+
+func (s StorageGovernance) scan(ctx context.Context, filter StorageFilter, size func(context.Context, string) (StorageSize, error)) (StorageScan, error) {
 	scan := StorageScan{Items: []StorageSession{}, Users: []StorageUser{}}
 	users := make(map[string]string)
 	rows, err := s.DB.QueryContext(ctx, `
@@ -152,17 +156,27 @@ FROM sessions s LEFT JOIN users u ON u.id=s.user_id`)
 	}
 	defer rows.Close()
 	cutoff := time.Now().AddDate(0, 0, -filter.InactiveDays)
+	var sessions []StorageSession
 	for rows.Next() {
 		var item StorageSession
 		var status string
 		if err := rows.Scan(&item.ID, &item.Title, &item.UserID, &item.UserName, &item.LastActive, &status); err != nil {
 			return scan, err
 		}
+		item.Running = status == "running"
+		sessions = append(sessions, item)
+	}
+	if err := rows.Err(); err != nil {
+		return scan, err
+	}
+	if err := rows.Close(); err != nil {
+		return scan, err
+	}
+	for _, item := range sessions {
 		if item.UserID != "" {
 			users[item.UserID] = item.UserName
 		}
-		item.Running = status == "running"
-		item.StorageSize, err = s.Size(ctx, item.ID)
+		item.StorageSize, err = size(ctx, item.ID)
 		if err != nil {
 			return scan, fmt.Errorf("stat session %q: %w", item.ID, err)
 		}
@@ -182,12 +196,6 @@ FROM sessions s LEFT JOIN users u ON u.id=s.user_id`)
 		}
 		scan.Summary.MatchedBytes += item.TotalBytes
 		scan.Items = append(scan.Items, item)
-	}
-	if err := rows.Err(); err != nil {
-		return scan, err
-	}
-	if err := rows.Close(); err != nil {
-		return scan, err
 	}
 	for start := 0; start < len(scan.Items); start += 500 {
 		batch := scan.Items[start:min(start+500, len(scan.Items))]

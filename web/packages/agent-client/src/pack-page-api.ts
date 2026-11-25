@@ -22,6 +22,8 @@ export interface PackPageCompletionRequest {
 const maxRequestBytes = 256 * 1024
 const maxResponseBytes = 2 * 1024 * 1024
 const cacheMs = 5000
+const getBurst = 20
+const getTimeoutMs = 10_000
 const busy = () => new Error("调用太频繁，请稍后再试")
 
 function validatePath(path: unknown): path is string {
@@ -52,24 +54,33 @@ function queryParams(input: unknown, allowed: readonly string[] = []): URLSearch
   return params
 }
 
-async function readJSON(response: Response): Promise<unknown> {
-  if (!response.body) return null
+async function readJSON(response: Response, signal: AbortSignal): Promise<unknown> {
+  if (!response.body) {
+    signal.throwIfAborted()
+    return null
+  }
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let size = 0
   let json = ""
+  const cancel = () => { void reader.cancel().catch(() => {}) }
+  signal.addEventListener("abort", cancel, { once: true })
   try {
+    if (signal.aborted) cancel()
+    signal.throwIfAborted()
     while (true) {
       const { done, value } = await reader.read()
+      signal.throwIfAborted()
       if (done) break
       size += value.byteLength
       if (size > maxResponseBytes) {
-        void reader.cancel().catch(() => {})
+        cancel()
         throw new Error("返回内容过大")
       }
       json += decoder.decode(value, { stream: true })
     }
   } finally {
+    signal.removeEventListener("abort", cancel)
     reader.releaseLock()
   }
   try {
@@ -107,24 +118,28 @@ export function createPackPageApi(
   catalog: readonly PackPermission[],
   signal: AbortSignal,
 ) {
-  let tokens = 20
+  let tokens = getBurst
+  let getsInFlight = 0
   let last = Date.now()
   let modelInFlight = false
   const modelStarts: number[] = []
   const cache = new Map<string, { expires: number; result: Promise<PackPageApiResponse> }>()
 
-  const fetchJSON = async (method: string, path: string, fields: Route["response"], body?: string): Promise<PackPageApiResponse> => {
+  const fetchJSON = async (method: string, path: string, fields: Route["response"], requestSignal: AbortSignal, body?: string): Promise<PackPageApiResponse> => {
     let response: Response
     try {
       response = await client.fetch(method, path, {
-        expectOk: false, refreshOn401: false, redirect: "error", signal,
+        expectOk: false, refreshOn401: false, redirect: "error", signal: requestSignal,
         ...(body === undefined ? {} : { body, headers: { "Content-Type": "application/json" } }),
       })
     } catch {
       // Browser and fetch adapter errors can contain the resolved backend URL.
       throw new Error("暂时无法连接服务，请稍后再试")
     }
-    const data = await readJSON(response)
+    const data = await readJSON(response, requestSignal).catch(error => {
+      if (requestSignal.aborted) throw new Error("暂时无法连接服务，请稍后再试")
+      throw error
+    })
     if (!response.ok) return { status: response.status, data }
     return { status: response.status, data: fields ? projectResponse(data, fields) : null }
   }
@@ -143,6 +158,7 @@ export function createPackPageApi(
     const route = permission.routes.find(match)
     const query = queryParams(input.query, route?.query)
     const endpoint = query.size ? `${path}?${query}` : path
+    if (signal.aborted) throw new Error("暂时无法连接服务，请稍后再试")
     const now = Date.now()
     if (method === "POST") {
       while (modelStarts.length && now - modelStarts[0] >= 60_000) modelStarts.shift()
@@ -155,27 +171,37 @@ export function createPackPageApi(
       modelStarts.push(now)
       modelInFlight = true
       try {
-        return await fetchJSON(method, endpoint, route?.response, body)
+        return await fetchJSON(method, endpoint, route?.response, signal, body)
       } finally {
         modelInFlight = false
       }
     }
-    tokens = Math.min(20, tokens + Math.max(0, now - last) * 5 / 1000)
-    last = now
-    if (tokens < 1) throw busy()
-    tokens--
     const target = permission.name === "me.read" ? `${path}?miniapp=1` : endpoint
     for (const [key, entry] of cache) if (entry.expires <= now) cache.delete(key)
     const existing = cache.get(target)
     if (existing) return existing.result
-    const result = fetchJSON(method, target, route?.response)
+
+    if (getsInFlight >= getBurst) throw busy()
+    tokens = Math.min(getBurst, tokens + Math.max(0, now - last) * 5 / 1000)
+    last = now
+    if (tokens < 1) throw busy()
+    tokens--
+    getsInFlight++
+
+    const timeout = new AbortController()
+    const requestSignal = AbortSignal.any([signal, timeout.signal])
+    const timer = setTimeout(() => timeout.abort(), getTimeoutMs)
+    const result = fetchJSON(method, target, route?.response, requestSignal).finally(() => {
+      clearTimeout(timer)
+      getsInFlight--
+    })
     const entry = { expires: Number.POSITIVE_INFINITY, result }
     cache.set(target, entry)
-    // Keep in-flight requests coalesced even if the backend takes over five seconds.
+    const evict = () => { if (cache.get(target) === entry) cache.delete(target) }
     void result.then(({ status }) => {
-      if (status >= 400) cache.delete(target)
+      if (status >= 400) evict()
       else entry.expires = Date.now() + cacheMs
-    }, () => cache.delete(target))
+    }, evict)
     return result
   }
 

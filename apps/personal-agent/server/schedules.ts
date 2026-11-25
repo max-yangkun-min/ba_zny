@@ -62,10 +62,12 @@ function validateTimes(input: Pick<ParsedScheduleInput, 'cron' | 'timezone' | 'd
   return first;
 }
 
-export function dueSchedules(store: Store, at: Date) {
+export function dueSchedules(store: Store, at: Date, owner?: string) {
   const stamp = at.toISOString();
+  const ownerFilter = owner === undefined ? '' : ' AND owner=? ORDER BY next_at, id';
+  const params = owner === undefined ? [stamp, stamp] : [stamp, stamp, owner];
   return store.all<{id:string;owner:string;recipientConversationId:string;next_at:string}>(`SELECT id,owner,recipientConversationId,next_at FROM schedules
-    WHERE enabled=1 AND deleted=0 AND next_at<=? AND (dueAt IS NOT NULL OR expires_at>?) LIMIT 50`, stamp, stamp);
+    WHERE enabled=1 AND deleted=0 AND next_at<=? AND (dueAt IS NOT NULL OR expires_at>?)${ownerFilter} LIMIT 50`, ...params);
 }
 export class Schedules {
   private closed = false;

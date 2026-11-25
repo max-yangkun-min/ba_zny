@@ -23,8 +23,8 @@ export interface ActionOrigin {
 /** Backend-only provenance API. Sandbox credentials cannot attest owner input. */
 export class ActionOriginsResource {
   constructor(private client: BladeClient) {}
-  execution(sessionId: string, executionId: string): Promise<ActionOrigin[]> {
-    return this.client.json('GET', `/api/action-origins/bind?session_id=${encodeURIComponent(sessionId)}&execution_id=${encodeURIComponent(executionId)}`)
+  execution(sessionId: string, executionId: string, signal?: AbortSignal): Promise<ActionOrigin[]> {
+    return this.client.jsonFromInit(`/api/action-origins/bind?session_id=${encodeURIComponent(sessionId)}&execution_id=${encodeURIComponent(executionId)}`, { signal })
   }
   bind(sessionId: string, requestId: string, originIds: string[], origins?: ActionOrigin[], signal?: AbortSignal): Promise<{ ok: boolean }> {
     return this.client.jsonFromInit('/api/action-origins/bind', { method: 'POST', signal, body: JSON.stringify({ session_id: sessionId, request_id: requestId, origin_ids: originIds, ...(origins ? { origins } : {}) }) })

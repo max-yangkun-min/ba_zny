@@ -23,10 +23,19 @@ export function isBrowserDisabledError(error: unknown): boolean {
   return value.code === BROWSER_DISABLED_CODE || (typeof value.message === "string" && value.message.includes(`${BROWSER_DISABLED_CODE}:`))
 }
 
+type CapabilityClient = { json<T>(method: "GET", path: string): Promise<T> }
+type AbortableCapabilityClient = { jsonFromInit<T>(path: string, init?: RequestInit): Promise<T> }
+
 /** A capability query never creates or wakes a sandbox. */
+export function getBrowserCapability(client: CapabilityClient, sessionId: string): Promise<BrowserCapability>
+export function getBrowserCapability(client: AbortableCapabilityClient, sessionId: string, signal: AbortSignal): Promise<BrowserCapability>
 export function getBrowserCapability(
-  client: { json<T>(method: string, path: string): Promise<T> },
+  client: CapabilityClient | AbortableCapabilityClient,
   sessionId: string,
+  signal?: AbortSignal,
 ): Promise<BrowserCapability> {
-  return client.json<BrowserCapability>("GET", `/api/sessions/${encodeURIComponent(sessionId)}/browser/capability`)
+  const path = `/api/sessions/${encodeURIComponent(sessionId)}/browser/capability`
+  if ("jsonFromInit" in client && signal) return client.jsonFromInit<BrowserCapability>(path, { signal })
+  if ("json" in client) return client.json<BrowserCapability>("GET", path)
+  throw new TypeError("An abortable capability query requires a signal")
 }

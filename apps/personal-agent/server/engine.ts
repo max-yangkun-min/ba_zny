@@ -88,6 +88,7 @@ export class Engine {
   private busy = new Set<string>();
   private reschedule = new Set<string>();
   private historyChecks = new Set<string>();
+  private historyReads = new Map<string, { controller: AbortController; intents: Set<string> }>();
   private historyBackoff = new Map<string, { delay: number; retryAt: number }>();
   private recoveryChecks = new Map<string, Set<string>>();
   private inFlight = new Set<Promise<unknown>>();
@@ -99,15 +100,13 @@ export class Engine {
     const conversations = this.store.all<ConversationRow>('SELECT * FROM conversations WHERE owner=?', owner);
     let cleared = false;
     try {
+      for (const conversation of conversations) this.forgetHistory(conversation.id);
       this.feishuBots.stop(owner);
       const main = await this.store.reset(owner);
       cleared = true;
       for (const conversation of conversations) {
         this.observations.get(conversation.id)?.dispose();
         this.reschedule.delete(conversation.id);
-        this.historyChecks.delete(conversation.id);
-        this.historyBackoff.delete(conversation.id);
-        this.recoveryChecks.delete(conversation.id);
         this.activities.delete(conversation.id);
         this.startingInputs.delete(conversation.id);
       }
@@ -167,7 +166,7 @@ export class Engine {
       const attachments = await readExecutionContext(this.store, this.schedules, conversation, args, context);
       if (conversation.role !== 'assistant') attachments.push(...await rulesContext(this.store, conversation.owner, this.blade.client(conversation.owner), context.previous));
       return attachments;
-    });
+    }, conversation => this.forgetHistory(conversation.id));
     this.feishuBots = new FeishuBots(this);
     this.feishuForwarding = new FeishuForwarding(this);
     this.modelSettings = new ModelSettingsService(store, this.blade);
@@ -241,11 +240,82 @@ export class Engine {
     }
     for (const conversation of conversations) this.processConversation(conversation);
   }
-  private processConversation(conversation: ConversationRow) {
+  private historyReady(id: string) {
+    return this.historyChecks.has(id) && Date.now() >= (this.historyBackoff.get(id)?.retryAt ?? 0);
+  }
+  private dispatchIntents(conversation: ConversationRow, includeSentCancellations = false): Set<string> {
+    const intents = new Set(this.store.all<{ id: string; cancelling: number }>(`SELECT id,
+      json_type(payload,'$.deliveryCancelRequested') IS 'object' AS cancelling
+      FROM commands WHERE conversation_id=? AND (status='pending'${includeSentCancellations
+        ? " OR (status='sent' AND json_type(payload,'$.deliveryCancelRequested')='object')" : ""})`, conversation.id)
+      .map(row => row.cancelling ? `cancel:${row.id}` : row.id));
+    if (conversation.task_id && this.store.task(conversation.owner, conversation.task_id)?.status === 'stopping') intents.add('stop');
+    return intents;
+  }
+  interruptHistory(id: string) {
+    this.historyReads.get(id)?.controller.abort();
+  }
+  private forgetHistory(id: string) {
+    this.interruptHistory(id);
+    this.historyReads.delete(id);
+    this.historyChecks.delete(id);
+    this.historyBackoff.delete(id);
+    this.recoveryChecks.delete(id);
+  }
+  private historyCurrent(conversation: ConversationRow) {
+    if (this.closed || this.resetting.has(conversation.owner)) return false;
+    const current = this.store.conversation(conversation.id);
+    return current?.owner === conversation.owner && current.ba_id === conversation.ba_id;
+  }
+  private checkHistory(conversation: ConversationRow, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    if (!this.historyCurrent(conversation)) throw new Error('会话已变化，无法继续补采历史');
+  }
+  private async recoverHistory(conversation: ConversationRow, read: { controller: AbortController }) {
+    const { id, owner } = conversation;
+    const { controller } = read;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(DELIVERY_READ_TIMEOUT_MS)]);
+    try {
+      await this.adoptHistory(conversation, signal);
+      this.historyBackoff.delete(id);
+    } catch (error) {
+      if (this.historyReads.get(id) !== read || !this.historyCurrent(conversation)) return;
+      this.historyChecks.add(id);
+      if (controller.signal.aborted) return;
+      const delay = Math.min(30_000, (this.historyBackoff.get(id)?.delay ?? 1500) * 2);
+      this.historyBackoff.set(id, { delay, retryAt: Date.now() + delay });
+      this.store.debug(owner, id, 'history_recovery', { message: this.safeError(error) }, 'history_recovery');
+    }
+  }
+  private processConversation(conversation: ConversationRow, attempted?: Set<string>, afterHistory = false) {
     if (this.closed || this.resetting.has(conversation.owner)) return;
-    if (this.busy.has(conversation.id)) { this.reschedule.add(conversation.id); return; }
-    this.busy.add(conversation.id);
-    const work = this.process(conversation).catch(error => {
+    const { id } = conversation;
+    if (this.busy.has(id)) {
+      const read = this.historyReads.get(id);
+      if (!read || [...this.dispatchIntents(conversation)].some(intent => !read.intents.has(intent))) {
+        this.reschedule.add(id);
+        if (read) this.interruptHistory(id);
+      }
+      return;
+    }
+    const intents = this.historyReady(id) ? this.dispatchIntents(conversation, true) : undefined;
+    const newIntent = intents && [...intents].some(intent => !attempted?.has(intent));
+    // Previously attempted work may remain pending after a transport failure.
+    // Give history a turn once those commands have had their dispatch attempt.
+    const read = intents && !afterHistory && !intents.has('stop') && !newIntent
+      ? { controller: new AbortController(), intents }
+      : undefined;
+    if (attempted && !read && !newIntent) return;
+    this.busy.add(id);
+    if (read) {
+      this.historyReads.set(id, read);
+      this.historyChecks.delete(id);
+    }
+    const work = (read ? this.recoverHistory(conversation, read) : this.process(conversation)).catch(error => {
+      if (read) {
+        console.error('PA history recovery failed:', this.safeError(error));
+        return;
+      }
       if (!this.closed && this.store.conversation(conversation.id)) {
         const message = this.safeError(error);
         this.store.debug(conversation.owner, conversation.id, 'connection_error', { message }, 'connection_error');
@@ -253,10 +323,23 @@ export class Engine {
         this.store.event(conversation.owner);
       }
     }).finally(() => {
-      this.busy.delete(conversation.id); this.inFlight.delete(work);
-      if (this.reschedule.delete(conversation.id) && !this.closed) {
-        const latest = this.store.conversation(conversation.id);
-        if (latest && !latest.archived) this.store.ledger.source.exit(() => this.processConversation(latest));
+      this.busy.delete(id);
+      this.inFlight.delete(work);
+      const rescheduled = this.reschedule.delete(id);
+      if (read) {
+        if (this.historyReads.get(id) !== read) return;
+        this.historyReads.delete(id);
+        const interrupted = read.controller.signal.aborted;
+        read.controller.abort();
+        if (interrupted && !rescheduled) return;
+      } else if (!rescheduled && !this.historyReady(id)) {
+        return;
+      }
+      if (this.closed || this.resetting.has(conversation.owner)) return;
+      const latest = this.store.conversation(id);
+      if (latest) {
+        const previousIntents = read || !this.historyReady(id) ? undefined : intents;
+        this.store.ledger.source.exit(() => this.processConversation(latest, previousIntents, Boolean(read)));
       }
     });
     this.inFlight.add(work);
@@ -311,6 +394,7 @@ export class Engine {
   async drain() {
     this.closed = true;
     this.reschedule.clear();
+    for (const id of this.historyReads.keys()) this.interruptHistory(id);
     clearInterval(this.timer);
     for (const timer of this.syncTimers.values()) clearTimeout(timer);
     for (const pending of this.submissionWaits.values()) pending.abort(new Error('服务正在关闭，原输入保留待恢复'));
@@ -363,21 +447,6 @@ export class Engine {
       this.store.run("UPDATE conversations SET status='interrupted' WHERE id=?", conversation.id);
       this.store.debug(conversation.owner, conversation.id, 'stopped', { taskId: task.id }); return;
     }
-    const historyBackoff = this.historyBackoff.get(conversation.id);
-    if (Date.now() >= (historyBackoff?.retryAt ?? 0) && this.historyChecks.delete(conversation.id)) {
-      try {
-        await this.adoptHistory(conversation);
-        this.historyBackoff.delete(conversation.id);
-      } catch (error) {
-        if (!this.resetting.has(conversation.owner) && this.store.conversation(conversation.id)) {
-          const delay = Math.min(30_000, (historyBackoff?.delay ?? 1500) * 2);
-          this.historyBackoff.set(conversation.id, { delay, retryAt: Date.now() + delay });
-          this.historyChecks.add(conversation.id);
-        }
-        throw error;
-      }
-    }
-    task = conversation.task_id ? this.store.task(conversation.owner, conversation.task_id) : undefined;
     if (task?.status === 'stopped') {
       this.store.run("UPDATE activity_runs SET status=CASE WHEN status IN ('pending','running','waiting_for_input','steered') THEN 'interrupted' ELSE status END,reported=1 WHERE conversation_id=? AND (status IN ('pending','running','waiting_for_input','steered') OR reported=0)", conversation.id);
     }
@@ -481,7 +550,8 @@ export class Engine {
     }
     return this.adoptInput(conversation, entries, requestId, executionId);
   }
-  private async adoptInput(conversation: ConversationRow, entries: LedgerEntry[], requestId?: string, executionId?: string) {
+  private async adoptInput(conversation: ConversationRow, entries: LedgerEntry[], requestId?: string, executionId?: string, signal?: AbortSignal) {
+    this.checkHistory(conversation, signal);
     const answer = entries.find(entry => entry.kind === 'ask_user_answer' && entry.run_id === executionId &&
       (!requestId || entry.client_request_id === requestId));
     const previous = entries.find(entry => entry.kind === 'run_start' && entry.run_id === executionId)?.model_recovery_from;
@@ -492,10 +562,13 @@ export class Engine {
       let predecessor: string | undefined = previous;
       while (predecessor && !seen.has(predecessor)) {
         seen.add(predecessor);
-        const [messages, terminal]: [LedgerEntry[], LedgerEntry | null] = await Promise.all([
-          this.readDeliveryHistory(conversation.owner, conversation.ba_id!, DELIVERY_READ_TIMEOUT_MS, predecessor),
-          client.sessions.getRunResult<LedgerEntry['structured_result']>(conversation.ba_id!, predecessor),
-        ]);
+        this.checkHistory(conversation, signal);
+        const messages = await this.readDeliveryHistory(conversation.owner, conversation.ba_id!, DELIVERY_READ_TIMEOUT_MS, predecessor, signal);
+        this.checkHistory(conversation, signal);
+        const terminal = await client.sessions.getRunResult<LedgerEntry['structured_result']>(conversation.ba_id!, predecessor, { signal });
+        this.checkHistory(conversation, signal);
+        const existing = this.store.ledger.resolve(conversation, requestId, executionId);
+        if (existing) return existing;
         history.push(...messages, ...(terminal ? [terminal] : []));
         if (this.store.ledger.resolve(conversation, undefined, predecessor)) {
           return this.store.ledger.bindModelRecovery(conversation.id, executionId, history, requestId);
@@ -504,37 +577,70 @@ export class Engine {
       }
       return this.store.ledger.adopt(conversation, { requestId, executionId, priorExecutionId: previous });
     }
-    const prior = answer?.data?.tool_call_id ? await this.questions.publicationSource(conversation.owner, conversation, answer.data.tool_call_id).catch(() => undefined) : undefined;
+    const optionalSource = (error: unknown) => {
+      // A failed read in a background attempt can be retried. Exact tools keep
+      // their existing fallback when no source can be read.
+      if (signal) throw error;
+      return undefined;
+    };
+    const prior = answer?.data?.tool_call_id
+      ? await this.questions.publicationSource(conversation.owner, conversation, answer.data.tool_call_id, signal).catch(optionalSource)
+      : undefined;
+    this.checkHistory(conversation, signal);
     const input = entries.find(entry => entry.kind === 'message' && entry.message?.role === 'user' && entry.client_request_id === requestId && entry.input_run_id === executionId);
     if (!input && !answer) return;
     const content = input?.message?.content;
-    const roots = executionId ? await this.blade.executionOrigins(conversation.owner, conversation.ba_id!, executionId).catch(() => undefined) : undefined;
+    const roots = executionId ? await this.blade.executionOrigins(conversation.owner, conversation.ba_id!, executionId, signal).catch(optionalSource) : undefined;
+    this.checkHistory(conversation, signal);
     const adopt = () => this.store.ledger.adopt(conversation, { requestId, executionId, prior, priorExecutionId: answer ? prior?.executionId ?? 'unknown-question-source' : undefined, content: typeof content === 'string' ? content : undefined });
     return roots?.length && !prior ? this.store.origins.inheritSnapshots(conversation.owner, roots, adopt) : adopt();
   }
-  private async adoptHistory(conversation: ConversationRow) {
+  private async adoptHistory(conversation: ConversationRow, signal?: AbortSignal) {
     if (!conversation.ba_id) return;
-    const entries = await this.readDeliveryHistory(conversation.owner, conversation.ba_id, DELIVERY_READ_TIMEOUT_MS, { scope: 'inputs' });
+    const read = (selection: string | { scope: 'inputs' }) =>
+      this.readDeliveryHistory(conversation.owner, conversation.ba_id!, DELIVERY_READ_TIMEOUT_MS, selection, signal);
+    this.checkHistory(conversation, signal);
+    const entries = await read({ scope: 'inputs' });
+    this.checkHistory(conversation, signal);
+    let failure: { error: unknown } | undefined;
+    const attempt = async (action: () => Promise<void>) => {
+      try {
+        await action();
+        this.checkHistory(conversation, signal);
+        return true;
+      } catch (error) {
+        this.checkHistory(conversation, signal);
+        if (!signal) throw error;
+        failure ??= { error };
+        return false;
+      }
+    };
     for (const entry of entries) {
+      signal?.throwIfAborted();
       const answer = entry.kind === 'ask_user_answer';
       if (!answer && (entry.kind !== 'message' || entry.message?.role !== 'user')) continue;
       const executionId = answer ? entry.run_id : entry.input_run_id;
       const requestId = entry.client_request_id;
       if (!executionId || !requestId && !answer) continue;
       if (!this.store.ledger.resolve(conversation, requestId, executionId)) {
-        await this.adoptInput(conversation, entries, requestId, executionId);
+        await attempt(async () => { await this.adoptInput(conversation, entries, requestId, executionId, signal); });
       }
     }
     const executions = this.recoveryChecks.get(conversation.id);
     for (const executionId of executions ?? []) {
-      if (!this.store.ledger.resolve(conversation, undefined, executionId)) {
-        const history = await this.readDeliveryHistory(conversation.owner, conversation.ba_id, DELIVERY_READ_TIMEOUT_MS, executionId);
-        await this.adoptInput(conversation, history, undefined, executionId);
-      }
-      executions?.delete(executionId);
+      signal?.throwIfAborted();
+      const adopted = await attempt(async () => {
+        if (!this.store.ledger.resolve(conversation, undefined, executionId)) {
+          const history = await read(executionId);
+          await this.adoptInput(conversation, history, undefined, executionId, signal);
+        }
+      });
+      if (adopted) executions?.delete(executionId);
     }
-    if (!executions?.size) this.recoveryChecks.delete(conversation.id);
+    this.checkHistory(conversation, signal);
+    if (!executions?.size && this.recoveryChecks.get(conversation.id) === executions) this.recoveryChecks.delete(conversation.id);
     this.observations.get(conversation.id)?.flush();
+    if (failure) throw failure.error;
   }
   async submitInput(command: CommandRow, session: AgentSession, content: MessageContent, options: SendOptions) {
     if (this.closed) throw new Error('服务正在关闭，原输入保留待恢复');
@@ -827,9 +933,9 @@ export class Engine {
     if (this.store.inTransaction) finish();
     else this.store.transaction(finish);
   }
-  private readDeliveryHistory(owner: string, sessionId: string, timeoutMs = DELIVERY_READ_TIMEOUT_MS, selection?: string | { scope: 'inputs' }) {
+  private readDeliveryHistory(owner: string, sessionId: string, timeoutMs = DELIVERY_READ_TIMEOUT_MS, selection?: string | { scope: 'inputs' }, signal = AbortSignal.timeout(timeoutMs)) {
     const query = typeof selection === 'string' ? `?input_run_id=${encodeURIComponent(selection)}` : selection ? `?scope=${selection.scope}` : '';
-    return this.blade.client(owner).jsonFromInit<LedgerEntry[]>(`/api/sessions/${encodeURIComponent(sessionId)}/messages${query}`, { signal: AbortSignal.timeout(timeoutMs) });
+    return this.blade.client(owner).jsonFromInit<LedgerEntry[]>(`/api/sessions/${encodeURIComponent(sessionId)}/messages${query}`, { signal });
   }
   private readRequestEvidence(owner: string, sessionId: string, requestId: string) {
     return this.blade.client(owner).sessions.getRequestEvidence(sessionId, requestId, { signal: AbortSignal.timeout(DELIVERY_READ_TIMEOUT_MS) });
@@ -842,6 +948,7 @@ export class Engine {
     if (!payload.deliveryCancelRequested) {
       payload.deliveryCancelRequested = { at: Date.now(), reason: 'user' };
       this.store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify(payload), command.id);
+      this.interruptHistory(conversation.id);
     }
     this.submissionWaits.get(command.id)?.abort(new Error('你已请求取消此条输入，原请求保留待核对'));
     const session = await this.blade.connect(conversation.id);
@@ -878,5 +985,5 @@ export class Engine {
     const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '连接失败';
     return message.replace(/Bearer\s+\S+|sk-[\w-]+/gi, '[凭据已隐藏]').slice(0, 500);
   }
-  close() { this.closed = true; this.schedules.close(); clearInterval(this.timer); for (const observer of this.observations.values()) observer.dispose(); this.blade.dispose(); }
+  close() { this.closed = true; for (const id of this.historyReads.keys()) this.interruptHistory(id); this.schedules.close(); clearInterval(this.timer); for (const observer of this.observations.values()) observer.dispose(); this.blade.dispose(); }
 }

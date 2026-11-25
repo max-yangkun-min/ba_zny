@@ -311,20 +311,25 @@ test('启动补历史按退避重试，新旧 BA 都只认领一次实际用户�
     { kind: 'message', client_request_id: 'web-input', input_run_id: 'web-run', message: { role: 'user', content: '继续' } },
     { kind: 'message', input_run_id: 'web-run', message: { role: 'assistant', content: '中间输出' } },
   );
+  const dispatch = async () => {
+    s.engine['processConversation'](s.store.conversation(s.main.id)!);
+    while (s.engine['inFlight'].size) await Promise.all([...s.engine['inFlight']]);
+  };
   s.scheduleHistory(true);
   s.controls({ historyError: true });
-  await assert.rejects(s.process(), /503|历史不可用/);
-  await s.process();
+  await dispatch();
+  await dispatch();
   assert.equal(s.inputScopeReads, 1);
+  assert.equal(s.store.debugEntries('alice', s.main.id).some(row => row.kind === 'history_recovery'), true);
   s.controls({ historyError: false, resultStatus: null });
   s.advance(3000);
-  await s.process();
+  await dispatch();
   assert.equal(s.inputScopeReads, 2);
   const adopted = () => s.store.all('SELECT command_id FROM activity_runs WHERE conversation_id=? AND execution_id=?', s.main.id, 'web-run');
   const [run] = adopted();
   assert.ok(run);
   s.scheduleHistory(false);
-  await s.process();
+  await dispatch();
   assert.equal(s.inputScopeReads, 3);
   assert.deepEqual(adopted(), [run]);
 });
@@ -653,4 +658,62 @@ for (const mode of ['native', 'quoted'] as const) test(`pre_llm_rejected 回答�
   assert.equal(s.store.ledger.run(commandId)?.execution_id, 'run-prellm-q1');
   assert.equal(s.store.ledger.run(commandId)?.status, 'failed');
   assert.equal(s.store.question('alice', questionMsgId)?.status, 'waiting', '原生与引用回答拒绝后都必须恢复问题为 waiting 以便重试');
+});
+
+test('派发失败的旧命令不饿死补采，单项读取失败只重试该项', async t => {
+  const s = setup(t);
+  s.controls({ drop: true, resultStatus: null });
+  const pending = s.input('user');
+  s.history.push(
+    { kind: 'message', client_request_id: 'web-first', input_run_id: 'web-run-first', message: { role: 'user', content: '查资料' } },
+    { kind: 'message', client_request_id: 'web-second', input_run_id: 'web-run-second', message: { role: 'user', content: '准备报告' } },
+  );
+  const readOrigins: string[] = [];
+  s.engine.blade.executionOrigins = async (_owner, _sessionId, executionId, signal) => {
+    assert.ok(signal);
+    assert.equal(s.sent[0].requestId, pending, 'pending dispatch gets the first slot');
+    readOrigins.push(executionId);
+    if (readOrigins.length === 1) throw new Error('暂时无法读取执行来源');
+    return [];
+  };
+  const dispatch = async () => {
+    s.engine['processConversation'](s.store.conversation(s.main.id)!);
+    while (s.engine['inFlight'].size) await Promise.all([...s.engine['inFlight']]);
+  };
+  const adopted = () => s.store.all<{ execution_id: string }>("SELECT execution_id FROM activity_runs WHERE conversation_id=? AND execution_id LIKE 'web-run-%' ORDER BY execution_id", s.main.id).map(row => row.execution_id);
+  s.scheduleHistory(true);
+  await dispatch();
+  assert.equal(s.command(pending).status, 'pending');
+  assert.deepEqual(adopted(), ['web-run-second']);
+  assert.deepEqual(readOrigins, ['web-run-first', 'web-run-second']);
+  s.advance(3000);
+  await dispatch();
+  assert.deepEqual(adopted(), ['web-run-first', 'web-run-second']);
+  assert.deepEqual(readOrigins, ['web-run-first', 'web-run-second', 'web-run-first']);
+});
+
+test('重置取消补采，忽略取消而迟到的历史也不能写入新会话', async t => {
+  const s = setup(t);
+  const client = s.engine.blade.client('alice');
+  const read = client.jsonFromInit.bind(client);
+  let release!: (entries: LedgerEntry[]) => void;
+  const late = new Promise<LedgerEntry[]>(resolve => { release = resolve; });
+  let started!: (signal: AbortSignal) => void;
+  const reading = new Promise<AbortSignal>(resolve => { started = resolve; });
+  client.jsonFromInit = async <T>(path: string, init?: RequestInit): Promise<T> => {
+    if (!path.endsWith('?scope=inputs')) return read<T>(path, init);
+    started(init!.signal!);
+    return (await late) as T;
+  };
+  s.engine.blade.retire = async () => {};
+  s.scheduleHistory(true);
+  s.engine['processConversation'](s.store.conversation(s.main.id)!);
+  const signal = await reading;
+  await s.engine.reset('alice');
+  assert.equal(signal.aborted, true);
+  assert.notEqual(s.store.main('alice').id, s.main.id);
+  release([{ kind: 'message', client_request_id: 'stale', input_run_id: 'old-run', message: { role: 'user', content: '旧输入' } }]);
+  await Promise.all([...s.engine['inFlight']]);
+  assert.equal(s.store.get("SELECT 1 FROM activity_runs WHERE request_id='stale'"), undefined);
+  assert.equal(s.engine['historyChecks'].has(s.main.id), false);
 });

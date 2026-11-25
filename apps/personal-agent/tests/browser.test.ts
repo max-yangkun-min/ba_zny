@@ -28,6 +28,8 @@ async function setup() {
   let businessTabs = true;
   let businessUrl = 'https://accounts.douban.com/passport/login';
   let failure = false;
+  let beforeCapability = async (_signal: AbortSignal) => {};
+  let beforeTabs = async (_signal: AbortSignal) => {};
   const received: string[] = [];
   const frame = Buffer.from([0, 5, 32, 3, 7, 0, 255, 216, 255, 217]);
   let currentFrame: Buffer = frame;
@@ -43,9 +45,14 @@ async function setup() {
   });
   const engine = { store, blade: { client: () => ({
     json: async (_method: string, path: string) => { if (!path.endsWith('/capability')) throw new Error('unexpected policy query'); return {enabled: browserEnabled, source: 'sandbox', reason: browserEnabled ? '' : 'BROWSER_DISABLED', revision: 'policy'}; },
+    jsonFromInit: async (_path: string, init: RequestInit) => {
+      await beforeCapability(init.signal!);
+      return { enabled: browserEnabled, source: 'sandbox', revision: 'policy' };
+    },
     buildAuthedUrl: (path: string) => `http://127.0.0.1:${upstreamAddress.port}${path}&token=server-only-secret`,
     fetch: async (method: string, path: string, init?: RequestInit) => {
       calls.push({ method, path, body: init?.body as string | undefined });
+      if (path.endsWith('/tabs') && init?.signal) await beforeTabs(init.signal);
       if (failure) return new Response("temporary unavailable", { status: 503 });
       return Response.json(path.endsWith('/capability') ? {enabled: browserEnabled, source: 'sandbox', revision: 'policy'} : path.endsWith('/health') ? { data: { alive: true } } : path.endsWith('/tabs') ? { data: businessTabs ? [{ id: 'tab-1', title: '豆瓣登录', url: businessUrl }] : [] } : { data: { ok: true } });
     },
@@ -53,7 +60,7 @@ async function setup() {
   await registerBrowser(app, engine, testConfig({ publicUrl: origin, dataDir: directory }));
   const address = await app.listen({ host: '127.0.0.1', port: 0 });
   const headers = { cookie: `pa_session=${session}`, origin };
-  return { setBrowserEnabled: (value: boolean) => { browserEnabled = value; }, failFrame: (value: boolean) => { failFrame = value; }, beforeFrame: (action: () => void) => { beforeFrame = action; }, setFrame: (value: Buffer) => { currentFrame = value; }, setBusinessUrl: (value: string) => { businessUrl = value; }, setFailure: (value: boolean) => { failure = value; }, setBusinessTabs: (value: boolean) => { businessTabs = value; }, app, store, calls, received, frame, conversation, foreign, headers, address, close: async () => { for (const ws of upstream.clients) ws.terminate(); await app.close(); await new Promise<void>(resolve => upstream.close(() => resolve())); store.close(); rmSync(directory, { recursive: true, force: true }); } };
+  return { beforeCapability: (action: typeof beforeCapability) => { beforeCapability = action; }, beforeTabs: (action: typeof beforeTabs) => { beforeTabs = action; }, setBrowserEnabled: (value: boolean) => { browserEnabled = value; }, failFrame: (value: boolean) => { failFrame = value; }, beforeFrame: (action: () => void) => { beforeFrame = action; }, setFrame: (value: Buffer) => { currentFrame = value; }, setBusinessUrl: (value: string) => { businessUrl = value; }, setFailure: (value: boolean) => { failure = value; }, setBusinessTabs: (value: boolean) => { businessTabs = value; }, app, store, calls, received, frame, conversation, foreign, headers, address, close: async () => { for (const ws of upstream.clients) ws.terminate(); await app.close(); await new Promise<void>(resolve => upstream.close(() => resolve())); store.close(); rmSync(directory, { recursive: true, force: true }); } };
 }
 
 test('实际浏览器页面生成持久卡片，重复发现不重复发布；缩略图使用同一会话真实帧，刷新和重置正确', async () => {
@@ -292,5 +299,51 @@ test('禁用浏览器不扫描标签、不拉取新预览、不发送唤醒或�
     const preview=await s.app.inject({ url:`/api/browser/${s.conversation.id}/preview`, headers:s.headers });
     assert.equal(preview.statusCode,403);
     assert.equal(s.calls.length,0); assert.equal(s.store.messages('alice').length,messages);
+  } finally { await s.close(); }
+});
+
+test('并发页面共享能力探测，绑定变化时旧标签不能落库', async () => {
+  const s = await setup();
+  try {
+    let probes = 0;
+    let capabilitySignal: AbortSignal | undefined;
+    let secondRequest!: () => void;
+    const bothScanning = new Promise<void>(resolve => { secondRequest = resolve; });
+    const authenticate = s.store.authenticate.bind(s.store);
+    let requests = 0;
+    s.store.authenticate = token => {
+      if (++requests === 2) secondRequest();
+      return authenticate(token);
+    };
+    s.beforeCapability(async signal => { probes++; capabilitySignal = signal; await bothScanning; });
+    s.beforeTabs(async signal => {
+      assert.notEqual(signal, capabilitySignal);
+      s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'new-binding', s.conversation.id);
+    });
+    const scan = () => fetch(s.address + '/api/browser/cards', { headers: s.headers }).then(r => r.json());
+    assert.deepEqual(await Promise.all([scan(), scan()]), [{ changed: false }, { changed: false }]);
+    assert.equal(probes, 1);
+    assert.equal(s.store.messages('alice').length, 0);
+    s.beforeTabs(async () => {});
+    assert.deepEqual(await scan(), { changed: true });
+    assert.equal(s.store.messages('alice').filter(m => m.browser).length, 1);
+  } finally { await s.close(); }
+});
+
+test('关闭 PA 时中止在途卡片探测并等待其结束', async () => {
+  const s = await setup();
+  try {
+    let started!: (signal: AbortSignal) => void;
+    const probing = new Promise<AbortSignal>(resolve => { started = resolve; });
+    s.beforeCapability(signal => new Promise<void>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      started(signal);
+    }));
+    const request = s.app.inject({ url: '/api/browser/cards', headers: s.headers }).then(r => r.json());
+    const signal = await probing;
+    await s.app.close();
+    assert.equal(signal.aborted, true);
+    assert.deepEqual(await request, { changed: false });
+    assert.equal(s.store.messages('alice').length, 0);
   } finally { await s.close(); }
 });

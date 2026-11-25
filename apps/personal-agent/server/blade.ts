@@ -29,7 +29,7 @@ export class BladeRuntime {
   private configurationSyncs = new Map<string, Promise<boolean>>();
   private baseSolutionFiles?: { path: string; content: string }[];
   private groups = new Map<string, Promise<string>>();
-  constructor(private store: Store, private config: Config, private observe: (conversation: ConversationRow, session: AgentSession) => void, private tools: ToolCatalog, private onStatus: (conversation: ConversationRow, executionId?: string) => void = () => {}, private context?: (conversation: ConversationRow, arguments_: Record<string, unknown>, context: Parameters<NonNullable<ToolProviderOptions['getContext']>>[1]) => Promise<import('@blade-hq/agent-client').ContextAttachment[]>) { this.application = new BladeApplicationClient({ baseUrl: config.baUrl }); }
+  constructor(private store: Store, private config: Config, private observe: (conversation: ConversationRow, session: AgentSession) => void, private tools: ToolCatalog, private onStatus: (conversation: ConversationRow, executionId?: string) => void = () => {}, private context?: (conversation: ConversationRow, arguments_: Record<string, unknown>, context: Parameters<NonNullable<ToolProviderOptions['getContext']>>[1]) => Promise<import('@blade-hq/agent-client').ContextAttachment[]>, private onRetire?: (conversation: ConversationRow) => void) { this.application = new BladeApplicationClient({ baseUrl: config.baUrl }); }
   client(owner: string) {
     let client = this.clients.get(owner);
     if (!client) {
@@ -51,9 +51,9 @@ export class BladeRuntime {
     if (!this.store.token(command.owner).startsWith('ba-purpose-v1.backend.')) return;
     return this.store.origins.bind(this.client(command.owner), command, request.sessionId, request.requestId, signal);
   }
-  async executionOrigins(owner: string, sessionId: string, executionId: string) {
+  async executionOrigins(owner: string, sessionId: string, executionId: string, signal?: AbortSignal) {
     if (!this.store.token(owner).startsWith('ba-purpose-v1.backend.')) return undefined;
-    return this.client(owner).actionOrigins.execution(sessionId, executionId);
+    return this.client(owner).actionOrigins.execution(sessionId, executionId, signal);
   }
   updateToken(owner: string) {
     const conversations = this.store.all<ConversationRow>('SELECT * FROM conversations WHERE owner=?', owner);
@@ -303,6 +303,7 @@ export class BladeRuntime {
     session.dispose();
   }
   async retire(conversation: ConversationRow) {
+    this.onRetire?.(conversation);
     this.configurationSyncs.delete(conversation.id);
     this.releaseLegacyProvider(conversation.id);
     this.statusWatches.get(conversation.id)?.();

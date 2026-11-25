@@ -25,13 +25,19 @@ export async function registerBrowser(app: FastifyInstance, engine: Engine, conf
   const cleanup = setInterval(() => {
     pendingCleanup ??= cleanupExpiredAuthorizations(engine).catch(() => undefined).finally(() => { pendingCleanup = undefined; });
   }, 60_000); cleanup.unref();
-  app.addHook('onClose', async () => { clearInterval(cleanup); await pendingCleanup; });
   const scans = new Map<string, Promise<boolean>>();
+  const shutdown = new AbortController();
+  app.addHook('preClose', async () => {
+    clearInterval(cleanup);
+    shutdown.abort();
+  });
+  app.addHook('onClose', async () => { await Promise.all([pendingCleanup, ...scans.values()]); });
   // Probe only while PA is open. Cache only successfully created cards: browser
   // readiness is independent of a turn ending, debug revisions, or transient errors.
   app.get('/api/browser/cards', async (request, reply) => {
     const owner = engine.store.authenticate(request.cookies.pa_session);
     if (!owner) return reply.code(401).send({ error: '请先登录' });
+    if (shutdown.signal.aborted) return { changed: false };
     let scan = scans.get(owner);
     if (!scan) {
       scan = (async () => {
@@ -40,18 +46,21 @@ export async function registerBrowser(app: FastifyInstance, engine: Engine, conf
         // Bound network concurrency; each user's pages remain isolated by the BA session.
         let index = 0;
         await Promise.all(Array.from({ length: Math.min(4, rows.length) }, async () => {
-          while (index < rows.length) {
+          while (index < rows.length && !shutdown.signal.aborted) {
             const c = rows[index++];
             try {
               const client = engine.blade.client(owner);
               const base = `/api/sessions/${encodeURIComponent(c.ba_id!)}/browser`;
-              if (!(await getBrowserCapability(client, c.ba_id!)).enabled) continue;
+              const capabilitySignal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(5000)]);
+              if (!(await getBrowserCapability(client, c.ba_id!, capabilitySignal)).enabled) continue;
+              capabilitySignal.throwIfAborted();
               // Tabs is the healing route for a dormant browser; health alone cannot revive it.
-              const response = await client.fetch('GET', `${base}/tabs`, { signal: AbortSignal.timeout(5000) });
-              if (!response.ok) continue;
+              const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(5000)]);
+              const response = await client.fetch('GET', `${base}/tabs`, { signal });
               const payload = await response.json() as { data?: { id: string; title: string; url: string }[] };
               const tab = payload.data?.find(t => /^https?:/.test(t.url) && !/^http:\/\/(?:127\.0\.0\.1|localhost):9223\/home(?:[/?#]|$)/.test(t.url));
-              if (!tab || !engine.store.conversation(c.id)) continue;
+              const current = engine.store.conversation(c.id);
+              if (signal.aborted || !tab || current?.owner !== owner || current.ba_id !== c.ba_id) continue;
               const existing = engine.store.get('SELECT 1 FROM browser_cards WHERE conversation_id=?', c.id);
               if (existing) continue;
               engine.store.transaction(() => {

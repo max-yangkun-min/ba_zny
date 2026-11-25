@@ -44,3 +44,24 @@ test('重启遗留的检查按原快照恢复给原负责人，不重复执行�
   assert.equal(s.store.all('SELECT * FROM commands').length,1);
  }finally{s.close();}
 });
+
+test('其他用户超过 50 条同时到期的计划时仍能看到本人的计划', () => {
+  const s = setup();
+  try {
+    s.store.saveUser({ id: 'bob', name: 'Bob', avatar: null }, 'token');
+    const now = new Date('2026-10-01T00:00:00Z');
+    const dueAt = '2026-10-01T01:00:00.000Z';
+    const input = { title: '检查发票', instruction: '核对发票', dueAt };
+    for (let index = 0; index < 51; index++) s.engine.schedules.create('alice', input, now);
+    const recipientConversationId = s.store.main('bob').id;
+    const add = () => s.engine.schedules.create('bob', { ...input, recipientConversationId }, now).id;
+    const ids = [add(), add()].sort();
+    s.store.run("UPDATE schedules SET expires_at=? WHERE owner='bob'", now.toISOString());
+    s.store.run('UPDATE schedules SET enabled=0 WHERE id=?', add());
+    s.store.run('UPDATE schedules SET deleted=1 WHERE id=?', add());
+    s.store.run('UPDATE schedules SET dueAt=NULL,expires_at=? WHERE id=?', now.toISOString(), add());
+    assert.equal(s.engine.watchdog.inspect(Date.parse(dueAt)).length, 50);
+    assert.deepEqual(s.engine.watchdog.inspect(Date.parse(dueAt), 'bob').map(f => f.evidenceRefs),
+      ids.map(scheduleId => ({ scheduleId, scheduledAt: dueAt, conversationId: recipientConversationId })));
+  } finally { s.close(); }
+});

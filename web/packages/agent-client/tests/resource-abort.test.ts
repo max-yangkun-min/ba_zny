@@ -4,7 +4,7 @@ import { BladeClient } from "../src/blade-client"
 
 afterEach(() => vi.unstubAllGlobals())
 
-it.each(["auth", "models"] as const)("%s 查询可通过 AbortSignal 终止等待", async resource => {
+it.each(["auth", "models", "search", "origins"] as const)("%s 查询可通过 AbortSignal 终止等待", async resource => {
   let started!: () => void
   const reading = new Promise<void>(resolve => { started = resolve })
   vi.stubGlobal("fetch", vi.fn((_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
@@ -13,7 +13,14 @@ it.each(["auth", "models"] as const)("%s 查询可通过 AbortSignal 终止等�
   })))
   const client = new BladeClient({ baseUrl: "http://localhost:8020", tokenStorage: "memory" })
   const controller = new AbortController()
-  const request = resource === "auth" ? client.auth.getMe({ signal: controller.signal }) : client.models.list({ signal: controller.signal })
+  const init = { signal: controller.signal }
+  const requests = {
+    auth: () => client.auth.getMe(init),
+    models: () => client.models.list(init),
+    search: () => client.sessions.searchOwnedContent({ q: "黄", limit: 50 }, init),
+    origins: () => client.actionOrigins.execution("original-session", "original-run", controller.signal),
+  }
+  const request = requests[resource]()
   const rejected = expect(request).rejects.toMatchObject({ name: "AbortError" })
   await reading
   controller.abort()

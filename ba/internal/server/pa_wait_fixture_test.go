@@ -136,7 +136,11 @@ func paWaitModel(ctx context.Context, req llm.Request) llm.Message {
 				}
 			}
 		}
-		args, _ := json.Marshal(map[string]any{"requestId": call.ID, "messages": []any{map[string]any{"content": "received:" + text}}})
+		message := map[string]any{"content": "received:" + text}
+		if strings.Contains(content, "next-after-stalled-history-") {
+			message["attachments"] = []map[string]string{{"name": "preemption-note.txt", "content": "persisted after history preemption"}}
+		}
+		args, _ := json.Marshal(map[string]any{"requestId": call.ID, "messages": []any{message}})
 		call.Function.Arguments = string(args)
 	}
 	return llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{call}}

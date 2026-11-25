@@ -213,3 +213,50 @@ func mustStorageJSON(t *testing.T, v any) []byte {
 	}
 	return raw
 }
+
+func TestStorageScanReleasesSingleConnectionBeforeDirectoryWalk(t *testing.T) {
+	store := storageFixture(t)
+	store.DB.SetMaxOpenConns(1)
+	storageHistory(t, store, "first", []byte("history"))
+	if _, err := store.DB.Exec("INSERT INTO sessions VALUES ('second','','b','2001-01-01T00:00:00-08:00','running')"); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	walking := make(chan struct{})
+	resume := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		first := true
+		_, err := store.scan(ctx, StorageFilter{Limit: 10}, func(ctx context.Context, id string) (StorageSize, error) {
+			if first {
+				first = false
+				close(walking)
+				select {
+				case <-resume:
+				case <-ctx.Done():
+					return StorageSize{}, ctx.Err()
+				}
+			}
+			return store.Size(ctx, id)
+		})
+		done <- err
+	}()
+	defer func() {
+		close(resume)
+		if err := <-done; err != nil {
+			t.Errorf("scan: %v", err)
+		}
+	}()
+	select {
+	case <-walking:
+	case <-ctx.Done():
+		t.Fatal("scan did not reach directory traversal")
+	}
+
+	var count int
+	if err := store.DB.QueryRowContext(ctx, "SELECT count(*) FROM sessions").Scan(&count); err != nil || count != 2 {
+		t.Fatalf("reading during directory traversal: count=%d, err=%v", count, err)
+	}
+}

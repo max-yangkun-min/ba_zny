@@ -51,13 +51,17 @@ export class QuestionBridge {
     return this.store.get<QuestionRow>('SELECT q.* FROM ask_user_questions q JOIN messages m ON m.id=q.message_id WHERE m.owner=? AND m.id=?', owner, messageId);
   }
 
-  async publicationSource(owner: string, conversation: ConversationRow, toolCallId: string) {
+  async publicationSource(owner: string, conversation: ConversationRow, toolCallId: string, signal?: AbortSignal) {
     // Raw producer metadata identifies the input that created this question,
     // including earlier inputs within the same physical execution.
-    const entries = await this.engine.blade.client(owner).json<{
+    type Entry = {
       kind: string; input_request_id?: string; input_run_id?: string; run_id?: string;
       message?: { tool_calls?: { id: string }[] }; data?: { tool_call_id?: string };
-    }[]>('GET', `/api/sessions/${encodeURIComponent(conversation.ba_id!)}/messages?tool_call_id=${encodeURIComponent(toolCallId)}`);
+    };
+    const client = this.engine.blade.client(owner);
+    const path = `/api/sessions/${encodeURIComponent(conversation.ba_id!)}/messages?tool_call_id=${encodeURIComponent(toolCallId)}`;
+    const entries = signal ? await client.jsonFromInit<Entry[]>(path, { signal }) : await client.json<Entry[]>('GET', path);
+    signal?.throwIfAborted();
     const source = entries.find(entry => entry.message?.tool_calls?.some(tool => tool.id === toolCallId));
     const resumed = source?.input_run_id ? entries.find(entry => entry.kind === 'ask_user_answer' && entry.run_id === source.input_run_id) : undefined;
     const origins = source?.input_request_id

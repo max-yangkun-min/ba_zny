@@ -823,10 +823,10 @@ export class SessionsResource {
     return this.client.json("GET", "/api/sessions/with-skill-data")
   }
 
-  searchOwnedContent(params: { q: string; limit?: number }): Promise<GlobalSearchResult> {
+  searchOwnedContent(params: { q: string; limit?: number }, init?: RequestInit): Promise<GlobalSearchResult> {
     const searchParams = new URLSearchParams({ q: params.q.trim() })
     if (params.limit !== undefined) searchParams.set("limit", String(params.limit))
-    return this.client.json("GET", `/api/search?${searchParams.toString()}`)
+    return this.client.jsonFromInit(`/api/search?${searchParams.toString()}`, { ...init, method: "GET" })
   }
 
   createSession(

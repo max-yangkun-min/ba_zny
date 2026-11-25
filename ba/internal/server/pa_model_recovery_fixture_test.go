@@ -41,6 +41,10 @@ func paModelRecoveryMessage(messages []any) (llm.Message, bool) {
 		return llm.Message{}, false
 	}
 	content, _ := json.Marshal(history[last].Content)
+	if strings.Contains(string(content), "history-preemption-source") {
+		// This execution has no tool that can adopt its continuation on demand.
+		return llm.Message{Role: "assistant", Content: "recovery complete"}, true
+	}
 	if !strings.Contains(string(content), "model-recovery-probe") {
 		return llm.Message{}, false
 	}

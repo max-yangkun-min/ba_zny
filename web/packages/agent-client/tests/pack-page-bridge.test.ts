@@ -267,7 +267,7 @@ it("coalesces and caches ordered GET queries for five seconds within the page bu
     await Promise.all([get({ limit: 10, chat_group_id: "a&b" }), get({ chat_group_id: "a&b", limit: 10 })])
     for (let i = 0; i < 18; i++) await get({ limit: 10, chat_group_id: "a&b" })
     await get({ limit: 10, chat_group_id: "a&b" })
-    expect(f.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ error: "调用太频繁，请稍后再试" }), "*")
+    expect(f.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ result: { status: 200, data: { items: [] } } }), "*")
     expect(fetcher).toHaveBeenCalledTimes(1)
     vi.advanceTimersByTime(5000)
     await get({ limit: 10, chat_group_id: "a&b" })
@@ -376,5 +376,56 @@ it("notifies only for accepted submissions in this page and removes watches on d
   expect(unsubscribe).toHaveBeenCalledTimes(2)
   const count = f.postMessage.mock.calls.length
   callbacks.get("created")?.("completed")
+  expect(f.postMessage).toHaveBeenCalledTimes(count)
+})
+
+it.each(["headers", "body"])("bounds distinct GETs stalled in %s and retries the expired entry", async phase => {
+  vi.useFakeTimers()
+  let stall = true
+  const cancelled = vi.fn()
+  const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+    if (!stall) return Response.json({ items: [] })
+    if (phase === "headers") return new Promise<Response>((_resolve, reject) => {
+      init!.signal!.addEventListener("abort", () => {
+        cancelled()
+        reject(init!.signal!.reason)
+      }, { once: true })
+    })
+    return new Response(new ReadableStream({ cancel: cancelled }))
+  })
+  const f = fixture(fetcher, { permissions: catalog })
+  try {
+    const get = (offset: number) => f.request("api.request", { method: "GET", path: "/api/sessions", query: { offset } })
+    const pending = Array.from({ length: 20 }, (_, offset) => get(offset))
+    const joined = get(0)
+    await vi.advanceTimersByTimeAsync(1000) // The token bucket has refilled, while all slots are occupied.
+    await get(20)
+    expect(f.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ error: "调用太频繁，请稍后再试" }), "*")
+    expect(fetcher).toHaveBeenCalledTimes(20)
+    await vi.advanceTimersByTimeAsync(9000)
+    await Promise.all([...pending, joined])
+    expect(cancelled).toHaveBeenCalledTimes(20)
+    expect(f.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ error: "暂时无法连接服务，请稍后再试" }), "*")
+    stall = false
+    await get(0)
+    expect(fetcher).toHaveBeenCalledTimes(21)
+    expect(f.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ result: { status: 200, data: { items: [] } } }), "*")
+  } finally {
+    f.off()
+    vi.useRealTimers()
+  }
+})
+
+it("cancels a GET body reader when the page is disposed without responding to the old frame", async () => {
+  let pulled!: () => void
+  const reading = new Promise<void>(resolve => { pulled = resolve })
+  const cancel = vi.fn()
+  const f = fixture(async () => new Response(new ReadableStream({ pull: pulled, cancel })), { permissions: catalog })
+  const pending = f.request("api.request", { method: "GET", path: "/api/sessions" })
+  await reading
+  const count = f.postMessage.mock.calls.length
+  f.off()
+  await pending
+  expect(cancel).toHaveBeenCalledOnce()
   expect(f.postMessage).toHaveBeenCalledTimes(count)
 })

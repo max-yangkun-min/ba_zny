@@ -448,6 +448,7 @@ export function createRouter(engine: Engine) {
       if (!conversation || conversation.owner !== ctx.owner || !['main','assistant'].includes(conversation.role)) throw new TRPCError({ code: 'NOT_FOUND', message: '操作不存在' });
       const active = () => engine.store.get<{ execution_id: string }>("SELECT execution_id FROM activity_runs WHERE owner=? AND conversation_id=? AND task_id IS NULL AND execution_id IS NOT NULL AND status IN ('pending','running','waiting_for_input') ORDER BY rowid DESC LIMIT 1", ctx.owner, conversation.id)?.execution_id;
       if (active() !== input.executionId) throw new TRPCError({ code: 'CONFLICT', message: '当前操作已变化，请刷新后重试' });
+      engine.interruptHistory(conversation.id);
       const session = await engine.blade.connect(conversation.id);
       if (active() !== input.executionId) throw new TRPCError({ code: 'CONFLICT', message: '当前操作已变化，请刷新后重试' });
       const result = await session.stop(input.executionId);

@@ -26,7 +26,8 @@ export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps)
   const [query, setQuery] = useState("")
   const [committedQuery, setCommittedQuery] = useState("")
   const isComposingRef = useRef(false)
-  const trimmedQuery = committedQuery.trim()
+  // Leaving the active key lets Query cancel its request when the last observer leaves.
+  const trimmedQuery = open ? committedQuery.trim() : ""
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -38,7 +39,7 @@ export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps)
 
   const { data, isPending, isFetching, isError } = useQuery({
     queryKey: ["global-search", user?.id ?? "anonymous", trimmedQuery],
-    queryFn: () => sessionsApi.searchOwnedContent({ q: trimmedQuery, limit: SEARCH_PAGE_SIZE }),
+    queryFn: ({ signal }) => sessionsApi.searchOwnedContent({ q: trimmedQuery, limit: SEARCH_PAGE_SIZE }, { signal }),
     enabled: open && Boolean(user) && Boolean(trimmedQuery),
     // Session and workspace changes can invalidate results while the dialog is closed.
     staleTime: 0,
