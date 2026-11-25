@@ -259,6 +259,12 @@ export const connectorAuthorizationPageRoute = createRouteLoader(["/connector-au
 
 export const connectorsPageRoute = createRouteLoader(["/connectors"], () => import("@/pages/ConnectorsPage"), "ConnectorsPage")
 
+export const modelSettingsPageRoute = createRouteLoader(
+  ["/settings/models/:providerId"],
+  () => import("@/pages/ModelSettingsPage"),
+  "default",
+)
+
 export const knowledgeBasesPageRoute = createRouteLoader(["/knowledge"], () => import("@/pages/KnowledgeBasesPage"), "KnowledgeBasesPage",
 )
 

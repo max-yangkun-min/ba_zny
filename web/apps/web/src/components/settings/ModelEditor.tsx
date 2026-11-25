@@ -38,6 +38,8 @@ export interface ModelEditorProps {
   onCandidateSearchChange: (value: string) => void
   probeModelId: string
   probeStartRequestId: number
+  /** The user surface cannot reach the administrator probe/dry-run routes. */
+  canRunProbe: boolean
   onStartProbe: () => void
   onApplyProbeDraft: (patch: ProbeDraftPatch, metadata: ProbeDraftMetadata) => void
   onCollection: (collection: RuntimeModelConfigCollection) => void
@@ -67,6 +69,7 @@ export function ModelEditor({
   onCandidateSearchChange,
   probeModelId,
   probeStartRequestId,
+  canRunProbe,
   onStartProbe,
   onApplyProbeDraft,
   onCollection,
@@ -107,23 +110,30 @@ export function ModelEditor({
                   <h2 className="min-w-0 flex-1 truncate text-2xl font-bold max-[640px]:text-xl">{selectedId === null ? "添加模型" : modelForm.displayName || selected?.model.label || modelForm.model || "配置模型"}</h2>
                   <span className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-semibold ${selectedEnabled ? "bg-swf-success-soft text-swf-success" : "bg-muted text-muted-foreground"}`}>{selectedEnabled ? "已启用" : "已停用"}</span>
                 </div>
-                <p className="mt-1 truncate text-xs text-muted-foreground">模型 ID 与目录信息来自 Provider · {selectedAvailability?.probePassed ? "自动检测已通过" : selected?.model.probed_at ? "自动检测未通过" : "尚未检测"}</p>
+                <p className="mt-1 truncate text-xs text-muted-foreground">
+                  模型 ID 与目录信息来自 Provider
+                  {canRunProbe
+                    ? ` · ${selectedAvailability?.probePassed ? "自动检测已通过" : selected?.model.probed_at ? "自动检测未通过" : "尚未检测"}`
+                    : null}
+                </p>
               </div>
               <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 max-[760px]:w-full max-[760px]:justify-start">
                 {modelDirty ? (
                   <span className="text-[11px] font-semibold text-swf-warning">有未保存的修改</span>
                 ) : null}
-                <Button
-                  type="button"
-                  disabled={!modelForm.model.trim()}
-                  title="向模型发起 9 项检测请求并给出兼容设置建议，可能产生少量费用"
-                  onClick={() => {
-                    onStartProbe()
-                  }}
-                  className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg px-4 text-xs font-semibold disabled:opacity-50 bg-primary text-primary-foreground transition-colors duration-[120ms] ease-out hover:bg-swf-primary-hover"
-                >
-                  <Sparkles size={13} /> 自动检测兼容设置
-                </Button>
+                {canRunProbe ? (
+                  <Button
+                    type="button"
+                    disabled={!modelForm.model.trim()}
+                    title="向模型发起 9 项检测请求并给出兼容设置建议，可能产生少量费用"
+                    onClick={() => {
+                      onStartProbe()
+                    }}
+                    className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg px-4 text-xs font-semibold disabled:opacity-50 bg-primary text-primary-foreground transition-colors duration-[120ms] ease-out hover:bg-swf-primary-hover"
+                  >
+                    <Sparkles size={13} /> 自动检测兼容设置
+                  </Button>
+                ) : null}
                 <Button
                   type="button"
                   disabled={!modelDirty || modelBusy}
@@ -156,7 +166,7 @@ export function ModelEditor({
               ))}
             </TabsList>
 
-            <ModelProbeReport
+            {canRunProbe ? <ModelProbeReport
             key={probeModelId}
             modelId={probeModelId}
             disabled={!modelForm.model.trim()}
@@ -178,7 +188,7 @@ export function ModelEditor({
             dialectReasoningMaps={Object.fromEntries(
               collection.dialects.map((item) => [item.id, item.reasoning_effort_map]),
             )}
-          />
+          /> : null}
 
           <TabsContent value="basic">
               <Card title="模型身份" description="模型 ID 来自 Provider；显示名称和启用状态属于本地配置。">

@@ -9,10 +9,12 @@ import { Label } from "@blade-hq/ui/components/label"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Loader2, Pencil, Plus, RefreshCw } from "lucide-react"
 import { type FormEvent, useId, useState } from "react"
+import { useLocation } from "wouter"
 
 import { personalModelConfigApi } from "./model-config-api"
 
 export const PERSONAL_MODELS_QUERY_KEY = ["personal-models"] as const
+const CONFIG_PATH = (providerId: string) => `/settings/models/${encodeURIComponent(providerId)}`
 const DEFAULT_CONTEXT_WINDOW = 128_000
 const MAX_MODEL_TOKENS = 10_000_000
 
@@ -42,8 +44,9 @@ function networkSettings(data: FormData) {
   }
 }
 
-export function PersonalModelsPanel({ userId }: { userId: string }) {
+export function PersonalModelsPanel({ userId, onClose }: { userId: string; onClose?: () => void }) {
   const formId = useId()
+  const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const collection = useQuery({
     queryKey: [...PERSONAL_MODELS_QUERY_KEY, userId],
@@ -283,6 +286,12 @@ export function PersonalModelsPanel({ userId }: { userId: string }) {
               setBusy(false)
             }
           }}
+          onOpen={() => {
+            // The settings dialog lives outside the router; navigating alone
+            // leaves it open on top of the detail page.
+            onClose?.()
+            navigate(CONFIG_PATH(provider.id))
+          }}
           onRemove={() => void removeProvider(provider.id)}
           onSaveModel={(item, changes) => void saveModel(item, changes)}
           onRemoveModel={(item) => void removeModel(item)}
@@ -437,6 +446,7 @@ function ProviderCard({
   models,
   busy,
   onSaveKey,
+  onOpen,
   onRemove,
   onSaveModel,
   onRemoveModel,
@@ -445,6 +455,7 @@ function ProviderCard({
   models: RuntimeModelConfig[]
   busy: boolean
   onSaveKey: (key: string) => Promise<boolean>
+  onOpen: () => void
   onRemove: () => void
   onSaveModel: (
     item: RuntimeModelConfig,
@@ -505,6 +516,9 @@ function ProviderCard({
         </div>
       ) : (
         <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" size="sm" onClick={onOpen}>
+            详细配置
+          </Button>
           <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setConfirming(true)}>
             删除
           </Button>

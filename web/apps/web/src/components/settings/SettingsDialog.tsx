@@ -275,7 +275,9 @@ export function SettingsDialog({
     switch (value) {
       case "packs": return (<PackSettingsPanel />)
       case "profile": return (userId ? <UserProfileSettingsPanel key={userId} userId={userId} /> : null)
-      case "personal-models": return (userId ? <PersonalModelsPanel key={userId} userId={userId} /> : null)
+      case "personal-models": return (userId ? (
+        <PersonalModelsPanel key={userId} userId={userId} onClose={() => onOpenChange(false)} />
+      ) : null)
       case "api-keys": return (<ApiKeysPanel active />)
       case "env-buckets": return (<EnvBucketsPanel active />)
       case "runtime": return (<RuntimePanel>

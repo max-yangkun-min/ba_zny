@@ -32,6 +32,7 @@ export function ModelProviderSheet({
   collection,
   providerId,
   api,
+  allowLastProviderDelete = false,
   onClose,
   onCollection,
   onSaved,
@@ -42,6 +43,8 @@ export function ModelProviderSheet({
   providerId: string | null
   /** Whose configuration to edit. Defaults to the administrator surface. */
   api: ModelConfigApi
+  /** A user's last provider can be deleted; the platform always keeps one. */
+  allowLastProviderDelete?: boolean
   onClose: () => void
   onCollection: (collection: RuntimeModelConfigCollection) => void
   onSaved: (providerId: string) => void
@@ -74,7 +77,7 @@ export function ModelProviderSheet({
     (item) => item.id === collection.admin_default_model_id && item.provider_id === providerId,
   )
   const providerDeleteBlockedReason =
-    (collection.providers?.length ?? 1) <= 1
+    !allowLastProviderDelete && (collection.providers?.length ?? 1) <= 1
       ? "至少需要保留一个 Provider"
       : editingProviderOwnsAdminDefault
         ? "该 Provider 包含当前平台默认模型，请先更换默认模型"

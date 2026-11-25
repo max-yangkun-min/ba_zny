@@ -51,6 +51,10 @@ export function ModelConfigPanel({
   api,
   queryKey = queryKeys.models.adminConfig,
   initialProviderId,
+  canRunProbe = true,
+  showInspector = true,
+  allowLastProviderDelete = false,
+  onProviderDeleted,
 }: {
   active?: boolean
   compactAtAdmin?: boolean
@@ -59,6 +63,16 @@ export function ModelConfigPanel({
   queryKey?: readonly unknown[]
   /** Open this provider's first model instead of the collection default. */
   initialProviderId?: string
+  /** Probe runs and request previews live on administrator-only routes. */
+  canRunProbe?: boolean
+  showInspector?: boolean
+  /** A user may delete their last provider; the platform always keeps one. */
+  allowLastProviderDelete?: boolean
+  /** Observe provider deletion; the user page leaves when the routed one is gone. */
+  onProviderDeleted?: (
+    collection: RuntimeModelConfigCollection,
+    deletedProviderId?: string,
+  ) => void
 }) {
   const configApi = api ?? adminModelConfigApi
   const queryClient = useQueryClient()
@@ -111,6 +125,14 @@ export function ModelConfigPanel({
       const preferred = initialProviderId
         ? query.data.items.find((item) => (item.provider_id ?? "default") === initialProviderId)
         : undefined
+      if (initialProviderId && !preferred) {
+        // The deep-linked provider exists but has no models yet: open its
+        // "add model" form instead of silently switching to another provider.
+        setModelProviderId(initialProviderId)
+        setModelForm(EMPTY_MODEL_FORM)
+        setSelectedId(null)
+        return
+      }
       setSelectedId(preferred?.id ?? query.data.default_model_id)
       return
     }
@@ -389,7 +411,7 @@ export function ModelConfigPanel({
   return (
     <div className="relative isolate min-h-[calc(100vh-3rem)] bg-muted/28">
       <div
-        className={`grid h-[calc(100vh-3rem)] grid-cols-[var(--model-catalog-width)_6px_minmax(420px,1fr)_6px_var(--model-inspector-width)] ${compactAtAdmin ? "max-[1360px]:h-auto max-[1360px]:grid-cols-[270px_minmax(0,1fr)] max-[1000px]:grid-cols-1" : "max-[1120px]:h-auto max-[1120px]:grid-cols-[270px_minmax(0,1fr)] max-[760px]:grid-cols-1"}`}
+        className={`grid h-[calc(100vh-3rem)] ${showInspector ? "grid-cols-[var(--model-catalog-width)_6px_minmax(420px,1fr)_6px_var(--model-inspector-width)]" : "grid-cols-[var(--model-catalog-width)_6px_minmax(420px,1fr)]"} ${compactAtAdmin ? "max-[1360px]:h-auto max-[1360px]:grid-cols-[270px_minmax(0,1fr)] max-[1000px]:grid-cols-1" : "max-[1120px]:h-auto max-[1120px]:grid-cols-[270px_minmax(0,1fr)] max-[760px]:grid-cols-1"}`}
         style={
           {
             "--model-catalog-width": `${panelWidths.catalog}px`,
@@ -405,8 +427,10 @@ export function ModelConfigPanel({
           modelProviderId={modelProviderId}
           defaultPending={defaultMutation.isPending}
           onSetDefault={(modelId) => defaultMutation.mutate(modelId)}
+          canSetDefault={Boolean(configApi.setDefault)}
           syncPending={providerSyncMutation.isPending}
           onSync={() => providerSyncMutation.mutate()}
+          canSync={Boolean(configApi.syncAllProviders)}
           enabledPending={modelEnabledMutation.isPending}
           onToggleEnabled={(item, enabled) => modelEnabledMutation.mutate({ item, enabled })}
           onOpenProvider={(providerId) => setProviderSheet({ providerId })}
@@ -444,6 +468,7 @@ export function ModelConfigPanel({
           onCandidateSearchChange={setCandidateSearch}
           probeModelId={probeModelId}
           probeStartRequestId={probeStartRequestId}
+          canRunProbe={canRunProbe}
           onStartProbe={() => {
             setSettingsTab("request")
             setProbeStartRequestId((value) => value + 1)
@@ -455,34 +480,48 @@ export function ModelConfigPanel({
           effectiveReasoningEffortMap={effectiveReasoningEffortMap}
         />
 
-        <PanelWidthHandle
-          label="调整结果面板宽度"
-          compactAtAdmin={compactAtAdmin}
-          active={resizingPanel === "inspector"}
-          onPointerDown={(event) => beginPanelResize("inspector", event)}
-          onKeyDown={(event) => handlePanelResizeKey("inspector", event)}
-        />
+        {showInspector ? (
+          <>
+            <PanelWidthHandle
+              label="调整结果面板宽度"
+              compactAtAdmin={compactAtAdmin}
+              active={resizingPanel === "inspector"}
+              onPointerDown={(event) => beginPanelResize("inspector", event)}
+              onKeyDown={(event) => handlePanelResizeKey("inspector", event)}
+            />
 
-        <ModelInspectorPanel
-          active={active}
-          compactAtAdmin={compactAtAdmin}
-          selectedId={selectedId}
-          modelForm={modelForm}
-          modelDirty={modelDirty}
-          effectiveConfig={effectiveConfig}
-          savedEffectiveConfig={savedEffectiveConfig}
-        />
+            <ModelInspectorPanel
+              active={active}
+              compactAtAdmin={compactAtAdmin}
+              selectedId={selectedId}
+              modelForm={modelForm}
+              modelDirty={modelDirty}
+              effectiveConfig={effectiveConfig}
+              savedEffectiveConfig={savedEffectiveConfig}
+            />
+          </>
+        ) : null}
       </div>
 
       {providerSheet ? (
         <ModelProviderSheet
           api={configApi}
+          allowLastProviderDelete={allowLastProviderDelete}
           collection={collection}
           providerId={providerSheet.providerId}
           onClose={() => setProviderSheet(null)}
           onCollection={applyCollection}
           onSaved={setModelProviderId}
-          onDeleted={(next) => setSelectedId(next.default_model_id)}
+          onDeleted={(next) => {
+            const removedProviderId = providerSheet?.providerId ?? undefined
+            if (next.default_model_id) {
+              setSelectedId(next.default_model_id)
+            } else {
+              setSelectedId(null)
+              setModelForm(EMPTY_MODEL_FORM)
+            }
+            onProviderDeleted?.(next, removedProviderId)
+          }}
           onCandidates={(result) => {
             setCandidateModels(result?.models ?? [])
             setCandidateService(result?.service_name ?? "")

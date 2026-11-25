@@ -18,8 +18,10 @@ export function ModelCatalogSidebar({
   modelProviderId,
   defaultPending,
   onSetDefault,
+  canSetDefault = true,
   syncPending,
   onSync,
+  canSync = true,
   enabledPending,
   onToggleEnabled,
   onOpenProvider,
@@ -34,8 +36,12 @@ export function ModelCatalogSidebar({
   modelProviderId: string
   defaultPending: boolean
   onSetDefault: (modelId: string) => void
+  /** The user surface has no platform-wide default model. */
+  canSetDefault?: boolean
   syncPending: boolean
   onSync: () => void
+  /** The user surface cannot refresh every provider's catalogue at once. */
+  canSync?: boolean
   enabledPending: boolean
   onToggleEnabled: (item: RuntimeModelConfig, enabled: boolean) => void
   onOpenProvider: (providerId: string | null) => void
@@ -71,10 +77,12 @@ export function ModelCatalogSidebar({
 
   return (
         <aside className={`flex min-h-0 flex-col border-r border-border bg-background ${compactAtAdmin ? "max-[1000px]:max-h-[46vh] max-[1000px]:border-b max-[1000px]:border-r-0" : "max-[760px]:max-h-[46vh] max-[760px]:border-b max-[760px]:border-r-0"}`}>
+          {canSetDefault ? (
           <div className="relative p-3 pb-0">
             <Popover
               open={defaultOpen}
               onOpenChange={(open) => {
+                if (!canSetDefault) return
                 setDefaultOpen(open)
                 setDefaultSearch("")
               }}
@@ -82,28 +90,32 @@ export function ModelCatalogSidebar({
               <PopoverTrigger asChild>
               <Button
                 type="button"
-                disabled={defaultPending}
+                disabled={defaultPending || !canSetDefault}
                 title={
-                  defaultPending
-                    ? "正在切换新会话默认模型"
-                    : "更换新会话默认使用的模型，选中后立即生效"
+                  !canSetDefault
+                    ? "管理员设置的新会话默认模型"
+                    : defaultPending
+                      ? "正在切换新会话默认模型"
+                      : "更换新会话默认使用的模型，选中后立即生效"
                 }
                 className="w-full rounded-xl border border-primary/35 bg-primary/8 px-3.5 py-3 text-left transition-colors hover:border-primary/55 disabled:cursor-wait disabled:opacity-80"
               >
                 <span className="flex items-center gap-1.5 text-[11px] font-semibold text-primary">
                   <Star size={12} className="fill-swf-warning text-swf-warning" />
                   新会话默认模型
-                  <span className="ml-auto inline-flex items-center gap-0.5">
-                    {defaultPending ? (
-                      <>
-                        <Loader2 size={12} className="animate-spin" /> 正在切换
-                      </>
-                    ) : (
-                      <>
-                        更换 <ChevronDown size={12} />
-                      </>
-                    )}
-                  </span>
+                  {canSetDefault ? (
+                    <span className="ml-auto inline-flex items-center gap-0.5">
+                      {defaultPending ? (
+                        <>
+                          <Loader2 size={12} className="animate-spin" /> 正在切换
+                        </>
+                      ) : (
+                        <>
+                          更换 <ChevronDown size={12} />
+                        </>
+                      )}
+                    </span>
+                  ) : null}
                 </span>
                 <span className="mt-1.5 block truncate text-[13px] font-bold">
                   {currentDefault
@@ -163,6 +175,7 @@ export function ModelCatalogSidebar({
               </p>
             ) : null}
           </div>
+          ) : null}
 
           <div className="border-b border-border p-4 pt-3.5">
             <div className="mb-1.5 flex items-center justify-between">
@@ -182,16 +195,18 @@ export function ModelCatalogSidebar({
                 <b className="font-semibold text-foreground">{collection.items.length}</b> 个模型 ·{" "}
                 <b className="font-semibold text-foreground">{collection.items.filter((item) => isModelEnabledForDisplay(item.model)).length}</b> 个可用
               </p>
-              <Button
-                type="button"
-                disabled={syncPending}
-                onClick={() => onSync()}
-                title="重新读取所有 Provider 的 /models"
-                className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-primary disabled:opacity-50"
-              >
-                <RefreshCw size={11} className={syncPending ? "animate-spin" : ""} />
-                刷新目录
-              </Button>
+              {canSync ? (
+                <Button
+                  type="button"
+                  disabled={syncPending}
+                  onClick={() => onSync()}
+                  title="重新读取所有 Provider 的 /models"
+                  className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-primary disabled:opacity-50"
+                >
+                  <RefreshCw size={11} className={syncPending ? "animate-spin" : ""} />
+                  刷新目录
+                </Button>
+              ) : null}
             </div>
             <label className="relative block">
               <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
@@ -241,7 +256,9 @@ export function ModelCatalogSidebar({
                       {selectedId === null && modelProviderId === provider.id ? <div className="border-l-[3px] border-primary bg-primary/8 px-5 py-3 pl-11 text-xs font-semibold">新模型</div> : null}
                       {providerItems.map((item) => {
                         const isSelected = selectedId === item.id
-                        const isDefault = collection.default_model_id === item.id
+                        // On a surface without a platform default this field is
+                        // just the first personal model, not a new-session choice.
+                        const isDefault = canSetDefault && collection.default_model_id === item.id
                         const availability = getModelAvailabilityPresentation(item.model)
                         return (
                           <div key={item.id} className={`flex w-full items-center gap-2 border-l-[3px] px-4 py-3 pl-11 transition-colors ${isSelected ? "border-primary bg-primary/8" : "border-transparent hover:bg-muted/55"}`}>
