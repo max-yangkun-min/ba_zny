@@ -44,7 +44,7 @@ func eventFixture(t *testing.T, d *queueDispatcher) *packEventService {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = ps.Save(context.Background(), "u", "fixture", []byte(`{"name":"cases","version":"1","title":"案件台","triggers":[{"id":"court","on":"event:mail","function":"fn.js","deliver":{"missing":"create","session_title":"案件","busy":"queue"}}]}`), map[string]string{"fn.js": `export default () => ({match:true,tag:"case:1234",message:"法院传票"})`})
+	_, err = ps.SaveFixture(context.Background(), "u", []byte(`{"name":"cases","version":"1","title":"案件台","triggers":[{"id":"court","on":"event:mail","function":"fn.js","deliver":{"missing":"create","session_title":"案件","busy":"queue"}}]}`), map[string]string{"fn.js": `export default () => ({match:true,tag:"case:1234",message:"法院传票"})`})
 	if err != nil {
 		t.Fatal(err)
 	}

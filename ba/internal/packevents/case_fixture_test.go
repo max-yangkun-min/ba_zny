@@ -21,7 +21,7 @@ func TestCaseDeskFixtureRoutesAndDeduplicates(t *testing.T) {
 		t.Run(fmt.Sprint(pg), func(t *testing.T) {
 			s, ps, queue := fixture(t, pg, 50, 6)
 			ctx := context.Background()
-			profile, err := ps.Save(ctx, "u", "fixture", raw, files)
+			profile, err := ps.SaveFixture(ctx, "u", raw, files)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -88,7 +88,7 @@ func TestCaseDeskFixtureRoutesAndDeduplicates(t *testing.T) {
 			if got := mustPlan(t, s, nonmatch, nil); got.Status != "skipped" {
 				t.Fatal(got)
 			}
-			if _, err = ps.Enable(ctx, "u", "case-desk-lite", false); err != nil {
+			if _, err = ps.EnableFixture(ctx, "u", "case-desk-lite", false); err != nil {
 				t.Fatal(err)
 			}
 			if _, err = s.Admit(ctx, "u", "case-desk-lite", "disabled", "mail", json.RawMessage(`{}`)); err == nil {

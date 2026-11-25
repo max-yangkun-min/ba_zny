@@ -9,7 +9,6 @@ import (
 	"log"
 	"mime"
 	"net/http"
-	"os"
 	"path"
 	"strings"
 
@@ -22,13 +21,11 @@ const styleSelectPath = "/api/styles/{name}/select"
 const styleFilesPath = "/api/styles/{name}/files/{path...}"
 const profilePath = "/api/profile"
 const packsPath = "/api/packs"
-const packActionPath = "/api/packs/{name}/{action}"
 const packFilesPath = "/api/packs/{name}/files/{path...}"
 
 type packHandler struct {
 	store  *pack.Store
 	auth   *auth.Client
-	admin  *sessionConsoleHandler
 	notify func(context.Context, string, string, any) error
 }
 
@@ -49,10 +46,10 @@ func (h *packHandler) serve(w http.ResponseWriter, r *http.Request) {
 	var e error
 	switch {
 	case r.URL.Path == stylesPath:
-		var items []pack.StyleSummary
-		items, e = h.store.ListStyles(r.Context(), user)
+		var list pack.StyleList
+		list, e = h.store.ListStyles(r.Context(), user)
 		if e == nil {
-			writeSearchJSON(w, 200, map[string]any{"items": items})
+			writeSearchJSON(w, 200, list)
 			return
 		}
 	case r.URL.Path == stylesPath+"/reset":
@@ -68,14 +65,6 @@ func (h *packHandler) serve(w http.ResponseWriter, r *http.Request) {
 			writeSearchJSON(w, 200, map[string]any{"items": items})
 			return
 		}
-	case r.URL.Path == packsPath && r.Method == http.MethodPost:
-		var in struct {
-			Manifest json.RawMessage   `json:"manifest"`
-			Files    map[string]string `json:"files"`
-		}
-		if e = json.NewDecoder(http.MaxBytesReader(w, r.Body, 3*pack.MaxPackageBytes)).Decode(&in); e == nil {
-			p, e = h.store.Save(r.Context(), user, "user", in.Manifest, in.Files)
-		}
 	case r.URL.Path == packsPath+"/layout":
 		var in struct {
 			Ops []pack.Operation `json:"ops"`
@@ -90,42 +79,22 @@ func (h *packHandler) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	case r.URL.Path == packsPath+"/reset":
 		p, e = h.store.RestoreLayout(r.Context(), user)
-	case r.URL.Path == packsPath+"/import":
-		if os.Getenv("BLADE_ENV") == "production" {
-			writeSearchProblem(w, 404, "此入口仅用于开发与测试")
-			return
-		}
-		if h.admin == nil || h.admin.identity == nil {
-			writeSearchProblem(w, 403, "需要管理员权限")
-			return
-		}
-		id, claims, err := h.admin.identity(r.Context(), r)
-		if err != nil {
-			auth.WriteAuthFailure(w, err)
-			return
-		}
-		ok, err := h.admin.admin(r.Context(), id, claims)
-		if err != nil || !ok {
-			writeSearchProblem(w, 403, "需要管理员权限")
-			return
-		}
-		var in struct {
-			Directory string `json:"directory"`
-		}
-		if e = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in); e == nil {
-			var raw []byte
-			var files map[string]string
-			raw, files, e = pack.ImportDirectory(in.Directory)
-			if e == nil {
-				p, e = h.store.Save(r.Context(), user, "fixture", raw, files)
-			}
-		}
 	case r.PathValue("path") != "":
 		var content string
 		if strings.HasPrefix(r.URL.Path, stylesPath+"/") {
-			content, e = h.store.StyleFile(r.PathValue("name"), r.PathValue("path"))
+			content, e = h.store.StyleFile(r.Context(), r.PathValue("name"), r.PathValue("path"))
 		} else {
 			content, e = h.store.File(r.Context(), user, r.PathValue("name"), r.PathValue("path"))
+		}
+		if e == nil {
+			filePath := r.PathValue("path")
+			if strings.EqualFold(path.Ext(filePath), ".svg") {
+				w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				w.Header().Set("Content-Type", "image/svg+xml")
+				_, _ = w.Write([]byte(content))
+				return
+			}
 		}
 		if e == nil {
 			w.Header().Set("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-ancestors 'self'")
@@ -137,8 +106,6 @@ func (h *packHandler) serve(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(content))
 			return
 		}
-	case r.PathValue("action") == "enable" || r.PathValue("action") == "disable":
-		p, e = h.store.Enable(r.Context(), user, r.PathValue("name"), r.PathValue("action") == "enable")
 	default:
 		writeSearchProblem(w, 404, "百变包操作不存在")
 		return
@@ -148,7 +115,7 @@ func (h *packHandler) serve(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(e, pack.ErrNotFound) {
 			status = 404
 		}
-		if errors.Is(e, pack.ErrConflict) {
+		if errors.Is(e, pack.ErrConflict) || errors.Is(e, pack.ErrStyleLocked) {
 			status = 409
 		}
 		writeSearchProblem(w, status, e.Error())

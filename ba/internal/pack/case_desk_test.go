@@ -20,20 +20,20 @@ func TestCaseDeskLandingWithConnectorsHidden(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if profile.Landing.Href != "/pack/case-desk/case-desk.board" || len(profile.Warnings) != 0 {
-				t.Fatal("case desk landing unavailable", profile)
+			if len(profile.Warnings) != 0 {
+				t.Fatal("case desk has warnings", profile)
 			}
 			nav := profile.Regions["nav"]
 			if len(nav) == 0 || nav[0].ID != "case-desk.board" || nav[0].Pack != "case-desk" || nav[0].Entry != "ui/board.html" {
-				t.Fatal("landing page missing from effective navigation", nav)
+				t.Fatal("case desk page missing from effective navigation", nav)
 			}
 			if slices.ContainsFunc(nav, func(c Component) bool { return c.ID == "nav.connectors" }) {
 				t.Fatal("style overrode administrator hide", nav)
 			}
-			// A later profile load must keep the selected landing available too.
+			// A reloaded profile must retain the selected skin.
 			reloaded, err := s.Profile(ctx, "alice")
-			if err != nil || reloaded.Version != profile.Version || reloaded.Landing != profile.Landing {
-				t.Fatal("landing changed after profile reload", err, reloaded)
+			if err != nil || reloaded.Version != profile.Version {
+				t.Fatal("profile changed after reload", err, reloaded)
 			}
 		})
 	}

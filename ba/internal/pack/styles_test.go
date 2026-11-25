@@ -3,7 +3,6 @@ package pack
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -16,7 +15,7 @@ import (
 	"github.com/google/uuid"
 )
 
-func styleStore(t *testing.T, pg bool) *Store {
+func styleStore(t testing.TB, pg bool) *Store {
 	t.Helper()
 	driver, dsn := "sqlite", filepath.Join(t.TempDir(), "db")
 	if pg {
@@ -47,7 +46,8 @@ func styleStore(t *testing.T, pg bool) *Store {
 	if !pg {
 		db.SetMaxOpenConns(1)
 	}
-	for _, ddl := range []string{`CREATE TABLE user_preferences(user_id TEXT,"key" TEXT,value TEXT,PRIMARY KEY(user_id,"key"))`, `CREATE TABLE pack_version(name TEXT,version TEXT,manifest TEXT,files TEXT,digest TEXT,author_user_id TEXT,created_at TEXT,PRIMARY KEY(name,version))`, `CREATE TABLE pack_install(user_id TEXT,name TEXT,version TEXT,enabled BOOLEAN,source TEXT,updated_at TEXT,PRIMARY KEY(user_id,name))`} {
+	for _, ddl := range []string{`CREATE TABLE users(id TEXT PRIMARY KEY)`,
+		`CREATE TABLE user_preferences(user_id TEXT,"key" TEXT,value TEXT,PRIMARY KEY(user_id,"key"))`, `CREATE TABLE pack_version(name TEXT,version TEXT,manifest TEXT,files TEXT,digest TEXT,author_user_id TEXT,created_at TEXT,PRIMARY KEY(name,version))`, `CREATE TABLE pack_install(user_id TEXT,name TEXT,version TEXT,enabled BOOLEAN,source TEXT,updated_at TEXT,PRIMARY KEY(user_id,name))`} {
 		if _, err = db.Exec(ddl); err != nil {
 			t.Fatal(err)
 		}
@@ -68,9 +68,9 @@ func TestStyleSelectionAndComposition(t *testing.T) {
 			if err != nil || initial.Style.Name != "clean" {
 				t.Fatal(err, initial)
 			}
-			s.Styles["business"] = Package{Source: "builtin", Enabled: true, Manifest: Manifest{Name: "business", Kind: "style", Version: "1", Title: "业务台", Landing: "business.page", Appearance: &Appearance{"win98", "lite"}, Persona: "role.md", Hooks: map[string][]HookRule{"ChatStart": {{Hooks: []HookEntry{{Command: "true"}}}}}, Components: []Component{{ID: "business.page", Kind: "iframe", Entry: "ui.html", Regions: []string{"nav"}}}, Layout: []Operation{{Op: "hide", Target: "right.browser"}, {Op: "add", Component: "business.page", Region: "nav"}}}, Files: map[string]string{"role.md": "Assistant role", "ui.html": "page"}}
+			s.Styles["business"] = Package{Source: "builtin", Enabled: true, Manifest: Manifest{Name: "business", Kind: "style", Version: "1", Title: "业务台", Appearance: &Appearance{"win98", "lite"}, Persona: "role.md", Hooks: map[string][]HookRule{"ChatStart": {{Hooks: []HookEntry{{Command: "true"}}}}}, Components: []Component{{ID: "business.page", Kind: "iframe", Entry: "ui.html", Regions: []string{"nav"}}}, Layout: []Operation{{Op: "hide", Target: "right.browser"}, {Op: "add", Component: "business.page", Region: "nav"}}}, Files: map[string]string{"role.md": "Assistant role", "ui.html": "page"}}
 			selected, err := s.SelectStyle(ctx, "alice", "business")
-			if err != nil || selected.Style.Name != "business" || selected.Version == initial.Version || selected.Landing.Href != "/pack/business/business.page" || selected.Appearance.Theme != "win98" || len(selected.Agent.Hooks) != 1 || len(selected.Agent.Persona) != 1 {
+			if err != nil || selected.Style.Name != "business" || selected.Version == initial.Version || selected.Appearance.Theme != "win98" || len(selected.Agent.Hooks) != 1 || len(selected.Agent.Persona) != 1 {
 				t.Fatal(err, selected)
 			}
 			if _, err = s.ApplyLayout(ctx, "alice", []Operation{{Op: "hide", Target: "right.phone"}}); err != nil {
@@ -124,31 +124,6 @@ func TestStyleSelectionAndComposition(t *testing.T) {
 				t.Fatal("builtin persisted as release", err, count)
 			}
 		})
-	}
-}
-
-func TestStyleManifestAndLanding(t *testing.T) {
-	raw := []byte(`{"name":"test","kind":"style","title":"测试","version":"1","landing":"missing"}`)
-	if _, err := Parse(raw, nil, false); err == nil {
-		t.Fatal("external style allowed")
-	}
-	m, err := Parse(raw, nil, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := Resolve(original(t), []Package{{Manifest: m, Enabled: true, Source: "builtin"}})
-	if p.Landing.Href != "/chat" || p.Landing.Component != "" || len(p.Warnings) != 1 {
-		t.Fatal(p)
-	}
-	m.Landing = "nav.group-chat"
-	p = Resolve(original(t), []Package{{Manifest: m, Enabled: true, Source: "builtin"}})
-	if p.Landing.Href != "/group-chat" || len(p.Warnings) != 0 {
-		t.Fatal(p)
-	}
-	m.Appearance = &Appearance{"unknown", "normal"}
-	raw, _ = json.Marshal(m)
-	if _, err = Parse(raw, nil, true); err == nil {
-		t.Fatal("unknown appearance accepted")
 	}
 }
 
@@ -209,7 +184,7 @@ func TestUnavailableStyleUsesClean(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, item := range items {
+			for _, item := range items.Items {
 				if item.Current != (item.Name == "clean") {
 					t.Fatal(items)
 				}
@@ -238,7 +213,7 @@ func TestLegacyLayoutOnlyAppliesLastInFull(t *testing.T) {
 			// These two installs predate styles; the upgrade's full preference is added afterwards.
 			// Seed the immutable pre-upgrade release directly: new writes no longer allow move.
 			raw := []byte(`{"name":"my-layout","title":"原有布局","version":"old","layout":[{"op":"hide","target":"right.browser"},{"op":"move","target":"right.files","region":"right","after":"right.phone"}]}`)
-			manifest, err := Parse(raw, nil, false)
+			manifest, err := Parse(raw, nil, TrustBuiltin)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -248,7 +223,7 @@ func TestLegacyLayoutOnlyAppliesLastInFull(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if _, err := s.Save(ctx, "alice", "fixture", []byte(`{"name":"z-later","title":"开发扩展","version":"1","layout":[{"op":"show","target":"right.browser"}]}`), nil); err != nil {
+			if _, err := s.SaveFixture(ctx, "alice", []byte(`{"name":"z-later","title":"开发扩展","version":"1","layout":[{"op":"show","target":"right.browser"}]}`), nil); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := s.DB.Exec(`INSERT INTO user_preferences(user_id,"key",value) VALUES ('alice','style.current','full') ON CONFLICT(user_id,"key") DO NOTHING`); err != nil {
@@ -285,7 +260,7 @@ func TestLegacyLayoutOnlyAppliesLastInFull(t *testing.T) {
 			if err != nil || slices.Contains(reset.Hidden, "right.browser") {
 				t.Fatal(err, reset)
 			}
-			installs, err := s.List(ctx, "alice")
+			installs, err := s.list(ctx, s.DB, "alice", true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -300,6 +275,42 @@ func TestLegacyLayoutOnlyAppliesLastInFull(t *testing.T) {
 			after, err := s.Profile(ctx, "alice")
 			if err != nil || len(after.Hidden) != 0 {
 				t.Fatal("reset revived old full layout", err, after)
+			}
+		})
+	}
+}
+
+func TestLegacyLayoutAddSurvivesNewAdjustment(t *testing.T) {
+	for _, pg := range []bool{false, true} {
+		t.Run(fmt.Sprint(pg), func(t *testing.T) {
+			s := styleStore(t, pg)
+			ctx := context.Background()
+			raw := []byte(`{"name":"my-layout","title":"一期布局","version":"1","layout":[{"op":"add","component":"right.browser","region":"right","first":true}]}`)
+			m := Manifest{Name: "my-layout", Version: "1"}
+			if err := s.write(ctx, "alice", func(q queryer) error {
+				return s.save(ctx, q, "alice", "user", m, raw, []byte("{}"), "legacy-add", "old")
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.SelectStyle(ctx, "alice", "full"); err != nil {
+				t.Fatal(err)
+			}
+			next, err := s.ApplyLayout(ctx, "alice", []Operation{{Op: "hide", Target: "right.phone"}})
+			if err != nil || !slices.Contains(next.Hidden, "right.phone") || next.Regions["right"][0].ID != "right.browser" {
+				t.Fatal(err, next)
+			}
+			if err := s.SavePlatform(ctx, "unit", []byte(`{"name":"unit","kind":"unit","title":"单位","version":"1","locks":{"hidden":["right.browser"]}}`), nil); err != nil {
+				t.Fatal(err)
+			}
+			next, err = s.Profile(ctx, "alice")
+			if err != nil || !slices.Contains(next.Hidden, "right.browser") {
+				t.Fatal(err, next)
+			}
+			rows, err := s.list(ctx, s.DB, "alice", true)
+			if err != nil || !slices.ContainsFunc(rows, func(p Package) bool {
+				return p.Manifest.Name == "my-layout.full" && len(p.Manifest.Layout) == 2 && p.Manifest.Layout[0].Op == "add" && p.Manifest.Layout[0].First
+			}) {
+				t.Fatal(err, rows)
 			}
 		})
 	}

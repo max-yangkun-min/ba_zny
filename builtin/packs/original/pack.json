@@ -269,7 +269,7 @@
     },
     {
       "id": "settings.style",
-      "title": "风格",
+      "title": "皮肤",
       "regions": [
         "settings",
         "settings.advanced"

@@ -49,7 +49,7 @@ export function SandboxLimitsPanel() {
     setDraft((prev) => (prev ? { ...prev, ...patch } : prev))
 
   return (
-    <div className="space-y-3">
+    <div className="grid items-start gap-4 xl:grid-cols-2">
       <div className="space-y-3 rounded-xl border border-border bg-card p-4">
       <div>
         <div className="flex items-center gap-2">
@@ -133,7 +133,7 @@ function LimitField({
         max={max}
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground outline-none focus:border-ring"
+        className="block w-full max-w-36 rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground outline-none focus:border-ring"
       />
       <div className="text-[10px] text-muted-foreground">{hint}</div>
     </label>

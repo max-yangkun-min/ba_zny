@@ -28,7 +28,7 @@ func TestPackRecordLazyToolUsesAuthenticatedStoreAndNotifies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = ps.Save(context.Background(), "u", "user", []byte(`{"name":"cases","version":"2","title":"案件台","collections":[{"name":"cases","fields":{"title":"string","day":"date"}}]}`), nil)
+	_, err = ps.SaveFixture(context.Background(), "u", []byte(`{"name":"cases","version":"2","title":"案件台","collections":[{"name":"cases","fields":{"title":"string","day":"date"}}]}`), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestPackRecordLazyToolUsesAuthenticatedStoreAndNotifies(t *testing.T) {
 	if data["title"] != "法院传票" {
 		t.Fatal(data)
 	}
-	if _, err = ps.Enable(context.Background(), "u", "cases", false); err != nil {
+	if _, err = ps.EnableFixture(context.Background(), "u", "cases", false); err != nil {
 		t.Fatal(err)
 	}
 	resolved = call(t, events, http.MethodGet, "/api/packs/cases/sessions/by-tag?tag=case%3A1234", "", map[string]string{"name": "cases"})

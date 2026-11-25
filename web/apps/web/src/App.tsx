@@ -1,5 +1,4 @@
 import { StyleThemeProvider } from "./components/layout/StyleThemeProvider"
-import { StyleLandingRoute } from "./components/layout/StyleLandingRoute"
 import { usePackProfileSync } from "./agent/hooks/use-pack-profile-sync"
 import { useSceneBranding } from "@/hooks/use-scene-branding"
 import { usePageViewTracking } from "@/hooks/use-page-view-tracking"
@@ -280,7 +279,7 @@ function MainApp() {
         <Route path="/chat/projects/:projectId" component={ChatProjectRedirectRoute} />
         <Route path="/chat/:sessionId" component={ChatSessionRoute} />
         <Route path="/chat" component={HomePage} />
-        <Route path="/" component={StyleLandingRoute} />
+        <Route path="/" component={HomePage} />
         <Route component={NotFoundPage} />
       </Switch>
     </ShellFrame>

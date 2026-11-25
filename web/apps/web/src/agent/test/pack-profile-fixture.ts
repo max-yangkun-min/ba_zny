@@ -8,7 +8,6 @@ export function originalProfile(): PackProfile {
     adjustments: [],
     style: { name: "full", title: "完整版" },
     appearance: { theme: "default", detail: "normal" },
-    landing: { component: "", href: "/chat" },
     regions: Object.fromEntries(Object.entries(original.regions).map(([region, ids]) => [region,
       ids.map((id) => original.components.find((component) => component.id === id)!),
     ])),

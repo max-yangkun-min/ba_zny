@@ -35,6 +35,11 @@ export const rightTabRegistry = [
   { id: "right.vibe-board", tab: "vibe-board", title: "看板（任务进度）", available: (c: RightTabContext) => c.showBoard,
     load: () => import("@/components/layout/AppDevBoardPanel").then((m) => ({ default: m.AppDevBoardPanel })) },
 ]
+export const workspaceRightTabLabels = {
+  board: "任务进度",
+  git: "版本记录",
+}
+
 export const rightTabViews = Object.fromEntries(rightTabRegistry.map((entry) => [entry.tab,
   // Renderers have different props; the shell supplies each renderer's own props.
   lazy(entry.load as () => Promise<{ default: ComponentType<Record<string, unknown>> }>),

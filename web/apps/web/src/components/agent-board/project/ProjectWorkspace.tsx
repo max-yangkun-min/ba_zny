@@ -5,6 +5,7 @@ import {
   useAuthStore,
   useSessionStore,
 } from "@/agent"
+import { workspaceRightTabLabels } from "@/agent/lib/right-tab-registry"
 import { AgentBoardPanel } from "@/components/agent-board/AgentBoardPanel"
 import { fetchProjectPublishedApps } from "@/components/agent-board/api/projects"
 import { updateBoardTask } from "@/components/agent-board/api/board-tasks"
@@ -244,7 +245,7 @@ export function ProjectWorkspace({
     if (boardTasks.length > 0 || workspaceInitialTab === "board") {
       tabs.push({
         id: "board",
-        label: "任务进度",
+        label: workspaceRightTabLabels.board,
         render: () => (
           <AgentBoardPanel
             projectId={projectId}
@@ -258,7 +259,7 @@ export function ProjectWorkspace({
     }
     tabs.push({
       id: "git",
-      label: "版本记录",
+      label: workspaceRightTabLabels.git,
       render: () => (
         <GitHistoryPanel
           project={project}

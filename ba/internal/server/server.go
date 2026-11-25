@@ -103,7 +103,7 @@ const (
 	envBucketPath         = "/api/user/env-buckets/{bucket...}"
 )
 
-var routes = []route{
+var routes = append(cloneRoutes(unitRoutes), []route{
 	{path: authLoginPath, methods: []string{http.MethodGet, http.MethodPost}},
 	{path: authCallbackPath, methods: []string{http.MethodGet}},
 	{path: profilePath, methods: []string{http.MethodGet}},
@@ -111,10 +111,9 @@ var routes = []route{
 	{path: styleSelectPath, methods: []string{http.MethodPost}},
 	{path: stylesPath + "/reset", methods: []string{http.MethodPost}},
 	{path: styleFilesPath, methods: []string{http.MethodGet}},
-	{path: packsPath, methods: []string{http.MethodGet, http.MethodPost}},
+	{path: packsPath, methods: []string{http.MethodGet}},
 	{path: packsPath + "/layout", methods: []string{http.MethodPost}},
 	{path: packsPath + "/reset", methods: []string{http.MethodPost}},
-	{path: packsPath + "/import", methods: []string{http.MethodPost}},
 	{path: packFilesPath, methods: []string{http.MethodGet}},
 	// Public hook allowlist: key authentication is owned by serveHook, not login middleware.
 	{path: packHookPath, methods: []string{http.MethodPost}},
@@ -125,7 +124,6 @@ var routes = []route{
 	{path: packRecordsPath, methods: []string{http.MethodGet, http.MethodPost}},
 	{path: packRecordPath, methods: []string{http.MethodDelete}},
 	{path: packSessionByTagPath, methods: []string{http.MethodGet}},
-	{path: packActionPath, methods: []string{http.MethodPost}},
 	{path: subaccountsPath, methods: []string{http.MethodGet, http.MethodPost}},
 	{path: subaccountCredentialPath, methods: []string{http.MethodPost}},
 	{path: daemonWSPath, methods: []string{http.MethodGet}},
@@ -347,7 +345,7 @@ var routes = []route{
 			"/proxy", "/app-proxy", "/ws", "/docs", "/assets", "/openapi.json", publicEndpointsPath,
 		},
 	},
-}
+}...)
 
 func routeParameter(part string) (name, suffix string, ok bool) {
 	if !strings.HasPrefix(part, "{") {
@@ -971,7 +969,8 @@ func Run(args []string) error {
 	if err != nil {
 		return err
 	}
-	packHTTP := &packHandler{store: packStore, auth: authClient, admin: consoleHandler}
+	packHTTP := &packHandler{store: packStore, auth: authClient}
+	unitHTTP := &unitHandler{store: packStore, auth: authClient, admin: consoleHandler, brandSettingsURL: brandSettingsURL(oauthConfig.OAuth.PublicEndpoint)}
 	// Pack event planning starts compilation on the first function call.
 	packfn.SetCacheDir(filepath.Join(configuration.Workspace, ".packfn-cache"))
 	packEventStore := packevents.Store{Store: packstate.Store{DB: database, Postgres: driver == sessions.PostgreSQL, Packs: packStore}}
@@ -1285,6 +1284,7 @@ func Run(args []string) error {
 	}}
 	originHTTP := &actionOriginHandler{store: &actiongate.Store{DB: database, Postgres: driver == sessions.PostgreSQL}, identity: consoleAuth, key: serviceKey}
 	activeRoutes := cloneRoutes(routes)
+	bindUnitRoutes(activeRoutes, unitHTTP)
 	frontendHandler := NewFrontendHandler(configuration.FrontendDist)
 	publicSharingEnabled := strings.ToLower(os.Getenv("BLADE_PUBLIC_SHARING")) == "true"
 	if !publicSharingEnabled {
@@ -1411,7 +1411,7 @@ func Run(args []string) error {
 			activeRoutes[i].handler = exportHandler.PublicImagesHandler(configuration.Workspace)
 		case "/api/share/{token}":
 			activeRoutes[i].handler = exportHandler.PublicShareHandler()
-		case stylesPath, styleSelectPath, stylesPath + "/reset", styleFilesPath, profilePath, packsPath, packsPath + "/layout", packsPath + "/reset", packsPath + "/import", packActionPath, packFilesPath:
+		case stylesPath, styleSelectPath, stylesPath + "/reset", styleFilesPath, profilePath, packsPath, packsPath + "/layout", packsPath + "/reset", packFilesPath:
 			activeRoutes[i].handler = packHTTP
 		case packHookPath:
 			activeRoutes[i].handler = http.HandlerFunc(packEventHTTP.serveHook)
@@ -1520,6 +1520,7 @@ func Run(args []string) error {
 	defer runnerQueue.Client.Close()
 	defer socketGateway.Close()
 	packHTTP.notify = socketGateway.EmitRoom
+	unitHTTP.broadcast = socketGateway.EmitAll
 	packRecordHTTP.notify = socketGateway.EmitRoom
 	consoleService, consoleErr := sessionconsole.New(database, configuration.Workspace, nodeID, consoleSampler, runnerQueue)
 	if consoleErr == nil {

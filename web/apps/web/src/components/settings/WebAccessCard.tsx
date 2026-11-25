@@ -147,11 +147,11 @@ export function WebAccessCard() {
             </div>
           </label>
 
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="text-[11px] text-muted-foreground">
               保存后立即生效，无需重启。
             </div>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {settings?.enabled ? (
                 <Button
                   type="button"

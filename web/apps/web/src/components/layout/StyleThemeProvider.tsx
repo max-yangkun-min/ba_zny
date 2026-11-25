@@ -7,7 +7,7 @@ import { applyStyleTheme } from "@/agent/theme/style-theme"
 export function StyleThemeProvider({ enabled }: { enabled: boolean }) {
   const theme = usePackProfileStore((state) => state.profile?.appearance.theme ?? "default")
   useEffect(() => applyStyleTheme(enabled ? theme : "default", () => {
-    toast.error("风格外观暂时无法加载，请重试或回到清爽版。")
+    toast.error("风格外观暂时无法加载，请重试或回到默认风格。")
   }), [enabled, theme])
   return null
 }

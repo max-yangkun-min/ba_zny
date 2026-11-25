@@ -675,10 +675,14 @@ export namespace MCPAppChangedPayloadSchema {
 export type MCPAppChangedPayload = MCPAppChangedPayloadSchema.MCPAppChangedPayload
 
 export namespace ProfileChangedPayloadSchema {
-  export type Version = string
+  export type Version = (string | null)
+  export type Scope = ("unit" | null)
+  export type UnitChangeOrigin = (string | null)
 
   export interface ProfileChangedPayload {
-  version: Version
+  version?: Version
+  scope?: Scope
+  unit_change_origin?: UnitChangeOrigin
   [k: string]: unknown
   }
 }

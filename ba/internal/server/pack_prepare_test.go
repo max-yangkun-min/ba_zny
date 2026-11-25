@@ -46,7 +46,7 @@ func newPackPreparationStore(t *testing.T) *pack.Store {
 
 func TestPackHooksInRunPreparation(t *testing.T) {
 	s := newPackPreparationStore(t)
-	_, e := s.Save(context.Background(), "alice", "user", []byte(`{"name":"guard","version":"1","title":"检查","persona":"persona.md","hooks":{"ChatStart":[{"hooks":[{"type":"command","command":"printf guard"}]}]}}`), map[string]string{"persona.md": "Use clear business language"})
+	_, e := s.SaveFixture(context.Background(), "alice", []byte(`{"name":"guard","version":"1","title":"检查","persona":"persona.md","hooks":{"ChatStart":[{"hooks":[{"type":"command","command":"printf guard"}]}]}}`), map[string]string{"persona.md": "Use clear business language"})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -115,7 +115,7 @@ func TestPackHooksInRunPreparation(t *testing.T) {
 	if e != nil || len(unchanged) != 0 {
 		t.Fatal("unchanged persona was reinjected", e)
 	}
-	_, e = s.Enable(context.Background(), "alice", "guard", false)
+	_, e = s.EnableFixture(context.Background(), "alice", "guard", false)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -132,7 +132,7 @@ func TestPackHooksInRunPreparation(t *testing.T) {
 func TestPackPersonaSharedRootChildAndFrozenContinuation(t *testing.T) {
 	s := newPackPreparationStore(t)
 	ctx := context.Background()
-	if _, err := s.Save(ctx, "alice", "user", []byte(`{"name":"business","version":"1","title":"业务","persona":"persona.md"}`), map[string]string{"persona.md": "Use the agreed business instructions"}); err != nil {
+	if _, err := s.SaveFixture(ctx, "alice", []byte(`{"name":"business","version":"1","title":"业务","persona":"persona.md"}`), map[string]string{"persona.md": "Use the agreed business instructions"}); err != nil {
 		t.Fatal(err)
 	}
 	var frozen []serverapi.Atom
@@ -183,7 +183,7 @@ func TestPackPersonaSharedRootChildAndFrozenContinuation(t *testing.T) {
 		t.Fatal("root/child persona differs", string(r), string(c))
 	}
 	frozen = root.Atoms
-	if _, err = s.Enable(ctx, "alice", "business", false); err != nil {
+	if _, err = s.EnableFixture(ctx, "alice", "business", false); err != nil {
 		t.Fatal(err)
 	}
 	isFrozen = true

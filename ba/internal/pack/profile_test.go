@@ -27,7 +27,7 @@ func original(t *testing.T) Manifest {
 func TestComposition(t *testing.T) {
 	o := original(t)
 	raw := []byte(`{"name":"clean","version":"1","title":"清爽","new_field":true,"layout":[{"op":"hide","target":"right.browser"},{"op":"hide","target":"fixed.reset"},{"op":"hide","target":"missing"}]}`)
-	m, e := Parse(raw, nil, false)
+	m, e := Parse(raw, nil, TrustBuiltin)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -47,8 +47,8 @@ func TestComposition(t *testing.T) {
 	}
 }
 func TestValidation(t *testing.T) {
-	for _, raw := range []string{`{"name":"original","version":"1","title":"x"}`, `{"name":"x","version":"1","title":"x","layout":[{"op":"delete","target":"right.browser"}]}`, `{"name":"x","version":"1","title":"x","components":[{"id":"right.browser","kind":"iframe","entry":"a.html","regions":["nav"]}]}`, `{"name":"x","version":"1","title":"x","hooks":{"PreToolUse":[{"matcher":"(.*)+","hooks":[]}]}}`} {
-		if _, e := Parse([]byte(raw), nil, false); e == nil {
+	for _, raw := range []string{`{"name":"x","version":"1","title":"x","layout":[{"op":"delete","target":"right.browser"}]}`, `{"name":"x","version":"1","title":"x","components":[{"id":"right.browser","kind":"iframe","entry":"a.html","regions":["nav"]}]}`, `{"name":"x","version":"1","title":"x","hooks":{"PreToolUse":[{"matcher":"(.*)+","hooks":[]}]}}`} {
+		if _, e := Parse([]byte(raw), nil, TrustBuiltin); e == nil {
 			t.Fatalf("accepted %s", raw)
 		}
 	}
@@ -100,7 +100,7 @@ func TestStore(t *testing.T) {
 				t.Fatal(e)
 			}
 			raw := []byte(`{"name":"clean","version":"1","title":"清爽","layout":[{"op":"hide","target":"right.browser"}],"hooks":{"ChatStart":[{"hooks":[{"type":"command","command":"printf allowed"}]}]},"persona":"persona.md"}`)
-			p, e := s.Save(ctx, "alice", "user", raw, map[string]string{"persona.md": "Be helpful"})
+			p, e := s.SaveFixture(ctx, "alice", raw, map[string]string{"persona.md": "Be helpful"})
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -114,17 +114,17 @@ func TestStore(t *testing.T) {
 			if _, e = s.File(ctx, "bob", "clean", "persona.md"); !errors.Is(e, ErrNotFound) {
 				t.Fatal("cross-user files accessible")
 			}
-			if _, e = s.Save(ctx, "alice", "user", []byte(`{"name":"clean","version":"1","title":"changed"}`), nil); !errors.Is(e, ErrConflict) {
+			if _, e = s.SaveFixture(ctx, "alice", []byte(`{"name":"clean","version":"1","title":"changed"}`), nil); !errors.Is(e, ErrConflict) {
 				t.Fatal(e)
 			}
-			if _, e = s.Enable(ctx, "bob", "clean", false); !errors.Is(e, ErrNotFound) {
+			if _, e = s.EnableFixture(ctx, "bob", "clean", false); !errors.Is(e, ErrNotFound) {
 				t.Fatal(e)
 			}
-			disabled, e := s.Enable(ctx, "alice", "clean", false)
+			disabled, e := s.EnableFixture(ctx, "alice", "clean", false)
 			if e != nil || disabled.Version != before.Version || len(disabled.Agent.Hooks) != 0 {
 				t.Fatal("disable did not revoke", e)
 			}
-			_, e = s.Enable(ctx, "alice", "clean", true)
+			_, e = s.EnableFixture(ctx, "alice", "clean", true)
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -132,7 +132,7 @@ func TestStore(t *testing.T) {
 			if e != nil || restored.Version != before.Version {
 				t.Fatal(e)
 			}
-			items, e := s.List(ctx, "alice")
+			items, e := s.list(ctx, s.DB, "alice", true)
 			if e != nil || len(items) != 1 || items[0].Files["persona.md"] != "Be helpful" {
 				t.Fatal("reset lost data", e)
 			}
@@ -176,7 +176,7 @@ func TestStore(t *testing.T) {
 
 			// The account's final layer wins even over alphabetically later
 			// packages and can address their newly registered components.
-			_, e = s.Save(ctx, "alice", "fixture", []byte(`{"name":"z-clean","version":"1","title":"Other layout","components":[{"id":"z-clean.page","title":"Board","kind":"iframe","entry":"ui.html","regions":["nav"]}],"layout":[{"op":"add","component":"z-clean.page","region":"nav","after":"nav.connectors"}]}`), map[string]string{"ui.html": "board"})
+			_, e = s.SaveFixture(ctx, "alice", []byte(`{"name":"z-clean","version":"1","title":"Other layout","components":[{"id":"z-clean.page","title":"Board","kind":"iframe","entry":"ui.html","regions":["nav"]}],"layout":[{"op":"add","component":"z-clean.page","region":"nav","after":"nav.connectors"}]}`), map[string]string{"ui.html": "board"})
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -199,7 +199,7 @@ func TestStore(t *testing.T) {
 			for _, id := range []string{"fixed.reset", "nav.skills", "right.browser"} {
 				name := strings.SplitN(id, ".", 2)[0]
 				collision := fmt.Sprintf(`{"name":%q,"version":"collision","title":"Bad","components":[{"id":%q,"kind":"iframe","entry":"ui.html","regions":["nav"]}]}`, name, id)
-				if _, e = s.Save(ctx, "alice", "user", []byte(collision), map[string]string{"ui.html": "bad"}); e == nil {
+				if _, e = s.SaveFixture(ctx, "alice", []byte(collision), map[string]string{"ui.html": "bad"}); e == nil {
 					t.Fatal("original component collision saved", id)
 				}
 			}
@@ -242,11 +242,11 @@ func TestStore(t *testing.T) {
 
 func TestAddMoveAndSourceOrder(t *testing.T) {
 	o := original(t)
-	a, e := Parse([]byte(`{"name":"board","version":"1","title":"案件台","components":[{"id":"board.page","title":"案件台","kind":"iframe","entry":"ui.html","regions":["nav"]}],"layout":[{"op":"add","component":"board.page","region":"nav","after":"nav.connectors"},{"op":"hide","target":"right.browser"}]}`), map[string]string{"ui.html": "<h1>board</h1>"}, false)
+	a, e := Parse([]byte(`{"name":"board","version":"1","title":"案件台","components":[{"id":"board.page","title":"案件台","kind":"iframe","entry":"ui.html","regions":["nav"]}],"layout":[{"op":"add","component":"board.page","region":"nav","after":"nav.connectors"},{"op":"hide","target":"right.browser"}]}`), map[string]string{"ui.html": "<h1>board</h1>"}, TrustBuiltin)
 	if e != nil {
 		t.Fatal(e)
 	}
-	b, e := Parse([]byte(`{"name":"clean","version":"1","title":"布局","layout":[{"op":"show","target":"right.browser"},{"op":"move","target":"right.browser","region":"right","after":"right.plan"}]}`), nil, false)
+	b, e := Parse([]byte(`{"name":"clean","version":"1","title":"布局","layout":[{"op":"show","target":"right.browser"},{"op":"move","target":"right.browser","region":"right","after":"right.plan"}]}`), nil, TrustBuiltin)
 	if e != nil {
 		t.Fatal(e)
 	}

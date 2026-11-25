@@ -53,7 +53,16 @@ const relayIdleSeconds = 60
 // EmitRoom uses the existing ordered relay so every gateway replica receives
 // the committed change and applies its normal room membership checks.
 func (g *Gateway) EmitRoom(ctx context.Context, event, room string, payload any) error {
-	raw, e := json.Marshal(record{Op: "emit", Event: event, To: room, Args: encode([]any{payload})})
+	return g.emit(ctx, event, room, payload)
+}
+
+// EmitAll delivers a deployment-wide event through the same replica relay.
+func (g *Gateway) EmitAll(ctx context.Context, event string, payload any) error {
+	return g.emit(ctx, event, nil, payload)
+}
+
+func (g *Gateway) emit(ctx context.Context, event string, to any, payload any) error {
+	raw, e := json.Marshal(record{Op: "emit", Event: event, To: to, Args: encode([]any{payload})})
 	if e != nil {
 		return e
 	}

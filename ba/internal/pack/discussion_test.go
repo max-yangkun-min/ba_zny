@@ -29,7 +29,7 @@ func TestDiscussionRoomStyleAndAdministratorHide(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if p.Landing.Href != "/group-chat" || p.Regions["nav"][0].ID != "nav.group-chat" || len(p.Warnings) != 0 {
+			if p.Regions["nav"][0].ID != "nav.group-chat" || len(p.Warnings) != 0 {
 				t.Fatal(p, err)
 			}
 			for _, region := range []string{"right", "settings", "settings.advanced", "composer", "composer.more", "sidebar.badges"} {
@@ -41,13 +41,13 @@ func TestDiscussionRoomStyleAndAdministratorHide(t *testing.T) {
 			if err != nil || other.Style.Name != "clean" {
 				t.Fatal(other, err)
 			}
-			// Existing selection stays stored while the unavailable landing returns home.
+			// Existing selection stays stored while the unavailable entry stays hidden.
 			config = `{"tabs":[{"id":"group-chat","visible":false}]}`
 			if _, err = s.DB.ExecContext(ctx, `UPDATE user_preferences SET value=`+s.bind(1)+` WHERE user_id='__platform__' AND "key"='nav.runtime_config'`, config); err != nil {
 				t.Fatal(err)
 			}
 			p, err = s.Profile(ctx, "alice")
-			if err != nil || p.Style.Name != "discussion-room" || p.Landing.Href != "/chat" {
+			if err != nil || p.Style.Name != "discussion-room" {
 				t.Fatal(p, err)
 			}
 			if slices.ContainsFunc(p.Regions["nav"], func(c Component) bool { return c.ID == "nav.group-chat" }) {
@@ -57,7 +57,7 @@ func TestDiscussionRoomStyleAndAdministratorHide(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, style := range styles {
+			for _, style := range styles.Items {
 				if style.Name == "discussion-room" && !strings.Contains(style.UnavailableReason, "本单位") {
 					t.Fatal(style)
 				}
@@ -72,7 +72,7 @@ func TestDiscussionRoomStyleAndAdministratorHide(t *testing.T) {
 			if _, err = s.DB.Exec(`DELETE FROM user_preferences WHERE user_id='__platform__'`); err != nil {
 				t.Fatal(err)
 			}
-			if p, err = s.SelectStyle(ctx, "alice", "discussion-room"); err != nil || p.Landing.Href != "/group-chat" {
+			if p, err = s.SelectStyle(ctx, "alice", "discussion-room"); err != nil {
 				t.Fatal(p, err)
 			}
 		})

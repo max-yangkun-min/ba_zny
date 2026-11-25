@@ -1,4 +1,8 @@
 import { useEffect } from "react"
+import { useQueryClient } from "@tanstack/react-query"
+import { queryKeys } from "@/lib/query-keys"
+import { publicConfigQueryKey } from "../api/public-config"
+import { isLocalUnitChange } from "../api/unit-change"
 import { getClient } from "../api/client"
 import { useAuthStore } from "../stores/auth-store"
 import { usePackProfileStore } from "../stores/pack-profile-store"
@@ -7,6 +11,7 @@ import { useRuntimeFeaturesStore } from "../stores/runtime-features-store"
 import { canRevealRightTab } from "../lib/right-tab-registry"
 
 export function usePackProfileSync(ready: boolean) {
+  const queryClient = useQueryClient()
   const userId = useAuthStore((state) => state.user?.id)
   useEffect(() => usePackProfileStore.subscribe((state) => {
     if (!state.profile) return
@@ -30,11 +35,20 @@ export function usePackProfileSync(ready: boolean) {
         if (!disposed && !current.signal.aborted) usePackProfileStore.setState({ error: error instanceof Error ? error.message : "界面设置暂时无法加载" })
       })
     }
-    const off = client.profile.onChanged(refresh)
+    const off = client.profile.onChanged((event) => {
+      refresh()
+      if (!event) void queryClient.invalidateQueries({ queryKey: publicConfigQueryKey })
+      if (!event || event.scope === "unit") {
+        if (!isLocalUnitChange(event?.unit_change_origin)) {
+          void queryClient.invalidateQueries({ queryKey: queryKeys.admin.unit })
+        }
+        void queryClient.invalidateQueries({ queryKey: ["account-styles"] })
+      }
+    })
     const offNavigation = useRuntimeFeaturesStore.subscribe((state, previous) => {
       if (state.navTabs !== previous.navTabs) refresh()
     })
     refresh()
     return () => { disposed = true; controller?.abort(); off(); offNavigation() }
-  }, [userId, ready])
+  }, [userId, ready, queryClient])
 }

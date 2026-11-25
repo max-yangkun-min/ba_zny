@@ -23,11 +23,7 @@ BA、runner 和沙盒的整体验收。当前验收状态以 #4329 的证据评�
 可靠存储和真实 BSS 沙盒正常。不要通过直接在公网端口起 uvicorn 绕过 Go 接口。
 
 1. 使用同一个测试用户导入包。开发环境管理员可调用
-   `POST /api/packs/import {"directory":"<服务端可见的绝对包目录>"}`；它仅在非 production
-   环境启用。也可将 `pack.json` 作为 manifest、其余三个文件作为 files，通过已鉴权
-   的 SDK `client.packs.save(manifest, files)` 保存。版本内容不可覆盖；修改过包内容后
-   使用新版本号或新的独立测试数据库，不重置已有用户数据。
-2. 确认 profile 里出现 `case-desk-lite.board`，Web 左侧显示「案件台」，首次打开为空表。
+   使用 Go 测试夹具 `pack.Store.SaveFixture`；上传测试包的 HTTP 和 SDK 入口已下线。
 3. 发 `POST /api/packs/case-desk-lite/events`：
 
    ```json

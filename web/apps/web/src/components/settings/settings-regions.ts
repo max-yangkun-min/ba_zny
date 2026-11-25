@@ -14,6 +14,6 @@ export function settingsRegions(profile: PackProfile | null) {
   })
   const tabs = entries("settings")
   // This escape entry also works while the account profile is loading/unavailable.
-  if (!tabs.some((entry) => entry.value === "packs")) tabs.unshift({ value: "packs", label: "风格" })
+  if (!tabs.some((entry) => entry.value === "packs")) tabs.unshift({ value: "packs", label: "皮肤" })
   return { tabs, advanced: entries("settings.advanced") }
 }

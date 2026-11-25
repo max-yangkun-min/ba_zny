@@ -51,11 +51,21 @@ it("keeps the iframe opaque, authenticates reads, and revokes the old frame on d
   await request(source, "records.subscribe", { collection: "cases" })
   expect(mocks.client!.socket().listeners("pack:records_changed")).toHaveLength(1)
   await act(async () => usePackProfileStore.setState({ profile: originalProfile() }))
+  expect(mocks.navigate).toHaveBeenCalledWith("/chat", { replace: true })
   expect(container.querySelector("iframe")).toBeNull()
   expect(mocks.client!.socket().listeners("pack:records_changed")).toHaveLength(0)
   const count = fetcher.mock.calls.length
   await request(source, "records.list", { collection: "cases" })
   expect(fetcher).toHaveBeenCalledTimes(count)
+})
+
+it("waits for the profile before replacing a missing deep link with the chat home", async () => {
+  usePackProfileStore.setState({ profile: null })
+  await mount()
+  expect(mocks.navigate).not.toHaveBeenCalled()
+  await act(async () => usePackProfileStore.setState({ profile: originalProfile() }))
+  expect(mocks.navigate).toHaveBeenCalledWith("/chat", { replace: true })
+  expect(fetcher).not.toHaveBeenCalled()
 })
 
 it("aborts in-flight reads and ignores their replies after an identity change", async () => {

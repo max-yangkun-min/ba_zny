@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 231 个公开声明。
+共 244 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -77,6 +77,20 @@ tokens_after: number | null | undefined
 tokens_before: number | null | undefined
 trigger: "auto" | "manual" | "forced_retry" | null | undefined
 turn_id: string
+```
+
+## `AdminSkinSummary` (interface)
+
+```ts
+hidden: string[]
+hidden_groups: SkinHiddenGroup[]
+in_use: number
+name: string
+preview: string
+source: "builtin" | "style"
+summary: string
+title: string
+version: string
 ```
 
 ## `AgentLoopInfo` (interface)
@@ -286,6 +300,7 @@ userMessage: MountRenderer<{ message: ChatMessage; }> | undefined
 
 ```ts
 actionOrigins: ActionOriginsResource
+admin: { readonly unit: UnitResource; readonly styles: UnitStylesResource; }
 auth: AuthResource
 blob: (method: HttpMethod, path: string) => Promise<Blob>
 buildAuthedUrl: (path: string) => string
@@ -922,6 +937,14 @@ solution_snapshot_session_id: string | undefined
 DEFAULT_REPLAY_SPEED: ReplaySpeed
 ```
 
+## `DeliveryChanges` (interface)
+
+```ts
+added: string[]
+changed: string[]
+removed: string[]
+```
+
 ## `DeliveryReceipt` (interface)
 
 ```ts
@@ -1360,7 +1383,7 @@ digest: string
 enabled: boolean
 files: Record<string, string>
 manifest: PackManifest
-source: "builtin" | "user" | "fixture"
+source: "builtin" | "style"
 ```
 
 ## `isBrowserDisabledError` (function)
@@ -1520,9 +1543,11 @@ version: string
 after: string | undefined
 component: string | undefined
 first: boolean | undefined
-op: "hide" | "show" | "add" | "move"
+icon: string | undefined
+op: "hide" | "show" | "add" | "move" | "set"
 region: string | undefined
 target: string | undefined
+title: string | undefined
 ```
 
 ## `PackManifest` (interface)
@@ -1531,14 +1556,18 @@ target: string | undefined
 appearance: StyleAppearance | undefined
 collections: { name: string; title?: string; fields: Record<string, string>; }[] | undefined
 components: ProfileComponent[] | undefined
+default_style: string | undefined
 hooks: Record<string, unknown[]> | undefined
-kind: "style" | undefined
-landing: string | undefined
+kind: "style" | "unit" | undefined
 layout: PackLayoutOperation[] | undefined
 limits: { daily_wakeups: number; consecutive_event_turns: number; } | undefined
+locks: UnitLocks | undefined
+miniapps: { name: string; open: boolean; }[] | undefined
 name: string
 persona: string | undefined
 preview: string | undefined
+strings: Record<string, string> | undefined
+styles: { unavailable?: string[]; } | undefined
 summary: string | undefined
 title: string
 triggers: { id: string; on: string; function: string; deliver: Record<string, unknown>; }[] | undefined
@@ -1552,10 +1581,11 @@ adjustments: ProfileAdjustment[]
 agent: { hooks: { pack: string; hooks: Record<string, unknown[]>; }[]; persona: { pack: string; text: string; }[]; collections: { pack: string; name: string; title?: string; fields: Record<string, string>; }[]; }
 appearance: StyleAppearance
 hidden: string[]
-landing: { component: string; href: string; }
 packs: { name: string; version: string; title: string; }[]
 regions: Record<string, ProfileComponent[]>
+strings: Record<string, string> | undefined
 style: { name: string; title: string; }
+style_locked: boolean | undefined
 version: string
 warnings: string[]
 ```
@@ -1591,16 +1621,13 @@ upsert: (pack: string, collection: string, data: PackRecord["data"], id?: string
 ```ts
 applyLayout: (ops: PersonalLayoutOperation[]) => Promise<PackProfile>
 clearSimulated: (name: string, collection: string, init?: RequestInit) => Promise<{ deleted: number; }>
-disable: (name: string) => Promise<PackProfile>
 emitEvent: (name: string, input: { type: string; payload: unknown; dedupe_key: string; }, init?: RequestInit) => Promise<PackEvent>
-enable: (name: string) => Promise<PackProfile>
 event: (name: string, id: string, init?: RequestInit) => Promise<PackEvent>
 file: (name: string, path: string, init?: RequestInit) => Promise<string>
 hookKey: (name: string, rotate?: boolean, init?: RequestInit) => Promise<{ configured: boolean; url: string; key?: string; }>
 list: () => Promise<{ items: InstalledPack[]; }>
 records: PackRecordsResource
 reset: () => Promise<PackProfile>
-save: (manifest: PackManifest, files?: Record<string, string>) => Promise<PackProfile>
 sessionByTag: (name: string, tag: string, init?: RequestInit) => Promise<{ session_id: string; }>
 ```
 
@@ -1775,23 +1802,31 @@ title: string
 visible: boolean
 ```
 
+## `ProfileChangedPayload` (type)
+
+```ts
+export type ProfileChangedPayload = ProfileChangedPayloadSchema.ProfileChangedPayload
+```
+
 ## `ProfileComponent` (interface)
 
 ```ts
 entry: string | undefined
+icon: string | undefined
 id: string
 kind: "iframe" | undefined
 pack: string | undefined
 regions: string[]
 reserved: boolean | undefined
 title: string
+title_override: boolean | undefined
 ```
 
 ## `ProfileResource` (class)
 
 ```ts
 get: (init?: RequestInit) => Promise<PackProfile>
-onChanged: (listener: () => void) => () => void
+onChanged: (listener: (payload?: ProfileChangedPayload) => void) => () => void
 ```
 
 ## `ProvidersResponse` (interface)
@@ -2158,7 +2193,7 @@ session_id: string
 
 ```ts
 export type SessionRequestEvidence =
-  | { requestId: string; status: "consumed"; executionId: string }
+  | { requestId: string; status: "consumed"; executionId: string; pre_llm_rejected?: true }
   | { requestId: string; status: "not_found"; executionId?: never }
   | { requestId: string; status: "unknown"; reason: "request_identity_incomplete_or_conflicting"; executionId?: never }
 ```
@@ -2169,6 +2204,7 @@ export type SessionRequestEvidence =
 error: string | undefined
 kind: "run_end"
 output: string | undefined
+pre_llm_rejected: true | undefined
 run_id: string
 status: "completed" | "failed" | "interrupted" | "waiting_for_input"
 structured_result: T | undefined
@@ -2362,6 +2398,24 @@ label: string
 provider: "skill"
 ```
 
+## `SkinHiddenGroup` (interface)
+
+```ts
+entries: { id: string; title: string; }[]
+region: "nav" | "right" | "composer" | "sidebar"
+```
+
+## `SkinUploadPreview` (interface)
+
+```ts
+appearance: StyleAppearance
+hidden: string[]
+hidden_groups: SkinHiddenGroup[]
+ignored: string[]
+name: string
+title: string
+```
+
 ## `SolutionDefinition` (type)
 
 ```ts
@@ -2382,9 +2436,11 @@ theme: "default" | "military" | "win98"
 
 ```ts
 current: boolean
+default: boolean
 has_triggers: boolean
 name: string
 preview: string
+source: "builtin" | "style"
 summary: string
 title: string
 unavailable_reason: string | undefined
@@ -2485,6 +2541,76 @@ topic_id: string
 
 ```ts
 transformSlashCommand: (skillName: string, rawInput: string, _availability?: SkillMentionAvailability) => string
+```
+
+## `UnitDelivery` (interface)
+
+```ts
+format: "blade-unit/1"
+miniapps: UnitPackageFile[]
+styles: UnitPackageFile[]
+unit: Omit<PackManifest, "version"> & { version?: string; }
+```
+
+## `UnitImportPreview` (interface)
+
+```ts
+copy: DeliveryChanges
+entries: DeliveryChanges
+miniapps: DeliveryChanges
+styles: DeliveryChanges
+warnings: string[]
+```
+
+## `UnitLocks` (interface)
+
+```ts
+hidden: string[] | undefined
+style: boolean | undefined
+```
+
+## `UnitOverview` (interface)
+
+```ts
+brand_settings_url: string | undefined
+paused: boolean
+settings: PackManifest
+styles: AdminSkinSummary[]
+version: string
+warnings: string[]
+```
+
+## `UnitPackageFile` (interface)
+
+```ts
+files: Record<string, string> | undefined
+manifest: PackManifest
+```
+
+## `UnitPatch` (type)
+
+```ts
+export type UnitPatch = Partial<Pick<PackManifest, "default_style" | "locks" | "strings" | "layout" | "components" | "styles" | "miniapps">>
+```
+
+## `UnitResource` (class)
+
+```ts
+export: () => Promise<UnitDelivery>
+get: (init?: RequestInit) => Promise<UnitOverview>
+import: (input: UnitDelivery | string, init?: RequestInit) => Promise<{ ok: boolean; }>
+patch: (input: UnitPatch, version?: string, init?: RequestInit) => Promise<{ ok: boolean; }>
+pause: (init?: RequestInit) => Promise<{ ok: boolean; }>
+previewImport: (input: UnitDelivery | string, init?: RequestInit) => Promise<UnitImportPreview>
+resume: (init?: RequestInit) => Promise<{ ok: boolean; }>
+```
+
+## `UnitStylesResource` (class)
+
+```ts
+preview: (input: UnitPackageFile | string, init?: RequestInit) => Promise<SkinUploadPreview>
+remove: (name: string, init?: RequestInit) => Promise<{ ok: boolean; }>
+upload: (input: UnitPackageFile | string, init?: RequestInit) => Promise<{ ok: boolean; }>
 ```
 
 ## `UpdateChatGroupTask` (interface)

@@ -1141,10 +1141,18 @@ BA 默认提供内置定时任务。应用自行管理定时安排时，可在�
 
 ### 百变包与界面清单
 
-`client.profile.get()` 读取服务端合成的账号清单；宿主按 `regions` 选择自己支持的组件，不在浏览器里重新叠加布局。`client.profile.onChanged(refresh)` 返回取消订阅函数，并在重连后通知宿主刷新。`client.packs.list()`、`enable(name)`、`disable(name)` 管理当前账号的百变包，`file(name, path)` 使用同一鉴权身份读取已启用包的页面。包页面由宿主使用隔离 iframe 承载。内置 Web 提供页面与设置入口，扩展和嵌入 SDK 暂不显示包页面。
+`client.profile.get()` 读取服务端合成的账号清单；宿主按 `regions` 选择自己支持的组件，不在浏览器里重新叠加布局。`client.profile.onChanged(refresh)` 返回取消订阅函数，并在重连后通知宿主刷新。`client.packs.list()` 列出成员可见的皮肤，`file(name, path)` 使用同一鉴权身份读取已启用包的页面。包页面由宿主使用隔离 iframe 承载。内置 Web 提供页面与设置入口，扩展和嵌入 SDK 暂不显示包页面。
 
 
-`client.styles.list()` 列出内置风格（`StyleSummary`），`select(name)` 保存当前账号的选择并返回新清单，`reset()` 回到清爽版、停用 fixture/user 扩展并清空 clean 的个人小改动；保留其它风格的个人小改动与旧 my-layout。`client.packs.reset()` 只清空当前风格的个人小改动，保留当前风格、其它风格的小改动与已安装内容；两种重置都保留对话与业务数据。`client.packs.applyLayout(ops)` 只接受 hide/show 和 profile.adjustments 中的 ID；adjustments 包含标题和 visible 状态，被个人隐藏的项目仍会保留在其中以便恢复，风格本身收起的项目不在可调整范围内。`StyleSummary.has_triggers` 用于更换前说明原风格的自动处理是否会暂停。清单的 `style`、`appearance`（`StyleAppearance`）、`landing` 分别描述当前风格、外观与打开页面。风格变更同样通过 `profile:changed` 通知。 `StyleSummary.unavailable_reason` 非空表示单位导航配置未开放此风格入口，宿主应展示原因并禁用选择。未配置的协同默认隐藏，仅管理员启用或风格显式显示后才进入 Go 输出的有效导航；前端不能用原版组件目录代替有效导航。管理员明确隐藏优先于风格与个人小改动；已选中该风格时保留选择及数据，根路径暂回首页，直接协同页面地址仍沿用原有访问规则。内置风格可用 `move`/`add` 的 `first: true` 将入口置顶（与 `after` 互斥）；个人小改动仍只允许 hide/show，不接受排列参数。
+`client.styles.list()` 返回成员可选的皮肤，包含当前状态、单位默认标记及来源。统一皮肤时只返回指定皮肤且 `locked` 为真，`select(name)` 返回 409。解除统一后恢复成员之前的选择。`client.styles.reset()` 回到单位默认皮肤并清除此皮肤的小改动。`client.packs.reset()` 只清除当前皮肤的小改动。`client.packs.applyLayout(ops)` 可隐藏或恢复 `profile.adjustments` 中的单位开放入口，包括皮肤收起的入口。单位关掉的入口不在列表中。首页固定进入对话页。
+
+管理员可通过 `client.admin.unit` 读取单位设置、保存部分表单、暂停与恢复，或导出和导入 `blade-unit/1` 文件。保存时将读取到的 `version` 传给 `patch(fields, version)`，遇到 409 后重新读取。调用 `previewImport(file)` 读取差异并由管理端确认后，再调用 `import(file)` 应用。单位文件包含底版与上传的皮肤，交付格式预留的 `miniapps` 数组当前为空。
+
+管理员使用 `client.admin.styles.preview(file)` 预览皮肤的隐藏入口、外观和忽略项，确认后调用 `upload(file)` 安装。可通过单位设置保存不可选名单，或调用 `remove(name)` 移除单位上传的皮肤。 从文件读取时，可把原始 JSON 文本传给上述预览和写入方法，由服务端检查格式和重复字段。
+
+SDK 的 `UnitResource` 与 `UnitStylesResource` 分别负责底版和皮肤管理。`UnitOverview` 包含当前设置与 `AdminSkinSummary` 列表。`UnitPatch` 与 `UnitLocks` 描述可保存的字段和锁定状态。`UnitDelivery` 是交付文件，`UnitPackageFile` 是带清单和素材的皮肤包。`UnitImportPreview` 按类别返回 `DeliveryChanges`，`SkinUploadPreview` 描述单个皮肤的安装预览。`SkinHiddenGroup` 按区域组织皮肤隐藏的界面入口。
+
+`ProfileChangedPayload` 是实时通知的载荷。个人变更可带 `version`，单位变更带 `scope: "unit"`，可附带触发请求的 `unit_change_origin` 供客户端去重。连接恢复时，`profile.onChanged` 会调用订阅函数以补拉当前状态，此时不提供事件载荷。
 
 `client.packs.emitEvent(name, {type, payload, dedupe_key})` submits an event for the authenticated account; `event(name, id)` reads its durable status (`PackEvent`). A `delivered` status means consumed by the reliable input queue, not execution completed. `hookKey(name)` returns the public URL and whether a key exists; `hookKey(name, true)` rotates it and returns the new key once. `clearSimulated(name, collection)` only deletes records explicitly marked `simulated: true`, keeping conversations and formal records. See [Pack pages](docs/pack-pages.md) for iframe actions.
 

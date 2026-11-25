@@ -2,9 +2,7 @@ package pack
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -62,34 +60,14 @@ func withoutPersonal(packages []Package) []Package {
 	return slices.DeleteFunc(slices.Clone(packages), func(p Package) bool { return p.Source == "user" && strings.HasPrefix(p.Manifest.Name, "my-layout.") })
 }
 
-// validateUserLayout lets a user package place the navigation pages it ships.
-// Parse requires every user component to be a navigation page, so without this
-// the page could never be reached. Changes to anything else stay limited to
-// hiding or restoring what the current style offers.
-func validateUserLayout(base Manifest, packages []Package, m Manifest) error {
-	others := []Operation{}
-	for _, op := range m.Layout {
-		id := op.Target
-		if id == "" {
-			id = op.Component
-		}
-		if !slices.ContainsFunc(m.Components, func(c Component) bool { return c.ID == id }) {
-			others = append(others, op)
-		} else if op.Region != "" && op.Region != "nav" {
-			return fmt.Errorf("扩展页面只能放在导航中：%s", id)
-		}
-	}
-	return validatePersonal(base, packages, others)
-}
-
 func validatePersonal(base Manifest, packages []Package, ops []Operation) error {
 	defaults := Resolve(base, withoutPersonal(packages))
 	for _, op := range ops {
 		if (op.Op != "hide" && op.Op != "show") || op.Region != "" || op.After != "" || op.Component != "" || op.First {
-			return fmt.Errorf("个人小改动只能隐藏或恢复当前风格已有的界面项")
+			return fmt.Errorf("个人小改动只能隐藏或恢复当前皮肤已有的界面项")
 		}
 		if !slices.ContainsFunc(defaults.Adjustments, func(a Adjustment) bool { return a.ID == op.Target }) {
-			return fmt.Errorf("此界面项不在当前风格可调整的范围内：%s", op.Target)
+			return fmt.Errorf("此界面项不在当前皮肤可调整的范围内：%s", op.Target)
 		}
 	}
 	return nil
@@ -101,7 +79,7 @@ func (s *Store) ApplyLayout(ctx context.Context, user string, ops []Operation) (
 	}
 	var profile Profile
 	err := s.write(ctx, user, func(q queryer) error {
-		packages, err := s.composition(ctx, q, user)
+		packages, err := s.compositionMetadata(ctx, q, user)
 		if err != nil {
 			return err
 		}
@@ -123,21 +101,20 @@ func (s *Store) ApplyLayout(ctx context.Context, user string, ops []Operation) (
 				m.Layout = slices.Clone(p.Manifest.Layout)
 			}
 		}
-		// Restoring removes the personal override, preserving the style's original
-		// position and region. Historical move/add operations remain readable.
+		// Drop redundant restores so visible items keep their default position.
+		defaults := Resolve(base, withoutPersonal(packages))
 		for _, op := range ops {
 			m.Layout = slices.DeleteFunc(m.Layout, func(old Operation) bool { return old.Target == op.Target && (old.Op == "hide" || old.Op == "show") })
-			if op.Op == "hide" || op.Target == "nav.store" {
+			if op.Op == "hide" || !slices.ContainsFunc(defaults.Adjustments, func(a Adjustment) bool { return a.ID == op.Target && a.Visible }) {
 				m.Layout = append(m.Layout, op)
 			}
 		}
 		raw, _ := json.Marshal(m)
-		if _, err = Parse(raw, nil, false); err != nil {
-			return err
+		if len(raw) > MaxPackageBytes {
+			return fmt.Errorf("百变包超过 2 MiB")
 		}
 		files := []byte(`{}`)
-		sum := sha256.Sum256(append(append(slices.Clone(raw), '\n'), files...))
-		if err = s.save(ctx, q, user, "user", m, raw, files, hex.EncodeToString(sum[:]), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		if err = s.save(ctx, q, user, "user", m, raw, files, packageDigest(raw, files), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
 		profile, err = s.profile(ctx, q, user)

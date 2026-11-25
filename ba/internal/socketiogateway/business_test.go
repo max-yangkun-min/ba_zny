@@ -121,3 +121,57 @@ func TestGoBusinessEventBypassesRetiredPythonOwnerAndPreservesSocketIdentity(t *
 	}
 
 }
+
+func TestUnitProfileChangeReachesDifferentAccountsAcrossGateways(t *testing.T) {
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/internal/socket/connect" {
+			var body struct {
+				UserID string `json:"user_id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			_ = json.NewEncoder(w).Encode(map[string]any{"generation": "worker", "session": map[string]any{"user_id": body.UserID}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{})
+	}))
+	defer worker.Close()
+	redisOptions := &redis.Options{Addr: miniredis.RunT(t).Addr()}
+	connect := func(user string) (*Gateway, *websocket.Conn) {
+		t.Helper()
+		g, err := New(context.Background(), redisOptions, []string{worker.URL}, nil, func(context.Context, *http.Request) (Identity, error) {
+			return Identity{UserID: user, Token: user}, nil
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(g.Close)
+		server := httptest.NewServer(g.Handler())
+		t.Cleanup(server.Close)
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/socket.io/?EIO=4&transport=websocket", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		_ = conn.SetReadDeadline(time.Now().Add(4 * time.Second))
+		if _, _, err := conn.ReadMessage(); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(`40{"token":"`+user+`"}`)); err != nil {
+			t.Fatal(err)
+		}
+		if _, frame, err := conn.ReadMessage(); err != nil || !strings.HasPrefix(string(frame), "40") {
+			t.Fatalf("%s not connected: %s %v", user, frame, err)
+		}
+		return g, conn
+	}
+	g, alice := connect("alice")
+	_, bob := connect("bob")
+	if err := g.EmitAll(context.Background(), "profile:changed", map[string]string{"scope": "unit"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, conn := range []*websocket.Conn{alice, bob} {
+		if _, frame, err := conn.ReadMessage(); err != nil || string(frame) != `42["profile:changed",{"scope":"unit"}]` {
+			t.Fatalf("unexpected profile notification: %s %v", frame, err)
+		}
+	}
+}

@@ -169,6 +169,5 @@
   "limits": {
     "daily_wakeups": 1000,
     "consecutive_event_turns": 20
-  },
-  "landing": "roundtable.board"
+  }
 }

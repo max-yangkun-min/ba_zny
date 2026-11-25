@@ -73,7 +73,7 @@ func fixture(t *testing.T, pg bool) (Store, *pack.Store) {
 	for _, name := range []string{"cases", "other"} {
 		for _, user := range []string{"u", "v"} {
 			raw := fmt.Sprintf(`{"name":%q,"version":"1","title":"案件台","collections":[{"name":"cases","title":"案件","fields":{"title":"string","amount":"number","active":"boolean","day":"date","at":"datetime"}}]}`, name)
-			if _, err = ps.Save(context.Background(), user, "user", []byte(raw), nil); err != nil {
+			if _, err = ps.SaveFixture(context.Background(), user, []byte(raw), nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -132,7 +132,7 @@ func TestSharedRecordsIsolationAndChangeEvents(t *testing.T) {
 			if err != nil || len(sources) != 2 || len(sources[0].Tools) != 3 {
 				t.Fatal(sources, err)
 			}
-			if _, err = ps.Enable(ctx, "u", "cases", false); err != nil {
+			if _, err = ps.EnableFixture(ctx, "u", "cases", false); err != nil {
 				t.Fatal(err)
 			}
 			if _, err = s.Query(ctx, "u", "cases", "cases", nil, 100, 0); !errors.Is(err, packstate.ErrUnavailable) {
@@ -145,7 +145,7 @@ func TestSharedRecordsIsolationAndChangeEvents(t *testing.T) {
 			if err != nil || len(sources) != 1 {
 				t.Fatal("disabled tools remained", sources, err)
 			}
-			if _, err = ps.Enable(ctx, "u", "cases", true); err != nil {
+			if _, err = ps.EnableFixture(ctx, "u", "cases", true); err != nil {
 				t.Fatal(err)
 			}
 			items, err = s.Query(ctx, "u", "cases", "cases", nil, 100, 0)

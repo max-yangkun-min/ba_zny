@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -37,7 +38,7 @@ func New(db *sql.DB, postgres bool, root string) (*Store, error) {
 	if e != nil {
 		return nil, e
 	}
-	m, e := Parse(raw, nil, true)
+	m, e := Parse(raw, nil, TrustBuiltin)
 	if e != nil {
 		return nil, e
 	}
@@ -54,14 +55,14 @@ func New(db *sql.DB, postgres bool, root string) (*Store, error) {
 		if err != nil {
 			return nil, err
 		}
-		manifest, err := Parse(raw, files, true)
+		manifest, err := Parse(raw, files, TrustBuiltin)
 		if err != nil {
 			return nil, err
 		}
 		if manifest.Kind != "style" || manifest.Name != entry.Name() || len(manifest.Regions) != 0 {
 			return nil, fmt.Errorf("内置风格目录与清单不一致: %s", entry.Name())
 		}
-		s.Styles[manifest.Name] = Package{Manifest: manifest, Files: files, Source: "builtin", Enabled: true}
+		s.Styles[manifest.Name] = Package{Manifest: manifest, Files: files, Source: "builtin", Enabled: true, Digest: packageDigest(raw, mustJSON(files))}
 	}
 	for _, name := range []string{"clean", "full"} {
 		if _, ok := s.Styles[name]; !ok {
@@ -77,31 +78,159 @@ func (s *Store) bind(n int) string {
 	return "?"
 }
 func (s *Store) List(ctx context.Context, user string) ([]Package, error) {
-	return s.list(ctx, s.DB, user)
+	catalog, err := s.loadStyleCatalog(ctx, s.DB)
+	if err != nil {
+		return nil, err
+	}
+	current, _, err := s.currentStyle(ctx, s.DB, user, catalog)
+	if err != nil {
+		return nil, err
+	}
+	out := []Package{}
+	for name, p := range catalog.styles {
+		if catalog.selectable(name) && (!catalog.locked() || name == current) {
+			p.Files = map[string]string{}
+			out = append(out, p)
+		}
+	}
+	slices.SortFunc(out, func(a, b Package) int { return strings.Compare(a.Manifest.Name, b.Manifest.Name) })
+	return out, nil
 }
-func (s *Store) list(ctx context.Context, q queryer, user string) ([]Package, error) {
-	rows, e := q.QueryContext(ctx, `SELECT v.manifest,v.files,i.source,i.enabled,v.digest FROM pack_install i JOIN pack_version v ON i.name=v.name AND i.version=v.version WHERE i.user_id=`+s.bind(1)+` ORDER BY i.source,i.name`, user)
+
+const installJoin = ` FROM pack_install i JOIN pack_version v ON i.name=v.name AND i.version=v.version WHERE `
+const installQuery = `SELECT v.manifest,v.files,i.source,i.enabled,v.digest,i.name,i.version` + installJoin
+
+func (s *Store) list(ctx context.Context, q queryer, user string, withFiles bool) ([]Package, error) {
+	where := "i.user_id=" + s.bind(1)
+	args := []any{user}
+	query := installQuery
+	if !withFiles {
+		query = `SELECT v.manifest,i.source,i.enabled,v.digest,i.name,i.version` + installJoin
+		if user != PlatformUser {
+			where = "i.user_id IN (" + s.bind(1) + "," + s.bind(2) + ") AND (i.source <> 'user' OR i.name='my-layout' OR i.name LIKE 'my-layout.%')"
+			args = append(args, PlatformUser)
+		}
+	}
+	rows, e := q.QueryContext(ctx, query+where+` ORDER BY i.source,i.name`, args...)
 	if e != nil {
 		return nil, e
 	}
 	defer rows.Close()
 	out := []Package{}
 	for rows.Next() {
-		var raw, files string
-		var p Package
-		if e = rows.Scan(&raw, &files, &p.Source, &p.Enabled, &p.Digest); e != nil {
-			return nil, e
-		}
-		if e = json.Unmarshal([]byte(files), &p.Files); e != nil {
-			return nil, e
-		}
-		p.Manifest, e = Parse([]byte(raw), p.Files, false)
-		if e != nil {
-			return nil, e
+		p, _, err := readInstall(rows, withFiles)
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+type scanner interface{ Scan(...any) error }
+
+func readInstall(row scanner, withFiles bool) (Package, json.RawMessage, error) {
+	var raw, files, name, version string
+	var p Package
+	cols := []any{&raw}
+	if withFiles {
+		cols = append(cols, &files)
+	}
+	cols = append(cols, &p.Source, &p.Enabled, &p.Digest, &name, &version)
+	if err := row.Scan(cols...); err != nil {
+		return p, nil, err
+	}
+	if withFiles {
+		if err := json.Unmarshal([]byte(files), &p.Files); err != nil {
+			return p, nil, err
+		}
+	}
+	m, err := ReadStoredManifest([]byte(raw))
+	m.Name, m.Version = name, version
+	p.Manifest = m
+	if !withFiles {
+		p.storedName = name
+	}
+	return p, json.RawMessage(raw), err
+}
+
+// Load only selected immutable versions. An installation can switch while its
+// old version is being read, so the second query must not consult pack_install.
+func (s *Store) loadFiles(ctx context.Context, q queryer, packages []Package) error {
+	type ref struct{ name, version string }
+	selected := make(map[ref]*Package)
+	for i := range packages {
+		p := &packages[i]
+		// Unit settings have no files, and their old versions may be pruned.
+		if p.Source != "unit" && p.storedName != "" && p.Files == nil {
+			selected[ref{p.storedName, p.Manifest.Version}] = p
+		}
+	}
+	if len(selected) == 0 {
+		return nil
+	}
+	// Bound the SQL bind count even on SQLite.
+	for len(selected) > 0 {
+		keys := make(map[ref]*Package)
+		var args []any
+		var tuples []string
+		for key, p := range selected {
+			tuples = append(tuples, "("+s.bind(len(args)+1)+","+s.bind(len(args)+2)+")")
+			args = append(args, key.name, key.version)
+			keys[key] = p
+			delete(selected, key)
+			if len(keys) == 200 {
+				break
+			}
+		}
+		rows, err := q.QueryContext(ctx, "SELECT name,version,files FROM pack_version WHERE (name,version) IN (VALUES "+strings.Join(tuples, ",")+")", args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var key ref
+			var raw []byte
+			if err = rows.Scan(&key.name, &key.version, &raw); err != nil {
+				break
+			}
+			if err = json.Unmarshal(raw, &keys[key].Files); err != nil {
+				break
+			}
+			delete(keys, key)
+		}
+		if err == nil {
+			err = rows.Err()
+		}
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		if len(keys) != 0 {
+			return ErrNotFound
+		}
+	}
+	return nil
+}
+
+func packageFile(p Package, name string) (string, error) {
+	content, ok := p.Files[name]
+	if !ok {
+		return "", ErrNotFound
+	}
+	return content, nil
+}
+
+func mustJSON(value any) []byte {
+	raw, _ := json.Marshal(value)
+	return raw
+}
+
+func packageDigest(manifest, files []byte) string {
+	hash := sha256.New()
+	hash.Write(manifest)
+	hash.Write([]byte{'\n'})
+	hash.Write(files)
+	return hex.EncodeToString(hash.Sum(nil))
 }
 
 // Read installs on every request to invalidate across gateway replicas. Cached
@@ -110,7 +239,7 @@ func (s *Store) Profile(ctx context.Context, user string) (Profile, error) {
 	return s.profile(ctx, s.DB, user)
 }
 func (s *Store) profile(ctx context.Context, q queryer, user string) (Profile, error) {
-	ps, e := s.composition(ctx, q, user)
+	ps, e := s.compositionMetadata(ctx, q, user)
 	if e != nil {
 		return Profile{}, e
 	}
@@ -118,69 +247,71 @@ func (s *Store) profile(ctx context.Context, q queryer, user string) (Profile, e
 	if e != nil {
 		return Profile{}, e
 	}
-	warnings := make([][]string, len(ps))
-	for i, p := range ps {
-		warnings[i] = p.Manifest.Warnings
+	type packageKey struct {
+		Source, Name, Version, Digest string
+		Enabled                       bool
+		Warnings                      []string
 	}
-	keyRaw, _ := json.Marshal(struct {
+	keys := make([]packageKey, 0, len(ps))
+	for _, p := range ps {
+		digest := p.Digest
+		if digest == "" {
+			digest = packageDigest(mustJSON(p.Manifest), mustJSON(p.Files))
+		}
+		keys = append(keys, packageKey{p.Source, p.Manifest.Name, p.Manifest.Version, digest, p.Enabled, p.Manifest.Warnings})
+	}
+	keyRaw := mustJSON(struct {
 		Base     Manifest
-		Packages []Package
-		Warnings [][]string
-	}{base, ps, warnings})
+		Hidden   []string
+		Packages []packageKey
+	}{base, base.adminHidden, keys})
 	sum := sha256.Sum256(keyRaw)
 	key := hex.EncodeToString(sum[:])
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if c, ok := s.cache[user]; ok && c.key == key {
+	c, ok := s.cache[user]
+	s.mu.Unlock()
+	if ok && c.key == key {
 		return c.profile, nil
 	}
+	if e = s.loadFiles(ctx, q, ps); e != nil {
+		return Profile{}, e
+	}
 	p := Resolve(base, ps)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if len(s.cache) >= 1024 {
 		clear(s.cache)
 	}
 	s.cache[user] = cached{key, p}
 	return p, nil
 }
-func (s *Store) Save(ctx context.Context, user, source string, raw []byte, files map[string]string) (Profile, error) {
-	if source != "user" && source != "fixture" {
-		return Profile{}, fmt.Errorf("无效的包来源")
+
+// SaveFixture installs a test fixture without exposing a member upload endpoint.
+func (s *Store) SaveFixture(ctx context.Context, user string, raw []byte, files map[string]string) (Profile, error) {
+	if user == PlatformUser {
+		return Profile{}, fmt.Errorf("无效的测试包账号")
 	}
-	m, e := Parse(raw, files, false)
-	if e != nil {
-		return Profile{}, e
+	m, err := Parse(raw, files, TrustBuiltin)
+	if err != nil {
+		return Profile{}, err
+	}
+	if m.Kind != "" || m.Name == "original" || strings.HasPrefix(m.Name, "my-layout") {
+		return Profile{}, fmt.Errorf("无效的测试包")
 	}
 	if files == nil {
 		files = map[string]string{}
 	}
-	fb, _ := json.Marshal(files)
-	var canonical any
-	_ = json.Unmarshal(raw, &canonical)
-	mb, _ := json.Marshal(canonical)
-	sum := sha256.Sum256(append(append(mb, '\n'), fb...))
-	digest := hex.EncodeToString(sum[:])
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	e = s.write(ctx, user, func(q queryer) error {
-		if source == "user" && len(m.Layout) > 0 {
-			packages, err := s.composition(ctx, q, user)
-			if err != nil {
-				return err
-			}
-			base, err := s.base(ctx, q)
-			if err != nil {
-				return err
-			}
-			if err = validateUserLayout(base, packages, m); err != nil {
-				return err
-			}
-		}
-		return s.save(ctx, q, user, source, m, mb, fb, digest, now)
+	mb, fb := raw, mustJSON(files)
+	err = s.write(ctx, user, func(q queryer) error {
+		return s.save(ctx, q, user, "fixture", m, mb, fb, packageDigest(mb, fb), platformTime())
 	})
-	if e != nil {
-		return Profile{}, e
+	if err != nil {
+		return Profile{}, err
 	}
 	return s.Profile(ctx, user)
 }
 func (s *Store) save(ctx context.Context, q queryer, user, source string, m Manifest, mb, fb []byte, digest, now string) error {
+
 	if len(m.Components) > 0 {
 		base, e := s.base(ctx, q)
 		if e != nil {
@@ -195,7 +326,7 @@ func (s *Store) save(ctx context.Context, q queryer, user, source string, m Mani
 			// A user package that redeclares a style page would otherwise be allowed
 			// to place that style's page as if it owned it.
 			for _, style := range s.Styles {
-				if source == "user" && slices.ContainsFunc(style.Manifest.Components, func(c Component) bool { return c.ID == component.ID }) {
+				if source != "unit" && slices.ContainsFunc(style.Manifest.Components, func(c Component) bool { return c.ID == component.ID }) {
 					return fmt.Errorf("包组件不能与内置风格组件重名: %s", component.ID)
 				}
 			}
@@ -216,9 +347,9 @@ func (s *Store) save(ctx context.Context, q queryer, user, source string, m Mani
 	_, e = q.ExecContext(ctx, `INSERT INTO pack_install(user_id,name,version,enabled,source,updated_at) VALUES (`+s.bind(1)+`,`+s.bind(2)+`,`+s.bind(3)+`,`+s.bind(4)+`,`+s.bind(5)+`,`+s.bind(6)+`) ON CONFLICT(user_id,name) DO UPDATE SET version=excluded.version,enabled=excluded.enabled,source=excluded.source,updated_at=excluded.updated_at`, user, m.Name, m.Version, true, source, now)
 	return e
 }
-func (s *Store) Enable(ctx context.Context, user, name string, enabled bool) (Profile, error) {
+func (s *Store) EnableFixture(ctx context.Context, user, name string, enabled bool) (Profile, error) {
 	e := s.write(ctx, user, func(q queryer) error {
-		r, e := q.ExecContext(ctx, `UPDATE pack_install SET enabled=`+s.bind(1)+`,updated_at=`+s.bind(2)+` WHERE user_id=`+s.bind(3)+` AND name=`+s.bind(4), enabled, time.Now().UTC().Format(time.RFC3339Nano), user, name)
+		r, e := q.ExecContext(ctx, `UPDATE pack_install SET enabled=`+s.bind(1)+`,updated_at=`+s.bind(2)+` WHERE user_id=`+s.bind(3)+` AND name=`+s.bind(4)+` AND source='fixture'`, enabled, time.Now().UTC().Format(time.RFC3339Nano), user, name)
 		if e != nil {
 			return e
 		}
@@ -234,30 +365,29 @@ func (s *Store) Enable(ctx context.Context, user, name string, enabled bool) (Pr
 	return s.Profile(ctx, user)
 }
 
-// Reset is the escape route back to a clean account interface.
-func (s *Store) Reset(ctx context.Context, user string) (Profile, error) {
-	return s.selectStyle(ctx, user, "clean", true)
-}
-
 func (s *Store) File(ctx context.Context, user, name, p string) (string, error) {
 	if !FilePath(p) {
 		return "", ErrNotFound
 	}
-	ps, e := s.composition(ctx, s.DB, user)
+	ps, e := s.compositionMetadata(ctx, s.DB, user)
 	if e != nil {
 		return "", e
 	}
-	for _, pkg := range ps {
-		if pkg.Enabled && pkg.Manifest.Name == name {
-			if v, ok := pkg.Files[p]; ok {
-				return v, nil
+	for i := range ps {
+		if ps[i].Manifest.Name == name {
+			if err := s.loadFiles(ctx, s.DB, ps[i:i+1]); err != nil {
+				return "", err
+			}
+			value, err := packageFile(ps[i], p)
+			if !errors.Is(err, ErrNotFound) {
+				return value, err
 			}
 		}
 	}
 	return "", ErrNotFound
 }
 
-// ImportDirectory is restricted to the administrator-only development endpoint.
+// ImportDirectory reads a built-in or test package directory.
 func ImportDirectory(dir string) ([]byte, map[string]string, error) {
 	root, e := os.OpenRoot(dir)
 	if e != nil {

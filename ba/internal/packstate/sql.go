@@ -30,21 +30,18 @@ var ErrStyleInactive = fmt.Errorf("%w: 风格未启用", ErrUnavailable)
 
 func (s Store) Package(ctx context.Context, q SQL, user, name string) (pack.Package, error) {
 	if s.Packs != nil {
-		if p, ok := s.Packs.Styles[name]; ok {
-			current, err := s.Packs.CurrentStyle(ctx, q, user)
-			if err != nil {
-				return pack.Package{}, err
-			}
-			if current != name {
-				return p, ErrStyleInactive
-			}
-			return p, nil
+		if _, builtin := s.Packs.Styles[name]; builtin {
+			return s.stylePackage(ctx, q, user, name)
 		}
 	}
-	var raw, files string
+
+	var raw, files, version string
 	var p pack.Package
-	err := q.QueryRowContext(ctx, s.Bind(`SELECT v.manifest,v.files FROM pack_install i JOIN pack_version v ON i.name=v.name AND i.version=v.version WHERE i.user_id=? AND i.name=? AND i.enabled=?`), user, name, true).Scan(&raw, &files)
+	err := q.QueryRowContext(ctx, s.Bind(`SELECT v.manifest,v.files,i.version FROM pack_install i JOIN pack_version v ON i.name=v.name AND i.version=v.version WHERE i.user_id=? AND i.name=? AND i.enabled=? AND i.source='fixture'`), user, name, true).Scan(&raw, &files, &version)
 	if errors.Is(err, sql.ErrNoRows) {
+		if s.Packs != nil {
+			return s.stylePackage(ctx, q, user, name)
+		}
 		return p, ErrUnavailable
 	}
 	if err != nil {
@@ -53,8 +50,23 @@ func (s Store) Package(ctx context.Context, q SQL, user, name string) (pack.Pack
 	if err = json.Unmarshal([]byte(files), &p.Files); err != nil {
 		return p, err
 	}
-	p.Manifest, err = pack.Parse([]byte(raw), p.Files, false)
+	p.Manifest, err = pack.ReadStoredManifest([]byte(raw))
+	p.Manifest.Name, p.Manifest.Version = name, version
 	return p, err
+}
+
+func (s Store) stylePackage(ctx context.Context, q SQL, user, name string) (pack.Package, error) {
+	p, active, err := s.Packs.StyleActivation(ctx, q, user, name)
+	if err != nil {
+		return p, err
+	}
+	if p.Manifest.Name == "" {
+		return p, ErrUnavailable
+	}
+	if !active {
+		return p, ErrStyleInactive
+	}
+	return p, nil
 }
 
 func (s Store) Bind(query string) string {

@@ -143,6 +143,9 @@ export type { PluginFileOpener } from "./resources/plugins"
 
 export type { ActionOrigin, ActionPlace } from "./resources/action-origins"
 
+export type { ProfileChangedPayload } from "./types/socket-events"
+export { UnitStylesResource, UnitResource } from "./resources/unit"
+export type { AdminSkinSummary, DeliveryChanges, SkinHiddenGroup, SkinUploadPreview, UnitDelivery, UnitImportPreview, UnitLocks, UnitOverview, UnitPackageFile, UnitPatch } from "./resources/unit"
 export { ProfileResource, PacksResource } from "./resources/profile"
 export { PackRecordsResource } from "./resources/pack-records"
 export type { PackRecord, PackRecordQuery } from "./resources/pack-records"

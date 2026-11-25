@@ -44,7 +44,7 @@ func TestPackToolPlatformRoundTrip(t *testing.T) {
 		}
 		return nil
 	}}
-	table := []route{{path: profilePath, methods: []string{"GET"}, handler: h}, {path: packsPath + "/layout", methods: []string{"POST"}, handler: h}, {path: packsPath + "/reset", methods: []string{"POST"}, handler: h}}
+	table := []route{{path: profilePath, methods: []string{"GET"}, handler: h}, {path: packsPath + "/layout", methods: []string{"POST"}, handler: h}, {path: stylesPath + "/reset", methods: []string{"POST"}, handler: h}}
 	identity := func(_ context.Context, r *http.Request) (string, *bladeauth.Claims, error) {
 		if r.Header.Get("Authorization") != "Bearer run-token" {
 			return "", nil, fmt.Errorf("bad token")
@@ -118,7 +118,7 @@ func TestPackToolPlatformRoundTrip(t *testing.T) {
 		t.Fatal(reset)
 	}
 	var p pack.Profile
-	if json.Unmarshal([]byte(reset.Output), &p) != nil || len(p.Hidden) != 0 || p.Style.Name != "full" || notifications != 2 {
+	if json.Unmarshal([]byte(reset.Output), &p) != nil || slices.Contains(p.Hidden, "right.browser") || p.Style.Name != "clean" || notifications != 2 {
 		t.Fatal(reset, notifications)
 	}
 }

@@ -133,9 +133,6 @@ func TestCaseDeskStyleUsesExistingRoutesLimitsAndProvenance(t *testing.T) {
 			if !found || len(profile.Warnings) != 0 {
 				t.Fatal("case desk navigation unavailable", profile.Warnings)
 			}
-			if profile.Landing.Href != "/pack/case-desk/case-desk.board" {
-				t.Fatal(profile.Landing)
-			}
 			created := 0
 			create := func(ctx context.Context, user, sid, title string) error {
 				created++

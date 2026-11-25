@@ -13,6 +13,14 @@ func TestPackPublicRoutesSelectSpecificHandler(t *testing.T) {
 		table[i].handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Header().Set("Selected-Route", path) })
 	}
 	for _, test := range []struct{ method, path, selected string }{
+		{"POST", adminStylesPath, adminStylesPath},
+		{"DELETE", adminStylesPath + "/shared", adminStylePath},
+		{"GET", unitPath, unitPath},
+		{"PATCH", unitPath, unitPath},
+		{"GET", unitPath + "/export", unitPath + "/export"},
+		{"POST", unitPath + "/import", unitPath + "/import"},
+		{"POST", unitPath + "/resume", unitPath + "/resume"},
+		{"POST", unitPath + "/pause", unitPath + "/pause"},
 		{"GET", "/api/styles", stylesPath},
 		{"POST", "/api/styles/full/select", styleSelectPath},
 		{"POST", "/api/styles/reset", stylesPath + "/reset"},
@@ -27,7 +35,6 @@ func TestPackPublicRoutesSelectSpecificHandler(t *testing.T) {
 		{"POST", "/api/packs/cases/records/cases", packRecordsPath},
 		{"DELETE", "/api/packs/cases/records/cases/one", packRecordPath},
 		{"GET", "/api/packs/cases/sessions/by-tag?tag=case:1", packSessionByTagPath},
-		{"POST", "/api/packs/cases/enable", packActionPath},
 	} {
 		t.Run(test.method+test.path, func(t *testing.T) {
 			r := httptest.NewRequest(test.method, test.path, nil)
@@ -42,4 +49,11 @@ func TestPackPublicRoutesSelectSpecificHandler(t *testing.T) {
 			}
 		})
 	}
+	for _, path := range []string{"/api/packs", "/api/packs/case-desk/enable", "/api/packs/case-desk/disable", "/api/packs/import", "/api/admin/library", unitPath + "/enable", unitPath + "/disable", unitPath + "/rollback", unitPath} {
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		if goHandlerIn(table, req) != nil {
+			t.Errorf("retired route still bound: %s", path)
+		}
+	}
+
 }

@@ -1,3 +1,5 @@
+import type { ProfileChangedPayload } from "../types/socket-events"
+import type { UnitLocks } from "./unit"
 import type { BladeClient } from "../blade-client"
 import { PackRecordsResource } from "./pack-records"
 
@@ -8,10 +10,14 @@ export interface ProfileComponent {
   kind?: "iframe"
   entry?: string
   pack?: string
+  icon?: string
+  title_override?: boolean
   reserved?: boolean
 }
 export interface PackLayoutOperation {
-  op: "hide" | "show" | "add" | "move"
+  op: "hide" | "show" | "add" | "move" | "set"
+  title?: string
+  icon?: string
   target?: string
   region?: string
   component?: string
@@ -38,15 +44,21 @@ export interface StyleSummary {
   summary: string
   preview: string
   current: boolean
+  source: "builtin" | "style"
+  default: boolean
   has_triggers: boolean
   unavailable_reason?: string
 }
 export interface PackManifest {
-  kind?: "style"
+  kind?: "style" | "unit"
+  default_style?: string
+  styles?: { unavailable?: string[] }
+  miniapps?: { name: string; open: boolean }[]
+  locks?: UnitLocks
+  strings?: Record<string, string>
   summary?: string
   preview?: string
   appearance?: StyleAppearance
-  landing?: string
   name: string
   version: string
   title: string
@@ -61,7 +73,7 @@ export interface PackManifest {
 export interface InstalledPack {
   manifest: PackManifest
   files: Record<string, string>
-  source: "builtin" | "fixture" | "user"
+  source: "builtin" | "style"
   enabled: boolean
   digest: string
 }
@@ -69,8 +81,8 @@ export interface InstalledPack {
 export interface PackProfile {
   adjustments: ProfileAdjustment[]
   style: { name: string; title: string }
+  style_locked?: boolean
   appearance: StyleAppearance
-  landing: { component: string; href: string }
   version: string
   regions: Record<string, ProfileComponent[]>
   hidden: string[]
@@ -81,6 +93,7 @@ export interface PackProfile {
     collections: { pack: string; name: string; title?: string; fields: Record<string, string> }[]
   }
   warnings: string[]
+  strings?: Record<string, string>
 }
 
 export class ProfileResource {
@@ -91,10 +104,11 @@ export class ProfileResource {
   }
 
   /** Also refresh after reconnect, since changes may have happened offline. */
-  onChanged(listener: () => void): () => void {
+  onChanged(listener: (payload?: ProfileChangedPayload) => void): () => void {
     let socket = this.client.socket()
-    const bind = () => { socket.on("profile:changed", listener); socket.on("connect", listener) }
-    const unbind = () => { socket.off("profile:changed", listener); socket.off("connect", listener) }
+    const connected = () => listener()
+    const bind = () => { socket.on("profile:changed", listener); socket.on("connect", connected) }
+    const unbind = () => { socket.off("profile:changed", listener); socket.off("connect", connected) }
     bind()
     const off = this.client.onSocketReplaced(() => {
       unbind()
@@ -137,15 +151,6 @@ export class PacksResource {
     return this.client.jsonFromInit(`/api/packs/${encodeURIComponent(name)}/simulated-records/${encodeURIComponent(collection)}`, { ...init, method: "DELETE" })
   }
   list(): Promise<{ items: InstalledPack[] }> { return this.client.json("GET", "/api/packs") }
-  save(manifest: PackManifest, files: Record<string, string> = {}): Promise<PackProfile> {
-    return this.client.json("POST", "/api/packs", { manifest, files })
-  }
-  enable(name: string): Promise<PackProfile> {
-    return this.client.json("POST", `/api/packs/${encodeURIComponent(name)}/enable`)
-  }
-  disable(name: string): Promise<PackProfile> {
-    return this.client.json("POST", `/api/packs/${encodeURIComponent(name)}/disable`)
-  }
   /** Restore defaults of the current style, keeping other styles and extensions. */
   reset(): Promise<PackProfile> { return this.client.json("POST", "/api/packs/reset") }
   applyLayout(ops: PersonalLayoutOperation[]): Promise<PackProfile> {
@@ -158,7 +163,7 @@ export class PacksResource {
 
 export class StylesResource {
   constructor(private readonly client: BladeClient) {}
-  list(): Promise<{ items: StyleSummary[] }> { return this.client.json("GET", "/api/styles") }
+  list(): Promise<{ items: StyleSummary[]; locked?: boolean }> { return this.client.json("GET", "/api/styles") }
   select(name: string): Promise<PackProfile> {
     return this.client.json("POST", `/api/styles/${encodeURIComponent(name)}/select`)
   }

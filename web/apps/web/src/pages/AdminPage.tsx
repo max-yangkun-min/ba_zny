@@ -1,7 +1,7 @@
 import { useAuthStore } from "@/agent"
 import { apiFetch } from "@/agent/api/client"
 import { requireChunkModule, withChunkLoadTimeout } from "@/lib/stale-chunk-reload"
-import { ShieldCheck, Users, Bot, Variable, Server, Globe, Activity, ArrowLeft, PanelLeft, LayoutDashboard, TrendingUp, MessageSquareWarning, Megaphone } from "lucide-react"
+import { ShieldCheck, Users, Bot, Variable, Server, Globe, Activity, ArrowLeft, LayoutDashboard, TrendingUp, MessageSquareWarning, Megaphone, Palette } from "lucide-react"
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { Button } from "@blade-hq/ui/composites/button"
@@ -9,7 +9,7 @@ import { OptionSelect } from "@/components/settings/OptionSelect"
 import { queryKeys } from "@/lib/query-keys"
 import { useLocation, useSearch } from "wouter"
 
-type Section = "overview" | "trends" | "models" | "env" | "runtime" | "capabilities" | "nav" | "notice" | "sessions" | "admins" | "ops" | "insights" | "feedback"
+type Section = "overview" | "trends" | "models" | "env" | "runtime" | "capabilities" | "notice" | "unit" | "sessions" | "admins" | "ops" | "insights" | "feedback"
 
 const sections: Array<{ id: Section; label: string; icon: typeof Bot }> = [
   { id: "overview", label: "总览", icon: LayoutDashboard },
@@ -18,7 +18,7 @@ const sections: Array<{ id: Section; label: string; icon: typeof Bot }> = [
   { id: "env", label: "平台环境变量", icon: Variable },
   { id: "runtime", label: "会话并发", icon: Server },
   { id: "capabilities", label: "平台能力", icon: Globe },
-  { id: "nav", label: "导航配置", icon: PanelLeft },
+  { id: "unit", label: "单位定制", icon: Palette },
   { id: "notice", label: "通知配置", icon: Megaphone },
   { id: "sessions", label: "会话控制台", icon: Activity },
   { id: "admins", label: "管理员权限", icon: Users },
@@ -75,12 +75,11 @@ const AdminTrendsSection = loadSection("AdminTrendsPage", () => import("./AdminT
 const ModelConfigSection = loadSection("ModelConfigPanel", () => import("@/components/settings/ModelConfigPanel"))
 const PlatformEnvSection = loadSection("PlatformEnvPanel", () => import("@/components/settings/EnvBucketsPanel"))
 const SandboxLimitsSection = loadSection("SandboxLimitsPanel", () => import("@/components/settings/RuntimePanel"))
-const NavConfigSection = loadSection("NavConfigPanel", () => import("@/components/settings/NavConfigPanel"))
+const UnitSection = loadSection("UnitAdminPanel", () => import("@/components/admin/UnitAdminPanel"))
 const SiteNoticeSection = loadSection("SiteNoticePanel", () => import("@/components/settings/SiteNoticePanel"))
 const WebAccessSection = loadSection("WebAccessCard", () => import("@/components/settings/WebAccessCard"))
 const AsrSection = loadSection("AsrCard", () => import("@/components/settings/AsrCard"))
 const SentrySection = loadSection("SentryCard", () => import("@/components/settings/SentryCard"))
-const SiteVisitsSection = loadSection("SiteVisitsCard", () => import("@/components/settings/SiteVisitsCard"))
 const SessionsConsoleSection = loadSection("SessionsConsolePage", () => import("./SessionsConsolePage"))
 const OpsDashboardSection = loadSection("OpsDashboard", () => import("@/components/admin/OpsDashboard"))
 const AdminFeedbackSection = loadSection("AdminFeedbackPanel", () => import("@/components/admin/AdminFeedbackPanel"))
@@ -101,9 +100,13 @@ function sectionPanel(section: Section) {
   if (section === "models") return <ModelConfigSection compactAtAdmin />
   if (section === "sessions") return <SessionsConsoleSection />
   if (section === "env") return <div className="mx-auto max-w-3xl p-4"><PlatformEnvSection active /></div>
-  if (section === "runtime") return <div className="mx-auto max-w-3xl p-4"><SandboxLimitsSection /></div>
-  if (section === "capabilities") return <div className="mx-auto max-w-3xl space-y-4 p-4"><WebAccessSection /><AsrSection /><SentrySection /><SiteVisitsSection /></div>
-  if (section === "nav") return <div className="mx-auto max-w-3xl p-6"><NavConfigSection /></div>
+  if (section === "runtime") return <div className="mx-auto max-w-6xl p-4 sm:p-6 lg:p-8"><SandboxLimitsSection /></div>
+  if (section === "capabilities") return <div className="mx-auto grid max-w-6xl items-start gap-4 p-4 sm:p-6 lg:p-8 xl:grid-cols-2">
+    <WebAccessSection />
+    <div className="min-w-0 xl:row-span-2"><AsrSection /></div>
+    <SentrySection />
+  </div>
+  if (section === "unit") return <div className="mx-auto max-w-6xl p-4 sm:p-6 lg:p-8"><UnitSection /></div>
   if (section === "notice") return <div className="mx-auto max-w-3xl p-6"><SiteNoticeSection /></div>
   if (section === "insights") return <OpsDashboardSection />
   if (section === "feedback") return <AdminFeedbackSection />

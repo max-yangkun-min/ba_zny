@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import navigationCases from "../../../../../ba/internal/pack/testdata/style-navigation.json"
 import { originalProfile } from "../agent/test/pack-profile-fixture"
-import { groupNavEntries, NAV_TABS, resolveNavTabs, resolveNavEntries, type NavStoreGroup } from "./nav-tabs"
+import { groupNavEntries, NAV_TAB_ICONS, NAV_TABS, resolveNavTabs, resolveNavEntries, type NavStoreGroup } from "./nav-tabs"
 
 describe("resolveNavTabs", () => {
   it("空配置回落到注册表默认：默认展示的页签按注册表顺序出现、用默认名", () => {
@@ -176,6 +176,14 @@ describe("profile navigation", () => {
     for (const grouped of [true, false]) {
       expect(resolveNavEntries(tabs, withStore(originalProfile(), grouped))).toEqual(groupNavEntries(tabs, grouped))
     }
+  })
+  it("projects the store group title and icon for both sidebar renderers", () => {
+    const profile = withStore(originalProfile(), true)
+    profile.regions.nav = profile.regions.nav.map((component) =>
+      component.id === "nav.store" ? { ...component, title: "服务目录", title_override: true, icon: "code" } : component,
+    )
+    const entries = resolveNavEntries(resolveNavTabs([]), profile)
+    expect(entries.find((entry) => entry.kind === "store")).toMatchObject({ name: "服务目录", Icon: NAV_TAB_ICONS.code })
   })
   it("does not recreate a hidden store and follows the profile store position", () => {
     const tabs = resolveNavTabs([])

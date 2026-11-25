@@ -15,16 +15,12 @@ describe("account pack profile", () => {
     await client.styles.reset()
     expect(await client.styles.file("clean", "preview.png")).toBe("<h1>案件台</h1>")
     await client.packs.list()
-    await client.packs.save({ name: "clean", title: "清爽", version: "1" })
-    await client.packs.enable("clean")
-    await client.packs.disable("clean")
     await client.packs.reset()
     await client.packs.applyLayout([{ op: "hide", target: "right.browser" }])
     expect(await client.packs.file("cases", "ui/board.html")).toBe("<h1>案件台</h1>")
     expect(calls.map((c) => [c.init?.method, c.path])).toEqual([
       ["GET", "/api/profile"], ["GET", "/api/styles"], ["POST", "/api/styles/full/select"],
-      ["POST", "/api/styles/reset"], ["GET", "/api/styles/clean/files/preview.png"], ["GET", "/api/packs"], ["POST", "/api/packs"],
-      ["POST", "/api/packs/clean/enable"], ["POST", "/api/packs/clean/disable"],
+      ["POST", "/api/styles/reset"], ["GET", "/api/styles/clean/files/preview.png"], ["GET", "/api/packs"],
       ["POST", "/api/packs/reset"], ["POST", "/api/packs/layout"], ["GET", "/api/packs/cases/files/ui/board.html"],
     ])
   })
@@ -46,4 +42,25 @@ describe("account pack profile", () => {
     expect(next.listeners("profile:changed")).toHaveLength(0)
     expect(next.listeners("connect")).toHaveLength(0)
   })
+})
+
+it("sends raw import and skin JSON unchanged, including repeated keys", async () => {
+  const raw = '{ "version": "1", "version": "2" }\n'
+  const calls: Array<[string, unknown]> = []
+  const client = new BladeClient({ baseUrl: "https://blade.example", token: "test", fetchImpl: async (url, init) => {
+    const endpoint = new URL(String(url))
+    expect(new Headers(init?.headers).get("content-type")).toBe("application/json")
+    calls.push([endpoint.pathname + endpoint.search, init?.body])
+    return Response.json({ ok: true })
+  } })
+  await client.admin.unit.previewImport(raw)
+  await client.admin.unit.import(raw)
+  await client.admin.styles.preview(raw)
+  await client.admin.styles.upload(raw)
+  expect(calls).toEqual([
+    ["/api/admin/unit/import?dry_run=1", raw],
+    ["/api/admin/unit/import", raw],
+    ["/api/admin/styles?dry_run=1", raw],
+    ["/api/admin/styles", raw],
+  ])
 })

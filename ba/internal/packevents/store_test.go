@@ -88,7 +88,7 @@ func fixture(t *testing.T, postgres bool, daily, turns int) (Store, *pack.Store,
 	}
 	raw := fmt.Sprintf(`{"name":"cases","version":"1","title":"案件台","triggers":[{"id":"court","on":"event:mail","function":"fn.js","deliver":{"missing":"create","session_title":"{case_no} 案件","busy":"queue"}}],"limits":{"daily_wakeups":%d,"consecutive_event_turns":%d}}`, daily, turns)
 	files := map[string]string{"fn.js": `export default input => ({match: input.event.payload.match !== false, tag: "case:"+input.event.payload.case_no, vars: {case_no: input.event.payload.case_no}, message: "法院传票"})`}
-	if _, err = ps.Save(context.Background(), "u", "user", []byte(raw), files); err != nil {
+	if _, err = ps.SaveFixture(context.Background(), "u", []byte(raw), files); err != nil {
 		t.Fatal(err)
 	}
 	return Store{packstate.Store{DB: db, Postgres: postgres, Packs: ps}}, ps, chatqueue.Store{DB: db, Postgres: postgres}
@@ -186,7 +186,7 @@ func TestEventsDurableRoutingAndRecovery(t *testing.T) {
 			if created != 1 {
 				t.Fatal("existing tag created another session")
 			}
-			if _, err = ps.Enable(ctx, "u", "cases", false); err != nil {
+			if _, err = ps.EnableFixture(ctx, "u", "cases", false); err != nil {
 				t.Fatal(err)
 			}
 			if _, err = s.SourceForRequest(ctx, "u", ds[0].Session, ds[0].Request); !errors.Is(err, ErrUnavailable) {
@@ -287,7 +287,7 @@ func TestFailedDecisionDoesNotReservePartialDelivery(t *testing.T) {
 			s, ps, _ := fixture(t, pg, 50, 6)
 			ctx := context.Background()
 			raw := []byte(`{"name":"cases","version":"2","title":"案件台","triggers":[{"id":"ok","on":"event:mail","function":"ok.js","deliver":{"missing":"create","busy":"queue"}},{"id":"bad","on":"event:mail","function":"bad.js","deliver":{"missing":"create","busy":"queue"}}]}`)
-			_, err := ps.Save(ctx, "u", "user", raw, map[string]string{"ok.js": `export default () => ({match:true,tag:"case:1234"})`, "bad.js": `export default () => { throw new Error("broken") }`})
+			_, err := ps.SaveFixture(ctx, "u", raw, map[string]string{"ok.js": `export default () => ({match:true,tag:"case:1234"})`, "bad.js": `export default () => { throw new Error("broken") }`})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -302,7 +302,7 @@ func TestFailedDecisionDoesNotReservePartialDelivery(t *testing.T) {
 				}
 			}
 			pending := admit(t, s, "disabled", "1234")
-			if _, err = ps.Enable(ctx, "u", "cases", false); err != nil {
+			if _, err = ps.EnableFixture(ctx, "u", "cases", false); err != nil {
 				t.Fatal(err)
 			}
 			disabled := mustPlan(t, s, pending, nil)
@@ -337,7 +337,7 @@ func TestSkippedEventAndStartedReceiptSurviveEnableChanges(t *testing.T) {
 			if !snapshot.Items[0].NextTurnOnly {
 				t.Error("event UI permits immediate supplement")
 			}
-			if _, err := ps.Enable(ctx, "u", "cases", false); err != nil {
+			if _, err := ps.EnableFixture(ctx, "u", "cases", false); err != nil {
 				t.Fatal(err)
 			}
 			if err := s.Deliver(ctx, e, q, nil, nil, nil); err != nil {
@@ -347,7 +347,7 @@ func TestSkippedEventAndStartedReceiptSurviveEnableChanges(t *testing.T) {
 			if err != nil || receipt.QueueStatus != chatqueue.Cancelled {
 				t.Fatal("pending item not cancelled", receipt, err)
 			}
-			if _, err := ps.Enable(ctx, "u", "cases", true); err != nil {
+			if _, err := ps.EnableFixture(ctx, "u", "cases", true); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := s.SourceForRequest(ctx, "u", "s1", ds[0].Request); !errors.Is(err, ErrUnavailable) {
@@ -366,7 +366,7 @@ func TestSkippedEventAndStartedReceiptSurviveEnableChanges(t *testing.T) {
 			if err := q.FinishClaim(ctx, "s1", claimed.ID); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := ps.Enable(ctx, "u", "cases", false); err != nil {
+			if _, err := ps.EnableFixture(ctx, "u", "cases", false); err != nil {
 				t.Fatal(err)
 			}
 			if err := s.Deliver(ctx, next, q, nil, nil, nil); err != nil {
@@ -458,14 +458,14 @@ func TestInactiveStyleEventsAndRetainedRoutes(t *testing.T) {
 		t.Run(fmt.Sprint(pg), func(t *testing.T) {
 			s, ps, queue := fixture(t, pg, 50, 6)
 			ctx := context.Background()
-			packages, err := ps.List(ctx, "u")
+			style, err := s.Package(ctx, s.DB, "u", "cases")
 			if err != nil {
 				t.Fatal(err)
 			}
-			style := packages[0]
 			style.Manifest.Name = "business"
 			style.Manifest.Kind = "style"
 			style.Source = "builtin"
+			style.Enabled = true
 			ps.Styles["business"] = style
 			emit := func(key string) Event {
 				t.Helper()

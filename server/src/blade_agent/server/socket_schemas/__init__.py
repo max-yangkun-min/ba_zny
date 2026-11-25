@@ -472,7 +472,9 @@ CLIENT_TO_SERVER: dict[str, type[BaseModel] | None] = {
 
 
 class ProfileChanged(BaseModel):
-    version: str
+    version: str | None = None
+    scope: Literal["unit"] | None = None
+    unit_change_origin: str | None = None
 
 
 class PackRecordsChanged(BaseModel):

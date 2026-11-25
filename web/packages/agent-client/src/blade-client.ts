@@ -20,6 +20,7 @@ import {
   extractErrorDetail,
 } from "./rest"
 import { ProfileResource, PacksResource, StylesResource } from "./resources/profile"
+import { UnitStylesResource, UnitResource } from "./resources/unit"
 import { AuthResource } from "./resources/auth"
 import { HeadlessResource } from "./resources/headless"
 import { ComputersResource } from "./resources/computers"
@@ -73,6 +74,7 @@ export class BladeClient {
   private runtimeToken: string | null | undefined = undefined
   readonly options: BladeClientOptions
   readonly styles: StylesResource
+  readonly admin: { readonly unit: UnitResource; readonly styles: UnitStylesResource }
   readonly profile: ProfileResource
   readonly packs: PacksResource
   readonly sandbox: SandboxResource
@@ -108,6 +110,7 @@ export class BladeClient {
       baseUrl: normalizeBaseUrl(options.baseUrl),
     }
     this.styles = new StylesResource(this)
+    this.admin = { unit: new UnitResource(this), styles: new UnitStylesResource(this) }
     this.profile = new ProfileResource(this)
     this.packs = new PacksResource(this)
     this.sandbox = new SandboxResource(this)

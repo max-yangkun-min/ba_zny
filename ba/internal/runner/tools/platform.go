@@ -166,7 +166,7 @@ func (d *Dispatcher) runPlatform(ctx context.Context, domain, tool string, args 
 			body = args
 		case "pack_reset":
 			method = "POST"
-			endpoint = "/api/packs/reset"
+			endpoint = "/api/styles/reset"
 		}
 	case "feedback":
 		if tool != "create" {

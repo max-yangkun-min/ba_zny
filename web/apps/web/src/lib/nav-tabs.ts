@@ -1,6 +1,7 @@
+import navIcons from "../../../../../ba/internal/pack/nav-icons.json"
 import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
 import { useMemo } from "react"
-import type { PackProfile } from "@blade-hq/agent-client"
+import type { PackProfile, ProfileComponent } from "@blade-hq/agent-client"
 import type { LucideIcon } from "lucide-react"
 import {
   BookOpen,
@@ -89,24 +90,11 @@ export const NAV_TABS: NavTabDef[] = [
   },
 ]
 
-export const NAV_TAB_ICONS: Record<string, LucideIcon> = {
-  code: Code2,
-  calendar: CalendarClock,
-  sparkles: Sparkles,
-  folder: FolderKanban,
-  book: BookOpen,
-  grid: LayoutGrid,
-  store: Store,
-  wrench: Wrench,
-  database: Database,
-  file: FileText,
-  chart: ChartColumn,
-  users: Users,
-  globe: Globe,
-  rocket: Rocket,
-  briefcase: Briefcase,
-  link: Link2,
-}
+const iconComponents = { Code2, CalendarClock, Sparkles, FolderKanban, BookOpen, LayoutGrid, Store, Wrench, Database, FileText, ChartColumn, Users, Globe, Rocket, Briefcase, Link2 }
+export const NAV_TAB_ICONS = Object.assign(
+  Object.create(null) as Record<string, LucideIcon>,
+  Object.fromEntries(Object.entries(navIcons).map(([id, component]) => [id, iconComponents[component as keyof typeof iconComponents]])),
+)
 
 export interface ResolvedNavTab {
   id: string
@@ -148,7 +136,14 @@ export function groupNavEntries(
   return entries
 }
 
-function createStoreGroup(tabs: ResolvedNavTab[], enabled: boolean): NavStoreGroup | null {
+function navPresentation(component: ProfileComponent | undefined, name: string, Icon: LucideIcon) {
+  return {
+    name: component?.title_override ? component.title : name,
+    Icon: NAV_TAB_ICONS[component?.icon ?? ""] ?? Icon,
+  }
+}
+
+function createStoreGroup(tabs: ResolvedNavTab[], enabled: boolean, component?: ProfileComponent): NavStoreGroup | null {
   if (!enabled) return null
   const members = tabs.filter((tab) => tab.kind === "builtin" && NAV_STORE_GROUP_TAB_IDS.includes(tab.id))
   if (members.length < 2) return null
@@ -163,8 +158,7 @@ function createStoreGroup(tabs: ResolvedNavTab[], enabled: boolean): NavStoreGro
   return {
     kind: "store",
     id: groupId,
-    name: NAV_STORE_GROUP_NAME,
-    Icon: Store,
+    ...navPresentation(component, NAV_STORE_GROUP_NAME, Store),
     tabs: members,
   }
 }
@@ -286,13 +280,14 @@ export function resolveNavEntries(tabs: ResolvedNavTab[], profile: PackProfile |
   for (const component of components) {
     if (component.pack && component.kind === "iframe") {
       const href = `/pack/${encodeURIComponent(component.pack)}/${encodeURIComponent(component.id)}`
-      byId.set(component.id, { id: component.id, name: component.title, Icon: LayoutGrid, href, matchPaths: [href], openMode: "panel", kind: "builtin" })
+      byId.set(component.id, { id: component.id, name: component.title, Icon: NAV_TAB_ICONS[component.icon ?? ""] ?? LayoutGrid, href, matchPaths: [href], openMode: "panel", kind: "builtin" })
     } else {
       const tab = tabs.find((tab) => `${tab.kind === "link" ? "admin-link" : "nav"}.${tab.id}` === component.id)
-      if (tab) byId.set(component.id, tab)
+      if (tab) byId.set(component.id, { ...tab, ...navPresentation(component, tab.name, tab.Icon) })
     }
   }
-  const group = createStoreGroup([...byId.values()], components.some((component) => component.id === "nav.store"))
+  const store = components.find((component) => component.id === "nav.store")
+  const group = createStoreGroup([...byId.values()], Boolean(store), store)
   return components.flatMap((component): NavEntry[] => {
     if (component.id === "nav.store") return group ? [group] : []
     const tab = byId.get(component.id)

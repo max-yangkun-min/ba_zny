@@ -173,6 +173,7 @@ export const queryKeys = {
     probeRun: (runId: Id) => ["model-probe-run", id(runId)] as const,
   },
   admin: {
+    unit: ["admin", "unit"] as const,
     nav: ["admin-nav"] as const,
     admins: ["admin-list"] as const,
     dashboardSummary: (range: string) => ["admin-dashboard-summary", range] as const,

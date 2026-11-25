@@ -32,7 +32,7 @@ beforeEach(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   vi.clearAllMocks(); profiles = { clean: style("clean"), full: style("full") }
   usePackProfileStore.setState({ profile: profiles.clean, error: null })
-  mocks.list.mockResolvedValue({ items: [ { name: "clean", title: "清爽版", summary: "专心对话", preview: "", current: true }, { name: "full", title: "完整版", summary: "完整界面", preview: "", current: false } ] })
+  mocks.list.mockResolvedValue({ items: [ { name: "clean", title: "清爽版", summary: "专心对话", preview: "", current: true, default: true }, { name: "full", title: "完整版", summary: "完整界面", preview: "", current: false, source: "style" } ] })
   mocks.select.mockImplementation(async (name: string) => profiles[name])
   mocks.apply.mockImplementation(async (ops: { op: string }[]) => {
     const name = usePackProfileStore.getState().profile!.style.name
@@ -46,7 +46,9 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); container.remove(); client.clear() })
 it("confirms switching, keeps changes per style and reflects tool-originated profile updates", async () => {
   await mounted()
-  expect(container.textContent).toContain("不影响助手使用工具的能力")
+  expect(container.textContent).toContain("打开皮肤收起的入口")
+  expect(container.textContent).toContain("单位默认")
+  expect(container.textContent).toContain("单位提供")
   await click("显示浏览器"); expect(mocks.apply).toHaveBeenCalledWith([{ op: "hide", target: "right.browser" }])
   expect(button("显示浏览器").getAttribute("aria-checked")).toBe("false")
   await click("选择完整版"); expect(mocks.select).not.toHaveBeenCalled()
@@ -64,22 +66,22 @@ it("confirms switching, keeps changes per style and reflects tool-originated pro
 it("only warns of paused automation when the current style has triggers", async () => {
   mocks.list.mockResolvedValue({ items: [ { name: "clean", title: "清爽版", preview: "", has_triggers: true }, { name: "full", title: "完整版", preview: "" } ] })
   await mounted(); await click("选择完整版")
-  expect(document.body.textContent).toContain("原风格的自动处理会暂停")
+  expect(document.body.textContent).toContain("原皮肤的自动处理会暂停")
 })
 it("restores current defaults separately from the clean escape action", async () => {
   usePackProfileStore.setState({ profile: style("full", false) })
   await mounted(); await click("恢复默认")
   expect(mocks.restore).toHaveBeenCalledTimes(1); expect(mocks.escape).not.toHaveBeenCalled()
   expect(usePackProfileStore.getState().profile!.style.name).toBe("full")
-  await click("回到清爽版"); expect(mocks.escape).toHaveBeenCalledTimes(1)
+  await click("回到单位默认皮肤"); expect(mocks.escape).toHaveBeenCalledTimes(1)
   expect(usePackProfileStore.getState().profile!.style.name).toBe("clean")
 })
 it("keeps the clean escape available if style loading fails", async () => {
   mocks.list.mockRejectedValue(new Error("offline"))
   await act(async () => root.render(<QueryClientProvider client={client}><PackSettingsPanel /></QueryClientProvider>))
   await vi.waitFor(() => expect(container.querySelector('[role="alert"]')).toBeTruthy())
-  expect(button("回到清爽版").disabled).toBe(false)
-  await click("回到清爽版"); expect(mocks.escape).toHaveBeenCalledTimes(1)
+  expect(button("回到单位默认皮肤").disabled).toBe(false)
+  await click("回到单位默认皮肤"); expect(mocks.escape).toHaveBeenCalledTimes(1)
 })
 
 it("groups personal changes by location with navigation first",async()=>{
@@ -98,4 +100,20 @@ it("explains a unit-disabled discussion style and prevents selecting it", async 
   expect(container.textContent).toContain("本单位未开放协同，讨论室暂不可用。")
   await click("选择讨论室")
   expect(mocks.select).not.toHaveBeenCalled()
+})
+
+
+it("shows only the enforced skin and hides the default action", async () => {
+  const locked = { ...profiles.full, style_locked: true }
+  usePackProfileStore.setState({ profile: locked })
+  mocks.list.mockResolvedValue({ locked: true, items: [
+    { name: "full", title: "完整版", summary: "完整界面", preview: "", current: true },
+  ] })
+  mocks.escape.mockResolvedValue(locked)
+  await mounted()
+  expect(container.textContent).toContain("由单位统一设置")
+  expect(button("选择完整版").disabled).toBe(true)
+  expect(button("选择清爽版")).toBeUndefined()
+  expect(button("回到单位默认皮肤")).toBeUndefined()
+  expect(mocks.escape).not.toHaveBeenCalled()
 })

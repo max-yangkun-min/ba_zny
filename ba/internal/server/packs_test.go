@@ -35,24 +35,13 @@ func TestPackREST(t *testing.T) {
 		notifications++
 		return nil
 	}}
-	res := call(t, h, "POST", packsPath, `{"manifest":{"name":"clean","version":"1","title":"清爽","layout":[{"op":"hide","target":"right.browser"}]} }`, nil)
-	if res.Code != 200 {
-		t.Fatal(res.Code, res.Body)
-	}
-	if notifications != 1 {
-		t.Fatal("no user notification")
+	res := call(t, h, "POST", packsPath+"/layout", `{"ops":[{"op":"hide","target":"right.browser"}]}`, nil)
+	if res.Code != 200 || notifications != 1 {
+		t.Fatal(res.Code, res.Body, notifications)
 	}
 	res = call(t, h, "GET", profilePath, "", nil)
 	if res.Code != 200 {
-		t.Fatal(res.Body)
-	}
-	res = call(t, h, "POST", packActionPath, "", map[string]string{"name": "clean", "action": "disable"})
-	if res.Code != 200 {
-		t.Fatal(res.Body)
-	}
-	res = call(t, h, "POST", packsPath+"/import", `{"directory":"/etc"}`, nil)
-	if res.Code != 403 {
-		t.Fatal("non-admin import allowed", res.Code)
+		t.Fatal(res.Code, res.Body)
 	}
 	h.auth = rejectingAuthClient(t)
 	res = call(t, h, http.MethodGet, profilePath, "", nil)

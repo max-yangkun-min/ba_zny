@@ -180,11 +180,6 @@ type Decision struct {
 	Vars    map[string]any `json:"vars"`
 	Message string         `json:"message"`
 }
-type deliverRule struct {
-	Missing string `json:"missing"`
-	Title   string `json:"session_title"`
-	Busy    string `json:"busy"`
-}
 
 // Plan atomically saves the function decisions, route reservations and limits.
 // External session creation and idempotent queue admission happen after commit.
@@ -220,7 +215,7 @@ func (s Store) Plan(ctx context.Context, event Event, history func(context.Conte
 		reason := "没有匹配的触发条件"
 		seenTags := map[string]bool{}
 		type matched struct {
-			rule     deliverRule
+			rule     pack.TriggerDelivery
 			decision Decision
 		}
 		matches := []matched{}
@@ -228,7 +223,7 @@ func (s Store) Plan(ctx context.Context, event Event, history func(context.Conte
 			if trigger.On != "event:"+e.Type && trigger.On != e.Type {
 				continue
 			}
-			var rule deliverRule
+			var rule pack.TriggerDelivery
 			if json.Unmarshal(trigger.Deliver, &rule) != nil || rule.Busy != "queue" || (rule.Missing != "create" && rule.Missing != "drop") {
 				return s.finish(ctx, q, e, "failed", "触发器的投递设置无效")
 			}
