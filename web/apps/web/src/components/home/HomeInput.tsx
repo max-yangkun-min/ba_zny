@@ -1,3 +1,4 @@
+import { useCopy } from "@/agent/lib/pack-copy"
 import { useAgentAppearance } from "@/agent/api/public-config"
 import { ComposerControls, ComposerControlMenu, hasCustomComposerPlacement } from "@blade-hq/agent-react/rich-input"
 import { useComposerPlacement } from "@/agent/hooks/use-composer-placement"
@@ -176,7 +177,6 @@ export interface HomeSendExtras {
 }
 
 const GUIDING_PLACEHOLDERS = [
-  "今天帮你做些什么？输入 @ 引用文件与知识库，输入 / 调用技能",
   "把合同、制度或长文档发给我，逐条审阅风险点并生成修改建议…",
   "上传零散表格或业务数据，自动清洗汇总并输出可视化分析报告…",
   "告诉我汇报主题与对象，快速起草方案大纲、周报或演示文稿…",
@@ -769,6 +769,8 @@ export function HomeInput({
     useVoiceInput,
   })
   const { isRecording, level: voiceLevel } = voice
+  const placeholder = useCopy("home.composer.placeholder")
+  const guidingPrompts = [placeholder, ...GUIDING_PLACEHOLDERS]
   const showGuidingPlaceholder =
     isEditorEmpty && !isComposing && draft.length === 0 && !isRecording
 
@@ -785,13 +787,13 @@ export function HomeInput({
     let clearLeaveTimer: number | null = null
     const interval = window.setInterval(() => {
       setPromptIndex((current) => {
-        const currentBounded = current % GUIDING_PLACEHOLDERS.length
+        const currentBounded = current % guidingPrompts.length
         setLeavingPromptIndex(currentBounded)
         if (clearLeaveTimer !== null) window.clearTimeout(clearLeaveTimer)
         clearLeaveTimer = window.setTimeout(() => {
           setLeavingPromptIndex(null)
         }, 400)
-        return (currentBounded + 1) % GUIDING_PLACEHOLDERS.length
+        return (currentBounded + 1) % guidingPrompts.length
       })
     }, 4200)
 
@@ -799,7 +801,7 @@ export function HomeInput({
       window.clearInterval(interval)
       if (clearLeaveTimer !== null) window.clearTimeout(clearLeaveTimer)
     }
-  }, [showGuidingPlaceholder])
+  }, [guidingPrompts.length, showGuidingPlaceholder])
 
   const handleSend = async () => {
     if (isSubmitting || (!isAppDevMode && (checkingPlugin || configuringPlugin))) {
@@ -1025,9 +1027,9 @@ export function HomeInput({
           </div>
         ) : null)
 
-  const activePrompt = GUIDING_PLACEHOLDERS[promptIndex % GUIDING_PLACEHOLDERS.length]
+  const activePrompt = guidingPrompts[promptIndex % guidingPrompts.length]
   const leavingPrompt =
-    leavingPromptIndex !== null ? GUIDING_PLACEHOLDERS[leavingPromptIndex % GUIDING_PLACEHOLDERS.length] : null
+    leavingPromptIndex !== null ? guidingPrompts[leavingPromptIndex % guidingPrompts.length] : null
 
   return (
     <>

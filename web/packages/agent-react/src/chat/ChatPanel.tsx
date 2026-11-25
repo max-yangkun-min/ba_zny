@@ -98,6 +98,7 @@ export interface ChatPanelProps extends ChatViewCustomization {
   /** 额外的出错说明（例如 SDK 外壳的连接失败），显示在出错条里。 */
   errorMessage?: string | null
   placeholder?: string
+  planningPlaceholder?: string
   onFollowupInteraction?: (event: FollowupInteractionEvent) => void
   renderAttachments?: () => ReactNode
   onBeforeSend?: (content: MessageContent) => MessageContent | Promise<MessageContent>
@@ -141,6 +142,7 @@ export function ChatPanel({
   errorMessage: externalError,
   onExitReplay,
   placeholder,
+  planningPlaceholder,
   onFollowupInteraction,
   renderAttachments,
   onBeforeSend,
@@ -392,6 +394,7 @@ export function ChatPanel({
     onOpenSkills,
     inputLabel,
     placeholderText: placeholder,
+    planningPlaceholderText: planningPlaceholder,
     onDoubleEscape,
     composerHint,
     statusBarAddon: composerBanner,

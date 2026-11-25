@@ -1,82 +1,7 @@
 {
   "name": "case-desk",
-  "version": "1",
+  "version": "4",
   "title": "案件台",
-  "layout": [
-    {
-      "op": "hide",
-      "target": "nav.apps"
-    },
-    {
-      "op": "hide",
-      "target": "nav.factory"
-    },
-    {
-      "op": "hide",
-      "target": "nav.group-chat"
-    },
-    {
-      "op": "hide",
-      "target": "nav.store"
-    },
-    {
-      "op": "hide",
-      "target": "sidebar.version"
-    },
-    {
-      "op": "hide",
-      "target": "sidebar.visits"
-    },
-    {
-      "op": "hide",
-      "target": "right.outline"
-    },
-    {
-      "op": "hide",
-      "target": "right.phone"
-    },
-    {
-      "op": "move",
-      "target": "settings.runtime",
-      "region": "settings.advanced"
-    },
-    {
-      "op": "move",
-      "target": "settings.env",
-      "region": "settings.advanced"
-    },
-    {
-      "op": "move",
-      "target": "settings.api-keys",
-      "region": "settings.advanced"
-    },
-    {
-      "op": "move",
-      "target": "settings.about",
-      "region": "settings.advanced"
-    },
-    {
-      "op": "move",
-      "target": "composer.model",
-      "region": "composer.more"
-    },
-    {
-      "op": "move",
-      "target": "composer.mode",
-      "region": "composer.more"
-    },
-    {
-      "op": "move",
-      "target": "composer.workspace",
-      "region": "composer.more"
-    },
-    {
-      "op": "add",
-      "region": "nav",
-      "component": "case-desk.board",
-      "first": true
-    }
-  ],
   "components": [
     {
       "id": "case-desk.board",
@@ -85,6 +10,15 @@
       "entry": "ui/board.html",
       "regions": [
         "nav"
+      ]
+    },
+    {
+      "id": "case-desk.progress",
+      "title": "案件进展",
+      "kind": "iframe",
+      "entry": "ui/progress.html",
+      "regions": [
+        "right"
       ]
     }
   ],
@@ -132,11 +66,6 @@
     "daily_wakeups": 50,
     "consecutive_event_turns": 6
   },
-  "kind": "style",
-  "summary": "来函自动归入案件，进展与开庭日期一目了然。",
-  "preview": "preview.svg",
-  "appearance": {
-    "theme": "default",
-    "detail": "normal"
-  }
+  "kind": "miniapp",
+  "summary": "来函自动归入案件，进展与开庭日期一目了然。"
 }

@@ -34,6 +34,7 @@ export function LightComposer({
   mergesWithPanelAbove,
   planPanel,
   placeholderText,
+  planningPlaceholderText,
   className,
   innerClassName,
   maxWidthClassName,
@@ -218,7 +219,7 @@ export function LightComposer({
         isStopping={isStopping}
         queueWhileRunning={queueWhileRunning}
         mergesWithPanelAbove={mergesWithPanelAbove}
-        placeholder={placeholderText}
+        placeholder={mode === "planning" ? planningPlaceholderText ?? placeholderText : placeholderText}
         className={className}
         innerClassName={innerClassName}
         queueKey={sessionId}

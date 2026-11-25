@@ -1,3 +1,4 @@
+import { useCopy } from "@/agent/lib/pack-copy"
 import { isReadOnlySession } from "@blade-hq/agent-client/internal"
 import { ChatPanel, type ChatPanelProps } from "@blade-hq/agent-react/internal"
 import { useCallback, useEffect, useState } from "react"
@@ -30,6 +31,8 @@ export function ChatView(props: ChatViewProps) {
   } = props
   useAgentSession(sessionId)
   const mode = useSessionMode(sessionId)
+  const placeholder = useCopy("chat.composer.placeholder")
+  const planningPlaceholder = useCopy("chat.composer.planning_placeholder")
   const toggleMode = useCallback(
     () => useSessionStore.getState().togglePlanningMode(sessionId),
     [sessionId],
@@ -94,6 +97,8 @@ export function ChatView(props: ChatViewProps) {
       ) : null}
       <ChatPanel
         {...restProps}
+        placeholder={restProps.placeholder ?? placeholder}
+        planningPlaceholder={restProps.planningPlaceholder ?? planningPlaceholder}
         sessionId={sessionId}
         mode={mode}
         onToggleMode={toggleMode}

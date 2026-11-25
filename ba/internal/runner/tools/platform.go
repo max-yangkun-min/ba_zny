@@ -164,6 +164,10 @@ func (d *Dispatcher) runPlatform(ctx context.Context, domain, tool string, args 
 			method = "POST"
 			endpoint = "/api/packs/layout"
 			body = args
+		case "pack_miniapp_set_hidden":
+			method = "PUT"
+			endpoint = "/api/me/miniapps/" + url.PathEscape(textArg(args, "name")) + "/hidden"
+			body = map[string]any{"hidden": args["hidden"]}
 		case "pack_reset":
 			method = "POST"
 			endpoint = "/api/styles/reset"

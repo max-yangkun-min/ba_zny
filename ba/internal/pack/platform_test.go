@@ -34,8 +34,8 @@ func TestPlatformProfileComposition(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Contains(profile.Hidden, "nav.apps") || len(profile.Warnings) != 2 ||
-				profile.Strings["factory.hero.title"] != "单位" || len(profile.Strings) != 2 || profile.Packs[0].Version != "1" ||
+			if !slices.Contains(profile.Hidden, "nav.apps") || len(profile.Warnings) != 3 ||
+				profile.Strings["factory.hero.title"] != "单位" || len(profile.Strings) != 1 || profile.Packs[0].Version != "1" ||
 				!slices.ContainsFunc(profile.Regions["nav"], func(c Component) bool { return c.ID == "nav.factory" && c.Title == "单位入口" && c.Icon == "code" }) ||
 				profile.Version == baseline.Version {
 				t.Fatalf("unexpected profile: %+v", profile)

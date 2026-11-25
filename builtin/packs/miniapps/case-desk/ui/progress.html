@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>案件进展</title>
+<style>
+  body{margin:0;padding:16px;font:14px/1.55 system-ui,sans-serif;background:hsl(var(--background,0 0% 100%));color:hsl(var(--foreground,0 0% 13%))}
+  h1{font-size:18px;margin:0 0 8px}
+  dl{display:grid;grid-template-columns:auto 1fr;gap:8px 16px;margin:12px 0}
+  dl[hidden]{display:none}
+  dt,#notice{color:hsl(var(--muted-foreground,0 0% 33%))}
+  dd{margin:0;overflow-wrap:anywhere}
+  button{border:1px solid hsl(var(--border,0 0% 60%));border-radius:6px;padding:6px 10px;color:inherit;background:hsl(var(--card,0 0% 98%));cursor:pointer}
+</style>
+<main>
+  <h1>案件进展</h1>
+  <p id="notice" role="status">正在获取当前对话…</p>
+  <dl id="case" hidden>
+    <dt>案号</dt><dd id="number"></dd>
+    <dt>案件名称</dt><dd id="title"></dd>
+    <dt>当前进展</dt><dd id="progress"></dd>
+    <dt>下个期限</dt><dd id="deadline"></dd>
+  </dl>
+  <button type="button" id="board" disabled>打开案件台</button>
+</main>
+<script>
+  const element = (id) => document.getElementById(id);
+  const pending = new Map();
+  let request = 0;
+  let currentSession = null;
+  let refreshVersion = 0;
+
+  function call(method, params) {
+    const id = String(++request);
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      parent.postMessage({ type: "blade:pack:request", id, method, params }, "*");
+    });
+  }
+
+  async function refresh() {
+    const version = ++refreshVersion;
+    element("case").hidden = true;
+    if (!currentSession) {
+      element("notice").textContent = "请从案件台打开一个案件对话。";
+      return;
+    }
+    element("notice").textContent = "正在读取案件进展…";
+    try {
+      const status = await call("session.status", { session_id: currentSession });
+      if (version !== refreshVersion) return;
+      if (!status.tag?.startsWith("case:")) {
+        element("notice").textContent = "当前对话尚未关联案件。";
+        return;
+      }
+      const caseNo = status.tag.slice("case:".length);
+      const result = await call("records.list", { collection: "cases", filter: { case_no: caseNo }, limit: 1 });
+      if (version !== refreshVersion) return;
+      const item = result.items?.[0]?.data;
+      element("number").textContent = caseNo;
+      element("title").textContent = item?.title || status.title || "待补充";
+      element("progress").textContent = item?.status || "待整理";
+      element("deadline").textContent = item?.next_deadline || "待确认";
+      element("notice").textContent = item ? "" : "助手尚未写入该案件的记录。";
+      element("case").hidden = false;
+    } catch (error) {
+      if (version === refreshVersion) element("notice").textContent = error.message;
+    }
+  }
+
+  addEventListener("message", ({source, data}) => {
+    if (source !== parent || !data) return;
+    if (data.type === "blade:pack:response") {
+      const callbacks = pending.get(data.id);
+      if (!callbacks) return;
+      pending.delete(data.id);
+      if (data.error) callbacks.reject(new Error(data.error));
+      else callbacks.resolve(data.result);
+    }
+    if (data.type === "blade:pack:ready") {
+      element("board").disabled = false;
+      call("records.subscribe", { collection: "cases" }).catch(() => {});
+    }
+    if (data.type === "blade:pack:context") {
+      currentSession = data.session_id;
+      void refresh();
+    }
+    if (data.type === "blade:pack:records_changed" && data.collection === "cases" && currentSession) void refresh();
+    if (data.type === "blade:pack:theme") {
+      for (const [key, color] of Object.entries(data.colors ?? {})) {
+        if (color) document.documentElement.style.setProperty(`--${key}`, color);
+      }
+    }
+  });
+  element("board").onclick = () => call("nav.open", { target: "case-desk.board" }).catch((error) => {
+    element("notice").textContent = error.message;
+  });
+</script>
+</html>

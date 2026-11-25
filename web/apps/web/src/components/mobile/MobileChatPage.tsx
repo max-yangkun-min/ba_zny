@@ -13,9 +13,10 @@ import { SiteVisitsBadge } from "../layout/SiteVisitsBadge"
 import { showsSiteVisits } from "@/lib/site-visits"
 import { MobileFileDrawer } from "./MobileFileDrawer"
 import { MobileFilePreview } from "./MobileFilePreview"
+import { MobileMiniappMenu } from "./MobileMiniappMenu"
 import { MobileShell } from "./MobileShell"
 
-export function MobileChatPage() {
+export function MobileChatPage({ rightTarget }: { rightTarget: string | null }) {
   const [location] = useLocation()
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const session = useSessionDetail(activeSessionId)
@@ -55,6 +56,7 @@ export function MobileChatPage() {
           {session && session.viewer_role !== "viewer" ? (
             <SessionSettingsMenu session={session} side="bottom" />
           ) : null}
+          <MobileMiniappMenu sessionId={activeSessionId} rightTarget={rightTarget} />
           <button
             type="button"
             aria-label="查看文件"

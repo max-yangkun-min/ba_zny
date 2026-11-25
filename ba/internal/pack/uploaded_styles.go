@@ -16,8 +16,8 @@ func (s *Store) parseUploadedStyle(input PackageInput) (Manifest, error) {
 	if m.Kind != "style" {
 		return m, fmt.Errorf("请选择皮肤包")
 	}
-	if _, ok := s.Styles[m.Name]; ok {
-		return m, fmt.Errorf("单位皮肤不能与内置皮肤重名: %s", m.Name)
+	if err := s.checkBuiltinPackageName(m.Name); err != nil {
+		return m, err
 	}
 	if m.Preview != "" && !strings.EqualFold(path.Ext(m.Preview), ".svg") {
 		return m, fmt.Errorf("皮肤预览只支持 SVG 文件")

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 )
 
@@ -17,11 +19,12 @@ type PackageInput struct {
 }
 
 type UnitOverview struct {
-	Settings Manifest      `json:"settings"`
-	Version  string        `json:"version"`
-	Paused   bool          `json:"paused"`
-	Warnings []string      `json:"warnings"`
-	Styles   []SkinSummary `json:"styles"`
+	Miniapps []MiniappPreview `json:"miniapps"`
+	Settings Manifest         `json:"settings"`
+	Version  string           `json:"version"`
+	Paused   bool             `json:"paused"`
+	Warnings []string         `json:"warnings"`
+	Styles   []SkinSummary    `json:"styles"`
 }
 
 func defaultUnitManifest() json.RawMessage {
@@ -51,6 +54,11 @@ func (s *Store) UnitOverview(ctx context.Context, user string) (UnitOverview, er
 			out.Settings.Version = ""
 		}
 	}
+	apps := s.miniappCatalog(packages)
+	out.Miniapps = []MiniappPreview{}
+	for _, name := range slices.Sorted(maps.Keys(apps)) {
+		out.Miniapps = append(out.Miniapps, apps[name].Manifest.miniappPreview(s.Miniapps[name].Enabled))
+	}
 	out.Styles, err = s.adminSkins(ctx, packages, out.Settings)
 	if err != nil {
 		return out, err
@@ -59,6 +67,7 @@ func (s *Store) UnitOverview(ctx context.Context, user string) (UnitOverview, er
 		base := s.base()
 		out.Warnings = resolve(base, []Package{{Enabled: true, Source: "unit", Manifest: out.Settings}}).Warnings
 	}
+	out.Settings = out.Settings.validatedCopy(s.Original.copyDefinitions)
 	return out, nil
 }
 

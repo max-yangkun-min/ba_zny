@@ -25,14 +25,14 @@ func TestUnitDefaultLockAndLibraryLifecycle(t *testing.T) {
 			}
 			requireUnit := func() {
 				t.Helper()
-				unit := `{"name":"unit","kind":"unit","version":"1","title":"单位","default_style":"case-desk"}`
+				unit := `{"name":"unit","kind":"unit","version":"1","title":"单位","default_style":"full"}`
 				if err := s.SavePlatform(ctx, "unit", []byte(unit), nil); err != nil {
 					t.Fatal(err)
 				}
 			}
 			requireUnit()
 			assertStyle("alice", "full", false)
-			assertStyle("bob", "case-desk", false)
+			assertStyle("bob", "full", false)
 
 			lib := `{"name":"desk-x","kind":"style","version":"1","title":"X","landing":"desk-x.page","preview":"assets/preview.svg","appearance":{"theme":"win98","detail":"lite"},"persona":"persona.md","components":[{"id":"desk-x.page","title":"X","kind":"iframe","entry":"page.html","regions":["nav"]}],"layout":[{"op":"add","component":"desk-x.page","region":"nav"}]}`
 			files := map[string]string{"persona.md": "角色", "page.html": "<h1>X</h1>", "assets/preview.svg": "x"}
@@ -58,7 +58,7 @@ func TestUnitDefaultLockAndLibraryLifecycle(t *testing.T) {
 			if err := s.PatchUnit(ctx, "1", map[string]json.RawMessage{"styles": json.RawMessage(`{"unavailable":["desk-x"]}`)}); err != nil {
 				t.Fatal(err)
 			}
-			assertStyle("bob", "case-desk", false)
+			assertStyle("bob", "full", false)
 			if _, err := s.SelectStyle(ctx, "alice", "desk-x"); !errors.Is(err, ErrNotFound) {
 				t.Fatal(err)
 			}
@@ -70,16 +70,16 @@ func TestUnitDefaultLockAndLibraryLifecycle(t *testing.T) {
 			if err := s.PatchUnit(ctx, "3", map[string]json.RawMessage{"locks": json.RawMessage(`{"style":true}`)}); err != nil {
 				t.Fatal(err)
 			}
-			assertStyle("alice", "case-desk", true)
-			assertStyle("bob", "case-desk", true)
+			assertStyle("alice", "full", true)
+			assertStyle("bob", "full", true)
 			list, err = s.ListStyles(ctx, "alice")
-			if err != nil || !list.Locked || len(list.Items) != 1 || list.Items[0].Name != "case-desk" || !list.Items[0].Current {
+			if err != nil || !list.Locked || len(list.Items) != 1 || list.Items[0].Name != "full" || !list.Items[0].Current {
 				t.Fatal(err, list)
 			}
-			if _, err := s.SelectStyle(ctx, "alice", "case-desk"); !errors.Is(err, ErrStyleLocked) {
+			if _, err := s.SelectStyle(ctx, "alice", "full"); !errors.Is(err, ErrStyleLocked) {
 				t.Fatal(err)
 			}
-			if p, err := s.Reset(ctx, "alice"); err != nil || p.Style.Name != "case-desk" || !p.StyleLocked {
+			if p, err := s.Reset(ctx, "alice"); err != nil || p.Style.Name != "full" || !p.StyleLocked {
 				t.Fatal(err, p)
 			}
 			if err := s.PatchUnit(ctx, "4", map[string]json.RawMessage{"locks": json.RawMessage(`{"style":false}`)}); err != nil {
@@ -90,12 +90,12 @@ func TestUnitDefaultLockAndLibraryLifecycle(t *testing.T) {
 			if err := s.RemoveStyle(ctx, "desk-x"); err != nil {
 				t.Fatal(err)
 			}
-			assertStyle("bob", "case-desk", false)
+			assertStyle("bob", "full", false)
 			if err := s.SavePlatform(ctx, "style", []byte(lib), files); err != nil {
 				t.Fatal(err)
 			}
 			assertStyle("bob", "desk-x", false)
-			if p, err := s.Reset(ctx, "bob"); err != nil || p.Style.Name != "case-desk" {
+			if p, err := s.Reset(ctx, "bob"); err != nil || p.Style.Name != "full" {
 				t.Fatal(err, p)
 			}
 			if _, err := s.SetUnitPaused(ctx, true); err != nil {

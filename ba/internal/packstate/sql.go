@@ -26,21 +26,16 @@ type Store struct {
 }
 
 var ErrUnavailable = errors.New("百变包未启用或不存在")
-var ErrStyleInactive = fmt.Errorf("%w: 风格未启用", ErrUnavailable)
+var ErrMiniappInactive = fmt.Errorf("%w: 小程序未开放", ErrUnavailable)
 
 func (s Store) Package(ctx context.Context, q SQL, user, name string) (pack.Package, error) {
-	if s.Packs != nil {
-		if _, builtin := s.Packs.Styles[name]; builtin {
-			return s.stylePackage(ctx, q, user, name)
-		}
-	}
 
 	var raw, files, version string
 	var p pack.Package
 	err := q.QueryRowContext(ctx, s.Bind(`SELECT v.manifest,v.files,i.version FROM pack_install i JOIN pack_version v ON i.name=v.name AND i.version=v.version WHERE i.user_id=? AND i.name=? AND i.enabled=? AND i.source='fixture'`), user, name, true).Scan(&raw, &files, &version)
 	if errors.Is(err, sql.ErrNoRows) {
 		if s.Packs != nil {
-			return s.stylePackage(ctx, q, user, name)
+			return s.miniappPackage(ctx, q, user, name)
 		}
 		return p, ErrUnavailable
 	}
@@ -55,8 +50,8 @@ func (s Store) Package(ctx context.Context, q SQL, user, name string) (pack.Pack
 	return p, err
 }
 
-func (s Store) stylePackage(ctx context.Context, q SQL, user, name string) (pack.Package, error) {
-	p, active, err := s.Packs.StyleActivation(ctx, q, user, name)
+func (s Store) miniappPackage(ctx context.Context, q SQL, user, name string) (pack.Package, error) {
+	p, active, err := s.Packs.MiniappActivation(ctx, q, user, name)
 	if err != nil {
 		return p, err
 	}
@@ -64,7 +59,7 @@ func (s Store) stylePackage(ctx context.Context, q SQL, user, name string) (pack
 		return p, ErrUnavailable
 	}
 	if !active {
-		return p, ErrStyleInactive
+		return p, ErrMiniappInactive
 	}
 	return p, nil
 }

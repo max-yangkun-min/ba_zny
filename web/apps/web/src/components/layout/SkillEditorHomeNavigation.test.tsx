@@ -5,6 +5,8 @@ import { afterEach, expect, it, vi } from "vitest"
 import { Router, useLocation } from "wouter"
 import { memoryLocation } from "wouter/memory-location"
 import { normalizePublicConfig } from "@/agent/api/public-config"
+import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
+import { originalProfile } from "@/agent/test/pack-profile-fixture"
 import { SkillsPage } from "../studio/skills/SkillsPage"
 import { GlobalHeader } from "./GlobalHeader"
 
@@ -49,6 +51,7 @@ const roots: Root[] = []
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount())
   branding.values = {}
+  usePackProfileStore.setState({ profile: null })
 })
 function LocationProbe() {
   const [location] = useLocation()
@@ -82,16 +85,19 @@ it.each([
 })
 
 it.each([
-  [{}, "技能编辑器"],
-  [{ skill_editor_title: "技能工坊" }, "技能工坊"],
-] as const)("uses the configured skill editor heading with the original fallback", (values, heading) => {
+  [{}, undefined, "技能编辑器"],
+  [{ skill_editor_title: "技能工坊" }, undefined, "技能工坊"],
+  [{ skill_editor_title: "技能工坊" }, { "skills.hero.title": "单位技能中心", "skills.hero.description": "" }, "单位技能中心"],
+] as const)("renders the skill editor heading from branding and copy", (values, strings, heading) => {
   branding.values = values
+  usePackProfileStore.setState({ profile: { ...originalProfile(), strings } })
   const container = document.createElement("div")
   const root = createRoot(container)
   roots.push(root)
   const { hook } = memoryLocation({ path: "/studio/skill-editor" })
   act(() => root.render(<Router hook={hook}><SkillsPage /></Router>))
   expect(container.querySelector("h1")?.textContent).toBe(heading)
+  expect(container.textContent?.includes("查看已有技能编辑记录")).toBe(strings === undefined)
 })
 
 it.each(["/chat", "/sol/app-dev/sess/example"])("%s 不增加技能编辑器的主页入口", (path) => {

@@ -58,10 +58,6 @@ func (c styleCatalog) locked() bool {
 
 func (c styleCatalog) selectable(name string) bool {
 	p := c.styles[name]
-	// Until PR-C moves the built-in apps, their packages are listed as skins.
-	if c.paused && p.Source == "builtin" && (len(p.Manifest.Components) > 0 || len(p.Manifest.Triggers) > 0) {
-		return false
-	}
 	return p.Enabled && (c.unit == nil || c.unit.Styles == nil || !slices.Contains(c.unit.Styles.Unavailable, name))
 }
 
@@ -132,9 +128,10 @@ func (s *Store) compositionMetadata(ctx context.Context, q queryer, user string)
 	}
 	style := catalog.styles[name]
 	hasFullLayout := slices.ContainsFunc(packages, func(p Package) bool { return p.Source == "user" && p.Manifest.Name == "my-layout.full" })
+	miniapps := s.miniappCatalog(packages)
 	active := packages[:0]
 	for _, p := range packages {
-		if !p.Enabled || p.Source == "style" || (catalog.unit != nil && p.Manifest.Name == UnitName && p.Source != "unit") ||
+		if !p.Enabled || p.Source == "style" || p.Source == "miniapp" || (catalog.unit != nil && p.Manifest.Name == UnitName && p.Source != "unit") ||
 			(style.Source == "style" && p.Manifest.Name == name) {
 			continue
 		}
@@ -156,6 +153,18 @@ func (s *Store) compositionMetadata(ctx context.Context, q queryer, user string)
 			style.Manifest.Warnings = append(slices.Clone(style.Manifest.Warnings), warning)
 		}
 		active = append(active, style)
+	}
+	if catalog.unit != nil && len(catalog.unit.Miniapps) > 0 {
+		hidden, err := s.hiddenMiniapps(ctx, q, user)
+		if err != nil {
+			return nil, err
+		}
+		for _, setting := range catalog.unit.Miniapps {
+			if app, exists := miniapps[setting.Name]; exists && setting.Open {
+				app.Enabled = !slices.Contains(hidden, setting.Name)
+				active = append(active, app)
+			}
+		}
 	}
 	return active, nil
 }
@@ -270,36 +279,6 @@ func (s *Store) StyleFile(ctx context.Context, name, path string) (string, error
 		return "", ErrNotFound
 	}
 	return packageFile(p, path)
-}
-
-// StyleActivation exposes the same selection rule to records, hooks and queued
-// event delivery, using their transaction when one is already open.
-func (s *Store) StyleActivation(ctx context.Context, q queryer, user, name string) (Package, bool, error) {
-	if _, builtin := s.Styles[name]; !builtin {
-		// The common account-package path can skip reading all platform packages.
-		var installed bool
-		err := q.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pack_install WHERE user_id="+s.bind(1)+" AND name="+s.bind(2)+" AND source='style')", PlatformUser, name).Scan(&installed)
-		if err != nil || !installed {
-			return Package{}, false, err
-		}
-	}
-	catalog, err := s.loadStyleCatalog(ctx, q)
-	if err != nil {
-		return Package{}, false, err
-	}
-	p, ok := catalog.styles[name]
-	if !ok || !catalog.selectable(name) {
-		return p, false, nil
-	}
-	current, _, err := s.currentStyle(ctx, q, user, catalog)
-	if err != nil || current != name {
-		return p, false, err
-	}
-	selected := []Package{p}
-	if err = s.loadFiles(ctx, q, selected); err != nil {
-		return Package{}, false, err
-	}
-	return selected[0], true, nil
 }
 
 // ActivePackages is the same account composition used by Profile and runner tools.

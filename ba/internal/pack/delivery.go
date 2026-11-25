@@ -87,14 +87,23 @@ func (s *Store) exportUnit(ctx context.Context, q queryer) (UnitDelivery, error)
 		return out, err
 	}
 	for _, p := range installed {
-		if p.Source != "style" {
+		if p.Source != "style" && p.Source != "miniapp" {
 			continue
 		}
-		p, raw, err := s.platformInstall(ctx, q, p.Manifest.Name, "style")
+		p, raw, err := s.platformInstall(ctx, q, p.Manifest.Name, p.Source)
 		if err != nil {
 			return out, err
 		}
-		out.Styles = append(out.Styles, PackageInput{raw, p.Files})
+		if p.Source == "miniapp" {
+			p.Manifest.Ignored = nil
+			raw, err := marshalPlatformJSON(p.Manifest)
+			if err != nil {
+				return out, err
+			}
+			out.Miniapps = append(out.Miniapps, PackageInput{raw, p.Files})
+		} else {
+			out.Styles = append(out.Styles, PackageInput{raw, p.Files})
+		}
 	}
 	return out, nil
 }
@@ -107,7 +116,7 @@ func checkUnitDeliverySize(delivery UnitDelivery) error {
 		return err
 	}
 	if len(raw) > MaxUnitImportBytes-unitDeliveryReserve {
-		return fmt.Errorf("单位设置和皮肤总大小已达上限，请先移除不用的皮肤")
+		return fmt.Errorf("单位设置总大小已达上限，请先移除不用的皮肤或小程序")
 	}
 	return nil
 }
@@ -122,9 +131,6 @@ func (s *Store) checkInstalledDeliverySize(ctx context.Context, q queryer) error
 
 func (s *Store) ImportUnit(ctx context.Context, in UnitDelivery, previewOnly bool) (UnitImportPreview, error) {
 	var preview UnitImportPreview
-	if len(in.Miniapps) != 0 {
-		return preview, fmt.Errorf("这个文件包含小程序，当前版本还不能导入")
-	}
 	if in.Format != UnitDeliveryFormat {
 		return preview, fmt.Errorf("请选择 blade-unit/1 格式的单位设置文件")
 	}
@@ -145,11 +151,11 @@ func (s *Store) ImportUnit(ctx context.Context, in UnitDelivery, previewOnly boo
 		if _, exists := incoming[m.Name]; exists {
 			return preview, fmt.Errorf("文件包含重复皮肤: %s", m.Name)
 		}
-		raw, err := marshalPlatformJSON(m)
+		input, err = normalizedPackage(m, input.Files)
 		if err != nil {
 			return preview, err
 		}
-		incoming[m.Name] = PackageInput{raw, input.Files}
+		incoming[m.Name] = input
 		for _, warning := range m.Warnings {
 			preview.Warnings = append(preview.Warnings, m.Title+": "+warning)
 		}
@@ -163,6 +169,43 @@ func (s *Store) ImportUnit(ctx context.Context, in UnitDelivery, previewOnly boo
 	submitted.Version = ""
 	candidate.Unit, err = marshalPlatformJSON(submitted)
 	if err != nil {
+		return preview, err
+	}
+	incomingApps := map[string]PackageInput{}
+	appContents := map[string]PackageInput{}
+	for _, item := range in.Miniapps {
+		m, err := s.parseMiniapp(item)
+		if err != nil {
+			return preview, err
+		}
+		_, duplicate := incomingApps[m.Name]
+		_, isSkin := incoming[m.Name]
+		if duplicate || isSkin {
+			return preview, fmt.Errorf("文件包含重复包名: %s", m.Name)
+		}
+		incomingApps[m.Name] = item
+		content, err := normalizedPackage(m, item.Files)
+		if err != nil {
+			return preview, err
+		}
+		appContents[m.Name] = content
+		if item.Files == nil {
+			item.Files = map[string]string{}
+		}
+		m.Ignored = m.Warnings
+		raw, err := marshalPlatformJSON(m)
+		if err != nil {
+			return preview, err
+		}
+		candidate.Miniapps = append(candidate.Miniapps, PackageInput{raw, item.Files})
+		for _, warning := range m.Warnings {
+			preview.Warnings = append(preview.Warnings, m.Title+": "+warning)
+		}
+	}
+	if err := s.validateMiniappReferences(submitted.Miniapps, func(name string) bool {
+		_, exists := incomingApps[name]
+		return exists
+	}); err != nil {
 		return preview, err
 	}
 	for _, style := range incoming {
@@ -189,23 +232,28 @@ func (s *Store) ImportUnit(ctx context.Context, in UnitDelivery, previewOnly boo
 			if err != nil {
 				return err
 			}
-			oldStyles[m.Name] = item
+			oldStyles[m.Name], err = normalizedPackage(m, item.Files)
+			if err != nil {
+				return err
+			}
 		}
 		preview.Entries = diffDelivery(entryValues(oldUnit), entryValues(submitted))
 		preview.Copy = diffDelivery(oldUnit.Strings, submitted.Strings)
-		preview.Miniapps = diffDelivery(miniappValues(oldUnit.Miniapps), miniappValues(submitted.Miniapps))
+		oldApps := map[string]PackageInput{}
+		for _, item := range previous.Miniapps {
+			m, err := ReadStoredManifest(item.Manifest)
+			if err != nil {
+				return err
+			}
+			oldApps[m.Name], err = normalizedPackage(m, item.Files)
+			if err != nil {
+				return err
+			}
+		}
+		preview.Miniapps = diffDelivery(miniappValues(oldUnit.Miniapps, oldApps), miniappValues(submitted.Miniapps, appContents))
 		preview.Styles = diffDelivery(styleValues(oldUnit, oldStyles), styleValues(submitted, incoming))
 		if previewOnly {
 			return nil
-		}
-		for _, name := range slices.Sorted(maps.Keys(incoming)) {
-			item := incoming[name]
-			if styleValue(item) == styleValue(oldStyles[name]) {
-				continue
-			}
-			if err := s.savePlatform(ctx, q, "style", item.Manifest, item.Files); err != nil {
-				return err
-			}
 		}
 		for name := range oldStyles {
 			if _, keep := incoming[name]; !keep {
@@ -213,6 +261,32 @@ func (s *Store) ImportUnit(ctx context.Context, in UnitDelivery, previewOnly boo
 					return err
 				}
 			}
+		}
+		for name := range oldApps {
+			if _, keep := incomingApps[name]; !keep {
+				if err := s.removeMiniapp(ctx, q, name); err != nil {
+					return err
+				}
+			}
+		}
+		for _, group := range []struct {
+			kind          string
+			before, after map[string]PackageInput
+			inputs        map[string]PackageInput
+		}{{"style", oldStyles, incoming, incoming}, {"miniapp", oldApps, appContents, incomingApps}} {
+			for _, name := range slices.Sorted(maps.Keys(group.after)) {
+				if packageValue(group.after[name]) == packageValue(group.before[name]) {
+					continue
+				}
+				item := group.inputs[name]
+				if err := s.savePlatform(ctx, q, group.kind, item.Manifest, item.Files); err != nil {
+					return err
+				}
+			}
+		}
+		before, err := marshalPlatformJSON(oldUnit)
+		if err != nil || bytes.Equal(before, candidate.Unit) {
+			return err
 		}
 		return s.savePlatform(ctx, q, "unit", in.Unit, nil)
 	})
@@ -246,10 +320,15 @@ func entryValues(m Manifest) map[string]string {
 	return out
 }
 
-func miniappValues(items []MiniappSetting) map[string]string {
+func miniappValues(items []MiniappSetting, installed map[string]PackageInput) map[string]string {
 	out := map[string]string{}
 	for i, item := range items {
-		out[item.Name] = fmt.Sprintf("%d:%t", i, item.Open)
+		out[item.Name] = fmt.Sprintf("%d:%t:%s", i, item.Open, packageValue(installed[item.Name]))
+	}
+	for name, input := range installed {
+		if _, ok := out[name]; !ok {
+			out[name] = packageValue(input)
+		}
 	}
 	return out
 }
@@ -266,12 +345,39 @@ func styleValues(unit Manifest, items map[string]PackageInput) map[string]string
 		out["不可选皮肤"] = strings.Join(unit.Styles.Unavailable, ",")
 	}
 	for name, item := range items {
-		out[name] = styleValue(item)
+		out[name] = packageValue(item)
 	}
 	return out
 }
 
-func styleValue(p PackageInput) string {
+// Compare validated content. The nested trigger delivery JSON can retain the
+// input's key order, so normalize it along with the typed manifest.
+func normalizedPackage(m Manifest, files map[string]string) (PackageInput, error) {
+	if m.Kind == "miniapp" {
+		m.Ignored = nil
+	}
+	m.Triggers = slices.Clone(m.Triggers)
+	for i, trigger := range m.Triggers {
+		if len(trigger.Deliver) == 0 {
+			continue
+		}
+		decoder := json.NewDecoder(bytes.NewReader(trigger.Deliver))
+		decoder.UseNumber()
+		var delivery any
+		if err := decoder.Decode(&delivery); err != nil {
+			return PackageInput{}, err
+		}
+		raw, err := marshalPlatformJSON(delivery)
+		if err != nil {
+			return PackageInput{}, err
+		}
+		m.Triggers[i].Deliver = raw
+	}
+	raw, err := marshalPlatformJSON(m)
+	return PackageInput{raw, files}, err
+}
+
+func packageValue(p PackageInput) string {
 	if len(p.Manifest) == 0 {
 		return ""
 	}

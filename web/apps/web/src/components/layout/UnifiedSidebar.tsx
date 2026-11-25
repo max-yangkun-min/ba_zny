@@ -1,3 +1,4 @@
+import { useCopy } from "@/agent/lib/pack-copy"
 import { sessionListQueryOptions } from "@/lib/session-list-query"
 import { HoverRowActions } from "@/components/common/HoverRowActions"
 import { cn, isMacPlatform } from "@/lib/utils"
@@ -31,6 +32,7 @@ import {
   FolderOpen,
 } from "lucide-react"
 import { usePackAction } from "@/agent/hooks/use-pack-action"
+import { MiniappSidebarGroup } from "./MiniappSidebarGroup"
 import { useNavEntries } from "@/hooks/use-nav-entries"
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { useInView } from "react-intersection-observer"
@@ -205,6 +207,7 @@ export function UnifiedSidebar({
   expandedGroupIds: controlledExpandedGroupIds,
   onExpandedGroupIdsChange,
 }: UnifiedSidebarProps) {
+  const newChatLabel = useCopy("sidebar.new_chat")
   const user = useAuthStore((state) => state.user)
   const isAdmin = Boolean(user?.is_admin)
   const savedView = useSidebarViewStore((state) => state.views[user?.id ?? "anonymous"])
@@ -581,7 +584,7 @@ export function UnifiedSidebar({
           />
         </button>
         <div className="flex w-full flex-col items-center gap-0.5">
-          <Link href="/chat" className={railButtonClass} title="新建对话" aria-label="新建对话">
+          <Link href="/chat" className={railButtonClass} title={newChatLabel} aria-label={newChatLabel}>
             <MessageSquarePlus size={18} aria-hidden="true" />
           </Link>
           <button
@@ -601,6 +604,8 @@ export function UnifiedSidebar({
                 variant="rail"
                 triggerClassName={railButtonLayoutClass}
               />
+            ) : entry.kind === "miniapps" ? (
+              <MiniappSidebarGroup key={entry.id} group={entry} location={location} linkClass={railButtonClass} rail />
             ) : entry.component ? (
               <button key={entry.id} type="button" onClick={() => entry.component && void runPackAction(entry.component)} className={railButtonClass} title={entry.name} aria-label={entry.name}>
                 <entry.Icon size={16} aria-hidden="true" />
@@ -690,7 +695,7 @@ export function UnifiedSidebar({
             className="flex min-w-0 flex-1 items-center gap-[11px] px-[9px] py-[9px] text-[14px] font-medium"
           >
             <MessageSquarePlus size={18} aria-hidden="true" />
-            <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">新建对话</span>
+            <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">{newChatLabel}</span>
             <kbd className="@max-[176px]:hidden shrink-0 rounded-[5px] bg-sidebar-item-active px-1.5 py-0.5 font-mono text-[10px] font-normal text-muted-foreground">
               {isMacPlatform() ? "⌘K" : "Ctrl K"}
             </kbd>
@@ -724,6 +729,8 @@ export function UnifiedSidebar({
               variant="expanded"
               triggerClassName={cn(SIDEBAR_NAV_ITEM_CLASS, "font-medium")}
             />
+          ) : entry.kind === "miniapps" ? (
+            <MiniappSidebarGroup key={entry.id} group={entry} location={location} linkClass={SIDEBAR_NAV_ITEM_CLASS} />
           ) : entry.component ? (
             <button key={entry.id} type="button" onClick={() => entry.component && void runPackAction(entry.component)} className={cn(SIDEBAR_NAV_ITEM_CLASS, "w-full font-medium text-foreground/92 hover:bg-sidebar-item-hover hover:text-foreground")}>
               <entry.Icon size={18} aria-hidden="true" />

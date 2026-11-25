@@ -1,6 +1,19 @@
 import type { BladeClient } from "./blade-client"
 import type { PackRecordQuery } from "./resources/pack-records"
 
+export interface PackPageSessions {
+  create(input: { tag?: string; title?: string; request_id?: string }, signal: AbortSignal): Promise<{ session_id: string }>
+  send(sessionId: string, message: string, signal: AbortSignal, requestId?: string): Promise<boolean>
+}
+
+function readRequestId(value: unknown): string | undefined {
+  if (value === undefined) return
+  if (typeof value !== "string" || !value.trim() || value.includes("\0") || [...value].length > 128) {
+    throw new Error("请求标记无效")
+  }
+  return value
+}
+
 /** A sandboxed pack page has an opaque origin. Bind authority to its Window,
  * current account lifetime, and parent-selected pack rather than payload claims. */
 export function attachPackPageBridge(options: {
@@ -9,13 +22,23 @@ export function attachPackPageBridge(options: {
   pack: string
   collections: readonly string[]
   openSession: (sessionId: string) => void
+  sessions?: PackPageSessions
+  openPage?: (target: string) => boolean
   host?: Window
 }): () => void {
-  const { client, frame, pack, collections, openSession } = options
+  const { client, frame, pack, collections, openSession, sessions, openPage } = options
   const host = options.host ?? window
   const controller = new AbortController()
   const subscriptions = new Map<string, () => void>()
   const send = (value: unknown) => { if (!controller.signal.aborted) frame.postMessage(value, "*") }
+  const signal = controller.signal
+  const sendMessage = async (sessionId: string, message: string, requestId?: string) => {
+    signal.throwIfAborted()
+    const accepted = sessions && (requestId === undefined
+      ? await sessions.send(sessionId, message, signal)
+      : await sessions.send(sessionId, message, signal, requestId))
+    if (!accepted) throw new Error("消息暂时无法发送")
+  }
   const changed = (collection: string) => send({ type: "blade:pack:records_changed", collection })
   const receive = async (event: MessageEvent) => {
     if (event.source !== frame || controller.signal.aborted) return
@@ -33,6 +56,42 @@ export function attachPackPageBridge(options: {
         if (controller.signal.aborted) return
         reply(result)
         openSession(result.session_id)
+        return
+      }
+      if (method === "session.create") {
+        if (!sessions) throw new Error("此页面无法新建对话")
+        const { tag, title, message } = input
+        if (tag !== undefined && typeof tag !== "string") throw new Error("对话标签无效")
+        if (title !== undefined && typeof title !== "string") throw new Error("对话名称无效")
+        if (message !== undefined && (typeof message !== "string" || !message.trim())) throw new Error("消息内容无效")
+        const requestId = readRequestId(input.request_id)
+        const created = await sessions.create({ tag, title, ...(requestId === undefined ? {} : { request_id: requestId }) }, signal)
+        if (message !== undefined) await sendMessage(created.session_id, message, requestId)
+        reply(created)
+        return
+      }
+      if (method === "session.status" || method === "session.send" || method === "session.open") {
+        const sessionId = input.session_id
+        if (typeof sessionId !== "string" || !sessionId || sessionId.length > 128) throw new Error("对话不存在")
+        if (method === "session.status") {
+          reply(await client.packs.sessionStatus(pack, sessionId, { signal }))
+          return
+        }
+        await client.packs.sessionMembership(pack, sessionId, { signal })
+        signal.throwIfAborted()
+        if (method === "session.open") {
+          reply({ session_id: sessionId })
+          openSession(sessionId)
+        } else {
+          if (typeof input.message !== "string" || !input.message.trim()) throw new Error("消息内容无效")
+          await sendMessage(sessionId, input.message, readRequestId(input.request_id))
+          reply({ accepted: true })
+        }
+        return
+      }
+      if (method === "nav.open") {
+        if (typeof input.target !== "string" || !openPage?.(input.target)) throw new Error("此页面无法打开")
+        reply({ opened: true })
         return
       }
       if (method === "clipboard.copy") {
@@ -103,4 +162,24 @@ export function attachPackPageBridge(options: {
     for (const off of subscriptions.values()) off()
     subscriptions.clear()
   }
+}
+
+/** Publish only a session that the server confirms belongs to this account and pack. */
+export async function postPackPageContext(
+  client: BladeClient,
+  frame: Window,
+  pack: string,
+  sessionId: string | null,
+  signal: AbortSignal,
+): Promise<void> {
+  let ownedSessionId: string | null = null
+  if (sessionId && !signal.aborted) {
+    try {
+      const result = await client.packs.sessionMembership(pack, sessionId, { signal })
+      if (result.session_id === sessionId) ownedSessionId = sessionId
+    } catch {
+      // A session that cannot be verified remains private.
+    }
+  }
+  if (!signal.aborted) frame.postMessage({ type: "blade:pack:context", session_id: ownedSessionId }, "*")
 }

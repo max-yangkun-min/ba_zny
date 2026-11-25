@@ -90,12 +90,12 @@ func registerRunnerHooks(mux *http.ServeMux, workspace string, reader *sessions.
 			return
 		}
 		if packs != nil && owner != "" {
-			profile, err := packs.Profile(ctx, owner)
+			agent, err := packs.SessionAgent(ctx, owner, req.SessionID)
 			if err != nil {
 				writeHookFailure(w, err)
 				return
 			}
-			for _, hook := range profile.Agent.Hooks {
+			for _, hook := range agent.Hooks {
 				raw, err := json.Marshal(hook)
 				if err != nil {
 					writeHookFailure(w, err)

@@ -3,12 +3,11 @@ import { useLocation } from "wouter"
 import { toast } from "sonner"
 import type { ProfileComponent } from "@blade-hq/agent-client"
 import { createEmptyChat } from "@/components/home/use-create-session"
-import { NAV_TABS, packPageHref } from "@/lib/nav-tabs"
+import { openPackPageTarget } from "@/components/pack/pack-page-navigation"
 import { sendSessionMessage } from "../runtime/session-actions"
 import { buildMessageContent } from "../lib/chat"
 import { composerChannels } from "@blade-hq/agent-react/internal"
 import { useAuthStore } from "../stores/auth-store"
-import { usePackProfileStore } from "../stores/pack-profile-store"
 
 export function usePackAction() {
   const [, navigate] = useLocation()
@@ -25,16 +24,7 @@ export function usePackAction() {
     busy.current = true
     try {
       if (action.type === "open") {
-        const native = NAV_TABS.find((tab) => `nav.${tab.id}` === action.target)
-        if (native) {
-          navigate(native.href)
-          return
-        }
-        const page = usePackProfileStore.getState().profile?.regions.nav?.find(
-          (item) => item.id === action.target && item.kind === "iframe" && item.pack === pack,
-        )
-        if (!page) throw new Error("此页面已停用")
-        navigate(packPageHref(pack, page.id))
+        if (!openPackPageTarget(pack, action.target, navigate)) throw new Error("此页面已停用")
         return
       }
       if (action.type !== "new_chat") return

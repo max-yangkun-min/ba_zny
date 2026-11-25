@@ -35,7 +35,7 @@ vi.mock("@/agent", () => ({
   composerChannels: {},
   useUiStore: {},
 }))
-vi.mock("wouter", () => ({ useLocation: () => [mocks.location, mocks.navigate] }))
+vi.mock("wouter", () => ({ useLocation: () => [mocks.location, mocks.navigate], useSearch: () => "" }))
 vi.mock("@/hooks/use-is-mobile", () => ({ useIsMobile: () => false }))
 vi.mock("@/agent/lib/connection-prompts", () => ({
   getConnectionPrompt: vi.fn(),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
@@ -95,7 +96,7 @@ func TestUnitDeliveryRoundTripAndInvalidInput(t *testing.T) {
 			invalid := exported
 			invalid.Miniapps = []PackageInput{style}
 			for _, dryRun := range []bool{false, true} {
-				if _, err = target.ImportUnit(ctx, invalid, dryRun); err == nil || err.Error() != "这个文件包含小程序，当前版本还不能导入" {
+				if _, err = target.ImportUnit(ctx, invalid, dryRun); err == nil || err.Error() != "请选择小程序文件" {
 					t.Fatal(err)
 				}
 			}
@@ -279,5 +280,53 @@ func TestUnitShortcutsAcrossSkinsAndPersonalRestore(t *testing.T) {
 	}
 	if _, err := store.ApplyLayout(ctx, "alice", []Operation{{Op: "show", Target: "unit.nav-action"}}); err == nil {
 		t.Fatal("personal layout restored a shortcut hidden by the unit")
+	}
+}
+
+func TestMiniappDelivery(t *testing.T) {
+	for _, pg := range []bool{false, true} {
+		t.Run(fmt.Sprint(pg), func(t *testing.T) {
+			ctx := context.Background()
+			source, target := styleStore(t, pg), styleStore(t, pg)
+			item := PackageInput{Manifest: json.RawMessage(`{"name":"todo","kind":"miniapp","version":"1","title":"待办","layout":[{"op":"hide","target":"right.files"}],"components":[{"id":"todo.panel","title":"待办","kind":"iframe","entry":"todo.html","regions":["right"]}]}`), Files: map[string]string{"todo.html": "<h1>待办</h1>"}}
+			preview, err := source.PreviewMiniapp(ctx, item)
+			if err != nil || len(preview.Warnings) != 1 || preview.Right != "todo.panel" {
+				t.Fatal(preview, err)
+			}
+			if err = source.SavePlatform(ctx, "miniapp", item.Manifest, item.Files); err != nil {
+				t.Fatal(err)
+			}
+			settings := json.RawMessage(`[{"name":"todo","open":true},{"name":"roundtable","open":true}]`)
+			if err = source.PatchUnit(ctx, "0", map[string]json.RawMessage{"miniapps": settings}); err != nil {
+				t.Fatal(err)
+			}
+			delivery, err := source.ExportUnit(ctx)
+			if err != nil || len(delivery.Miniapps) != 1 {
+				t.Fatal(len(delivery.Miniapps), err)
+			}
+			delta, err := target.ImportUnit(ctx, delivery, true)
+			if err != nil || !slices.Contains(delta.Miniapps.Added, "todo") {
+				t.Fatal(delta, err)
+			}
+			if _, err = target.File(ctx, "u", "todo", "todo.html"); !errors.Is(err, ErrNotFound) {
+				t.Fatal("preview changed installation", err)
+			}
+			if _, err = target.ImportUnit(ctx, delivery, false); err != nil {
+				t.Fatal(err)
+			}
+			if content, err := target.File(ctx, "u", "todo", "todo.html"); err != nil || content != item.Files["todo.html"] {
+				t.Fatal(content, err)
+			}
+			p, err := target.Profile(ctx, "u")
+			if err != nil || len(p.Miniapps) != 2 || p.Miniapps[0].Name != "todo" || p.Miniapps[1].Name != "roundtable" {
+				t.Fatal(p.Miniapps, err)
+			}
+			if err := target.RemoveMiniapp(ctx, "todo"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := target.File(ctx, "u", "todo", "todo.html"); !errors.Is(err, ErrNotFound) {
+				t.Fatal("removed file remained available", err)
+			}
+		})
 	}
 }

@@ -19,9 +19,13 @@ import (
 
 const unitPath = "/api/admin/unit"
 const adminStylesPath = "/api/admin/styles"
+const adminMiniappsPath = "/api/admin/miniapps"
+const adminMiniappPath = adminMiniappsPath + "/{name}"
 const adminStylePath = adminStylesPath + "/{name}"
 
 var unitRoutes = []route{
+	{path: adminMiniappsPath, methods: []string{http.MethodPost}},
+	{path: adminMiniappPath, methods: []string{http.MethodDelete}},
 	{path: adminStylesPath, methods: []string{http.MethodPost}},
 	{path: adminStylePath, methods: []string{http.MethodDelete}},
 	{path: unitPath, methods: []string{http.MethodGet, http.MethodPatch}},
@@ -104,7 +108,7 @@ func (h *unitHandler) serve(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			err = h.store.PatchUnit(ctx, strings.Trim(r.Header.Get("If-Match"), `"`), fields)
 		}
-	case r.URL.Path == adminStylesPath && r.Method == http.MethodPost:
+	case (r.URL.Path == adminStylesPath || r.URL.Path == adminMiniappsPath) && r.Method == http.MethodPost:
 		var raw json.RawMessage
 		var in pack.PackageInput
 		if err = decodeUnitInput(w, r, &raw); err == nil {
@@ -112,18 +116,30 @@ func (h *unitHandler) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if err == nil {
 			if r.URL.Query().Get("dry_run") == "1" {
-				var preview pack.SkinUploadPreview
-				preview, err = h.store.PreviewStyle(ctx, in)
+				var preview any
+				if r.URL.Path == adminMiniappsPath {
+					preview, err = h.store.PreviewMiniapp(r.Context(), in)
+				} else {
+					preview, err = h.store.PreviewStyle(ctx, in)
+				}
 				if err == nil {
 					writeSearchJSON(w, http.StatusOK, preview)
 					return
 				}
 			} else {
-				err = h.store.SavePlatform(ctx, "style", in.Manifest, in.Files)
+				kind := "style"
+				if r.URL.Path == adminMiniappsPath {
+					kind = "miniapp"
+				}
+				err = h.store.SavePlatform(ctx, kind, in.Manifest, in.Files)
 			}
 		}
 	case r.PathValue("name") != "" && r.Method == http.MethodDelete:
-		err = h.store.RemoveStyle(ctx, r.PathValue("name"))
+		if strings.HasPrefix(r.URL.Path, adminMiniappsPath+"/") {
+			err = h.store.RemoveMiniapp(ctx, r.PathValue("name"))
+		} else {
+			err = h.store.RemoveStyle(ctx, r.PathValue("name"))
+		}
 	case r.URL.Path == unitPath+"/import":
 		var raw json.RawMessage
 		var in pack.UnitDelivery

@@ -35,13 +35,13 @@ describe("profile navigation", () => {
     ])
   })
 
-  it("keeps native capability checks and renders pack pages at their profile position", () => {
+  it("keeps native capability checks and groups miniapp pages after native entries", () => {
     const profile = originalProfile()
     profile.regions.nav = profile.regions.nav.filter((component) => component.id !== "nav.group-chat")
     profile.regions.nav.splice(1, 0, { id: "case-desk.page", title: "案件台", regions: ["nav"], pack: "case-desk", kind: "iframe" })
     const entries = resolveNavEntries(profile, { hubEnabled: false })
-    expect(entries.map((entry) => entry.id)).toEqual(["connectors", "case-desk.page", "apps", "factory"])
-    expect(entries[1]).toMatchObject({ href: "/pack/case-desk/case-desk.page" })
+    expect(entries.map((entry) => entry.id)).toEqual(["connectors", "apps", "factory", "miniapps"])
+    expect(entries.at(-1)).toMatchObject({ kind: "miniapps", tabs: [{ href: "/pack/case-desk/case-desk.page" }] })
   })
 
   it("groups store members in profile order and uses the group presentation", () => {

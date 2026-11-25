@@ -32,7 +32,7 @@ func newPackPreparationStore(t *testing.T) *pack.Store {
 		t.Fatal(e)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	for _, q := range []string{`CREATE TABLE IF NOT EXISTS user_preferences(user_id TEXT,"key" TEXT,value TEXT,updated_at TEXT,PRIMARY KEY(user_id,"key"))`, `CREATE TABLE pack_version(name TEXT,version TEXT,manifest TEXT,files TEXT,digest TEXT,author_user_id TEXT,created_at TEXT,PRIMARY KEY(name,version))`, `CREATE TABLE pack_install(user_id TEXT,name TEXT,version TEXT,enabled BOOLEAN,source TEXT,updated_at TEXT,PRIMARY KEY(user_id,name))`} {
+	for _, q := range []string{`CREATE TABLE pack_route(user_id TEXT,pack TEXT,session_id TEXT,ready BOOLEAN)`, `CREATE TABLE IF NOT EXISTS user_preferences(user_id TEXT,"key" TEXT,value TEXT,updated_at TEXT,PRIMARY KEY(user_id,"key"))`, `CREATE TABLE pack_version(name TEXT,version TEXT,manifest TEXT,files TEXT,digest TEXT,author_user_id TEXT,created_at TEXT,PRIMARY KEY(name,version))`, `CREATE TABLE pack_install(user_id TEXT,name TEXT,version TEXT,enabled BOOLEAN,source TEXT,updated_at TEXT,PRIMARY KEY(user_id,name))`} {
 		if _, e = db.Exec(q); e != nil {
 			t.Fatal(e)
 		}
@@ -44,12 +44,24 @@ func newPackPreparationStore(t *testing.T) *pack.Store {
 	return s
 }
 
+func openPreparationApp(t *testing.T, s *pack.Store, name, sid, text string, hooks map[string][]pack.HookRule) {
+	t.Helper()
+	s.Miniapps[name] = pack.Package{Enabled: true, Source: "miniapp",
+		Manifest: pack.Manifest{Name: name, Title: name, Kind: "miniapp", Version: "1", Persona: "role.md", Hooks: hooks},
+		Files:    map[string]string{"role.md": text}}
+	ctx := context.Background()
+	if err := s.SavePlatform(ctx, "unit", []byte(`{"name":"unit","kind":"unit","title":"单位","miniapps":[{"name":"`+name+`","open":true}]}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`INSERT INTO pack_route VALUES ('alice', ?, ?, true)`, name, sid); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPackHooksInRunPreparation(t *testing.T) {
 	s := newPackPreparationStore(t)
-	_, e := s.SaveFixture(context.Background(), "alice", []byte(`{"name":"guard","version":"1","title":"检查","persona":"persona.md","hooks":{"ChatStart":[{"hooks":[{"type":"command","command":"printf guard"}]}]}}`), map[string]string{"persona.md": "Use clear business language"})
-	if e != nil {
-		t.Fatal(e)
-	}
+	openPreparationApp(t, s, "guard", "owned", "Use clear business language", map[string][]pack.HookRule{"ChatStart": {{Hooks: []pack.HookEntry{{Type: "command", Command: "printf guard"}}}}})
+	var e error
 	t.Setenv("BLADE_SERVICE_HUB_URL", "")
 	db := sessionHandlerDB(t)
 	if _, err := db.Exec(`UPDATE sessions SET user_id='alice' WHERE id='owned'`); err != nil {
@@ -72,7 +84,7 @@ func TestPackHooksInRunPreparation(t *testing.T) {
 	read := func(user string) []json.RawMessage {
 		t.Helper()
 		w := httptest.NewRecorder()
-		request := httptest.NewRequest("POST", "/internal/runner/prepare", strings.NewReader(`{"user_id":"`+user+`","section":"all"}`))
+		request := httptest.NewRequest("POST", "/internal/runner/prepare", strings.NewReader(`{"user_id":"`+user+`","session_id":"owned","section":"all"}`))
 		request.Header.Set("Accept-Encoding", "gzip")
 		h.ServeHTTP(w, request)
 		if w.Code != 200 {
@@ -115,7 +127,7 @@ func TestPackHooksInRunPreparation(t *testing.T) {
 	if e != nil || len(unchanged) != 0 {
 		t.Fatal("unchanged persona was reinjected", e)
 	}
-	_, e = s.EnableFixture(context.Background(), "alice", "guard", false)
+	_, e = s.SetMiniappHidden(context.Background(), "alice", "guard", true)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -132,9 +144,7 @@ func TestPackHooksInRunPreparation(t *testing.T) {
 func TestPackPersonaSharedRootChildAndFrozenContinuation(t *testing.T) {
 	s := newPackPreparationStore(t)
 	ctx := context.Background()
-	if _, err := s.SaveFixture(ctx, "alice", []byte(`{"name":"business","version":"1","title":"业务","persona":"persona.md"}`), map[string]string{"persona.md": "Use the agreed business instructions"}); err != nil {
-		t.Fatal(err)
-	}
+	openPreparationApp(t, s, "business", "s", "Use the agreed business instructions", nil)
 	var frozen []serverapi.Atom
 	isFrozen := false
 	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -183,7 +193,7 @@ func TestPackPersonaSharedRootChildAndFrozenContinuation(t *testing.T) {
 		t.Fatal("root/child persona differs", string(r), string(c))
 	}
 	frozen = root.Atoms
-	if _, err = s.EnableFixture(ctx, "alice", "business", false); err != nil {
+	if _, err = s.SetMiniappHidden(ctx, "alice", "business", true); err != nil {
 		t.Fatal(err)
 	}
 	isFrozen = true
@@ -224,61 +234,29 @@ func TestPackFrozenPersonaIsNotReplaced(t *testing.T) {
 	}
 }
 
-func TestStyleHooksFollowSelectionInRunnerPreparation(t *testing.T) {
+func TestMiniappPreparationKeepsTwoOwnersSeparate(t *testing.T) {
 	s := newPackPreparationStore(t)
 	ctx := context.Background()
-	s.Styles["business"] = pack.Package{Enabled: true, Source: "builtin", Manifest: pack.Manifest{Name: "business", Title: "业务台", Kind: "style", Version: "1", Persona: "role.md", Hooks: map[string][]pack.HookRule{"ChatStart": {{Hooks: []pack.HookEntry{{Command: "printf guard"}}}}}}, Files: map[string]string{"role.md": "Use clear business language"}}
-	t.Setenv("BLADE_SERVICE_HUB_URL", "")
-	db := sessionHandlerDB(t)
-	if _, err := db.Exec(`UPDATE sessions SET user_id=CASE id WHEN 'owned' THEN 'alice' ELSE 'bob' END WHERE id IN ('owned','shared')`); err != nil {
+	for _, app := range []string{"first", "second"} {
+		s.Miniapps[app] = pack.Package{Enabled: true, Source: "miniapp",
+			Manifest: pack.Manifest{Name: app, Persona: "persona.md"}, Files: map[string]string{"persona.md": app}}
+	}
+	if err := s.SavePlatform(ctx, "unit", []byte(`{"name":"unit","kind":"unit","title":"单位","miniapps":[{"name":"first","open":true},{"name":"second","open":true}]}`), nil); err != nil {
 		t.Fatal(err)
 	}
-	hookMux := http.NewServeMux()
-	workspace, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
+	if _, err := s.DB.Exec(`INSERT INTO pack_route VALUES ('alice','first','s1',true),('alice','second','s2',true)`); err != nil {
 		t.Fatal(err)
 	}
-	registerRunnerHooks(hookMux, workspace, sessions.NewReader(db, sessions.SQLite), &users.Store{DB: db}, nil, s)
-	handler := packPrepareHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeSearchJSON(w, 200, map[string]any{"atoms": []any{}})
-	}), s)
-	for _, name := range []string{"business", "full", "business"} {
-		if _, err := s.SelectStyle(ctx, "alice", name); err != nil {
-			t.Fatal(err)
+	for _, test := range []struct{ user, session, want string }{
+		{"alice", "s1", "first"}, {"alice", "s2", "second"}, {"alice", "ordinary", ""}, {"bob", "s1", ""},
+	} {
+		agent, err := s.SessionAgent(ctx, test.user, test.session)
+		var got string
+		for _, p := range agent.Persona {
+			got += p.Text
 		}
-		for _, user := range []string{"alice", "bob"} {
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, httptest.NewRequest("POST", "/internal/runner/prepare", strings.NewReader(`{"user_id":"`+user+`"}`)))
-			var preparation struct {
-				Configs []json.RawMessage `json:"configs"`
-				Atoms   []serverapi.Atom  `json:"atoms"`
-			}
-			if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &preparation) != nil {
-				t.Fatal(response.Code, response.Body)
-			}
-			sessionID := "owned"
-			if user == "bob" {
-				sessionID = "shared"
-			}
-			response = httptest.NewRecorder()
-			hookMux.ServeHTTP(response, httptest.NewRequest("POST", "/api/internal/runner/hooks",
-				strings.NewReader(`{"user_id":"`+user+`","session_id":"`+sessionID+`"}`)))
-			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &preparation) != nil {
-				t.Fatal(response.Code, response.Body)
-			}
-			executor := &packHookExecutor{}
-			hooks.New(preparation.Configs, executor).Run(ctx, hooks.Event{Name: "ChatStart"})
-			expected := 0
-			if name == "business" && user == "alice" {
-				expected = 1
-			}
-			if executor.calls != expected {
-				t.Fatal("style hook selection mismatch", name, user, executor.calls)
-			}
-			entries, err := runnercontext.Project(preparation.Atoms, sessions.History{})
-			if err != nil || len(entries) != expected {
-				t.Fatal("style persona selection mismatch", name, user, len(entries), err)
-			}
+		if err != nil || got != test.want {
+			t.Fatalf("%+v -> %q: %v", test, got, err)
 		}
 	}
 }

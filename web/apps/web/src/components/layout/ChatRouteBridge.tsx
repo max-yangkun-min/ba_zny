@@ -10,7 +10,9 @@ import {
 import { getConnectionPrompt, parseConnectionProvider } from "@/agent/lib/connection-prompts"
 import { useIsMobile } from "@/hooks/use-is-mobile"
 import { useEffect, useRef, useState } from "react"
-import { useLocation } from "wouter"
+import { useLocation, useSearch } from "wouter"
+import { toast } from "sonner"
+import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
 import { AppShell } from "./AppShell"
 import { PageLoadingSkeleton } from "./PageLoadingSkeleton"
 import { MobileChatPage } from "../mobile/MobileChatPage"
@@ -33,6 +35,19 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
   const displayedSessionIdRef = useRef<string | null>(null)
   const [location, navigate] = useLocation()
   useOpenSessionFileQuery(sessionId)
+  const search = useSearch()
+  const rightTarget = new URLSearchParams(search).get("right_panel")
+  const missingMiniapp = usePackProfileStore(({ profile }) =>
+    Boolean(profile && rightTarget?.includes(".") &&
+      !profile.regions.right?.some((entry) => entry.kind === "iframe" && entry.id === rightTarget)),
+  )
+  useEffect(() => {
+    if (missingMiniapp) {
+      toast.info("这个小程序当前不可用", { id: "miniapp-unavailable" })
+      navigate("/chat", { replace: true })
+    }
+  }, [missingMiniapp, navigate])
+
 
   useEffect(() => {
     if (!isReady || activeSessionId !== sessionId || connectionStatus !== "connected") return
@@ -235,5 +250,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
     return <PageLoadingSkeleton label="正在加载会话" />
   }
 
-  return isMobile ? <MobileChatPage key={shownSessionId} /> : <AppShell key={shownSessionId} />
+  return isMobile
+    ? <MobileChatPage key={shownSessionId} rightTarget={targetReady ? rightTarget : null} />
+    : <AppShell key={shownSessionId} />
 }

@@ -22,16 +22,18 @@ import (
 
 const packEventsPath = "/api/packs/{name}/events"
 const packEventPath = "/api/packs/{name}/events/{event}"
+const packSessionMembershipPath = "/api/packs/{name}/sessions/{session_id}/membership"
 const packSessionByTagPath = "/api/packs/{name}/sessions/by-tag"
 
 type packEventService struct {
-	cursor  packevents.PendingCursor
-	store   packevents.Store
-	queue   chatqueue.Store
-	auth    *auth.Client
-	history func(context.Context, string) (sessions.History, error)
-	create  func(context.Context, string, string, string) error
-	notify  func(context.Context, string) error
+	workspace string
+	cursor    packevents.PendingCursor
+	store     packevents.Store
+	queue     chatqueue.Store
+	auth      *auth.Client
+	history   func(context.Context, string) (sessions.History, error)
+	create    func(context.Context, string, string, string) error
+	notify    func(context.Context, string) error
 }
 
 func (s *packEventService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -39,6 +41,14 @@ func (s *packEventService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 func (s *packEventService) serve(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserIDFromContext(r.Context())
+	if sid := r.PathValue("session_id"); sid != "" {
+		if _, err := s.store.OwnedSession(r.Context(), user, r.PathValue("name"), sid); err != nil {
+			writePackSessionError(w, err)
+			return
+		}
+		writeSearchJSON(w, http.StatusOK, map[string]string{"session_id": sid})
+		return
+	}
 	if r.Method == http.MethodGet && r.PathValue("event") == "" {
 		sid, err := s.store.SessionByTag(r.Context(), user, r.PathValue("name"), r.URL.Query().Get("tag"))
 		if err != nil {
@@ -73,6 +83,14 @@ func (s *packEventService) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeSearchJSON(w, http.StatusAccepted, e)
+}
+
+func writePackSessionError(w http.ResponseWriter, err error) {
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, packevents.ErrUnavailable) {
+		writeSearchProblem(w, http.StatusNotFound, "对话不存在")
+		return
+	}
+	writeSearchProblem(w, http.StatusInternalServerError, "暂时无法读取对话")
 }
 
 func (s *packEventService) scan(ctx context.Context) error {

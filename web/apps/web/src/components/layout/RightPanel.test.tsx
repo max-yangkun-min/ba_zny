@@ -2,7 +2,7 @@
 import { beforeEach as beforeProfileTest } from "vitest"
 import { seedOriginalProfile } from "../../agent/test/pack-profile-fixture"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act } from "react"
+import { act, use, useEffect } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { TurnProjection } from "@/agent/schemas/projection"
@@ -71,7 +71,24 @@ vi.mock("../browser/BrowserMirror", () => ({
   BrowserMirror: ({ sessionId }: { sessionId: string }) => <div data-testid="browser-mirror">{sessionId}</div>,
 }))
 
-vi.mock("./MessageOutlinePanel", () => ({ MessageOutlinePanel: () => <div data-testid="message-outline">脉络</div> }))
+const renderPack = vi.hoisted(() => vi.fn())
+vi.mock("@/components/pack/PackFrame", () => ({
+  PackFrame: ({ sessionId, component, onReady }: { sessionId: string; component: { id: string }; onReady?: () => void }) => {
+    renderPack(sessionId)
+    useEffect(() => {
+      if (component.id !== "cases.slow") onReady?.()
+    }, [component.id, onReady])
+    return <button type="button" data-testid="pack-frame" onClick={onReady}>{sessionId}</button>
+  },
+}))
+
+let outlineLoad: Promise<void> | undefined
+vi.mock("./MessageOutlinePanel", () => ({
+  MessageOutlinePanel: () => {
+    if (outlineLoad) use(outlineLoad)
+    return <div data-testid="message-outline">脉络</div>
+  },
+}))
 
 const { AgentSession } = await import("@blade-hq/agent-client")
 const { sessionRegistry } = await import("@/agent/runtime/session-registry")
@@ -79,6 +96,7 @@ const { useSessionStore } = await import("@/agent/stores/session-store")
 const { useUiStore, rememberRightTab } = await import("@/agent/stores/ui-store")
 const { apiFetch } = await import("@/agent")
 const { RightPanel } = await import("./RightPanel")
+const { usePackProfileStore } = await import("@/agent/stores/pack-profile-store")
 
 let container: HTMLDivElement
 let root: Root
@@ -151,6 +169,8 @@ beforeEach(() => {
   seededStreaming.clear()
   useUiStore.setState({ activeRightTab: "preview", browserSelectedSessionId: null, rightPanelUnreadTabs: [] })
   localStorageMemory.clear()
+  renderPack.mockClear()
+  outlineLoad = undefined
   vi.mocked(apiFetch).mockReset()
   vi.mocked(apiFetch).mockRejectedValue(new Error("not mocked in RightPanel.test.tsx"))
 })
@@ -276,6 +296,80 @@ it("保留 main 的消息脉络页签，并按最终清单控制显示", async (
   })
   expect(container.querySelector('[aria-label="脉络"]')).toBeNull()
   expect(container.querySelector('[data-testid="message-outline"]')).toBeNull()
+})
+
+it("lazily mounts an ordered pack tab, keeps it across session changes, and drops it when hidden", async () => {
+  const profile = usePackProfileStore.getState().profile!
+  usePackProfileStore.setState({ profile: {
+    ...profile,
+    regions: {
+      ...profile.regions,
+      right: [{ id: "cases.board", pack: "cases", entry: "board.html", title: "案件台", regions: ["right"], kind: "iframe" }, ...profile.regions.right],
+    },
+  } })
+  seedSession("alpha")
+  await renderPanel()
+  expect(renderPack).not.toHaveBeenCalled()
+  const tabs = container.querySelectorAll<HTMLElement>('[role="tab"]')
+  expect(tabs[0]?.textContent).toBe("案件台")
+  await act(async () => {
+    selectTab(tabs[0])
+    await import("@/components/pack/PackFrame")
+  })
+  await vi.waitFor(() => expect(container.querySelector('[data-testid="pack-frame"]')).toBeTruthy())
+  const frame = container.querySelector('[data-testid="pack-frame"]')!
+  for (const sessionId of ["beta", "gamma"]) {
+    await act(async () => seedSession(sessionId))
+    expect(container.querySelector('[data-testid="pack-frame"]')).toBe(frame)
+    expect(frame.textContent).toBe(sessionId)
+  }
+  await act(async () => selectTab(container.querySelector('[role="tab"][aria-label="脉络"]')))
+  expect(container.querySelector('[data-testid="pack-frame"]')).toBe(frame)
+  await act(async () => usePackProfileStore.setState({ profile }))
+  expect(container.querySelector('[data-testid="pack-frame"]')).toBeNull()
+})
+
+it.each([false, true])("keeps the displayed tab until the pack frame is ready (workspace=%s)", async (workspace) => {
+  const profile = usePackProfileStore.getState().profile!
+  usePackProfileStore.setState({ profile: {
+    ...profile,
+    regions: {
+      ...profile.regions,
+      right: [...profile.regions.right, { id: "cases.slow", pack: "cases", entry: "board.html", title: "案件台", regions: ["right"], kind: "iframe" }],
+    },
+  } })
+  seedSession("pack-switch")
+  await renderPanel(workspace, null)
+  const select = (label: string) => selectTab(container.querySelector(`[role="tab"][aria-label="${label}"]`))
+  await act(async () => select("脉络"))
+  const outline = () => container.querySelector('[data-testid="message-outline"]')
+  await vi.waitFor(() => expect(outline()).not.toBeNull())
+  const currentOutline = outline()
+  const frame = () => container.querySelector<HTMLButtonElement>('[data-testid="pack-frame"]')
+  expect(frame()).toBeNull()
+
+  await act(async () => {
+    select("案件台")
+    await import("@/components/pack/PackFrame")
+  })
+  await vi.waitFor(() => expect(frame()).not.toBeNull())
+  expect(outline()).toBe(currentOutline)
+  expect(frame()?.closest("[hidden]")).not.toBeNull()
+
+  await act(async () => frame()?.click())
+  expect(outline()).toBeNull()
+  expect(frame()?.closest("[hidden]")).toBeNull()
+
+  const target = Promise.withResolvers<void>()
+  outlineLoad = target.promise
+  await act(async () => select("脉络"))
+  expect(frame()?.closest("[hidden]")).toBeNull()
+  expect(outline()).toBeNull()
+
+  await act(async () => target.resolve())
+  await vi.waitFor(() => expect(outline()?.closest("[hidden]")).toBeNull())
+  expect(outline()).not.toBeNull()
+  expect(frame()?.closest("[hidden]")).not.toBeNull()
 })
 
 it("keeps the ordinary file preview and source controls distinct when the file tab is customized", async () => {

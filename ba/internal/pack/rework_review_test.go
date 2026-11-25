@@ -16,7 +16,7 @@ func TestPauseStopsBuiltInAppsUntilResume(t *testing.T) {
 		for _, name := range []string{"case-desk", "roundtable"} {
 			t.Run(map[bool]string{false: "sqlite", true: "postgres"}[pg]+"/"+name, func(t *testing.T) {
 				s := styleStore(t, pg)
-				if _, err := s.SelectStyle(ctx, "alice", name); err != nil {
+				if err := s.SavePlatform(ctx, "unit", []byte(fmt.Sprintf(`{"name":"unit","kind":"unit","title":"单位","miniapps":[{"name":%q,"open":true}]}`, name)), nil); err != nil {
 					t.Fatal(err)
 				}
 				check := func(want string, active bool) {
@@ -25,12 +25,12 @@ func TestPauseStopsBuiltInAppsUntilResume(t *testing.T) {
 					if err != nil || p.Style.Name != want || slices.ContainsFunc(p.Regions["nav"], func(c Component) bool { return c.Pack == name }) != active {
 						t.Fatal(p.Style, p.Regions["nav"], err)
 					}
-					pkg, enabled, err := s.StyleActivation(ctx, s.DB, "alice", name)
-					if err != nil || enabled != active || len(pkg.Manifest.Triggers) == 0 {
+					pkg, enabled, err := s.MiniappActivation(ctx, s.DB, "alice", name)
+					if err != nil || enabled != active || (active && len(pkg.Manifest.Triggers) == 0) {
 						t.Fatal(pkg.Manifest.Name, enabled, err)
 					}
 				}
-				check(name, true)
+				check("clean", true)
 				if _, err := s.SetUnitPaused(ctx, true); err != nil {
 					t.Fatal(err)
 				}
@@ -38,7 +38,7 @@ func TestPauseStopsBuiltInAppsUntilResume(t *testing.T) {
 				if _, err := s.SetUnitPaused(ctx, false); err != nil {
 					t.Fatal(err)
 				}
-				check(name, true)
+				check("clean", true)
 			})
 		}
 	}

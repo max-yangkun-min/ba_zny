@@ -219,21 +219,16 @@ func TestConcurrentRecordVersionsAndEvents(t *testing.T) {
 	}
 }
 
-func TestStyleRecordsSurviveSwitch(t *testing.T) {
+func TestMiniappRecordsSurvivePersonalHide(t *testing.T) {
 	for _, pg := range []bool{false, true} {
 		t.Run(fmt.Sprint(pg), func(t *testing.T) {
 			s, ps := fixture(t, pg)
 			ctx := context.Background()
-			packages, err := ps.List(ctx, "u")
+			app := ps.Miniapps["case-desk"]
+			app.Manifest.Name = "business"
+			ps.Miniapps["business"] = app
+			err := ps.SavePlatform(ctx, "unit", []byte(`{"name":"unit","kind":"unit","title":"单位","miniapps":[{"name":"business","open":true}]}`), nil)
 			if err != nil {
-				t.Fatal(err)
-			}
-			style := packages[0]
-			style.Manifest.Name = "business"
-			style.Manifest.Kind = "style"
-			style.Source = "builtin"
-			ps.Styles["business"] = style
-			if _, err = ps.SelectStyle(ctx, "u", "business"); err != nil {
 				t.Fatal(err)
 			}
 			if _, _, err = s.Upsert(ctx, "u", "business", "cases", "id", json.RawMessage(`{"title":"kept"}`)); err != nil {
@@ -250,9 +245,9 @@ func TestStyleRecordsSurviveSwitch(t *testing.T) {
 				}
 			}
 			if !found {
-				t.Fatal("active style data tools missing")
+				t.Fatal("active miniapp data tools missing")
 			}
-			if _, err = ps.SelectStyle(ctx, "u", "full"); err != nil {
+			if _, err = ps.SetMiniappHidden(ctx, "u", "business", true); err != nil {
 				t.Fatal(err)
 			}
 			if _, err = s.Query(ctx, "u", "business", "cases", nil, 100, 0); !errors.Is(err, packstate.ErrUnavailable) {
@@ -264,18 +259,18 @@ func TestStyleRecordsSurviveSwitch(t *testing.T) {
 			}
 			for _, source := range sources {
 				if source.ID == "pack:business/cases" {
-					t.Fatal("inactive style data tool remained")
+					t.Fatal("inactive miniapp data tool remained")
 				}
 			}
-			if _, err = ps.SelectStyle(ctx, "u", "business"); err != nil {
+			if _, err = ps.SetMiniappHidden(ctx, "u", "business", false); err != nil {
 				t.Fatal(err)
 			}
 			records, err := s.Query(ctx, "u", "business", "cases", nil, 100, 0)
 			if err != nil || len(records) != 1 || records[0].ID != "id" || records[0].Rev != 1 {
 				t.Fatal(err, records)
 			}
-			if _, err = s.Query(ctx, "other", "business", "cases", nil, 100, 0); err == nil {
-				t.Fatal("cross-user style read allowed")
+			if records, err = s.Query(ctx, "other", "business", "cases", nil, 100, 0); err != nil || len(records) != 0 {
+				t.Fatal("cross-user miniapp data leaked")
 			}
 		})
 	}
@@ -286,10 +281,11 @@ func TestClearSimulatedPreservesFormalRecordsAndOtherOwners(t *testing.T) {
 		t.Run(fmt.Sprint(pg), func(t *testing.T) {
 			s, ps := fixture(t, pg)
 			ctx := context.Background()
+			if err := ps.SavePlatform(ctx, "unit", []byte(`{"name":"unit","kind":"unit","title":"单位","miniapps":[{"name":"case-desk","open":true}]}`), nil); err != nil {
+				t.Fatal(err)
+			}
 			for _, user := range []string{"u", "v"} {
-				if _, err := ps.SelectStyle(ctx, user, "case-desk"); err != nil {
-					t.Fatal(err)
-				}
+
 				for _, item := range []struct{ id, data string }{{"simulation", `{"case_no":"模拟-001","simulated":true}`}, {"formal", `{"case_no":"正式-001","simulated":false}`}, {"unmarked", `{"case_no":"正式-002"}`}} {
 					if _, _, err := s.Upsert(ctx, user, "case-desk", "cases", item.id, json.RawMessage(item.data)); err != nil {
 						t.Fatal(err)
@@ -309,13 +305,13 @@ func TestClearSimulatedPreservesFormalRecordsAndOtherOwners(t *testing.T) {
 					t.Fatal(rows, err)
 				}
 			}
-			if _, err = ps.SelectStyle(ctx, "u", "clean"); err != nil {
+			if _, err = ps.SetMiniappHidden(ctx, "u", "case-desk", true); err != nil {
 				t.Fatal(err)
 			}
-			if _, err = s.ClearSimulated(ctx, "u", "case-desk", "cases"); !errors.Is(err, packstate.ErrStyleInactive) {
+			if _, err = s.ClearSimulated(ctx, "u", "case-desk", "cases"); !errors.Is(err, packstate.ErrMiniappInactive) {
 				t.Fatal(err)
 			}
-			if _, err = ps.SelectStyle(ctx, "u", "case-desk"); err != nil {
+			if _, err = ps.SetMiniappHidden(ctx, "u", "case-desk", false); err != nil {
 				t.Fatal(err)
 			}
 			rows, err := s.Query(ctx, "u", "case-desk", "cases", nil, 100, 0)

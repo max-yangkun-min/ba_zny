@@ -9,12 +9,13 @@ import {
   useUiStore,
 } from "@/agent"
 import { extractLatestPlanMessages } from "@/agent/components/plan"
-import { availableRightTabs, canRevealRightTab, rightTabPresentation, rightTabViews } from "@/agent/lib/right-tab-registry"
+import { availableRightTabs, canRevealRightTab, isPackRightTab, rightComponentId, rightTabPresentation, rightTabViews } from "@/agent/lib/right-tab-registry"
 import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
 import { FileAreaTabBar, type FileAreaTab } from "./FileAreaTabBar"
 import { Code, File, PanelRightOpen } from "lucide-react"
+import type { ProfileComponent } from "@blade-hq/agent-client"
 import type { ReactNode } from "react"
-import { Suspense, useDeferredValue, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { lazy, Suspense, useDeferredValue, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import {
   appDevBoardProjectQueryKey,
@@ -42,6 +43,29 @@ export {
 const { browser: BrowserMirror, phone: PhoneMirror, preview: PreviewPanel,
   "vibe-preview": AppDevPreviewPanel, "vibe-board": AppDevBoardPanel,
   "skill-test": SkillTestPanel, files: FilePreviewTab, situation: PlanPanel, outline: MessageOutlinePanel } = rightTabViews
+
+const PackFrame = lazy(() => import("@/components/pack/PackFrame").then((module) => ({ default: module.PackFrame })))
+
+function RightPackTab({ component, requested, visible, sessionId, onReady }: {
+  component: ProfileComponent
+  requested: boolean
+  visible: boolean
+  sessionId: string | null
+  onReady: (id: string) => void
+}) {
+  const [mounted, setMounted] = useState(requested)
+  useEffect(() => {
+    if (requested) setMounted(true)
+  }, [requested])
+  const id = component.id
+  const markReady = useCallback(() => onReady(id), [id, onReady])
+  if (!mounted && !requested && !visible) return null
+  return <div hidden={!visible} className="h-full min-h-0">
+    <Suspense fallback={<PanelLoading label="加载中..." />}>
+      <PackFrame component={component} sessionId={sessionId} onReady={requested ? markReady : undefined} />
+    </Suspense>
+  </div>
+}
 
 export interface ExtraTab {
   id: string
@@ -182,7 +206,11 @@ export function RightPanel({
     messages,
     isStreaming,
   })
+  const rightComponents = profile?.regions.right ?? []
+  const packTabs = rightComponents.filter(isPackRightTab)
+  const packTabLabels = new Map(packTabs.map((component) => [component.id, component.title]))
   const shouldHideEmptyPreview =
+    packTabs.length === 0 &&
     !hasPlan &&
     !hasSkillTest &&
     !isAppDev &&
@@ -210,7 +238,7 @@ export function RightPanel({
       hasExtraTabs, hasBrowserMirror, hasPhonePreview, agentUsedBrowser, agentBrowserActive,
       showBoard: Boolean(showAppDevBoard && activeSessionId && (isAppDev || appDevBoardProject)),
     }, extraTabs, profile)
-    return workspaceMode ? result.filter(([id]) => ["vibe-preview", "browser", "outline", "files", "board", "my-tasks", "git", "members"].includes(id)) : result
+    return workspaceMode ? result.filter(([id]) => profile?.regions.right?.some((component) => component.id === id && isPackRightTab(component)) || ["vibe-preview", "browser", "outline", "files", "board", "my-tasks", "git", "members"].includes(id)) : result
   }, [profile, workspaceMode, hasPlan, hasSkillTest, isAppDev, showAppDevBoard, extraTabs, activeSessionId,
     hasExtraTabs, hasBrowserMirror, hasPhonePreview, agentUsedBrowser, agentBrowserActive, appDevBoardProject])
 
@@ -224,19 +252,20 @@ export function RightPanel({
   const deferredTab = useDeferredValue(effectiveTab)
   const displayedTab = tabs.some(([id]) => id === deferredTab) ? deferredTab : effectiveTab
 
+  const canOpenInitialTab = Boolean(workspaceInitialTab && canRevealRightTab(workspaceInitialTab))
   // biome-ignore lint/correctness/useExhaustiveDependencies: activation id intentionally retriggers the requested tab
   useEffect(() => {
-    if (!workspaceInitialTab) return
+    if (!workspaceInitialTab || !canOpenInitialTab) return
     setTabState(workspaceInitialTab)
-  }, [setTabState, workspaceInitialTab, workspaceTabActivationId])
+  }, [setTabState, workspaceInitialTab, canOpenInitialTab, workspaceTabActivationId])
 
   const restoredRightTabRef = useRef(false)
   useEffect(() => {
-    if (restoredRightTabRef.current || workspaceInitialTab) return
+    if (restoredRightTabRef.current || workspaceInitialTab || !profile) return
     restoredRightTabRef.current = true
     const remembered = readStoredRightTab()
     if (remembered && remembered !== "browser") setTabState(remembered)
-  }, [setTabState, workspaceInitialTab])
+  }, [profile, setTabState, workspaceInitialTab])
 
   const isPlainChat = Boolean(activeSessionId) && !isAppDev && !hasSkillTest && !hasExtraTabs
   const { plainTabs, activePlainTab, handlePlainTabSelect } = usePlainFileAreaTab({
@@ -256,6 +285,34 @@ export function RightPanel({
 
   const deferredPlainTab = useDeferredValue(activePlainTab)
   const displayedPlainTab = plainTabs.includes(deferredPlainTab) ? deferredPlainTab : activePlainTab
+  const selectedPlainTab = localTab && packTabLabels.has(localTab)
+    ? localTab
+    : plainTabs.length ? activePlainTab : packTabs[0]?.id ?? activePlainTab
+  const orderedPlainTabs = rightComponents.flatMap((component) => isPackRightTab(component)
+    ? [component.id]
+    : plainTabs.filter((id) => rightComponentId(id === "board" ? "vibe-board" : id === "preview" ? "files" : id) === component.id))
+  // Preview and source remain distinct controls for the same file tab.
+  const plainTabPresentation = Object.fromEntries(orderedPlainTabs
+    .filter((id) => id !== "preview" && id !== "code")
+    .map((id) => [id, rightTabPresentation(profile, id === "board" ? "vibe-board" : id)]))
+  const requestedTabId = isPlainChat ? selectedPlainTab : effectiveTab
+  const requestedPackTab = packTabLabels.has(requestedTabId) ? requestedTabId : null
+  const [presentedTab, setPresentedTab] = useState<string | null>(null)
+  // Keep the last committed content during a switch between native and pack tabs.
+  const canKeepPresentedTab = presentedTab !== null && (isPlainChat
+    ? orderedPlainTabs.includes(presentedTab)
+    : tabs.some(([id]) => id === presentedTab))
+  const presentedPackTab = canKeepPresentedTab && packTabLabels.has(presentedTab) ? presentedTab : null
+  const shownPackTab = presentedPackTab ?? (canKeepPresentedTab ? null : requestedPackTab)
+  const deferredNativeTab = isPlainChat ? displayedPlainTab : displayedTab
+  const useRequestedNativeTab = shownPackTab !== null || presentedTab === requestedTabId || packTabLabels.has(deferredNativeTab)
+  const nativeTab = requestedPackTab
+    ? (shownPackTab ? null : presentedTab)
+    : (useRequestedNativeTab ? requestedTabId : deferredNativeTab)
+  // The ref runs when native content commits through Suspense, even if its wrapper is still hidden.
+  const commitNativeTab = useCallback((element: HTMLDivElement | null) => {
+    if (element) setPresentedTab(nativeTab)
+  }, [nativeTab])
 
   const actions = (
     <RightPanelActions
@@ -271,18 +328,24 @@ export function RightPanel({
   }
   if (tabs.length === 0 && !isPlainChat) return <div className="h-full" />
 
-  if (isPlainChat && activeSessionId) {
-    // Preview and source are separate modes of the same file tab.
-    const presentation = Object.fromEntries(plainTabs
-      .filter((id) => id !== "preview" && id !== "code")
-      .map((id) => [id, rightTabPresentation(profile, id === "board" ? "vibe-board" : id)]))
-    return (
-      <div className="flex h-full min-h-0 flex-col bg-background">
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      {isPlainChat ? (
         <FileAreaTabBar
-          tabs={plainTabs}
-          presentation={presentation}
-          activeTab={activePlainTab}
-          onSelect={handlePlainTabSelect}
+          tabs={orderedPlainTabs}
+          presentation={plainTabPresentation}
+          activeTab={selectedPlainTab}
+          onSelect={(next) => {
+            if (packTabLabels.has(next)) {
+              setTab(next)
+              return
+            }
+            const nativeTab = plainTabs.find((id) => id === next)
+            if (nativeTab) {
+              setLocalTab(null)
+              handlePlainTabSelect(nativeTab)
+            }
+          }}
           unreadTabs={[
             ...(unreadTabs.includes("files") ? (["preview"] as FileAreaTab[]) : []),
             ...(unreadTabs.includes("browser") ? (["browser"] as FileAreaTab[]) : []),
@@ -290,34 +353,7 @@ export function RightPanel({
           ]}
           actions={actions}
         />
-        <Suspense key={activeSessionId} fallback={<PanelLoading label="加载中..." />}><div className="min-h-0 flex-1">
-          {plainTabs.length === 0 ? null : displayedPlainTab === "outline" ? (
-            <MessageOutlinePanel key={activeSessionId} sessionId={activeSessionId} onLocate={compactLayout ? () => setRightPanelCollapsed(true) : undefined} />
-          ) : displayedPlainTab === "plan" ? (
-            <PlanPanel sessionId={activeSessionId} />
-          ) : displayedPlainTab === "board" ? (
-            <AppDevBoardPanel sessionId={activeSessionId} taskId={boardTaskId} />
-          ) : displayedPlainTab === "browser" ? (
-            <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
-          ) : displayedPlainTab === "phone" && activeSessionId ? (
-            <Suspense fallback={<PanelLoading label="加载手机画面..." />}>
-              <PhoneMirror key={activeSessionId} sessionId={activeSessionId} />
-            </Suspense>
-          ) : (
-            <FilePreviewTab
-              sessionId={activeSessionId}
-              compactLayout={compactLayout}
-              modeControlledByTabBar
-            />
-          )}
-        </div></Suspense>
-      </div>
-    )
-  }
-
-  return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
-      {workspaceMode ? (
+      ) : workspaceMode ? (
         <WorkspaceTabBar
           fileIcon={isAppDev ? Code : File}
           tabs={tabs}
@@ -337,52 +373,86 @@ export function RightPanel({
           actions={actions}
         />
       )}
-      <Suspense key={activeSessionId} fallback={<PanelLoading label="加载中..." />}><div className="min-h-0 flex-1">
-        {displayedTab === "preview" ? (
-          <PreviewPanel
-            sessionId={activeSessionId ?? undefined}
-            artifacts={artifacts}
-            activeIndex={activeIndex}
-            compactLayout={compactLayout}
-            appDevPreviewSessionId={isAppDev ? activeSessionId ?? undefined : undefined}
+      <div className="min-h-0 flex-1" hidden={shownPackTab === null}>
+        {packTabs.map((component) => (
+          <RightPackTab
+            key={component.id}
+            component={component}
+            requested={requestedPackTab === component.id}
+            visible={shownPackTab === component.id}
+            sessionId={activeSessionId ?? null}
+            onReady={setPresentedTab}
           />
-        ) : displayedTab === "outline" && activeSessionId ? (
-          <MessageOutlinePanel key={activeSessionId} sessionId={activeSessionId} onLocate={compactLayout ? () => setRightPanelCollapsed(true) : undefined} />
-        ) : displayedTab === "vibe-preview" && activeSessionId ? (
-          <AppDevPreviewPanel
-            sessionId={activeSessionId}
-            projectContext={projectMessageContext}
-          />
-        ) : displayedTab === "skill-test" ? (
-          <SkillTestPanel />
-        ) : displayedTab === "vibe-board" && showAppDevBoard && activeSessionId ? (
-          <AppDevBoardPanel sessionId={activeSessionId} taskId={boardTaskId} />
-        ) : displayedTab === "files" && activeSessionId ? (
-          <FilePreviewTab
-            sessionId={activeSessionId}
-            compactLayout={compactLayout}
-            appDevPreviewSessionId={isAppDev ? activeSessionId : undefined}
-          />
-        ) : displayedTab === "browser" && activeSessionId ? (
-          <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
-        ) : displayedTab === "phone" && activeSessionId ? (
-          <Suspense fallback={<PanelLoading label="加载手机画面..." />}>
-            <PhoneMirror key={activeSessionId} sessionId={activeSessionId} />
+        ))}
+      </div>
+      {nativeTab !== null && (
+        <div hidden={shownPackTab !== null} className="flex min-h-0 flex-1 flex-col">
+          <Suspense key={activeSessionId} fallback={<PanelLoading label={nativeTab === "phone" ? "加载手机画面..." : "加载中..."} />}>
+            <div className="min-h-0 flex-1" ref={commitNativeTab}>
+              {isPlainChat && activeSessionId ? (
+                plainTabs.length === 0 ? null : nativeTab === "outline" ? (
+                    <MessageOutlinePanel key={activeSessionId} sessionId={activeSessionId} onLocate={compactLayout ? () => setRightPanelCollapsed(true) : undefined} />
+                  ) : nativeTab === "plan" ? (
+                    <PlanPanel sessionId={activeSessionId} />
+                  ) : nativeTab === "board" ? (
+                    <AppDevBoardPanel sessionId={activeSessionId} taskId={boardTaskId} />
+                  ) : nativeTab === "browser" ? (
+                    <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
+                  ) : nativeTab === "phone" && activeSessionId ? (
+                    <PhoneMirror key={activeSessionId} sessionId={activeSessionId} />
+                  ) : (
+                    <FilePreviewTab
+                      sessionId={activeSessionId}
+                      compactLayout={compactLayout}
+                      modeControlledByTabBar
+                    />
+                  )
+              ) : (
+                nativeTab === "preview" ? (
+                  <PreviewPanel
+                    sessionId={activeSessionId ?? undefined}
+                    artifacts={artifacts}
+                    activeIndex={activeIndex}
+                    compactLayout={compactLayout}
+                    appDevPreviewSessionId={isAppDev ? activeSessionId ?? undefined : undefined}
+                  />
+                ) : nativeTab === "outline" && activeSessionId ? (
+                  <MessageOutlinePanel key={activeSessionId} sessionId={activeSessionId} onLocate={compactLayout ? () => setRightPanelCollapsed(true) : undefined} />
+                ) : nativeTab === "vibe-preview" && activeSessionId ? (
+                  <AppDevPreviewPanel
+                    sessionId={activeSessionId}
+                    projectContext={projectMessageContext}
+                  />
+                ) : nativeTab === "skill-test" ? (
+                  <SkillTestPanel />
+                ) : nativeTab === "vibe-board" && showAppDevBoard && activeSessionId ? (
+                  <AppDevBoardPanel sessionId={activeSessionId} taskId={boardTaskId} />
+                ) : nativeTab === "files" && activeSessionId ? (
+                  <FilePreviewTab
+                    sessionId={activeSessionId}
+                    compactLayout={compactLayout}
+                    appDevPreviewSessionId={isAppDev ? activeSessionId : undefined}
+                  />
+                ) : nativeTab === "browser" && activeSessionId ? (
+                  <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
+                ) : nativeTab === "phone" && activeSessionId ? (
+                  <PhoneMirror key={activeSessionId} sessionId={activeSessionId} />
+                ) : extraTabs?.find((t) => t.id === nativeTab) ? (
+                  extraTabs.find((t) => t.id === nativeTab)!.render()
+                ) : activeSessionId ? (
+                  <PlanPanel sessionId={activeSessionId} />
+                ) : (
+                  <EmptyState
+                    icon={PanelRightOpen}
+                    title="选择一个会话"
+                    description="右侧会显示规划进度和文件预览。"
+                  />
+                )
+              )}
+            </div>
           </Suspense>
-        ) : extraTabs?.find((t) => t.id === displayedTab) ? (
-          <Suspense fallback={<PanelLoading label="加载中..." />}>
-            {extraTabs.find((t) => t.id === displayedTab)!.render()}
-          </Suspense>
-        ) : activeSessionId ? (
-          <PlanPanel sessionId={activeSessionId} />
-        ) : (
-          <EmptyState
-            icon={PanelRightOpen}
-            title="选择一个会话"
-            description="右侧会显示规划进度和文件预览。"
-          />
-        )}
-      </div></Suspense>
+        </div>
+      )}
     </div>
   )
 }

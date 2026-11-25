@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 245 个公开声明。
+共 251 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -251,7 +251,7 @@ getContext: () => Record<string, unknown> | Promise<Record<string, unknown>>
 ## `attachPackPageBridge` (function)
 
 ```ts
-attachPackPageBridge: (options: { client: BladeClient; frame: Window; pack: string; collections: readonly string[]; openSession: (sessionId: string) => void; host?: Window; }) => () => void
+attachPackPageBridge: (options: { client: BladeClient; frame: Window; pack: string; collections: readonly string[]; openSession: (sessionId: string) => void; sessions?: PackPageSessions; openPage?: (target: string) => boolean; host?: Window; }) => () => void
 ```
 
 ## `AuthResource` (class)
@@ -300,7 +300,7 @@ userMessage: MountRenderer<{ message: ChatMessage; }> | undefined
 
 ```ts
 actionOrigins: ActionOriginsResource
-admin: { readonly unit: UnitResource; readonly styles: UnitStylesResource; }
+admin: { readonly unit: UnitResource; readonly styles: UnitStylesResource; readonly miniapps: UnitMiniappsResource; }
 auth: AuthResource
 blob: (method: HttpMethod, path: string) => Promise<Blob>
 buildAuthedUrl: (path: string) => string
@@ -1383,7 +1383,7 @@ digest: string
 enabled: boolean
 files: Record<string, string>
 manifest: PackManifest
-source: "builtin" | "style"
+source: "builtin" | "style" | "miniapp"
 ```
 
 ## `isBrowserDisabledError` (function)
@@ -1449,6 +1449,35 @@ export type MessageContentPart = TextContentPart | ImageUrlContentPart | FileCon
 
 ```ts
 export type MessageRef = PluginRef | SkillRef
+```
+
+## `MiniappSummary` (interface)
+
+```ts
+hidden_by_me: boolean
+icon: string | undefined
+name: string
+nav: string | undefined
+right: string | undefined
+title: string
+```
+
+## `MiniappUploadPreview` (interface)
+
+```ts
+builtin: boolean
+collections: string[]
+has_commands: boolean
+hidden_by_me: boolean
+icon: string | undefined
+name: string
+nav: string | undefined
+persona: string | undefined
+right: string | undefined
+summary: string | undefined
+title: string
+triggers: string[]
+warnings: string[]
 ```
 
 ## `ModelCatalog` (interface)
@@ -1567,6 +1596,7 @@ collections: { name: string; title?: string; fields: Record<string, string>; }[]
 components: ProfileComponent[] | undefined
 default_style: string | undefined
 hooks: Record<string, unknown[]> | undefined
+icon: string | undefined
 kind: "style" | "unit" | "miniapp" | undefined
 layout: PackLayoutOperation[] | undefined
 limits: { daily_wakeups: number; consecutive_event_turns: number; } | undefined
@@ -1583,6 +1613,13 @@ triggers: { id: string; on: string; function: string; deliver: Record<string, un
 version: string
 ```
 
+## `PackPageSessions` (interface)
+
+```ts
+create: (input: { tag?: string; title?: string; request_id?: string; }, signal: AbortSignal) => Promise<{ session_id: string; }>
+send: (sessionId: string, message: string, signal: AbortSignal, requestId?: string) => Promise<boolean>
+```
+
 ## `PackProfile` (interface)
 
 ```ts
@@ -1590,6 +1627,7 @@ adjustments: ProfileAdjustment[]
 agent: { hooks: { pack: string; hooks: Record<string, unknown[]>; }[]; persona: { pack: string; text: string; }[]; collections: { pack: string; name: string; title?: string; fields: Record<string, string>; }[]; }
 appearance: StyleAppearance
 hidden: string[]
+miniapps: MiniappSummary[] | undefined
 packs: { name: string; version: string; title: string; }[]
 regions: Record<string, ProfileComponent[]>
 strings: Record<string, string> | undefined
@@ -1625,11 +1663,21 @@ onChanged: (pack: string, collection: string, listener: () => void) => () => voi
 upsert: (pack: string, collection: string, data: PackRecord["data"], id?: string) => Promise<PackRecord>
 ```
 
+## `PackSessionStatus` (interface)
+
+```ts
+last_reply: { text: string; at: string; } | undefined
+state: "running" | "idle" | "waiting_input"
+tag: string | undefined
+title: string
+```
+
 ## `PacksResource` (class)
 
 ```ts
 applyLayout: (ops: PersonalLayoutOperation[]) => Promise<PackProfile>
 clearSimulated: (name: string, collection: string, init?: RequestInit) => Promise<{ deleted: number; }>
+createSession: (name: string, input: { tag?: string; title?: string; request_id?: string; }, init?: RequestInit) => Promise<{ session_id: string; }>
 emitEvent: (name: string, input: { type: string; payload: unknown; dedupe_key: string; }, init?: RequestInit) => Promise<PackEvent>
 event: (name: string, id: string, init?: RequestInit) => Promise<PackEvent>
 file: (name: string, path: string, init?: RequestInit) => Promise<string>
@@ -1638,6 +1686,9 @@ list: () => Promise<{ items: InstalledPack[]; }>
 records: PackRecordsResource
 reset: () => Promise<PackProfile>
 sessionByTag: (name: string, tag: string, init?: RequestInit) => Promise<{ session_id: string; }>
+sessionMembership: (name: string, sessionId: string, init?: RequestInit) => Promise<{ session_id: string; }>
+sessionStatus: (name: string, sessionId: string, init?: RequestInit) => Promise<PackSessionStatus>
+setMiniappHidden: (name: string, hidden: boolean) => Promise<PackProfile>
 ```
 
 ## `PaginatedSessionsResult` (interface)
@@ -1800,6 +1851,12 @@ label: string
 plugin: string
 provider: "plugin"
 server: string
+```
+
+## `postPackPageContext` (function)
+
+```ts
+postPackPageContext: (client: BladeClient, frame: Window, pack: string, sessionId: string | null, signal: AbortSignal) => Promise<void>
 ```
 
 ## `ProfileAdjustment` (interface)
@@ -2581,10 +2638,19 @@ hidden: string[] | undefined
 style: boolean | undefined
 ```
 
+## `UnitMiniappsResource` (class)
+
+```ts
+preview: (input: string, init?: RequestInit) => Promise<MiniappUploadPreview>
+remove: (name: string, init?: RequestInit) => Promise<{ ok: boolean; }>
+upload: (input: string, init?: RequestInit) => Promise<{ ok: boolean; }>
+```
+
 ## `UnitOverview` (interface)
 
 ```ts
 brand_settings_url: string | undefined
+miniapps: MiniappUploadPreview[] | undefined
 paused: boolean
 settings: PackManifest
 styles: AdminSkinSummary[]

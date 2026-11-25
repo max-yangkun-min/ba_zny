@@ -1192,3 +1192,23 @@ deployment's legacy navigation was imported into a unit package.
 
 `UnitLibraryResource.upload` and each entry in `UnitOverview.library` can
 return `warnings` from the style manifest.
+
+### 包页面与对话
+
+包页面在沙盒里通过 `blade:pack:request` 发起请求。宿主用 `attachPackPageBridge` 绑定包和 iframe，并可提供 `PackPageSessions` 里的 `create`、`send` 和宿主的 `openPage`。发送适配器通过宿主正常的 `AgentSession.send` 链路提交，收到中止信号时停止等待和重试。
+
+| 方法 | 参数 | 返回 |
+| --- | --- | --- |
+| `session.create` | `tag?`、`title?`、`message?`、`request_id?` | `{ session_id }`，同一标签复用已就绪的对话 |
+| `session.send` | `session_id`、`message`、`request_id?` | `{ accepted: true }`，输入已被发送链路接受，执行结果可用 `session.status` 查询 |
+| `session.status` | `session_id` | `{ state, title, tag?, last_reply? }`，`tag` 只包含该包已有的显式对话标签，响应类型为 `PackSessionStatus` |
+| `session.open` | `session_id` | `{ session_id }`，同时打开原生聊天 |
+| `nav.open` | `target` | `{ opened: true }`，目标为宿主允许打开的组件 ID |
+
+使用 `request_id` 时，包页面应保存这个键和原始输入，并在页面重载或回包丢失后原样重试。键最多 128 个 Unicode 字符。内置 Web 将账号和包纳入键的作用域，再交给共享发送链路。自定义宿主的 `PackPageSessions.send` 收到原始键作为第四个参数，也应按账号和包固定 `AgentSession.send` 的 `requestId`。无标签的 `session.create` 使用这个键派生私有标签。包页面提交的是普通消息，内置 Web 按会话已持久化的模式执行，原生提问等待结束后才继续消费队列。
+
+`blade:pack:context` 消息的 `session_id` 只包含服务端确认归属当前账号和包的对话，无法确认时为 `null`。宿主可通过 `postPackPageContext(client, frame, pack, sessionId, signal)` 推送，并在切换对话或卸载页面时取消旧查询。`session.send`、`session.status` 和 `session.open` 对归属范围外的对话统一返回「对话不存在」。
+
+管理员可通过 `client.admin.miniapps.preview(file)` 查看小程序的新增入口、数据表、助手身份、自动触发和忽略项，随后用 `upload(file)` 安装或更新。开放状态和顺序通过 `client.admin.unit.patch({ miniapps }, version)` 保存。移除保留对话和业务数据。成员用 `client.packs.setMiniappHidden(name, true)` 关闭该入口和针对自己的自动触发，传 `false` 恢复。
+
+`UnitMiniappsResource` 的上传预览返回 `MiniappUploadPreview`，包含安装提示和忽略项。`PackProfile.miniapps` 使用 `MiniappSummary` 表达当前成员的可用入口和隐藏状态。

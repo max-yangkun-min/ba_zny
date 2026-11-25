@@ -1,5 +1,5 @@
 import type { BladeClient } from "../blade-client"
-import type { PackManifest, StyleAppearance } from "./profile"
+import type { MiniappSummary, PackManifest, StyleAppearance } from "./profile"
 
 export interface UnitLocks {
   style?: boolean
@@ -37,7 +37,18 @@ export interface SkinUploadPreview {
   appearance: StyleAppearance
 }
 
+export interface MiniappUploadPreview extends MiniappSummary {
+  summary?: string
+  builtin: boolean
+  persona?: string
+  collections: string[]
+  triggers: string[]
+  has_commands: boolean
+  warnings: string[]
+}
+
 export interface UnitOverview {
+  miniapps?: MiniappUploadPreview[]
   settings: PackManifest
   version: string
   paused: boolean
@@ -125,5 +136,23 @@ export class UnitStylesResource {
 
   remove(name: string, init?: RequestInit): Promise<{ ok: boolean }> {
     return this.client.jsonFromInit(`${adminStylesPath}/${encodeURIComponent(name)}`, { ...init, method: "DELETE" })
+  }
+}
+
+const adminMiniappsPath = "/api/admin/miniapps"
+
+export class UnitMiniappsResource {
+  constructor(private readonly client: BladeClient) {}
+
+  preview(input: string, init?: RequestInit): Promise<MiniappUploadPreview> {
+    return this.client.jsonFromInit(`${adminMiniappsPath}?dry_run=1`, { ...init, method: "POST", body: input })
+  }
+
+  upload(input: string, init?: RequestInit): Promise<{ ok: boolean }> {
+    return this.client.jsonFromInit(adminMiniappsPath, { ...init, method: "POST", body: input })
+  }
+
+  remove(name: string, init?: RequestInit): Promise<{ ok: boolean }> {
+    return this.client.jsonFromInit(`${adminMiniappsPath}/${encodeURIComponent(name)}`, { ...init, method: "DELETE" })
   }
 }

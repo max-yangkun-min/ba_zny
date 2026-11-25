@@ -46,7 +46,7 @@ import pytest
     ids=["mail-id", "bash-send-id", "redacted-retry", "read-only"],
 )
 def test_confidentiality_hook(tool, args, denied):
-    path = Path(__file__).parents[1] / "builtin/packs/styles/case-desk/pack.json"
+    path = Path(__file__).parents[1] / "builtin/packs/miniapps/case-desk/pack.json"
     manifest = json.loads(path.read_text())
     rule = manifest["hooks"]["PreToolUse"][0]
     assert re.search(rule["matcher"], tool), "style matcher misses the runtime tool name"

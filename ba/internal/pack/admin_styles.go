@@ -44,6 +44,9 @@ func (s *Store) PreviewStyle(ctx context.Context, input PackageInput) (SkinUploa
 	if err != nil {
 		return out, err
 	}
+	if err := s.checkPlatformNameAvailable(ctx, s.DB, "style", m.Name); err != nil {
+		return out, err
+	}
 	base := s.base()
 	unit, err := s.unitInstall(ctx, s.DB)
 	if err != nil {

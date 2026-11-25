@@ -124,6 +124,10 @@ var routes = append(cloneRoutes(unitRoutes), []route{
 	{path: packRecordsPath, methods: []string{http.MethodGet, http.MethodPost}},
 	{path: packRecordPath, methods: []string{http.MethodDelete}},
 	{path: packSessionByTagPath, methods: []string{http.MethodGet}},
+	{path: memberMiniappPath, methods: []string{http.MethodPut}},
+	{path: packSessionMembershipPath, methods: []string{http.MethodGet}},
+	{path: packSessionCreatePath, methods: []string{http.MethodPost}},
+	{path: packSessionStatusPath, methods: []string{http.MethodGet}},
 	{path: subaccountsPath, methods: []string{http.MethodGet, http.MethodPost}},
 	{path: subaccountCredentialPath, methods: []string{http.MethodPost}},
 	{path: daemonWSPath, methods: []string{http.MethodGet}},
@@ -974,7 +978,7 @@ func Run(args []string) error {
 	// Pack event planning starts compilation on the first function call.
 	packfn.SetCacheDir(filepath.Join(configuration.Workspace, ".packfn-cache"))
 	packEventStore := packevents.Store{Store: packstate.Store{DB: database, Postgres: driver == sessions.PostgreSQL, Packs: packStore}}
-	packEventHTTP := &packEventService{store: packEventStore, auth: authClient}
+	packEventHTTP := &packEventService{workspace: configuration.Workspace, store: packEventStore, auth: authClient}
 	packRecordStore := packrecords.Store{Store: packEventStore.Store}
 	packRecordHTTP := &packRecordHandler{store: packRecordStore, auth: authClient}
 	pluginInternal.PackSources = packRecordStore.Sources
@@ -1411,14 +1415,18 @@ func Run(args []string) error {
 			activeRoutes[i].handler = exportHandler.PublicImagesHandler(configuration.Workspace)
 		case "/api/share/{token}":
 			activeRoutes[i].handler = exportHandler.PublicShareHandler()
-		case stylesPath, styleSelectPath, stylesPath + "/reset", styleFilesPath, profilePath, packsPath, packsPath + "/layout", packsPath + "/reset", packFilesPath:
+		case stylesPath, styleSelectPath, stylesPath + "/reset", styleFilesPath, profilePath, packsPath, packsPath + "/layout", packsPath + "/reset", packFilesPath, memberMiniappPath:
 			activeRoutes[i].handler = packHTTP
 		case packHookPath:
 			activeRoutes[i].handler = http.HandlerFunc(packEventHTTP.serveHook)
 		case packHookKeyPath:
 			activeRoutes[i].handler = http.HandlerFunc(packEventHTTP.hookKeyHandler)
-		case packEventsPath, packEventPath, packSessionByTagPath:
+		case packEventsPath, packEventPath, packSessionByTagPath, packSessionMembershipPath:
 			activeRoutes[i].handler = packEventHTTP
+		case packSessionCreatePath:
+			activeRoutes[i].handler = auth.RequireAuthenticated(authClient, http.HandlerFunc(packEventHTTP.createSession))
+		case packSessionStatusPath:
+			activeRoutes[i].handler = auth.RequireAuthenticated(authClient, http.HandlerFunc(packEventHTTP.sessionStatus))
 		case packRecordsPath, packRecordPath, packSimulatedRecordsPath:
 			activeRoutes[i].handler = packRecordHTTP
 		case userPreferencesPath:

@@ -141,6 +141,11 @@ export function useAgentAppearanceQuery(): { appearance: AgentAppearance; isPend
   return { appearance: selectAgentAppearance(data ?? EMPTY_PUBLIC_CONFIG), isPending }
 }
 
+export function useCachedProductName(): string {
+  const { data } = useQuery({ ...publicConfigQueryOptions, enabled: false })
+  return nonEmpty(data?.values.product_name, DEFAULT_AGENT_APPEARANCE.productName)
+}
+
 export function useEffectivePublicConfig(): PublicConfig {
   const userId = useAuthStore((state) => state.user?.id)
   const query = useQuery({ queryKey: ["effective-config", userId], queryFn: async () => normalizePublicConfig(await apiFetch<PublicConfigResponse>("/api/config/effective")), enabled: Boolean(userId), staleTime: PUBLIC_CONFIG_REFRESH_INTERVAL, retry: shouldRetryPublicConfig })

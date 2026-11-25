@@ -227,3 +227,38 @@ func extensionSurvivesMissingAnchor(t *testing.T, s *Store, op string) {
 		t.Fatal("page lost when anchor hidden", err, nav)
 	}
 }
+
+func TestMiniappRightPageAndPersonalChoice(t *testing.T) {
+	for _, mode := range []string{"sqlite", "postgres"} {
+		t.Run(mode, func(t *testing.T) {
+			store := styleStore(t, mode == "postgres")
+			ctx := context.Background()
+			raw := []byte(`{"name":"right-app","kind":"miniapp","title":"工作台","version":"1","components":[{"id":"right-app.board","kind":"iframe","entry":"board.html","title":"工作台","regions":["right"]}],"layout":[{"op":"hide","target":"right.files"}]}`)
+			if err := store.SavePlatform(ctx, "miniapp", raw, map[string]string{"board.html": "<h1>工作台</h1>"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.SavePlatform(ctx, "unit", []byte(`{"name":"unit","kind":"unit","title":"单位","miniapps":[{"name":"right-app","open":true}]}`), nil); err != nil {
+				t.Fatal(err)
+			}
+			visible := func(p Profile, id string) bool {
+				return slices.ContainsFunc(p.Regions["right"], func(c Component) bool { return c.ID == id })
+			}
+			initial, err := store.Profile(ctx, "alice")
+			if err != nil || !visible(initial, "right-app.board") || !visible(initial, "right.files") {
+				t.Fatal(initial.Regions["right"], err)
+			}
+			hidden, err := store.SetMiniappHidden(ctx, "alice", "right-app", true)
+			if err != nil || visible(hidden, "right-app.board") || len(hidden.Miniapps) != 1 || !hidden.Miniapps[0].HiddenByMe {
+				t.Fatal(hidden.Miniapps, err)
+			}
+			other, err := store.Profile(ctx, "bob")
+			if err != nil || !visible(other, "right-app.board") {
+				t.Fatal(other.Miniapps, err)
+			}
+			restored, err := store.SetMiniappHidden(ctx, "alice", "right-app", false)
+			if err != nil || !reflect.DeepEqual(restored.Regions["right"], initial.Regions["right"]) {
+				t.Fatal(err, restored.Regions["right"])
+			}
+		})
+	}
+}

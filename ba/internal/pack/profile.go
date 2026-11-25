@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 const MaxPackageBytes = 2 << 20
@@ -116,28 +117,36 @@ type MiniappSetting struct {
 	Open bool   `json:"open"`
 }
 
+type CopyDefinition struct {
+	Text     string `json:"text"`
+	Hideable bool   `json:"hideable"`
+}
+
 type Manifest struct {
-	Styles       *StyleSettings        `json:"styles,omitempty"`
-	Miniapps     []MiniappSetting      `json:"miniapps,omitempty"`
-	DefaultStyle string                `json:"default_style,omitempty"`
-	Locks        *Locks                `json:"locks,omitempty"`
-	Strings      map[string]string     `json:"strings,omitempty"`
-	Kind         string                `json:"kind,omitempty"`
-	Summary      string                `json:"summary,omitempty"`
-	Preview      string                `json:"preview,omitempty"`
-	Appearance   *Appearance           `json:"appearance,omitempty"`
-	Name         string                `json:"name"`
-	Version      string                `json:"version"`
-	Title        string                `json:"title"`
-	Layout       []Operation           `json:"layout,omitempty"`
-	Components   []Component           `json:"components,omitempty"`
-	Regions      map[string][]string   `json:"regions,omitempty"`
-	Persona      string                `json:"persona,omitempty"`
-	Hooks        map[string][]HookRule `json:"hooks,omitempty"`
-	Collections  []Collection          `json:"collections,omitempty"`
-	Triggers     []Trigger             `json:"triggers,omitempty"`
-	Limits       *Limits               `json:"limits,omitempty"`
-	Warnings     []string              `json:"-"`
+	Ignored         []string `json:"ignored,omitempty"`
+	Icon            string   `json:"icon,omitempty"`
+	copyDefinitions map[string]CopyDefinition
+	Styles          *StyleSettings        `json:"styles,omitempty"`
+	Miniapps        []MiniappSetting      `json:"miniapps,omitempty"`
+	DefaultStyle    string                `json:"default_style,omitempty"`
+	Locks           *Locks                `json:"locks,omitempty"`
+	Strings         map[string]string     `json:"strings,omitempty"`
+	Kind            string                `json:"kind,omitempty"`
+	Summary         string                `json:"summary,omitempty"`
+	Preview         string                `json:"preview,omitempty"`
+	Appearance      *Appearance           `json:"appearance,omitempty"`
+	Name            string                `json:"name"`
+	Version         string                `json:"version"`
+	Title           string                `json:"title"`
+	Layout          []Operation           `json:"layout,omitempty"`
+	Components      []Component           `json:"components,omitempty"`
+	Regions         map[string][]string   `json:"regions,omitempty"`
+	Persona         string                `json:"persona,omitempty"`
+	Hooks           map[string][]HookRule `json:"hooks,omitempty"`
+	Collections     []Collection          `json:"collections,omitempty"`
+	Triggers        []Trigger             `json:"triggers,omitempty"`
+	Limits          *Limits               `json:"limits,omitempty"`
+	Warnings        []string              `json:"-"`
 }
 type Package struct {
 	storedName string
@@ -172,6 +181,7 @@ type Adjustment struct {
 	Region  string `json:"region"`
 }
 type Profile struct {
+	Miniapps    []MiniappSummary       `json:"miniapps,omitempty"`
 	StyleLocked bool                   `json:"style_locked,omitempty"`
 	Strings     map[string]string      `json:"strings,omitempty"`
 	Adjustments []Adjustment           `json:"adjustments"`
@@ -193,20 +203,35 @@ func FilePath(p string) bool {
 }
 
 func ReadStoredManifest(raw []byte) (Manifest, error) {
-	m, _, err := decodeManifest(raw)
+	m, _, err := decodeManifest(raw, false)
 	return m, err
 }
 
-func decodeManifest(raw []byte) (Manifest, map[string]json.RawMessage, error) {
+func decodeManifest(raw []byte, builtin bool) (Manifest, map[string]json.RawMessage, error) {
 	var m Manifest
-	if err := json.Unmarshal(raw, &m); err != nil {
+	wire := struct {
+		*Manifest
+		Copy json.RawMessage `json:"strings"`
+	}{Manifest: &m}
+	if err := json.Unmarshal(raw, &wire); err != nil {
 		return m, nil, fmt.Errorf("百变包清单格式错误: %w", err)
+	}
+	if len(wire.Copy) > 0 {
+		var err error
+		if builtin && m.Name == "original" && m.Kind == "" {
+			err = json.Unmarshal(wire.Copy, &m.copyDefinitions)
+		} else {
+			err = json.Unmarshal(wire.Copy, &m.Strings)
+		}
+		if err != nil {
+			return m, nil, fmt.Errorf("百变包文案格式错误: %w", err)
+		}
 	}
 	var fields map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &fields)
 	for key := range fields {
 		switch key {
-		case "styles", "miniapps", "default_style", "locks", "strings", "kind", "summary", "preview", "appearance", "landing", "brand", "name", "version", "title", "layout", "components", "regions", "persona", "hooks", "collections", "triggers", "limits":
+		case "icon", "ignored", "styles", "miniapps", "default_style", "locks", "strings", "kind", "summary", "preview", "appearance", "landing", "brand", "name", "version", "title", "layout", "components", "regions", "persona", "hooks", "collections", "triggers", "limits":
 		default:
 			m.Warnings = append(m.Warnings, "未知字段已忽略: "+key)
 		}
@@ -249,9 +274,12 @@ func Parse(raw []byte, files map[string]string, trust Trust) (Manifest, error) {
 	if err := ValidateManifestKeys(raw); err != nil {
 		return m, fmt.Errorf("百变包清单格式错误: %w", err)
 	}
-	m, fields, err := decodeManifest(raw)
+	m, fields, err := decodeManifest(raw, builtin)
 	if err != nil {
 		return m, err
+	}
+	if m.Name == "original" && (!builtin || m.Kind != "") {
+		return m, fmt.Errorf("名称 original 供内置原版使用")
 	}
 	if !validName(m.Name) || (m.Kind != "unit" && strings.TrimSpace(m.Version) == "") || len(m.Version) > 100 || m.Title == "" {
 		return m, fmt.Errorf("请填写有效的包名称、版本和标题")
@@ -441,7 +469,7 @@ func ignoredManifestFields(kind string, fields map[string]json.RawMessage) []str
 	case "unit":
 		allowed = append(allowed, "components", "strings", "default_style", "locks", "styles", "miniapps")
 	case "miniapp":
-		allowed = append(allowed, "components", "summary", "persona", "hooks", "collections", "triggers", "limits")
+		allowed = append(allowed, "components", "summary", "icon", "persona", "hooks", "collections", "triggers", "limits")
 	default:
 		allowed = append(allowed, "appearance", "preview", "summary")
 	}
@@ -462,10 +490,9 @@ func applyManifestScope(m Manifest, fields map[string]json.RawMessage, builtin b
 				return m, fmt.Errorf("内置包不能声明 %s", key)
 			}
 		}
-		// Keep the existing case and roundtable apps until PR-C moves them.
-		if m.Kind == "style" && m.Name != "case-desk" && m.Name != "roundtable" {
+		if m.Name != "original" && m.Kind != "" {
 			if ignored := ignoredManifestFields(m.Kind, fields); len(ignored) > 0 {
-				return m, fmt.Errorf("内置皮肤包含超出范围的字段: %s", strings.Join(ignored, "、"))
+				return m, fmt.Errorf("内置包包含超出范围的字段: %s", strings.Join(ignored, "、"))
 			}
 		}
 	} else {
@@ -475,7 +502,7 @@ func applyManifestScope(m Manifest, fields map[string]json.RawMessage, builtin b
 				delete(fields, key)
 			}
 			var err error
-			m, _, err = decodeManifest(mustJSON(fields))
+			m, _, err = decodeManifest(mustJSON(fields), false)
 			if err != nil {
 				return m, err
 			}
@@ -487,10 +514,28 @@ func applyManifestScope(m Manifest, fields map[string]json.RawMessage, builtin b
 	if m.Name == "original" {
 		return m, nil
 	}
-	legacyBuiltinApp := builtin && (m.Name == "case-desk" || m.Name == "roundtable")
+	if m.Kind == "miniapp" {
+		if m.Icon != "" && !namePattern.MatchString(m.Icon) {
+			return m, fmt.Errorf("小程序图标名称无效")
+		}
+		seen := map[string]bool{}
+		for _, c := range m.Components {
+			if c.Kind != "iframe" {
+				continue
+			}
+			region := c.Regions[0]
+			if seen[region] {
+				return m, fmt.Errorf("小程序每个区域最多放置一个页面: %s", region)
+			}
+			seen[region] = true
+		}
+		if len(seen) == 0 {
+			return m, fmt.Errorf("小程序须提供一个导航或右侧页面")
+		}
+	}
 	ignoreOperation := func(op Operation) bool {
 		return (op.Op == "set" && m.Kind != "unit") || m.Kind == "miniapp" ||
-			(op.Op == "add" && m.Kind == "style" && !legacyBuiltinApp)
+			(op.Op == "add" && m.Kind == "style")
 	}
 	ignoreComponent := func(c Component) bool {
 		unitEntry := c.Kind == "link" || c.Kind == "action"
@@ -515,6 +560,35 @@ func applyManifestScope(m Manifest, fields map[string]json.RawMessage, builtin b
 	m.Layout = slices.DeleteFunc(m.Layout, ignoreOperation)
 	m.Components = slices.DeleteFunc(m.Components, ignoreComponent)
 	return m, nil
+}
+
+// Original copy definitions are also used when projecting stored manifests,
+// whose raw values are retained for export and validation warnings.
+func (m Manifest) validatedCopy(definitions map[string]CopyDefinition) Manifest {
+	if len(m.Strings) == 0 {
+		return m
+	}
+	valid := make(map[string]string, len(m.Strings))
+	var warnings []string
+	for key, value := range m.Strings {
+		def, ok := definitions[key]
+		switch {
+		case !ok:
+			warnings = append(warnings, "未知文案键已忽略: "+key)
+		case value == "" && !def.Hideable:
+			warnings = append(warnings, "此文案不可隐藏，已忽略空值: "+key)
+		case utf8.RuneCountInString(value) > 500:
+			warnings = append(warnings, "文案超过 500 字符，已忽略: "+key)
+		default:
+			valid[key] = value
+		}
+	}
+	slices.Sort(warnings)
+	m.Strings = valid
+	if len(warnings) > 0 {
+		m.Warnings = append(slices.Clone(m.Warnings), warnings...)
+	}
+	return m
 }
 
 func Resolve(original Manifest, packages []Package) Profile {
@@ -590,8 +664,8 @@ func resolve(original Manifest, packages []Package) Profile {
 		}
 	}
 	packages = slices.Clone(packages)
-	order := map[string]int{"unit": -1, "builtin": 0, "style": 0, "fixture": 1, "user": 2}
-	sort.Slice(packages, func(i, j int) bool {
+	order := map[string]int{"unit": -1, "builtin": 0, "style": 0, "fixture": 1, "miniapp": 1, "user": 2}
+	sort.SliceStable(packages, func(i, j int) bool {
 		a, b := packages[i], packages[j]
 		// Account adjustments always run after every other user package.
 		aLast, bLast := a.Source == "user" && strings.HasPrefix(a.Manifest.Name, "my-layout."), b.Source == "user" && strings.HasPrefix(b.Manifest.Name, "my-layout.")
@@ -600,6 +674,12 @@ func resolve(original Manifest, packages []Package) Profile {
 		}
 		if order[a.Source] != order[b.Source] {
 			return order[a.Source] < order[b.Source]
+		}
+		if a.Source == "miniapp" || b.Source == "miniapp" {
+			if a.Source != b.Source {
+				return a.Source < b.Source
+			}
+			return false
 		}
 		return a.Manifest.Name < b.Manifest.Name
 	})
@@ -610,10 +690,18 @@ func resolve(original Manifest, packages []Package) Profile {
 		unitHidden["sidebar.visits"] = true
 	}
 	for _, pkg := range packages {
+		if pkg.Source == "miniapp" {
+			app := pkg.Manifest.miniappSummary()
+			app.HiddenByMe = !pkg.Enabled
+			p.Miniapps = append(p.Miniapps, app)
+		}
 		if !pkg.Enabled {
 			continue
 		}
 		m := pkg.Manifest
+		if pkg.Source == "unit" {
+			m = m.validatedCopy(original.copyDefinitions)
+		}
 		if pkg.Source == "builtin" || pkg.Source == "style" {
 			p.Style = Style{m.Name, m.Title}
 			if m.Appearance != nil {
@@ -642,6 +730,15 @@ func resolve(original Manifest, packages []Package) Profile {
 				continue
 			}
 			c.Pack = m.Name
+			if pkg.Source == "miniapp" {
+				c.Reserved = true
+				if c.Icon == "" {
+					c.Icon = m.Icon
+				}
+				for _, region := range c.Regions {
+					p.Regions[region] = append(p.Regions[region], c)
+				}
+			}
 			catalog[c.ID] = c
 		}
 		layout := m.Layout
@@ -813,10 +910,10 @@ func resolve(original Manifest, packages []Package) Profile {
 		if pkg.Source == "unit" || pkg.Source == "style" {
 			continue
 		}
-		if len(m.Hooks) > 0 {
+		if pkg.Source == "fixture" && len(m.Hooks) > 0 {
 			p.Agent.Hooks = append(p.Agent.Hooks, HookConfig{m.Name, m.Hooks})
 		}
-		if m.Persona != "" {
+		if pkg.Source == "fixture" && m.Persona != "" {
 			p.Agent.Persona = append(p.Agent.Persona, Persona{m.Name, pkg.Files[m.Persona]})
 		}
 		for _, c := range m.Collections {

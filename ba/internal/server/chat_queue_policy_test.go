@@ -217,15 +217,29 @@ func TestClaimedNativeAnswerRecoversWhileOriginalQuestionStillWaits(t *testing.T
 			d.business.control = func(ctx context.Context, sid string) (runnerControlState, error) {
 				return readRunnerControlState(ctx, writes.Workspace, testRootMetadataReader(writes.Workspace), d.business.store.DB, false, runnerStateRequest{SessionID: sid})
 			}
+			if _, err = d.business.store.EnqueueInput(ctx, "s1", "next-request", json.RawMessage(`"next input"`), json.RawMessage(`{"queue_when_running":true,"release_native_wait":false}`), nil, ""); err != nil {
+				t.Fatal(err)
+			}
+			if err = d.dispatch(ctx, "s1"); err != nil {
+				t.Fatal(err)
+			}
+			pending, err := d.business.store.Prepared(ctx, "s1", "next-request")
+			historyBeforeAnswer, historyErr := d.history(ctx, "s1")
+			control := sessions.ActiveBusinessRun(historyBeforeAnswer)
+			if err != nil || historyErr != nil || pending.QueueStatus != "pending" ||
+				len(pendingQueueRuns(t, d.queue)) != 0 || control == nil || sessions.BusinessRunStatus(*control) != "waiting_for_input" {
+				t.Fatalf("ordinary input advanced a native wait: receipt=%+v historyErr=%v err=%v", pending, historyErr, err)
+			}
+			questions := sessions.PendingQuestions(historyBeforeAnswer)
+			if len(questions) != 1 || questions[0].ToolCallID != "native-q" || questions[0].Answered {
+				t.Fatalf("original question was not preserved: %+v", questions)
+			}
 			options := json.RawMessage(`{"askuser_answer":{"tool_call_id":"native-q","selections":{"0":[0]},"custom":{}},"context_sources":[],"context_attachments":[{"id":"frozen-input","label":"Original selection","content":"frozen context"}]}`)
 			snapshot, err := d.business.store.EnqueueInput(ctx, "s1", "answer-request", json.RawMessage(`"Yes"`), options, nil, "")
 			if err != nil {
 				t.Fatal(err)
 			}
-			answerID := snapshot.Items[0].ID
-			if _, err = d.business.store.EnqueueInput(ctx, "s1", "next-request", json.RawMessage(`"next input"`), json.RawMessage(`{"queue_when_running":true}`), nil, ""); err != nil {
-				t.Fatal(err)
-			}
+			answerID := snapshot.Items[1].ID
 			if window == "after-answer-prepared" {
 				d.key = []byte("invalid-key") // Fail encryption after durable answer preparation, before SubmitRun.
 			}

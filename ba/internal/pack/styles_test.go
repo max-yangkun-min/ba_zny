@@ -68,9 +68,9 @@ func TestStyleSelectionAndComposition(t *testing.T) {
 			if err != nil || initial.Style.Name != "clean" {
 				t.Fatal(err, initial)
 			}
-			s.Styles["business"] = Package{Source: "builtin", Enabled: true, Manifest: Manifest{Name: "business", Kind: "style", Version: "1", Title: "业务台", Appearance: &Appearance{"win98", "lite"}, Persona: "role.md", Hooks: map[string][]HookRule{"ChatStart": {{Hooks: []HookEntry{{Command: "true"}}}}}, Components: []Component{{ID: "business.page", Kind: "iframe", Entry: "ui.html", Regions: []string{"nav"}}}, Layout: []Operation{{Op: "hide", Target: "right.browser"}, {Op: "add", Component: "business.page", Region: "nav"}}}, Files: map[string]string{"role.md": "Assistant role", "ui.html": "page"}}
+			s.Styles["business"] = Package{Source: "builtin", Enabled: true, Manifest: Manifest{Name: "business", Kind: "style", Version: "1", Title: "业务台", Appearance: &Appearance{"win98", "lite"}, Layout: []Operation{{Op: "hide", Target: "right.browser"}}}}
 			selected, err := s.SelectStyle(ctx, "alice", "business")
-			if err != nil || selected.Style.Name != "business" || selected.Version == initial.Version || selected.Appearance.Theme != "win98" || len(selected.Agent.Hooks) != 1 || len(selected.Agent.Persona) != 1 {
+			if err != nil || selected.Style.Name != "business" || selected.Version == initial.Version || selected.Appearance.Theme != "win98" || len(selected.Agent.Hooks) != 0 || len(selected.Agent.Persona) != 0 {
 				t.Fatal(err, selected)
 			}
 			if _, err = s.ApplyLayout(ctx, "alice", []Operation{{Op: "hide", Target: "right.phone"}}); err != nil {

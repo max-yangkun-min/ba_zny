@@ -552,3 +552,5 @@ zero-based `index` positions the action among other controls in that region.
 
 `ComposerPlacement.presentation` accepts optional `ComposerControlPresentation`
 labels and icons for built-in composer controls, keyed by control ID.
+
+聊天宿主可用 `planningPlaceholder` 设置规划模式的输入提示，默认提示保持原样。自定义 `ComposerProps` 和直接使用富输入的宿主可读取或传入 `planningPlaceholderText`。

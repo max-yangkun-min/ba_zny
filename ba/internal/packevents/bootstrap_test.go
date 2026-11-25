@@ -57,7 +57,7 @@ prepare_sqlite_schema(Path(sys.argv[1]))
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if _, err = packs.SelectStyle(ctx, "u", "case-desk"); err != nil {
+	if err = packs.SavePlatform(ctx, "unit", []byte(`{"name":"unit","kind":"unit","title":"单位","miniapps":[{"name":"case-desk","open":true}]}`), nil); err != nil {
 		t.Fatal(err)
 	}
 	s := Store{Store: packstate.Store{DB: database, Packs: packs}}

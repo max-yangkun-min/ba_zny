@@ -1,4 +1,4 @@
-import type { PackProfile } from "@blade-hq/agent-client"
+import type { PackProfile, ProfileComponent } from "@blade-hq/agent-client"
 import { NAV_TAB_ICONS } from "@/lib/nav-tabs"
 import { lazy, type ComponentType } from "react"
 import { usePackProfileStore } from "../stores/pack-profile-store"
@@ -45,21 +45,27 @@ export const rightTabViews = Object.fromEntries(rightTabRegistry.map((entry) => 
   // Renderers have different props; the shell supplies each renderer's own props.
   lazy(entry.load as () => Promise<{ default: ComponentType<Record<string, unknown>> }>),
 ]))
+export function isPackRightTab(component: ProfileComponent): boolean {
+  return component.kind === "iframe" && Boolean(component.pack)
+}
 export function rightComponentId(tab: string): string {
   if (tab === "plan") return "right.plan"
   if (tab === "code") return "right.files"
   return rightTabRegistry.find((entry) => entry.tab === tab)?.id ?? `right.${tab}`
 }
+export function hasRightTab(tab: string, profile: PackProfile | null): boolean {
+  const id = rightComponentId(tab)
+  // preview is the shared store signal for files in a session.
+  return Boolean(profile?.regions.right?.some((c) => c.id === id || (isPackRightTab(c) && c.id === tab) || tab === "preview" && c.id === "right.files"))
+}
 export function canRevealRightTab(tab: string): boolean {
   // Editor-local tabs belong to fixed workbenches, outside composable regions.
   if (["text-editor", "visualization", "structure", "resource", "graph", "solution-test", "solution-editor"].includes(tab)) return true
-  const profile = usePackProfileStore.getState().profile
-  const id = rightComponentId(tab)
-  // preview is the shared store signal for files in a session.
-  return Boolean(profile?.regions.right?.some((c) => c.id === id || tab === "preview" && c.id === "right.files"))
+  return hasRightTab(tab, usePackProfileStore.getState().profile)
 }
 export function availableRightTabs(context: RightTabContext, extra: { id: string; label: string }[] = [], profile: PackProfile | null = usePackProfileStore.getState().profile): [string, string][] {
   return (profile?.regions.right ?? []).flatMap((component): [string, string][] => {
+    if (isPackRightTab(component)) return [[component.id, component.title]]
     const def = rightTabRegistry.find((entry) => entry.id === component.id)
     if (def?.available(context)) {
       const title = def.tab === "files" ? (context.isAppDev ? "代码" : def.title)
@@ -74,9 +80,9 @@ export function availableRightTabs(context: RightTabContext, extra: { id: string
 
 export function rightTabPresentation(profile: PackProfile | null, tab: string) {
   const id = rightComponentId(tab)
-  const component = id === "right.files" ? undefined : profile?.regions.right?.find((entry) => entry.id === id)
+  const component = id === "right.files" ? undefined : profile?.regions.right?.find((entry) => entry.id === id || (entry.id === tab && isPackRightTab(entry)))
   return {
-    label: component?.title_override ? component.title : undefined,
+    label: component && (component.title_override || isPackRightTab(component)) ? component.title : undefined,
     icon: NAV_TAB_ICONS[component?.icon ?? ""],
   }
 }

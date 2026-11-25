@@ -40,7 +40,7 @@ func eventFixture(t *testing.T, d *queueDispatcher) *packEventService {
 			t.Fatal(err)
 		}
 	}
-	ps, err := pack.New(d.business.store.DB, false, "../../..")
+	ps, err := pack.New(d.business.store.DB, d.business.store.Postgres, "../../..")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func eventFixture(t *testing.T, d *queueDispatcher) *packEventService {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := packevents.Store{Store: packstate.Store{DB: d.business.store.DB}}
+	s := packevents.Store{Store: packstate.Store{DB: d.business.store.DB, Postgres: d.business.store.Postgres}}
 	if err = s.BindRoute(context.Background(), "u", "cases", "case:1234", "s1"); err != nil {
 		t.Fatal(err)
 	}
@@ -417,5 +417,32 @@ func TestPackEventPendingScanRotatesBeyondBatch(t *testing.T) {
 	}
 	if len(attempted) != 101 {
 		t.Fatalf("only %d of 101 pending events retried", len(attempted))
+	}
+}
+
+func TestPackSessionMembership(t *testing.T) {
+	d, _ := dispatchFixture(t)
+	service := eventFixture(t, d)
+	if _, err := service.store.DB.Exec(`INSERT INTO pack_route VALUES('u','cases','pending','s2','',false),('other','cases','other','s2','',true)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		sid    string
+		status int
+	}{
+		{"cases", "s1", http.StatusOK},
+		{"cases", "s2", http.StatusNotFound},
+		{"cases", "missing", http.StatusNotFound},
+		{"other-pack", "s1", http.StatusNotFound},
+	} {
+		result := call(t, service, http.MethodGet, "/api/packs/"+tc.name+"/sessions/"+tc.sid+"/membership", "", map[string]string{"name": tc.name, "session_id": tc.sid})
+		want := "对话不存在"
+		if tc.status == http.StatusOK {
+			want = `"session_id":"s1"`
+		}
+		if result.Code != tc.status || !strings.Contains(result.Body.String(), want) {
+			t.Fatalf("%s/%s: %d %s", tc.name, tc.sid, result.Code, result.Body)
+		}
 	}
 }

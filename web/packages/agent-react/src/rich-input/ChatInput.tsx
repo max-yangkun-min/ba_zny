@@ -925,6 +925,7 @@ export function ChatInput({
   onOpenSkills,
   inputLabel = "输入消息",
   placeholderText,
+  planningPlaceholderText,
   typewriterPlaceholder = false,
   onDoubleEscape,
   composerHint,
@@ -1919,7 +1920,7 @@ export function ChatInput({
   const [showAddContext, setShowAddContext] = useState(false)
   const isPlanning = mode === "planning"
   const fullPlaceholder = isPlanning
-    ? "规划进行中… 可输入补充需求或等待完成"
+    ? (planningPlaceholderText ?? "规划进行中… 可输入补充需求或等待完成")
     : (placeholderText ?? "消息")
 
   // 首屏打字机效果（design.html 2.2 节）：只在 typewriterPlaceholder=true 的入口

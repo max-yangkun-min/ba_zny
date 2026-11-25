@@ -25,12 +25,14 @@ type cached struct {
 	profile Profile
 }
 type Store struct {
-	DB       *sql.DB
-	Postgres bool
-	Original Manifest
-	Styles   map[string]Package
-	mu       sync.Mutex
-	cache    map[string]cached
+	DB          *sql.DB
+	Postgres    bool
+	Original    Manifest
+	Styles      map[string]Package
+	Miniapps    map[string]Package
+	sessionApps map[[2]string]string
+	mu          sync.Mutex
+	cache       map[string]cached
 }
 
 func New(db *sql.DB, postgres bool, root string) (*Store, error) {
@@ -43,26 +45,36 @@ func New(db *sql.DB, postgres bool, root string) (*Store, error) {
 		return nil, e
 	}
 	s := &Store{DB: db, Postgres: postgres, Original: m, Styles: map[string]Package{}, cache: map[string]cached{}}
-	entries, e := os.ReadDir(filepath.Join(root, "builtin/packs/styles"))
-	if e != nil {
-		return nil, e
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
+	s.Miniapps = map[string]Package{}
+	for _, group := range []struct {
+		dir, kind, source string
+		target            map[string]Package
+	}{{"styles", "style", "builtin", s.Styles}, {"miniapps", "miniapp", "miniapp", s.Miniapps}} {
+		dir := filepath.Join(root, "builtin/packs", group.dir)
+		entries, err := os.ReadDir(dir)
+		if errors.Is(err, os.ErrNotExist) && group.kind == "miniapp" {
 			continue
 		}
-		raw, files, err := ImportDirectory(filepath.Join(root, "builtin/packs/styles", entry.Name()))
 		if err != nil {
 			return nil, err
 		}
-		manifest, err := Parse(raw, files, TrustBuiltin)
-		if err != nil {
-			return nil, err
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			raw, files, err := ImportDirectory(filepath.Join(dir, entry.Name()))
+			if err != nil {
+				return nil, err
+			}
+			m, err := Parse(raw, files, TrustBuiltin)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", entry.Name(), err)
+			}
+			if m.Kind != group.kind || m.Name != entry.Name() || len(m.Regions) != 0 || s.Styles[m.Name].Enabled {
+				return nil, fmt.Errorf("内置包目录与清单不一致: %s", entry.Name())
+			}
+			group.target[m.Name] = Package{Manifest: m, Files: files, Source: group.source, Enabled: true, Digest: packageDigest(raw, mustJSON(files))}
 		}
-		if manifest.Kind != "style" || manifest.Name != entry.Name() || len(manifest.Regions) != 0 {
-			return nil, fmt.Errorf("内置风格目录与清单不一致: %s", entry.Name())
-		}
-		s.Styles[manifest.Name] = Package{Manifest: manifest, Files: files, Source: "builtin", Enabled: true, Digest: packageDigest(raw, mustJSON(files))}
 	}
 	for _, name := range []string{"clean", "full"} {
 		if _, ok := s.Styles[name]; !ok {
@@ -87,6 +99,16 @@ func (s *Store) List(ctx context.Context, user string) ([]Package, error) {
 		return nil, err
 	}
 	out := []Package{}
+	visible, err := s.compositionMetadata(ctx, s.DB, user)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range visible {
+		if p.Source == "miniapp" && p.Enabled {
+			p.Files = map[string]string{}
+			out = append(out, p)
+		}
+	}
 	for name, p := range catalog.styles {
 		if catalog.selectable(name) && (!catalog.locked() || name == current) {
 			p.Files = map[string]string{}
@@ -162,7 +184,7 @@ func (s *Store) loadFiles(ctx context.Context, q queryer, packages []Package) er
 	for i := range packages {
 		p := &packages[i]
 		// Unit settings have no files, and their old versions may be pruned.
-		if p.Source != "unit" && p.storedName != "" && p.Files == nil {
+		if p.Source != "unit" && p.Enabled && p.storedName != "" && p.Files == nil {
 			selected[ref{p.storedName, p.Manifest.Version}] = p
 		}
 	}
@@ -367,7 +389,7 @@ func (s *Store) File(ctx context.Context, user, name, p string) (string, error) 
 		return "", e
 	}
 	for i := range ps {
-		if ps[i].Manifest.Name == name {
+		if ps[i].Enabled && ps[i].Manifest.Name == name {
 			if err := s.loadFiles(ctx, s.DB, ps[i:i+1]); err != nil {
 				return "", err
 			}

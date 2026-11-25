@@ -48,8 +48,9 @@ func packPrepareHandler(next http.Handler, store *pack.Store) http.Handler {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(raw))
 		var in struct {
-			UserID  string `json:"user_id"`
-			Section string `json:"section"`
+			UserID    string `json:"user_id"`
+			SessionID string `json:"session_id"`
+			Section   string `json:"section"`
 		}
 		if json.Unmarshal(raw, &in) != nil {
 			writeSearchProblem(w, 400, "运行准备参数错误")
@@ -65,13 +66,18 @@ func packPrepareHandler(next http.Handler, store *pack.Store) http.Handler {
 			if e = json.Unmarshal(response.body.Bytes(), &value); e == nil {
 				var spec struct {
 					StartReason string `json:"start_reason"`
+					SessionID   string `json:"session_id"`
 				}
 				_ = json.Unmarshal(value["spec"], &spec)
 				if spec.StartReason != "manual-compaction" {
-					var p pack.Profile
-					p, e = store.Profile(r.Context(), in.UserID)
+					sid := in.SessionID
+					if sid == "" {
+						sid = spec.SessionID
+					}
+					var agent pack.Agent
+					agent, e = store.SessionAgent(r.Context(), in.UserID, sid)
 					if e == nil {
-						e = composePackPreparation(value, p)
+						e = composePackPreparation(value, pack.Profile{Agent: agent})
 					}
 				}
 				if e == nil {

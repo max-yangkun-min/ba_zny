@@ -1,3 +1,4 @@
+import { useCopy } from "@/agent/lib/pack-copy"
 import { sessionListQueryOptions } from "@/lib/session-list-query"
 import {
   chatGroupsApi,
@@ -77,6 +78,7 @@ function UserBadge({ user }: { user: { display_name?: string | null; username?: 
 }
 
 export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerProps) {
+  const newChatLabel = useCopy("sidebar.new_chat")
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const currentSession = useSessionDetail(activeSessionId)
   const user = useAuthStore((state) => state.user)
@@ -238,11 +240,11 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
             className="mx-3 mt-3 flex min-h-11 items-center gap-2 rounded-lg border border-border px-3 text-[13px] font-medium text-foreground"
           >
             <MessageSquarePlus size={14} />
-            新建对话
+            {newChatLabel}
           </button>
 
           {navEntries.map((entry) =>
-            entry.kind === "store" ? (
+            "tabs" in entry ? (
               <div
                 key={entry.id}
                 className="mx-3 mt-2 rounded-lg border border-border p-1"

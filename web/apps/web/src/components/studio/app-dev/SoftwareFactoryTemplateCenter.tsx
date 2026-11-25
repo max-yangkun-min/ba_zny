@@ -1,3 +1,4 @@
+import { useCopy } from "@/agent/lib/pack-copy"
 import { type MessageContent, stopSession } from "@/agent"
 import {
   ChatInput,
@@ -139,6 +140,10 @@ export function SoftwareFactoryTemplateCenter({
     [ensureFactoryProject],
   )
 
+  const badge = useCopy("factory.hero.badge")
+  const title = useCopy("factory.hero.title")
+  const description = useCopy("factory.hero.description")
+
   const stopFactorySend = async () => {
     const sessionId = preparedTargetRef.current?.sessionId
     if (sessionId) {
@@ -152,20 +157,24 @@ export function SoftwareFactoryTemplateCenter({
       className="factory-home-section mx-auto max-w-[1280px] scroll-mt-4 px-3 pb-12 pt-[120px] sm:px-4 sm:pb-[90px] sm:pt-[168px]"
     >
       <div className="text-center">
+        {badge && (
           <div className="mx-auto inline-flex items-center gap-2 rounded-full bg-muted px-3 py-1 text-[11px] font-semibold text-foreground sm:text-xs">
             <span className="h-1.5 w-1.5 rounded-full bg-primary" />
-            由智能体驱动 · 描述即生成
+            {badge}
           </div>
-          <h1
-            data-serif-title
-            className="home-greeting-in swf-serif mt-4 text-[28px] font-normal leading-[1.15] text-foreground sm:mt-5 sm:text-[36px]"
-          >
-            你想搭建什么？
-          </h1>
+        )}
+        <h1
+          data-serif-title
+          className={`home-greeting-in swf-serif text-[28px] font-normal leading-[1.15] text-foreground sm:text-[36px] ${badge ? "mt-4 sm:mt-5" : ""}`}
+        >
+          {title}
+        </h1>
+        {description && (
           <p className="mx-auto mt-3 max-w-[320px] text-sm leading-6 text-muted-foreground sm:mt-4 sm:max-w-none sm:text-base">
-            用一句话描述目标，也可以从现有文件夹或 Git 地址继续开发。
+            {description}
           </p>
-        </div>
+        )}
+      </div>
 
         <div className="mx-auto mt-6 max-w-[760px] rounded-[16px] text-left sm:mt-8 sm:rounded-[16px]">
           <ChatInput

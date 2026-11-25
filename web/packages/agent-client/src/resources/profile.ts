@@ -58,6 +58,7 @@ export interface StyleSummary {
   unavailable_reason?: string
 }
 export interface PackManifest {
+  icon?: string
   kind?: "style" | "unit" | "miniapp"
   default_style?: string
   styles?: { unavailable?: string[] }
@@ -81,12 +82,22 @@ export interface PackManifest {
 export interface InstalledPack {
   manifest: PackManifest
   files: Record<string, string>
-  source: "builtin" | "style"
+  source: "builtin" | "style" | "miniapp"
   enabled: boolean
   digest: string
 }
 /** The server computes composition. Hosts only select available renderers. */
+export interface MiniappSummary {
+  name: string
+  title: string
+  icon?: string
+  nav?: string
+  right?: string
+  hidden_by_me: boolean
+}
+
 export interface PackProfile {
+  miniapps?: MiniappSummary[]
   adjustments: ProfileAdjustment[]
   style: { name: string; title: string }
   style_locked?: boolean
@@ -140,11 +151,27 @@ export interface PackEvent {
   created_at: string
 }
 
+export interface PackSessionStatus {
+  tag?: string
+  state: "idle" | "running" | "waiting_input"
+  title: string
+  last_reply?: { text: string; at: string }
+}
+
 export class PacksResource {
   readonly records: PackRecordsResource
   constructor(private readonly client: BladeClient) { this.records = new PackRecordsResource(client) }
   sessionByTag(name: string, tag: string, init?: RequestInit): Promise<{ session_id: string }> {
     return this.client.jsonFromInit(`/api/packs/${encodeURIComponent(name)}/sessions/by-tag?${new URLSearchParams({ tag })}`, init)
+  }
+  createSession(name: string, input: { tag?: string; title?: string; request_id?: string }, init?: RequestInit): Promise<{ session_id: string }> {
+    return this.client.jsonFromInit(`/api/packs/${encodeURIComponent(name)}/sessions`, { ...init, method: "POST", body: JSON.stringify(input) })
+  }
+  sessionStatus(name: string, sessionId: string, init?: RequestInit): Promise<PackSessionStatus> {
+    return this.client.jsonFromInit(`/api/packs/${encodeURIComponent(name)}/sessions/${encodeURIComponent(sessionId)}/status`, init)
+  }
+  sessionMembership(name: string, sessionId: string, init?: RequestInit): Promise<{ session_id: string }> {
+    return this.client.jsonFromInit(`/api/packs/${encodeURIComponent(name)}/sessions/${encodeURIComponent(sessionId)}/membership`, init)
   }
   emitEvent(name: string, input: { type: string; payload: unknown; dedupe_key: string }, init?: RequestInit): Promise<PackEvent> {
     return this.client.jsonFromInit(`/api/packs/${encodeURIComponent(name)}/events`, { ...init, method: "POST", body: JSON.stringify(input) })
@@ -157,6 +184,9 @@ export class PacksResource {
   }
   clearSimulated(name: string, collection: string, init?: RequestInit): Promise<{ deleted: number }> {
     return this.client.jsonFromInit(`/api/packs/${encodeURIComponent(name)}/simulated-records/${encodeURIComponent(collection)}`, { ...init, method: "DELETE" })
+  }
+  setMiniappHidden(name: string, hidden: boolean): Promise<PackProfile> {
+    return this.client.json("PUT", `/api/me/miniapps/${encodeURIComponent(name)}/hidden`, { hidden })
   }
   list(): Promise<{ items: InstalledPack[] }> { return this.client.json("GET", "/api/packs") }
   /** Restore defaults of the current style, keeping other styles and extensions. */

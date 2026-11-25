@@ -118,7 +118,15 @@ export interface NavStoreGroup {
   tabs: ResolvedNavTab[]
 }
 
-export type NavEntry = ResolvedNavTab | NavStoreGroup
+export interface MiniappNavGroup {
+  kind: "miniapps"
+  id: string
+  name: string
+  Icon: LucideIcon
+  tabs: ResolvedNavTab[]
+}
+
+export type NavEntry = ResolvedNavTab | NavStoreGroup | MiniappNavGroup
 
 function navPresentation(component: ProfileComponent | undefined, name: string, Icon: LucideIcon) {
   return {
@@ -221,12 +229,18 @@ export function resolveNavEntries(
   }
   const store = components.find((component) => component.id === "nav.store")
   const group = createStoreGroup([...byId.values()], Boolean(store), store)
-  return components.flatMap((component): NavEntry[] => {
+  const entries = components.flatMap((component): NavEntry[] => {
     if (component.id === "nav.store") return group ? [group] : []
     const tab = byId.get(component.id)
-    if (!tab || group?.tabs.includes(tab)) return []
+    if (!tab || component.kind === "iframe" || group?.tabs.includes(tab)) return []
     return [tab]
   })
+  const miniappTabs = components.flatMap((component) => {
+    const tab = byId.get(component.id)
+    return component.kind === "iframe" && tab ? [tab] : []
+  })
+  if (miniappTabs.length) entries.push({ kind: "miniapps", id: "miniapps", name: "小程序", Icon: LayoutGrid, tabs: miniappTabs })
+  return entries
 }
 
 export function packPageHref(pack: string, id: string): string {

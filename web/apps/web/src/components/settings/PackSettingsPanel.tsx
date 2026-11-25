@@ -3,13 +3,16 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import type { PackProfile, StyleSummary } from "@blade-hq/agent-client"
 import { Button } from "@blade-hq/ui/composites/button"
 import { Switch } from "@blade-hq/ui/components/switch"
-import { LockKeyhole } from "lucide-react"
+import { LayoutGrid, LockKeyhole } from "lucide-react"
 import { useConfirmDialog } from "@blade-hq/ui/composites/confirm-dialog"
 import { getClient } from "@/agent/api/client"
 import { useAuthStore } from "@/agent/stores/auth-store"
 import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
 import { toast } from "sonner"
+import { NAV_TAB_ICONS } from "@/lib/nav-tabs"
 import { SkinThumbnail } from "./SkinThumbnail"
+
+const packSwitchTrackClass = "data-[state=unchecked]:bg-foreground/25 dark:data-[state=unchecked]:bg-foreground/30"
 
 export function PackSettingsPanel() {
   const userId = useAuthStore((state) => state.user?.id)
@@ -21,7 +24,6 @@ export function PackSettingsPanel() {
   const { data, isLoading, error } = useQuery({ queryKey: key, queryFn: () => getClient().styles.list(), enabled: Boolean(userId) })
   const locked = Boolean(data?.locked || profile?.style_locked)
   const styles = data?.items.filter((style) => !locked || (data.locked ? style.current : style.name === profile?.style.name))
-  const current = data?.items.find((style) => style.name === profile?.style.name)
   const change = async (work: () => Promise<PackProfile>, message: string) => {
     setBusy(true)
     try {
@@ -36,7 +38,7 @@ export function PackSettingsPanel() {
   }
   const select = async (style: StyleSummary) => {
     if (locked || style.unavailable_reason || style.name === profile?.style.name) return
-    if (!await confirm({ title: `更换为「${style.title}」？`, description: `对话和数据都会保留。${current?.has_triggers ? "原皮肤的自动处理会暂停，换回后恢复。" : ""}`, confirmText: "更换" })) return
+    if (!await confirm({ title: `更换为「${style.title}」？`, description: "对话和数据都会保留。", confirmText: "更换" })) return
     if (useAuthStore.getState().user?.id !== userId) return
     await change(() => getClient().styles.select(style.name), `已更换为${style.title}`)
   }
@@ -90,13 +92,31 @@ export function PackSettingsPanel() {
             <div className="grid gap-x-5 gap-y-3 md:grid-cols-2">
               {items.map((item) => <label key={item.id} htmlFor={`style-item-${item.id}`} className="flex min-w-0 items-center justify-between gap-3 text-sm">
                 <span className="truncate" title={item.title}>{item.title}</span>
-                <Switch id={`style-item-${item.id}`} aria-label={`显示${item.title}`} className="data-[state=unchecked]:bg-foreground/25 dark:data-[state=unchecked]:bg-foreground/30" checked={item.visible} disabled={busy}
+                <Switch id={`style-item-${item.id}`} aria-label={`显示${item.title}`} className={packSwitchTrackClass} checked={item.visible} disabled={busy}
                   onCheckedChange={(visible) => void change(() => getClient().packs.applyLayout([{ op: visible ? "show" : "hide", target: item.id }]), "小改动已保存")} />
               </label>)}
             </div>
           </div> : null
         })}
       </section>
+      {!!profile?.miniapps?.length && <section aria-label="单位开放的小程序" className="space-y-3 rounded-xl border border-border bg-card p-3 sm:p-4">
+        <div>
+          <h3 className="text-sm font-semibold">单位开放的小程序</h3>
+          <p className="mt-1 text-xs leading-relaxed text-foreground/80">关掉后，入口和针对你的自动处理会暂停，对话和数据会保留。</p>
+        </div>
+        {profile.miniapps.map((app) => {
+          const Icon = NAV_TAB_ICONS[app.icon ?? ""] ?? LayoutGrid
+          return <div key={app.name} className="flex min-w-0 items-center gap-3 border-t border-border pt-3 text-sm">
+            <Icon size={16} aria-hidden="true" className="shrink-0" />
+            <div className="min-w-0 flex-1">
+              <p className="truncate" title={app.title}>{app.title}</p>
+              <p className="text-xs text-foreground/80">{[app.nav && "左侧导航", app.right && "右侧页签"].filter(Boolean).join(" · ")}</p>
+            </div>
+            <Switch aria-label={`显示${app.title}`} className={packSwitchTrackClass} checked={!app.hidden_by_me} disabled={busy}
+              onCheckedChange={(visible) => void change(() => getClient().packs.setMiniappHidden(app.name, !visible), visible ? "已打开小程序" : "已关掉小程序")} />
+          </div>
+        })}
+      </section>}
     </div>
     <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border bg-background px-4 py-3 sm:gap-3 sm:px-5">
       <p className="mr-auto w-full text-xs text-foreground/80 sm:w-auto">小改动只对当前皮肤生效</p>

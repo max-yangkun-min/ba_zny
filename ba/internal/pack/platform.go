@@ -30,7 +30,10 @@ func (s *Store) savePlatform(ctx context.Context, q queryer, kind string, raw []
 	var m Manifest
 	var err error
 	var preservePause bool
-	if kind == "style" {
+	if kind == "miniapp" {
+		m, err = s.parseMiniapp(PackageInput{raw, files})
+		m.Ignored = m.Warnings
+	} else if kind == "style" {
 		m, err = s.parseUploadedStyle(PackageInput{raw, files})
 	} else {
 		m, err = Parse(raw, files, TrustPlatform)
@@ -39,6 +42,17 @@ func (s *Store) savePlatform(ctx context.Context, q queryer, kind string, raw []
 		}
 		if err == nil {
 			err = s.validateDefaultStyle(ctx, q, m.DefaultStyle)
+		}
+		if err == nil && len(m.Miniapps) > 0 {
+			var installed []Package
+			installed, err = s.list(ctx, q, PlatformUser, false)
+			if err == nil {
+				apps := s.miniappCatalog(installed)
+				err = s.validateMiniappReferences(m.Miniapps, func(name string) bool {
+					_, exists := apps[name]
+					return exists
+				})
+			}
 		}
 		if err == nil {
 			p, readErr := s.unitInstall(ctx, q)
@@ -53,6 +67,11 @@ func (s *Store) savePlatform(ctx context.Context, q queryer, kind string, raw []
 	}
 	if err != nil {
 		return err
+	}
+	if kind != "unit" {
+		if err := s.checkPlatformNameAvailable(ctx, q, kind, m.Name); err != nil {
+			return err
+		}
 	}
 	next, err := s.nextPlatformVersion(ctx, q, m.Name)
 	if err != nil {
@@ -75,6 +94,27 @@ func (s *Store) savePlatform(ctx context.Context, q queryer, kind string, raw []
 		_, err = q.ExecContext(ctx, `DELETE FROM pack_version WHERE name=`+s.bind(1)+` AND author_user_id=`+s.bind(2)+` AND version NOT IN (SELECT version FROM pack_version WHERE name=`+s.bind(3)+` AND author_user_id=`+s.bind(4)+` ORDER BY length(version) DESC,version DESC LIMIT 20)`, UnitName, PlatformUser, UnitName, PlatformUser)
 	}
 	return err
+}
+
+func (s *Store) checkPlatformNameAvailable(ctx context.Context, q queryer, kind, name string) error {
+	var source string
+	err := q.QueryRowContext(ctx, "SELECT source FROM pack_install WHERE user_id="+s.bind(1)+" AND name="+s.bind(2), PlatformUser, name).Scan(&source)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if source != "" && source != kind {
+		return fmt.Errorf("包名已被其他类型使用: %s", name)
+	}
+	return nil
+}
+
+func (s *Store) checkBuiltinPackageName(name string) error {
+	_, builtinStyle := s.Styles[name]
+	_, builtinApp := s.Miniapps[name]
+	if builtinStyle || builtinApp {
+		return fmt.Errorf("名称已被内置皮肤或小程序使用: %s", name)
+	}
+	return nil
 }
 
 // The parser and publisher use the same encoding, so a package accepted

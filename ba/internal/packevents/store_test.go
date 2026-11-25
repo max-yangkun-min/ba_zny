@@ -453,7 +453,7 @@ func TestNonUserInputsDoNotResetConsecutiveLimit(t *testing.T) {
 	}
 }
 
-func TestInactiveStyleEventsAndRetainedRoutes(t *testing.T) {
+func TestInactiveMiniappEventsAndRetainedRoutes(t *testing.T) {
 	for _, pg := range []bool{false, true} {
 		t.Run(fmt.Sprint(pg), func(t *testing.T) {
 			s, ps, queue := fixture(t, pg, 50, 6)
@@ -463,10 +463,10 @@ func TestInactiveStyleEventsAndRetainedRoutes(t *testing.T) {
 				t.Fatal(err)
 			}
 			style.Manifest.Name = "business"
-			style.Manifest.Kind = "style"
-			style.Source = "builtin"
+			style.Manifest.Kind = "miniapp"
+			style.Source = "miniapp"
 			style.Enabled = true
-			ps.Styles["business"] = style
+			ps.Miniapps["business"] = style
 			emit := func(key string) Event {
 				t.Helper()
 				e, err := s.Admit(ctx, "u", "business", key, "mail", json.RawMessage(`{"case_no":"1234"}`))
@@ -476,10 +476,10 @@ func TestInactiveStyleEventsAndRetainedRoutes(t *testing.T) {
 				return e
 			}
 			skipped := emit("inactive")
-			if skipped.Status != "skipped" || skipped.Reason != "风格未启用" {
+			if skipped.Status != "skipped" || skipped.Reason != "小程序未启用" {
 				t.Fatal(skipped)
 			}
-			if _, err = ps.SelectStyle(ctx, "u", "business"); err != nil {
+			if err = ps.SavePlatform(ctx, "unit", []byte(`{"name":"unit","kind":"unit","title":"单位","miniapps":[{"name":"business","open":true}]}`), nil); err != nil {
 				t.Fatal(err)
 			}
 			duplicate := emit("inactive")
@@ -504,7 +504,7 @@ func TestInactiveStyleEventsAndRetainedRoutes(t *testing.T) {
 			if err != nil || source == nil {
 				t.Fatal(err, source)
 			}
-			if _, err = ps.SelectStyle(ctx, "u", "full"); err != nil {
+			if _, err = ps.SetMiniappHidden(ctx, "u", "business", true); err != nil {
 				t.Fatal(err)
 			}
 			if _, err = s.SourceForRequest(ctx, "u", deliveries[0].Session, deliveries[0].Request); !errors.Is(err, ErrUnavailable) {
@@ -514,14 +514,14 @@ func TestInactiveStyleEventsAndRetainedRoutes(t *testing.T) {
 				t.Fatal(err)
 			}
 			done, err := s.Get(ctx, "u", "business", first.ID)
-			if err != nil || done.Status != "skipped" || done.Reason != "风格未启用" {
+			if err != nil || done.Status != "skipped" || done.Reason != "小程序未启用" {
 				t.Fatal(err, done)
 			}
 			pending := emit("away")
 			if pending.Status != "skipped" {
 				t.Fatal(pending)
 			}
-			if _, err = ps.SelectStyle(ctx, "u", "business"); err != nil {
+			if _, err = ps.SetMiniappHidden(ctx, "u", "business", false); err != nil {
 				t.Fatal(err)
 			}
 			// Switching back does not revive pending inputs already marked skipped.

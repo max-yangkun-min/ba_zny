@@ -21,6 +21,7 @@ const styleSelectPath = "/api/styles/{name}/select"
 const styleFilesPath = "/api/styles/{name}/files/{path...}"
 const profilePath = "/api/profile"
 const packsPath = "/api/packs"
+const memberMiniappPath = "/api/me/miniapps/{name}/hidden"
 const packFilesPath = "/api/packs/{name}/files/{path...}"
 
 type packHandler struct {
@@ -64,6 +65,19 @@ func (h *packHandler) serve(w http.ResponseWriter, r *http.Request) {
 		if e == nil {
 			writeSearchJSON(w, 200, map[string]any{"items": items})
 			return
+		}
+	case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/me/miniapps/"):
+		var in struct {
+			Hidden *bool `json:"hidden"`
+		}
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		dec.DisallowUnknownFields()
+		if e = dec.Decode(&in); e == nil {
+			if in.Hidden == nil || dec.Decode(new(any)) != io.EOF {
+				e = fmt.Errorf("请指定小程序是否隐藏")
+			} else {
+				p, e = h.store.SetMiniappHidden(r.Context(), user, r.PathValue("name"), *in.Hidden)
+			}
 		}
 	case r.URL.Path == packsPath+"/layout":
 		var in struct {

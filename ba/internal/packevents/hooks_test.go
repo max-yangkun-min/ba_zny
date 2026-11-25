@@ -15,7 +15,7 @@ func TestHookKeyRotationIsolationAndSharedAdmission(t *testing.T) {
 		t.Run(fmt.Sprint(pg), func(t *testing.T) {
 			s, ps, _ := fixture(t, pg, 50, 6)
 			ctx := context.Background()
-			if _, err := ps.SelectStyle(ctx, "u", "case-desk"); err != nil {
+			if err := ps.SavePlatform(ctx, "unit", []byte(`{"name":"unit","kind":"unit","title":"单位","miniapps":[{"name":"case-desk","open":true}]}`), nil); err != nil {
 				t.Fatal(err)
 			}
 			key, err := s.RotateHookKey(ctx, "u", "case-desk")
@@ -43,13 +43,13 @@ func TestHookKeyRotationIsolationAndSharedAdmission(t *testing.T) {
 			if _, err = s.AdmitHook(ctx, "case-desk", key, "old", "mail", payload); !errors.Is(err, ErrHookUnauthorized) {
 				t.Fatal(err)
 			}
-			if _, err = ps.SelectStyle(ctx, "u", "clean"); err != nil {
+			if _, err = ps.SetMiniappHidden(ctx, "u", "case-desk", true); err != nil {
 				t.Fatal(err)
 			}
 			if _, err = s.AdmitHook(ctx, "case-desk", next, "inactive", "mail", payload); !errors.Is(err, ErrHookUnauthorized) {
 				t.Fatal(err)
 			}
-			if _, err = ps.SelectStyle(ctx, "u", "case-desk"); err != nil {
+			if _, err = ps.SetMiniappHidden(ctx, "u", "case-desk", false); err != nil {
 				t.Fatal(err)
 			}
 			got, err := s.Get(ctx, "u", "case-desk", e.ID)
@@ -73,7 +73,7 @@ func TestHookRateLimitAcrossConcurrentCallers(t *testing.T) {
 		t.Run(fmt.Sprint(pg), func(t *testing.T) {
 			s, ps, _ := fixture(t, pg, 50, 6)
 			ctx := context.Background()
-			if _, err := ps.SelectStyle(ctx, "u", "case-desk"); err != nil {
+			if err := ps.SavePlatform(ctx, "unit", []byte(`{"name":"unit","kind":"unit","title":"单位","miniapps":[{"name":"case-desk","open":true}]}`), nil); err != nil {
 				t.Fatal(err)
 			}
 			key, err := s.RotateHookKey(ctx, "u", "case-desk")
@@ -120,7 +120,11 @@ func TestCaseDeskStyleUsesExistingRoutesLimitsAndProvenance(t *testing.T) {
 		t.Run(fmt.Sprint(pg), func(t *testing.T) {
 			s, ps, queue := fixture(t, pg, 50, 6)
 			ctx := context.Background()
-			profile, err := ps.SelectStyle(ctx, "u", "case-desk")
+			err := ps.SavePlatform(ctx, "unit", []byte(`{"name":"unit","kind":"unit","title":"单位","miniapps":[{"name":"case-desk","open":true}]}`), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			profile, err := ps.Profile(ctx, "u")
 			if err != nil {
 				t.Fatal(err)
 			}

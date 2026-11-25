@@ -24,7 +24,7 @@ func TestPublicPackHookDoesNotUseLoginIdentity(t *testing.T) {
 	if _, err = s.store.DB.Exec(`CREATE TABLE pack_hook_key(user_id TEXT,pack TEXT,key_hash TEXT UNIQUE,minute BIGINT,requests INTEGER,PRIMARY KEY(user_id,pack))`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = ps.SelectStyle(ctx, "u", "case-desk"); err != nil {
+	if err = ps.SavePlatform(ctx, "unit", []byte(`{"name":"unit","kind":"unit","title":"单位","miniapps":[{"name":"case-desk","open":true}]}`), nil); err != nil {
 		t.Fatal(err)
 	}
 	key, err := s.store.RotateHookKey(ctx, "u", "case-desk")
@@ -74,11 +74,11 @@ func TestPublicPackHookDoesNotUseLoginIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = ps.SelectStyle(ctx, "u", "clean"); err != nil {
+	if _, err = ps.SetMiniappHidden(ctx, "u", "case-desk", true); err != nil {
 		t.Fatal(err)
 	}
 	post(key, body, 401)
-	if _, err = ps.SelectStyle(ctx, "u", "case-desk"); err != nil {
+	if _, err = ps.SetMiniappHidden(ctx, "u", "case-desk", false); err != nil {
 		t.Fatal(err)
 	}
 	post(key, body+`{}`, 400)

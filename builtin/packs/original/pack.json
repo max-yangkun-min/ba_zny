@@ -2,6 +2,18 @@
   "name": "original",
   "version": "1",
   "title": "原版",
+  "strings": {
+    "home.greeting": {"label": "首页欢迎语", "text": "今天有什么工作需要帮忙？", "hideable": false},
+    "home.composer.placeholder": {"label": "首页输入提示", "text": "今天帮你做些什么？输入 @ 引用文件与知识库，输入 / 调用技能", "hideable": false},
+    "chat.composer.placeholder": {"label": "对话输入提示", "text": "消息", "hideable": false},
+    "chat.composer.planning_placeholder": {"label": "规划进行中的对话输入提示", "text": "规划进行中… 可输入补充需求或等待完成", "hideable": false},
+    "factory.hero.badge": {"label": "软件工厂页头标语", "text": "由智能体驱动 · 描述即生成", "hideable": true},
+    "factory.hero.title": {"label": "软件工厂页头标题", "text": "你想搭建什么？", "hideable": false},
+    "factory.hero.description": {"label": "软件工厂页头说明", "text": "用一句话描述目标，也可以从现有文件夹或 Git 地址继续开发。", "hideable": true},
+    "skills.hero.title": {"label": "技能编辑器页头标题", "text": "技能编辑器", "hideable": false},
+    "skills.hero.description": {"label": "技能编辑器页头说明", "text": "查看已有技能编辑记录，也可以从资料开始创建新技能。", "hideable": true},
+    "sidebar.new_chat": {"label": "侧栏新建对话按钮", "text": "新建对话", "hideable": false}
+  },
   "regions": {
     "nav": [
       "nav.connectors",

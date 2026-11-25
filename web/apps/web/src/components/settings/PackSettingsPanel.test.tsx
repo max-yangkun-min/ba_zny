@@ -63,10 +63,10 @@ it("confirms switching, keeps changes per style and reflects tool-originated pro
   await act(async () => usePackProfileStore.setState({ profile: style("clean", true) }))
   expect(button("显示浏览器").getAttribute("aria-checked")).toBe("true")
 })
-it("only warns of paused automation when the current style has triggers", async () => {
+it("skin changes do not pause miniapp automation", async () => {
   mocks.list.mockResolvedValue({ items: [ { name: "clean", title: "清爽版", preview: "", has_triggers: true }, { name: "full", title: "完整版", preview: "" } ] })
   await mounted(); await click("选择完整版")
-  expect(document.body.textContent).toContain("原皮肤的自动处理会暂停")
+  expect(document.body.textContent).not.toContain("原皮肤的自动处理会暂停")
 })
 it("restores current defaults separately from the clean escape action", async () => {
   usePackProfileStore.setState({ profile: style("full", false) })
@@ -116,4 +116,19 @@ it("shows only the enforced skin and hides the default action", async () => {
   expect(button("选择清爽版")).toBeUndefined()
   expect(button("回到单位默认皮肤")).toBeUndefined()
   expect(mocks.escape).not.toHaveBeenCalled()
+})
+
+it("renders the miniapp switch with the same track and thumb styles as personal changes", async () => {
+  profiles.clean.miniapps = [{ name: "case-desk", title: "案件台", hidden_by_me: false }]
+  await mounted()
+
+  const miniapp = button("显示案件台")
+  const adjustment = button("显示浏览器")
+  const thumb = '[data-slot="switch-thumb"]'
+  expect(miniapp.getAttribute("role")).toBe("switch")
+  expect(miniapp.className).toBe(adjustment.className)
+  expect(miniapp.querySelector(thumb)?.className).toBe(adjustment.querySelector(thumb)?.className)
+  expect(miniapp.getAttribute("data-size")).toBe("default")
+  expect(miniapp.classList.contains("data-[state=checked]:bg-primary")).toBe(true)
+  expect(miniapp.querySelector(thumb)?.classList.contains("group-data-[size=default]/switch:size-4")).toBe(true)
 })

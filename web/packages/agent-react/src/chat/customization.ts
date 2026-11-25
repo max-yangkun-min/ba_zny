@@ -76,6 +76,7 @@ export interface ComposerProps {
   onOpenSkills?: () => void
   inputLabel?: string
   placeholderText?: string
+  planningPlaceholderText?: string
   onDoubleEscape?: (anchorRect: DOMRect | null) => void
   composerHint?: ReactNode
   statusBarAddon?: ReactNode

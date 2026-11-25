@@ -1,3 +1,4 @@
+import { useCopy } from "@/agent/lib/pack-copy"
 import { BladeApiError } from "@blade-hq/agent-client"
 import {
   apiFetch,
@@ -102,6 +103,7 @@ async function loadDevelopingSkills(): Promise<DevelopingSkillItem[]> {
 }
 
 export function SkillEditorLanding() {
+  const description = useCopy("skills.hero.description")
   const [, setLocation] = useLocation()
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const dragDepthRef = useRef(0)
@@ -113,7 +115,7 @@ export function SkillEditorLanding() {
   const [showCreatePanel, setShowCreatePanel] = useState(false)
   const queryClient = useQueryClient()
   const { skillEditorTitle } = useAgentAppearance()
-  const editorHeading = skillEditorTitle === SKILL_EDITOR_SCENE.title ? "技能编辑器" : skillEditorTitle
+  const editorHeading = useCopy("skills.hero.title", skillEditorTitle === SKILL_EDITOR_SCENE.title ? undefined : skillEditorTitle)
   const { confirm, dialog: confirmDialog } = useConfirmDialog()
 
   const [importingSkillId, setImportingSkillId] = useState<string | null>(null)
@@ -300,9 +302,7 @@ export function SkillEditorLanding() {
         <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-5">
           <div>
             <h1 className="text-2xl font-semibold">{editorHeading}</h1>
-            <p className="mt-1 text-sm text-muted-foreground">
-              查看已有技能编辑记录，也可以从资料开始创建新技能。
-            </p>
+            {description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}
           </div>
           <button
             type="button"

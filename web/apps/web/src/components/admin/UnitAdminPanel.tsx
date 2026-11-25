@@ -1,9 +1,10 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { BladeApiError, type DeliveryChanges, type SkinHiddenGroup, type SkinUploadPreview, type UnitDelivery, type UnitImportPreview, type UnitOverview, type UnitPatch } from "@blade-hq/agent-client"
+import { BladeApiError, type DeliveryChanges, type MiniappUploadPreview, type SkinHiddenGroup, type SkinUploadPreview, type UnitDelivery, type UnitImportPreview, type UnitOverview, type UnitPatch } from "@blade-hq/agent-client"
 import { Button } from "@blade-hq/ui/components/button"
-import { useConfirmDialog } from "@blade-hq/ui/composites/confirm-dialog"
+import { Checkbox } from "@blade-hq/ui/components/checkbox"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@blade-hq/ui/components/dropdown-menu"
 import { Switch } from "@blade-hq/ui/components/switch"
+import { useConfirmDialog } from "@blade-hq/ui/composites/confirm-dialog"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@blade-hq/ui/components/tabs"
 import { ChevronDown, CirclePause, Palette, Puzzle } from "lucide-react"
 import { useRef, useState, type ComponentType } from "react"
@@ -17,6 +18,9 @@ import { SkinThumbnail } from "@/components/settings/SkinThumbnail"
 import { NavConfigPanel, invalidUnitEntry } from "@/components/settings/NavConfigPanel"
 import { rightComponentId, rightTabRegistry, workspaceRightTabLabels } from "@/agent/lib/right-tab-registry"
 import { useUnitAdminState } from "./unit-admin-state"
+import { GripVertical, LayoutGrid, MessageSquare, TriangleAlert } from "lucide-react"
+import { NAV_TAB_ICONS } from "@/lib/nav-tabs"
+import { copyDefinitions } from "@/agent/lib/pack-copy-definitions"
 
 const errorToastID = "unit-admin-error"
 
@@ -70,7 +74,9 @@ const tabs: {
   Panel: ComponentType<TabProps>
 }[] = [
   { id: "entries", label: "入口", fields: ["layout", "components", "locks"], Panel: NavConfigPanel },
+  { id: "copy", label: "文案", fields: ["strings"], Panel: CopySettings },
   { id: "styles", label: "皮肤", fields: ["default_style", "locks", "styles"], Panel: StyleSettings },
+  { id: "miniapps", label: "小程序", fields: ["miniapps"], Panel: MiniappSettings },
 ]
 
 export function UnitAdminPanel() {
@@ -128,7 +134,8 @@ export function UnitAdminPanel() {
     setDraft((old) => {
       const next = { ...old?.values, ...patch }
       const changedFields = (Object.keys(next) as (keyof UnitPatch)[]).filter((key) => {
-        if (key === "components" || key === "layout") return JSON.stringify(next[key] ?? []) !== JSON.stringify(data.settings[key] ?? [])
+        if (key === "components" || key === "layout" || key === "miniapps") return JSON.stringify(next[key] ?? []) !== JSON.stringify(data.settings[key] ?? [])
+        if (key === "strings") return JSON.stringify(next.strings ?? {}) !== JSON.stringify(data.settings.strings ?? {})
         if (key === "default_style") return (next.default_style || "clean") !== (data.settings.default_style || "clean")
         if (key === "locks") return Boolean(next.locks?.style) !== Boolean(data.settings.locks?.style)
           || JSON.stringify(next.locks?.hidden ?? []) !== JSON.stringify(data.settings.locks?.hidden ?? [])
@@ -368,6 +375,204 @@ function StyleSettings({ data, settings, busy, update, execute, dirty }: TabProp
         })}
       </ul>}
       <p className="border-t border-border px-4 py-3 text-sm text-foreground/80 sm:px-5">关掉「可选」后，成员设置里将隐藏该皮肤，正在使用的成员会回到单位默认皮肤。</p>
+    </section>
+  </div>
+}
+
+const copyGroups = [
+  ["home", "首页"], ["factory", "软件工厂"], ["skills", "技能开发"],
+  ["chat", "对话"], ["sidebar", "侧栏"],
+] as const
+
+function CopySettings({ data, settings, busy, update }: TabProps) {
+  const strings = settings.strings ?? {}
+  const write = (key: string, value?: string) => {
+    const next = { ...strings }
+    if (value === undefined) delete next[key]
+    else next[key] = value
+    update({ strings: next })
+  }
+  return <div className="space-y-4">
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="min-w-0 space-y-1 text-sm">
+        <p>留空使用默认文字。可用 {"{产品名称}"} 显示当前产品名称。</p>
+        <p className="text-foreground/80">
+          软件工厂和技能开发的场景名称在{data.brand_settings_url
+            ? <a href={data.brand_settings_url} target="_blank" rel="noreferrer" className="rounded-sm text-primary underline focus-visible:outline-2 focus-visible:outline-ring">统一配置中心</a>
+            : "统一配置中心"}修改。
+        </p>
+      </div>
+      <Button variant="outline" disabled={busy} onClick={() => update({ strings: {} })}>恢复默认</Button>
+    </div>
+    {copyGroups.map(([prefix, label]) => <section key={prefix} className="rounded-lg border border-border bg-card">
+      <h3 className="border-b border-border px-4 py-3 text-sm font-semibold">{label}</h3>
+      <div className="divide-y divide-border px-4">
+        {Object.entries(copyDefinitions).filter(([key]) => key.startsWith(`${prefix}.`)).map(([key, definition]) => {
+          const hidden = strings[key] === ""
+          return <div key={key} className="grid min-w-0 items-center gap-x-4 gap-y-2 py-3 text-sm min-[900px]:grid-cols-[14rem_minmax(0,1fr)]">
+            <label htmlFor={key} className="font-medium">{definition.label}</label>
+            <div className="grid min-w-0 items-center gap-x-3 gap-y-2 sm:grid-cols-[minmax(0,1fr)_auto]">
+              <input id={key} value={strings[key] ?? ""} placeholder={definition.text} title={strings[key] || definition.text}
+                disabled={busy || hidden} className="h-9 w-full min-w-0 truncate rounded-md border border-muted-foreground/75 bg-background px-3 placeholder:text-foreground/70 focus:text-clip focus-visible:outline-2 focus-visible:outline-ring disabled:border-border disabled:bg-muted disabled:text-foreground/70"
+                onChange={(event) => write(key, [...event.target.value].slice(0, 500).join("") || undefined)} />
+              {definition.hideable && <label htmlFor={`copy-hide-${key}`} className="flex w-fit items-center gap-2 text-xs text-foreground/80">
+                <Checkbox id={`copy-hide-${key}`} aria-label={`隐藏${definition.label}`} checked={hidden} disabled={busy} className="border-muted-foreground"
+                  onCheckedChange={(checked) => write(key, checked === true ? "" : undefined)} />
+                隐藏这一行
+              </label>}
+            </div>
+          </div>
+        })}
+      </div>
+    </section>)}
+    {data.warnings.filter((warning) => warning.includes("文案")).map((warning) =>
+      <p key={warning} className="wrap-anywhere text-sm text-swf-warning">{warning}</p>)}
+  </div>
+}
+
+function miniappTriggerLabel(trigger: string) {
+  switch (trigger.replace(/^event:/, "")) {
+    case "mail": return "收到邮件时"
+    case "discussion": return "有新讨论时"
+    default: return "收到业务事件时"
+  }
+}
+
+function MiniappDetails({ app }: { app: MiniappUploadPreview }) {
+  const fields = [
+    ["入口", [app.nav && "左侧导航", app.right && "右侧页签"].filter(Boolean).join("、")],
+    ["助手身份", app.persona ? "已配置" : "未配置"],
+    ["保存的数据", app.collections.join("、") || "无"],
+    ["自动触发", [...new Set(app.triggers.map(miniappTriggerLabel))].join("、") || "无"],
+  ]
+  return <span className="block space-y-2 text-sm">
+    {app.summary && <span title={app.summary} className="line-clamp-2 wrap-anywhere text-foreground/80 min-[900px]:truncate">{app.summary}</span>}
+    <span className="grid gap-x-6 gap-y-1 text-xs min-[900px]:grid-cols-2">
+      {fields.map(([label, value]) => <span key={label} className="flex min-w-0 items-baseline gap-2">
+        <span className="shrink-0 font-medium text-foreground/80">{label}</span>
+        <span className="line-clamp-2 wrap-anywhere min-[900px]:truncate" title={value}>{value}</span>
+      </span>)}
+    </span>
+    {app.has_commands && <span className="block text-xs text-foreground/80">包含会在成员沙盒中执行的命令，仅用于小程序发起的对话。</span>}
+    {app.warnings.length > 0 && <span className="block space-y-1 rounded-md bg-swf-warning-soft px-3 py-2 text-xs text-swf-warning">
+      {app.warnings.map((warning) => <span key={warning} className="flex min-w-0 items-start gap-2">
+        <TriangleAlert size={14} aria-hidden="true" className="shrink-0" />
+        <span className="line-clamp-2 wrap-anywhere min-[900px]:truncate" title={warning}>{warning}</span>
+      </span>)}
+    </span>}
+  </span>
+}
+
+function MiniappSettings({ data, settings, busy, update, execute, dirty }: TabProps) {
+  const input = useRef<HTMLInputElement>(null)
+  const [uploading, setUploading] = useState(false)
+  const { confirm, dialog } = useConfirmDialog()
+  const apps = data.miniapps ?? []
+  const byName = new Map(apps.map((app) => [app.name, app]))
+  const saved = (settings.miniapps ?? []).filter((app) => byName.has(app.name))
+  const names = new Set(saved.map((app) => app.name))
+  const ordered = [...saved, ...apps.filter((app) => !names.has(app.name)).map(({ name }) => ({ name, open: false }))]
+  const disabled = busy || uploading
+  const move = (name: string, target: string) => {
+    const from = ordered.findIndex((app) => app.name === name)
+    const to = ordered.findIndex((app) => app.name === target)
+    if (from < 0 || to < 0 || from === to) return
+    const next = [...ordered]
+    next.splice(to, 0, ...next.splice(from, 1))
+    update({ miniapps: next })
+  }
+  const install = async (file: File) => {
+    setUploading(true)
+    try {
+      const raw = await readUnitFile(file)
+      const service = getClient().admin.miniapps
+      const app = await service.preview(raw)
+      if (await confirm({ title: `${byName.has(app.name) ? "更新" : "安装"}「${app.title}」？`, description: <MiniappDetails app={app} />, confirmText: "确认安装" })) {
+        await execute((init) => service.upload(raw, init))
+      }
+    } catch (error) {
+      showError(error instanceof Error ? error : new Error("暂时无法安装小程序"))
+    } finally {
+      setUploading(false)
+    }
+  }
+  return <div className="space-y-4">
+    {dialog}
+    <div className="grid gap-3 min-[900px]:grid-cols-2">
+      <section className="flex items-start gap-3 rounded-lg border border-border bg-card p-4">
+        <LayoutGrid size={18} aria-hidden="true" className="mt-0.5 shrink-0 text-primary" />
+        <div className="space-y-1">
+          <h3 className="text-sm font-semibold">小程序只做加法</h3>
+          <p className="text-sm text-foreground/80">小程序可在左侧导航或对话右侧增加业务页面，也可以保存自己的数据。接入单位已有的系统，请到「入口」添加外链。</p>
+        </div>
+      </section>
+      <section className="flex items-start gap-3 rounded-lg border border-border bg-card p-4">
+        <MessageSquare size={18} aria-hidden="true" className="mt-0.5 shrink-0 text-primary" />
+        <div className="space-y-1">
+          <h3 className="text-sm font-semibold">助手身份只在小程序里生效</h3>
+          <p className="text-sm text-foreground/80">从小程序发起的对话会使用该小程序配置的助手身份。普通对话沿用原有的助手身份。</p>
+        </div>
+      </section>
+    </div>
+    <section className="rounded-lg border border-border bg-card">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+        <h3 className="text-sm font-semibold">已安装的小程序</h3>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <input ref={input} type="file" accept=".json,application/json" hidden aria-label="小程序文件" onChange={(event) => {
+            const file = event.target.files?.[0]
+            event.target.value = ""
+            if (file) void install(file)
+          }} />
+          <Button variant="outline" disabled={disabled} onClick={() => update({ miniapps: [] })}>恢复默认</Button>
+          <Button disabled={disabled || dirty} onClick={() => input.current?.click()}>安装小程序</Button>
+        </div>
+      </header>
+      {ordered.length === 0 ? <p className="px-4 py-6 text-sm text-foreground/80">还没有安装小程序，安装后就能设置开放范围和顺序。</p> : (
+        <ul className="space-y-3 px-3 py-3 sm:px-4">
+          {ordered.map(({ name, open }, index) => {
+            const app = byName.get(name)!
+            const Icon = NAV_TAB_ICONS[app.icon ?? ""] ?? LayoutGrid
+            return <li key={name} className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 gap-y-2 rounded-lg border border-border bg-background p-3" onDragOver={(event) => {
+              if (!disabled) event.preventDefault()
+            }} onDrop={(event) => {
+              event.preventDefault()
+              if (!disabled) move(event.dataTransfer.getData("application/x-blade-miniapp"), name)
+            }}>
+              <button type="button" draggable={!disabled} disabled={disabled} aria-label={`调整${app.title}顺序`}
+                title="拖动或用方向键调整顺序" className="grid size-8 cursor-grab place-items-center rounded-md hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50"
+                onDragStart={(event) => event.dataTransfer.setData("application/x-blade-miniapp", name)}
+                onKeyDown={(event) => {
+                  const target = event.key === "ArrowUp" ? ordered[index - 1] : event.key === "ArrowDown" ? ordered[index + 1] : undefined
+                  if (target) { event.preventDefault(); move(name, target.name) }
+                }}><GripVertical size={18} aria-hidden="true" /></button>
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Icon size={18} aria-hidden="true" className="shrink-0 text-primary" />
+                  <h4 className="truncate text-sm font-medium" title={app.title}>{app.title}</h4>
+                  <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs text-foreground/80">{app.builtin ? "内置" : "单位上传"}</span>
+                </div>
+                <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-3">
+                  <label htmlFor={`miniapp-open-${name}`} className="flex items-center gap-2 text-sm">
+                    <Switch id={`miniapp-open-${name}`} checked={open} disabled={disabled} aria-label={`开放${app.title}`}
+                      className="data-[state=unchecked]:bg-muted-foreground/55!"
+                      onCheckedChange={(checked) => update({ miniapps: ordered.map((item) => item.name === name ? { name, open: checked } : item) })} />
+                    <span>{open ? "开放" : "不开放"}</span>
+                  </label>
+                  {!app.builtin && <Button variant="outline" disabled={disabled || dirty} aria-label={`移除${app.title}`} onClick={async () => {
+                    if (await confirm({ title: `移除「${app.title}」？`, description: "入口将消失，自动处理将停止。已有对话和业务数据会保留。", confirmText: "移除" })) {
+                      await execute((init) => getClient().admin.miniapps.remove(name, init)).catch(() => {})
+                    }
+                  }}>移除</Button>}
+                </div>
+              </div>
+              <div className="col-start-2 min-w-0"><MiniappDetails app={app} /></div>
+            </li>
+          })}
+        </ul>
+      )}
+      <p className="border-t border-border px-4 py-3 text-xs leading-relaxed text-foreground/80">
+        保存后，已开放的小程序对全单位成员可用，其左侧入口按列表顺序分组显示。关闭开放会暂停入口和自动触发，已有数据保留。
+      </p>
     </section>
   </div>
 }

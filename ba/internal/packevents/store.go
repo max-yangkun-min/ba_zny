@@ -191,9 +191,9 @@ func (s Store) Plan(ctx context.Context, event Event, history func(context.Conte
 		}
 		p, err := s.enabled(ctx, q, e.User, e.Pack)
 		if errors.Is(err, ErrUnavailable) {
-			reason := "风格已停用"
-			if errors.Is(err, packstate.ErrStyleInactive) {
-				reason = "风格未启用"
+			reason := "小程序已停用"
+			if errors.Is(err, packstate.ErrMiniappInactive) {
+				reason = "小程序未启用"
 			}
 			return s.finish(ctx, q, e, "skipped", reason)
 		}
@@ -201,14 +201,14 @@ func (s Store) Plan(ctx context.Context, event Event, history func(context.Conte
 			return err
 		}
 		if p.Manifest.Version != e.Version {
-			return s.finish(ctx, q, e, "skipped", "风格版本已变更")
+			return s.finish(ctx, q, e, "skipped", "小程序版本已变更")
 		}
 		limits := pack.Limits{DailyWakeups: DefaultDailyWakeups, ConsecutiveEventTurns: DefaultConsecutiveTurns}
 		if p.Manifest.Limits != nil {
 			limits = *p.Manifest.Limits
 		}
 		if limits.DailyWakeups <= 0 || limits.ConsecutiveEventTurns <= 0 {
-			return s.finish(ctx, q, e, "skipped", "风格的自动处理次数已设为零")
+			return s.finish(ctx, q, e, "skipped", "小程序的自动处理次数已设为零")
 		}
 		input, _ := json.Marshal(map[string]any{"event": map[string]any{"type": e.Type, "payload": e.Payload}})
 		deliveries := 0
@@ -284,7 +284,6 @@ func (s Store) Plan(ctx context.Context, event Event, history func(context.Conte
 			}
 			if len(ids) == 0 {
 				// Keep the existing session ID alphabet used by Socket owner checks.
-				sid := stableID("pk-", e.User, e.Pack, decision.Tag)
 				title := rule.Title
 				for key, value := range decision.Vars {
 					title = strings.ReplaceAll(title, "{"+key+"}", fmt.Sprint(value))
@@ -292,7 +291,7 @@ func (s Store) Plan(ctx context.Context, event Event, history func(context.Conte
 				if strings.TrimSpace(title) == "" {
 					title = decision.Tag
 				}
-				_, err = q.ExecContext(ctx, s.Bind(`INSERT INTO pack_route(user_id,pack,tag,session_id,title,ready) VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,pack,tag,session_id) DO NOTHING`), e.User, e.Pack, decision.Tag, sid, title, false)
+				sid, err := s.reserveRoute(ctx, q, e.User, e.Pack, decision.Tag, title)
 				if err != nil {
 					return err
 				}
@@ -453,9 +452,7 @@ func (s Store) SessionByTag(ctx context.Context, user, name, tag string) (string
 	if _, err := s.enabled(ctx, s.DB, user, name); err != nil {
 		return "", err
 	}
-	var sid string
-	err := s.DB.QueryRowContext(ctx, s.Bind(`SELECT r.session_id FROM pack_route r JOIN sessions s ON s.id=r.session_id AND s.user_id=r.user_id WHERE r.user_id=? AND r.pack=? AND r.tag=? AND r.ready=? ORDER BY r.session_id LIMIT 1`), user, name, tag, true).Scan(&sid)
-	return sid, err
+	return s.readySessionByTag(ctx, s.DB, user, name, tag)
 }
 
 // BindRoute checks session ownership before adding a route. The ownership check is mandatory
@@ -607,9 +604,9 @@ func (s Store) Deliver(ctx context.Context, e Event, queue chatqueue.Store, crea
 	if complete {
 		status, reason := "delivered", ""
 		if consumed == 0 {
-			status, reason = "skipped", "风格已停用或消息已取消"
-			if _, lookupErr := s.enabled(ctx, s.DB, e.User, e.Pack); errors.Is(lookupErr, packstate.ErrStyleInactive) {
-				reason = "风格未启用"
+			status, reason = "skipped", "小程序已停用或消息已取消"
+			if _, lookupErr := s.enabled(ctx, s.DB, e.User, e.Pack); errors.Is(lookupErr, packstate.ErrMiniappInactive) {
+				reason = "小程序未启用"
 			}
 		}
 		_, err = s.DB.ExecContext(ctx, s.Bind(`UPDATE pack_event SET status=?,reason=? WHERE id=? AND status='pending'`), status, reason, e.ID)
@@ -640,13 +637,13 @@ func StartedRequest(h sessions.History, user, sid, request string) bool {
 // admit is shared by authenticated pages and hook keys under the same pack lock.
 func (s Store) admit(ctx context.Context, q packstate.SQL, user, name, key, kind string, payload json.RawMessage) (Event, error) {
 	p, err := s.enabled(ctx, q, user, name)
-	inactive := errors.Is(err, packstate.ErrStyleInactive)
+	inactive := errors.Is(err, packstate.ErrMiniappInactive)
 	if err != nil && !inactive {
 		return Event{}, err
 	}
 	status, reason := "pending", ""
 	if inactive {
-		status, reason = "skipped", "风格未启用"
+		status, reason = "skipped", "小程序未启用"
 	}
 	id := uuid.NewString()
 	_, err = q.ExecContext(ctx, s.Bind(`INSERT INTO pack_event(id,user_id,pack,version,dedupe_key,type,payload,status,reason,planned,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,pack,dedupe_key) DO NOTHING`), id, user, name, p.Manifest.Version, key, kind, string(payload), status, reason, inactive, time.Now().UTC().Format(time.RFC3339Nano))

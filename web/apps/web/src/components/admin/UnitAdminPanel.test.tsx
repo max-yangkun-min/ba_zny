@@ -53,9 +53,9 @@ async function click(button: HTMLElement) {
   await act(async () => button.click())
 }
 
-it("keeps edits in the draft until saving and only exposes implemented tabs", async () => {
+it("keeps edits in the draft until saving and exposes the four customization tabs", async () => {
   await mount()
-  expect(Array.from(container.querySelectorAll('[role="tab"]'), (item) => item.textContent)).toEqual(["入口", "皮肤"])
+  expect(Array.from(container.querySelectorAll('[role="tab"]'), (item) => item.textContent)).toEqual(["入口", "文案", "皮肤", "小程序"])
   expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("入口")
   await selectTab("皮肤")
   await click(container.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1])
@@ -220,4 +220,49 @@ it("adds a navigation shortcut and a composer shortcut in the same draft", async
     expect.objectContaining({ op: "add", component: patch.components[0].id, region: "nav" }),
     expect.objectContaining({ op: "add", component: patch.components[1].id, region: "composer.more" }),
   ]))
+})
+
+it("shows business trigger labels and saves miniapp availability through a switch", async () => {
+  mocks.get.mockResolvedValue({
+    ...overview,
+    miniapps: [{
+      name: "case-desk", title: "案件台", builtin: true, nav: "case-desk.board", right: "case-desk.progress",
+      persona: "assistant.md", collections: ["案件"], triggers: ["event:mail", "event:discussion", "event:custom"],
+      has_commands: false, warnings: ["已忽略字段：布局"],
+    }],
+  })
+  mocks.patch.mockResolvedValue({ ok: true })
+  await mount()
+  await selectTab("小程序")
+
+  const details = [...container.querySelectorAll("h4")].find((heading) => heading.textContent === "案件台")?.closest("li")
+  expect(details?.textContent).toContain("助手身份")
+  expect(details?.textContent).toContain("保存的数据案件")
+  expect(details?.querySelector(".text-swf-warning")?.textContent).toBe("已忽略字段：布局")
+  expect(details?.textContent).toContain("收到邮件时、有新讨论时、收到业务事件时")
+  expect(details?.textContent).not.toContain("event:")
+
+  const toggle = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="开放案件台"]')!
+  expect(toggle.getAttribute("aria-checked")).toBe("false")
+  await click(toggle)
+  expect(toggle.getAttribute("aria-checked")).toBe("true")
+  expect(mocks.patch).not.toHaveBeenCalled()
+  await click(button("保存并生效"))
+  expect(mocks.patch).toHaveBeenCalledWith({ miniapps: [{ name: "case-desk", open: true }] }, "1", expect.any(Object))
+})
+
+it("shows the full default copy on hover and saves an explicitly hidden line", async () => {
+  mocks.patch.mockResolvedValue({ ok: true })
+  await mount()
+  await selectTab("文案")
+
+  const field = container.querySelector<HTMLInputElement>('input[id="factory.hero.badge"]')!
+  const hide = container.querySelector<HTMLButtonElement>('[role="checkbox"][aria-label="隐藏软件工厂页头标语"]')!
+  expect(field.getAttribute("title")).toBe(field.placeholder)
+  expect(field.disabled).toBe(false)
+  await click(hide)
+  expect(field.disabled).toBe(true)
+  expect(hide.getAttribute("aria-checked")).toBe("true")
+  await click(button("保存并生效"))
+  expect(mocks.patch).toHaveBeenCalledWith({ strings: { "factory.hero.badge": "" } }, "1", expect.any(Object))
 })

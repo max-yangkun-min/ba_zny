@@ -72,24 +72,25 @@ export function FileAreaTabBar({
   runningTabs,
   actions,
 }: {
-  tabs: FileAreaTab[]
-  presentation?: Partial<Record<FileAreaTab, { label?: string; icon?: LucideIcon }>>
-  activeTab: FileAreaTab
-  onSelect: (tab: FileAreaTab) => void
-  unreadTabs?: FileAreaTab[]
-  runningTabs?: FileAreaTab[]
+  tabs: string[]
+  activeTab: string
+  onSelect: (tab: string) => void
+  unreadTabs?: string[]
+  runningTabs?: string[]
+  presentation?: Partial<Record<string, { label?: string; icon?: LucideIcon }>>
   actions?: React.ReactNode
 }) {
   return (
     <Tabs
       value={activeTab}
-      onValueChange={(value) => onSelect(value as FileAreaTab)}
+      onValueChange={onSelect}
       className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border bg-header-bg px-3"
     >
       <TabsList className="flex min-w-0 items-center gap-1 overflow-x-auto">
         {tabs.map((tab) => {
-          const label = presentation?.[tab]?.label ?? TAB_META[tab].label
-          const Icon = presentation?.[tab]?.icon ?? TAB_META[tab].icon
+          const meta = resolveTabMeta(tab)
+          const label = presentation?.[tab]?.label ?? meta?.label ?? tab
+          const Icon = presentation?.[tab]?.icon ?? meta?.icon ?? Package
           const active = tab === activeTab
           const unread = !active && Boolean(unreadTabs?.includes(tab))
           const running = Boolean(runningTabs?.includes(tab))

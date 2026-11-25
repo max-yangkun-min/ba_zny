@@ -1,3 +1,5 @@
+import { hasRightTab } from "@/agent/lib/right-tab-registry"
+import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
 import { useConfigStore } from "@/stores/config-store"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { showsSiteVisits } from "@/lib/site-visits"
@@ -131,6 +133,9 @@ export function AppShell() {
   const rightCollapsed = useUiStore((s) => s.rightPanelCollapsed)
   const setRightPanelCollapsed = useUiStore((s) => s.setRightPanelCollapsed)
   const isCompactScreen = useMediaQuery("(max-width: 900px)")
+  const compactTarget = usePackProfileStore(({ profile }) =>
+    isCompactScreen && rightPanelTab && hasRightTab(rightPanelTab, profile) ? rightPanelTab : undefined,
+  )
   const wasCompactScreenRef = useRef(false)
   const rightPanelRef = usePanelRef()
   const [isRightPanelResizing, setIsRightPanelResizing] = useState(false)
@@ -159,12 +164,14 @@ export function AppShell() {
   )
 
   useEffect(() => {
-    if (isCompactScreen && !wasCompactScreenRef.current) {
-      setRightPanelCollapsed(true)
-      lastRightCollapsedRef.current = null
+    if (isCompactScreen) {
+      if (compactTarget || !wasCompactScreenRef.current) {
+        setRightPanelCollapsed(!compactTarget)
+      }
+      if (!wasCompactScreenRef.current) lastRightCollapsedRef.current = null
     }
     wasCompactScreenRef.current = isCompactScreen
-  }, [isCompactScreen, setRightPanelCollapsed])
+  }, [isCompactScreen, compactTarget, setRightPanelCollapsed])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: savedLayout 是挂载时读的一份存档，只作展开宽度的兜底
   useLayoutEffect(() => {

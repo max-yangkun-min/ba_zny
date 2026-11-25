@@ -75,6 +75,7 @@
 <script>
 (() => {
   const pending = new Map();
+  const analyzing = new Map();
   let sequence = 0, offset = 0, generation = 0, ready = false;
   let running = false, sending = false, timer, pollTimer, active = true, sampleIndex = 0, currentEvent;
   let hook = {}, secret = "";
@@ -96,6 +97,10 @@
     });
   }
   function error(message) { element("error").textContent = message; element("error").hidden = !message; }
+  function showAnalysisLoading(button, loading) {
+    button.disabled = loading;
+    button.textContent = loading ? "正在提交…" : "请助手梳理";
+  }
   async function refresh() {
     const current = ++generation;
     error("");
@@ -122,8 +127,31 @@
           catch (e) { error(e.message); }
           finally { button.disabled = false; button.textContent = "打开对话"; }
         };
-        row.onclick = (event) => { if (!button.contains(event.target)) button.click(); };
-        cell.append(button); row.append(cell); element("rows").append(row);
+        const analyze = document.createElement("button");
+        analyze.type = "button";
+        const caseNo = data.case_no || record.id;
+        showAnalysisLoading(analyze, analyzing.has(caseNo));
+        if (analyze.disabled) analyzing.set(caseNo, analyze);
+        analyze.onclick = async () => {
+          if (analyzing.has(caseNo)) return;
+          analyzing.set(caseNo, analyze);
+          showAnalysisLoading(analyze, true);
+          error("");
+          try {
+            const { session_id } = await call("session.create", {
+              tag: `case:${caseNo}`,
+              title: `案件 ${caseNo}`.slice(0, 512),
+              message: `请梳理案件 ${caseNo} 的已有材料、已知开庭日期和下一步待办。缺失的信息请注明待确认。`,
+            });
+            await call("session.open", { session_id });
+          } catch (e) { error(e.message); }
+          finally {
+            showAnalysisLoading(analyzing.get(caseNo), false);
+            analyzing.delete(caseNo);
+          }
+        };
+        row.onclick = (event) => { if (!event.target.closest("button")) button.click(); };
+        cell.append(button, " ", analyze); row.append(cell); element("rows").append(row);
       }
       element("notice").hidden = result.items.length > 0;
       element("notice").textContent = offset ? "这一页暂无案件，请返回上一页。" : "还没有案件记录。收到法院传票后，助手会在这里整理案件和开庭日期。";

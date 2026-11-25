@@ -19,6 +19,7 @@ func TestPlatformOperationsKeepCLIRequestSemantics(t *testing.T) {
 	}{
 		{"pack", "pack_profile_read", "GET", "/api/profile", map[string]any{}},
 		{"pack", "pack_layout_apply", "POST", "/api/packs/layout", map[string]any{"ops": []any{map[string]any{"op": "hide", "target": "right.browser"}}}},
+		{"pack", "pack_miniapp_set_hidden", "PUT", "/api/me/miniapps/case-desk/hidden", map[string]any{"name": "case-desk", "hidden": true}},
 		{"pack", "pack_reset", "POST", "/api/styles/reset", map[string]any{}},
 		{"memory", "search", "GET", "/api/memories", map[string]any{"query": "偏好"}},
 		{"memory", "list", "GET", "/api/memories", map[string]any{}},

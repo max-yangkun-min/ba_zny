@@ -710,6 +710,15 @@ it.each([
   }
 })
 
+it("accepts a planning placeholder while preserving the SDK default", () => {
+  const props = { mode: "planning" as const, isStreaming: false, onSend: vi.fn(), onStop: vi.fn() }
+  render(<ChatInput {...props} />)
+  expect(container.textContent).toContain("规划进行中… 可输入补充需求或等待完成")
+  render(<ChatInput {...props} planningPlaceholderText="已定制的规划提示" />)
+  expect(container.textContent).toContain("已定制的规划提示")
+  expect(container.textContent).not.toContain("规划进行中… 可输入补充需求或等待完成")
+})
+
 it("renders a host's native upload label and icon in the original control order", () => {
   render(<ChatInput onSend={() => true} onStop={() => {}} isStreaming={false} controlPlacement={{
     direct: ["upload", "reference", "voice", "model", "mode", "workspace"],
