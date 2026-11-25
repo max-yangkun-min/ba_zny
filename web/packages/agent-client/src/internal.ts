@@ -2,6 +2,7 @@
 // 包含公开入口的全部内容，第一方文件只需要从这一个路径 import。
 // 这里的名字不进 public-api.md、README 不写，版本之间不做任何兼容保证。
 export * from "./index"
+export { extractErrorDetail } from "./rest"
 
 export { isEntryGoneError } from "./resources/sessions"
 export { PollingBackoff } from "./polling-backoff"

@@ -251,3 +251,21 @@ describe("Cookie 登出与续期", () => {
     expect(calls.indexOf("/api/auth/logout")).toBeGreaterThan(calls.indexOf("/api/auth/refresh"))
   })
 })
+
+describe("BladeClient REST 错误", () => {
+  it.each([
+    [401, "未登录或凭证已失效"],
+    [403, "当前账号无权访问该资源"],
+  ])("HTTP %s 保留服务端原因与鉴权指引", async (status, guidance) => {
+    const client = new BladeClient({
+      baseUrl: "https://blade.example.com",
+      token: "pat-test",
+      fetchImpl: async () => Response.json({ detail: { user_message: "凭证不可用" } }, { status }),
+    })
+    await expect(client.fetch("GET", "/api/config/models")).rejects.toMatchObject({
+      name: "BladeApiError",
+      status,
+      message: expect.stringMatching(new RegExp(`^凭证不可用.*${guidance}`)),
+    })
+  })
+})

@@ -46,6 +46,7 @@ from .errors import (
     _raise_if_image_input_unsupported,
     probe_hint_for_error,
     normalize_provider_error,
+    safe_error_summary,
 )
 from .messages import merge_reasoning_detail_fragments, prepare_messages_for_request
 from .personal_transport import async_transport, endpoint
@@ -417,7 +418,7 @@ def _log_probe_hint(
         "model %s rejected the request (dialect=%s): %s %s",
         profile.model,
         compat.family,
-        message,
+        safe_error_summary(message),
         hint,
     )
     from .payload_log import capture_decision_trace
@@ -539,14 +540,10 @@ _UNSUPPORTED_REASONING_LEVEL_RE = re.compile(
 def _reasoning_fallback(
     profile: LLMProfile, exc: Exception
 ) -> ReasoningDecision | None:
-    if not profile.enable_thinking:
+    status, _, message = _extract_error_details(exc)
+    if not profile.enable_thinking or status not in {None, 400, 422}:
         return None
-    body = getattr(exc, "body", "")
-    if isinstance(body, dict):
-        body = body.get("error", body)
-        if isinstance(body, dict):
-            body = body.get("message", body)
-    match = _UNSUPPORTED_REASONING_LEVEL_RE.search(str(body or exc))
+    match = _UNSUPPORTED_REASONING_LEVEL_RE.search(message)
     requested = normalize_reasoning_level(profile.reasoning_level) or (
         "medium" if profile.enable_thinking else None
     )
@@ -777,8 +774,16 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                     continue
                 raise
             except Exception as exc:
-                capture_provider_response(None, str(exc))
-                if not reasoning_fallback_used and attempt < self._RESPONSE_MAX_RETRIES:
+                normalized = normalize_provider_error(
+                    exc, model=profile.model, auth_mode=profile.model_auth_mode
+                )
+                capture_provider_response(None, str(normalized) if normalized else safe_error_summary(str(exc)))
+                if (
+                    not reasoning_fallback_used
+                    and attempt < self._RESPONSE_MAX_RETRIES
+                    and normalized is not None
+                    and normalized.category == "unknown"
+                ):
                     fallback = _reasoning_fallback(profile, exc)
                     if fallback is not None:
                         kwargs, request_options = _build_request_kwargs(
@@ -788,9 +793,6 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                         if on_delta:
                             on_delta({"_stream_reset": True})
                         continue
-                normalized = normalize_provider_error(
-                    exc, model=profile.model, auth_mode=profile.model_auth_mode
-                )
                 if normalized is not None:
                     if normalized.retryable and attempt < self._RESPONSE_MAX_RETRIES:
                         delay = 2**attempt
@@ -902,6 +904,8 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                 default_headers=_session_affinity_headers(profile.extra_headers)
                 or None,
                 http_client=http_client,
+                # Apply category-aware retries in complete(), including no retry for quota errors.
+                max_retries=0,
             )
             try:
                 async with _chat_completion_stream(

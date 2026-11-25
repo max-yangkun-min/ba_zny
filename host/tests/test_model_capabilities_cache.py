@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import httpx
+
 from blade_agent.host.llm import model_capabilities as capabilities
 
 
@@ -32,7 +34,7 @@ def test_fetch_model_capabilities_does_not_cache_failures(monkeypatch):
     def fake_get(*args, **kwargs):
         nonlocal calls
         calls += 1
-        return SimpleNamespace(status_code=503, json=lambda: {})
+        return httpx.Response(503, json={})
 
     monkeypatch.setattr(capabilities.httpx, "get", fake_get)
     capabilities.clear_model_capabilities_cache()

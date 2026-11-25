@@ -155,7 +155,7 @@ def test_direct_profile_probes_chat_with_configured_api_key(monkeypatch) -> None
     monkeypatch.setattr("blade_agent.host.llm.config.detect_backend", lambda *_args: "")
     monkeypatch.setattr(
         "blade_agent.host.llm.config.verify_tool_call",
-        lambda base_url, model, api_key: captured.append((base_url, model, api_key)) or True,
+        lambda base_url, model, api_key, **_kwargs: captured.append((base_url, model, api_key)) or True,
     )
 
     EngineConfig(

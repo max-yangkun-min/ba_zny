@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from .compat import DIALECTS, OpenAICompat, ReasoningLevel, suggest_dialect
+from .errors import http_error_category, safe_http_error_message
 
 ProbeStatus = Literal["pass", "fail", "warn", "skip"]
 
@@ -68,18 +69,35 @@ class ProbeCall:
     body: dict[str, Any] | None
     error: str = ""
     stream_valid: bool | None = None
+    embedded_error: bool = False
 
     @property
     def ok(self) -> bool:
-        return self.status_code is not None and 200 <= self.status_code < 300
+        return not self.embedded_error and self.status_code is not None and 200 <= self.status_code < 300
 
     @property
-    def rejected(self) -> bool:
-        return self.status_code is not None and 400 <= self.status_code < 500
+    def category(self) -> str:
+        if self.status_code is None or self.ok:
+            return ""
+        return http_error_category(self.status_code, self.error_body)
+
+    @property
+    def access_blocked(self) -> bool:
+        return self.status_code in {401, 402, 403} or self.category == "billing"
+
+    @property
+    def parameter_rejected(self) -> bool:
+        return self.status_code in {400, 422} and self.category == "unknown"
+
+    @property
+    def error_body(self) -> Any:
+        if self.body and set(self.body) == {"raw"}:
+            return self.body["raw"]
+        return self.body
 
     def summary(self) -> dict[str, Any]:
-        if self.body is None:
-            return {"status_code": self.status_code, "error": self.error}
+        if not self.ok or self.body is None:
+            return {"status_code": self.status_code, "error": error_message(self)}
         summary = {"status_code": self.status_code, "body": trim_body(self.body)}
         if self.stream_valid is not None:
             summary["stream_valid"] = self.stream_valid
@@ -153,7 +171,7 @@ def parse_sse_events(text: str) -> tuple[list[dict[str, Any]], bool]:
             parsed = json.loads(payload)
         except json.JSONDecodeError:
             continue
-        if isinstance(parsed, dict) and isinstance(parsed.get("choices"), list):
+        if isinstance(parsed, dict) and (parsed.get("error") is not None or isinstance(parsed.get("choices"), list)):
             events.append(parsed)
     return events, done
 
@@ -209,6 +227,8 @@ def reasoning_level_call_is_retryable(call: ProbeCall) -> bool:
     """Temporary transport/provider failures must not disable a model level."""
     if call.status_code is None:
         return True
+    if call.access_blocked:
+        return False
     if call.status_code in {408, 409, 425, 429} or call.status_code >= 500:
         return True
     return bool(call.ok and call.stream_valid is False)
@@ -217,11 +237,11 @@ def reasoning_level_call_is_retryable(call: ProbeCall) -> bool:
 def error_message(call: ProbeCall) -> str:
     if call.error:
         return call.error
-    if isinstance(call.body, dict):
-        error = call.body.get("error")
-        if isinstance(error, dict) and isinstance(error.get("message"), str):
-            return f"HTTP {call.status_code}: {error['message']}"
-    return f"HTTP {call.status_code}"
+    if call.status_code is None:
+        return "无法连接模型服务"
+    if call.ok:
+        return "模型服务未返回完整的回复"
+    return safe_http_error_message(call.status_code, call.error_body)
 
 
 async def completed_thinking_off_probe(supported: bool) -> ProbeResult:

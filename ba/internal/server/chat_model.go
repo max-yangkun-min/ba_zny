@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -54,15 +55,21 @@ func (c *chatRuntime) selectModelNow(ctx context.Context, id socketiogateway.Ide
 	if err := c.selectModelInput(ctx, map[string]any{"session_id": request.SessionID, "user_id": id.UserID, "model": request.Model}, &selected); err != nil {
 		return nil, err
 	}
+	var broadcastErr error
 	if c.business.broadcast != nil {
-		if err := c.business.broadcast(ctx, "session:updated", request.SessionID, map[string]any{"session_id": request.SessionID, "model": selected.Model}); err != nil {
-			return nil, err
+		broadcastErr = c.business.broadcast(ctx, "session:updated", request.SessionID, map[string]any{"session_id": request.SessionID, "model": selected.Model})
+		if broadcastErr != nil {
+			log.Printf("selected model broadcast failed: session=%s error=%v", request.SessionID, broadcastErr)
 		}
 	}
 	// A failed model call is terminal, but its conversation and pending children
 	// remain usable. Use a new run identity; never reopen a committed terminal.
 	if err := c.resumeModelFailure(ctx, request.SessionID, id.UserID, selected.Model); err != nil {
-		return nil, err
+		log.Printf("selected model resume failed: session=%s error=%v", request.SessionID, err)
+		return map[string]any{"status": "error", "model": selected.Model, "message": "模型已切换，但未能确认之前的任务已接续，请查看对话状态。"}, nil
+	}
+	if broadcastErr != nil {
+		return map[string]any{"status": "error", "model": selected.Model, "message": "模型已切换，但未能通知当前页面，请刷新确认。"}, nil
 	}
 	return map[string]any{"status": "ok", "model": selected.Model}, nil
 }

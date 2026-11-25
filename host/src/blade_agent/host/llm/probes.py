@@ -37,8 +37,13 @@ from ._probe_support import (
     suggest_dialect_for_probe,
 )
 from ._probe_thinking import ThinkingProbeMixin
+from .app_identity import merge_app_identity_headers
 from .compat import suggest_dialect
 from .config import get_ssl_verify
+from .errors import (
+    _message_indicates_image_input_unsupported,
+    extract_http_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +87,9 @@ def _display_headers(
     displayed: dict[str, str] = {}
     for name, value in headers.items():
         lowered = name.lower()
-        if lowered == "authorization":
+        if lowered in {"location", "content-location"}:
+            displayed[name] = _display_url(value)
+        elif lowered == "authorization":
             displayed[name] = "Bearer {{API_KEY}}"
         elif any(part in lowered for part in _SECRET_HEADER_PARTS) or (
             mask_custom_values
@@ -177,6 +184,17 @@ def _vision_color_matches(text: str) -> bool:
     )
 
 
+def _display_url(url: str | httpx.URL) -> str:
+    try:
+        return str(httpx.URL(url).copy_with(username=None, password=None, query=None, fragment=None))
+    except httpx.InvalidURL:
+        return ""
+
+
+def _connection_error(exc: Exception) -> str:
+    return "模型服务请求超时" if isinstance(exc, httpx.TimeoutException) else "无法连接模型服务"
+
+
 class ModelProbeRunner(ThinkingProbeMixin):
     """Run the probe suite against one model with small, cheap requests."""
 
@@ -197,7 +215,7 @@ class ModelProbeRunner(ThinkingProbeMixin):
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key
         self._model = model
-        self._headers = dict(extra_headers or {})
+        self._headers = merge_app_identity_headers(extra_headers)
         self._timeout = timeout
         self._max_tokens = max_tokens
         self._max_output_tokens = max_output_tokens
@@ -209,7 +227,7 @@ class ModelProbeRunner(ThinkingProbeMixin):
         self._active_exchanges: list[dict[str, Any]] = []
 
     async def run(self) -> ProbeReport:
-        report = ProbeReport(model=self._model, base_url=self._base_url)
+        report = ProbeReport(model=self._model, base_url=_display_url(self._base_url))
         if self._model.strip().lower().endswith(":batch"):
             result = ProbeResult(
                 id="connectivity",
@@ -324,11 +342,15 @@ class ModelProbeRunner(ThinkingProbeMixin):
             await emitted
 
 
+    def _endpoint(self, name: str) -> httpx.URL:
+        base = httpx.URL(self._base_url)
+        return base.copy_with(path=f"{base.path.rstrip('/')}/{name}")
+
     def _record_exchange(
         self,
         *,
         method: str,
-        url: str,
+        url: str | httpx.URL,
         headers: dict[str, str],
         request_body: dict[str, Any] | None,
         status_code: int | None,
@@ -338,7 +360,7 @@ class ModelProbeRunner(ThinkingProbeMixin):
     ) -> None:
         request: dict[str, Any] = {
             "method": method,
-            "url": url,
+            "url": _display_url(url),
             "headers": _display_headers(headers, mask_custom_values=True),
         }
         if request_body is not None:
@@ -360,14 +382,16 @@ class ModelProbeRunner(ThinkingProbeMixin):
         headers = {"Content-Type": "application/json", **self._headers}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
-        url = f"{self._base_url}/chat/completions"
+        url: str | httpx.URL = self._base_url
         try:
+            url = self._endpoint("chat/completions")
             response = await client.post(
                 url,
                 content=json.dumps(body, ensure_ascii=False),
                 headers=headers,
             )
-        except Exception as exc:
+        except (httpx.RequestError, httpx.InvalidURL) as exc:
+            error = _connection_error(exc)
             logger.debug("probe request failed", exc_info=True)
             self._record_exchange(
                 method="POST",
@@ -375,22 +399,36 @@ class ModelProbeRunner(ThinkingProbeMixin):
                 headers=headers,
                 request_body=body,
                 status_code=None,
-                error=str(exc),
+                error=error,
             )
-            return _Call(status_code=None, body=None, error=str(exc))
+            return _Call(status_code=None, body=None, error=error)
         if body.get("stream") is True and 200 <= response.status_code < 300:
             events, done = _parse_sse_events(response.text)
+            embedded = next((event for event in events if event.get("error") is not None), None)
+            if not events:
+                raw = _response_body(response)
+                if isinstance(raw, dict) and raw.get("error") is not None:
+                    embedded = raw
+            if embedded is not None:
+                call = _Call(response.status_code, embedded, stream_valid=False, embedded_error=True)
+                call.error = _error_message(call)
+                self._record_exchange(
+                    method="POST", url=url, headers=headers, request_body=body,
+                    status_code=response.status_code, response_headers=dict(response.headers),
+                    error=call.error,
+                )
+                return call
             stream_finished = bool(events) and any(
                 choice.get("finish_reason")
                 for event in events
-                for choice in event.get("choices", [])
+                for choice in (event.get("choices") or [])
                 if isinstance(choice, dict)
             )
             stream_has_output = _stream_has_usable_output(events)
             stream_valid = stream_finished and stream_has_output
             error = ""
             if not events:
-                error = "Provider returned an empty response"
+                error = "流式响应没有有效内容"
             elif not stream_finished:
                 error = "流式响应未正常结束"
             elif not stream_has_output:
@@ -419,6 +457,10 @@ class ModelProbeRunner(ThinkingProbeMixin):
             )
         raw_body = _response_body(response)
         parsed = raw_body if isinstance(raw_body, dict) else {"raw": raw_body}
+        call = _Call(
+            status_code=response.status_code, body=parsed,
+            embedded_error=response.is_success and bool(parsed.get("error")),
+        )
         self._record_exchange(
             method="POST",
             url=url,
@@ -426,12 +468,10 @@ class ModelProbeRunner(ThinkingProbeMixin):
             request_body=body,
             status_code=response.status_code,
             response_headers=dict(response.headers),
-            response_body=raw_body,
+            response_body=raw_body if call.ok else None,
+            error="" if call.ok else _error_message(call),
         )
-        return _Call(
-            status_code=response.status_code,
-            body=parsed if isinstance(parsed, dict) else {"raw": parsed},
-        )
+        return call
 
     def _base_body(self, prompt: str = "Reply with the single word: ok.") -> dict[str, Any]:
         return {
@@ -484,71 +524,51 @@ class ModelProbeRunner(ThinkingProbeMixin):
         headers = dict(self._headers)
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
-        url = f"{self._base_url}/models"
+        url: str | httpx.URL = self._base_url
         try:
+            url = self._endpoint("models")
             response = await client.get(url, headers=headers)
-        except Exception as exc:
+        except (httpx.RequestError, httpx.InvalidURL) as exc:
+            error = _connection_error(exc)
             self._record_exchange(
-                method="GET",
-                url=url,
-                headers=headers,
-                request_body=None,
-                status_code=None,
-                error=str(exc),
+                method="GET", url=url, headers=headers, request_body=None,
+                status_code=None, error=error,
             )
             return ProbeResult(
-                id="connectivity",
-                title="连通与鉴权",
-                status="fail",
-                conclusion="无法连接模型服务",
-                detail=str(exc),
+                id="connectivity", title="连通与鉴权", status="fail", conclusion=error,
             )
-        self._record_exchange(
-            method="GET",
-            url=url,
-            headers=headers,
-            request_body=None,
-            status_code=response.status_code,
-            response_headers=dict(response.headers),
-            response_body=_response_body(response),
+        raw_body = _response_body(response)
+        models = raw_body.get("data") if isinstance(raw_body, dict) else None
+        call = _Call(
+            response.status_code, raw_body if isinstance(raw_body, dict) else {"raw": raw_body},
+            embedded_error=response.is_success and isinstance(raw_body, dict) and raw_body.get("error") is not None,
         )
-        if response.status_code == 401 or response.status_code == 403:
+        self._record_exchange(
+            method="GET", url=url, headers=headers, request_body=None,
+            status_code=response.status_code, response_headers=dict(response.headers),
+            response_body=raw_body if call.ok and isinstance(models, list) else None,
+            error="" if call.ok else _error_message(call),
+        )
+        if not call.ok:
             return ProbeResult(
-                id="connectivity",
-                title="连通与鉴权",
-                status="fail",
-                conclusion="鉴权失败，请检查密钥",
-                detail=f"HTTP {response.status_code}",
+                id="connectivity", title="连通与鉴权",
+                status="fail" if call.access_blocked else "warn",
+                conclusion=_error_message(call),
             )
-        if response.status_code >= 400:
+        if not isinstance(models, list):
             return ProbeResult(
-                id="connectivity",
-                title="连通与鉴权",
-                status="warn",
-                conclusion="服务可达，但不提供模型列表",
-                detail=f"HTTP {response.status_code}",
+                id="connectivity", title="连通与鉴权", status="warn",
+                conclusion="模型服务返回了无法识别的模型列表",
             )
-        response_body = _response_body(response)
-        if isinstance(response_body, dict):
-            models = response_body.get("data")
-            if isinstance(models, list):
-                matched = next(
-                    (
-                        item
-                        for item in models
-                        if isinstance(item, dict) and item.get("id") == self._model
-                    ),
-                    None,
-                )
-                backend = matched.get("owned_by") if isinstance(matched, dict) else None
-                if isinstance(backend, str) and backend.strip():
-                    backend_match = suggest_dialect(
-                        self._model,
-                        self._base_url,
-                        backend,
-                    )
-                    if backend_match.matched_by == "backend":
-                        self._dialect_hint = backend_match.dialect
+        matched = next(
+            (item for item in models if isinstance(item, dict) and item.get("id") == self._model),
+            {},
+        )
+        backend = matched.get("owned_by")
+        if isinstance(backend, str) and backend.strip():
+            backend_match = suggest_dialect(self._model, self._base_url, backend)
+            if backend_match.matched_by == "backend":
+                self._dialect_hint = backend_match.dialect
         return ProbeResult(
             id="connectivity",
             title="连通与鉴权",
@@ -559,16 +579,16 @@ class ModelProbeRunner(ThinkingProbeMixin):
     async def _probe_strictness(self, client: httpx.AsyncClient) -> ProbeResult:
         body = {**self._base_body(), _UNKNOWN_FIELD: 1}
         call = await self._post(client, body)
-        if call.status_code is None:
+        if not call.ok and not call.parameter_rejected:
             return ProbeResult(
                 id="strictness",
                 title="判定基准",
                 status="warn",
                 conclusion="无法判定后端严格程度，后续按宽松处理",
-                detail=call.error,
+                detail=_error_message(call),
                 request={"unknown_field": _UNKNOWN_FIELD},
             )
-        if call.rejected:
+        if call.parameter_rejected:
             self._strict = True
             return ProbeResult(
                 id="strictness",
@@ -603,6 +623,11 @@ class ModelProbeRunner(ThinkingProbeMixin):
         call, retried_for_length = await self._retry_short_reasoning_stream(
             client, with_usage, call
         )
+        if call.access_blocked or call.embedded_error:
+            return ProbeResult(
+                id="basic_completion", title="基础补全", status="fail",
+                conclusion=_error_message(call), response=call.summary(),
+            )
         if call.ok and call.stream_valid:
             return ProbeResult(
                 id="basic_completion",
@@ -631,6 +656,11 @@ class ModelProbeRunner(ThinkingProbeMixin):
         plain_stream, plain_retried_for_length = await self._retry_short_reasoning_stream(
             client, plain_body, plain_stream
         )
+        if plain_stream.access_blocked or plain_stream.embedded_error:
+            return ProbeResult(
+                id="basic_completion", title="基础补全", status="fail",
+                conclusion=_error_message(plain_stream), response=plain_stream.summary(),
+            )
         if plain_stream.ok and plain_stream.stream_valid:
             return ProbeResult(
                 id="basic_completion",
@@ -658,6 +688,11 @@ class ModelProbeRunner(ThinkingProbeMixin):
         retried, alternate_retried_for_length = await self._retry_short_reasoning_stream(
             client, alternate_body, retried
         )
+        if retried.access_blocked or retried.embedded_error:
+            return ProbeResult(
+                id="basic_completion", title="基础补全", status="fail",
+                conclusion=_error_message(retried), response=retried.summary(),
+            )
         if retried.ok and retried.stream_valid:
             return ProbeResult(
                 id="basic_completion",
@@ -682,7 +717,13 @@ class ModelProbeRunner(ThinkingProbeMixin):
             return _empty_stream_probe_result(retried)
         self._max_tokens_field = "max_tokens"
         fallback = await self._post(client, self._base_body())
-        if fallback.ok:
+        if fallback.access_blocked or fallback.embedded_error:
+            return ProbeResult(
+                id="basic_completion", title="基础补全", status="fail",
+                conclusion=_error_message(fallback), response=fallback.summary(),
+            )
+        choices = fallback.body.get("choices") if fallback.body else None
+        if fallback.ok and isinstance(choices, list) and choices:
             return ProbeResult(
                 id="basic_completion",
                 title="基础补全",
@@ -780,9 +821,14 @@ class ModelProbeRunner(ThinkingProbeMixin):
                 )
         call_id = str((tool_calls[0] or {}).get("id") or "")
         choice_probe = await self._post(client, {**body, "tool_choice": "auto"})
-        supports_tool_choice = bool(
-            choice_probe.ok and choice_probe.stream_valid is True
-        )
+        supports_tool_choice = choice_probe.ok and choice_probe.stream_valid is True
+        if not supports_tool_choice and not choice_probe.parameter_rejected:
+            return ProbeResult(
+                id="tool_call", title="工具调用", status="warn",
+                conclusion="工具调用可用，暂时无法确认 tool_choice",
+                detail=_error_message(choice_probe), response=choice_probe.summary(),
+                suggests={"tool_call_id_length": len(call_id)},
+            )
         return ProbeResult(
             id="tool_call",
             title="工具调用",
@@ -846,6 +892,12 @@ class ModelProbeRunner(ThinkingProbeMixin):
             **kwargs,
         }
         plain = await self._post(client, body)
+        if not (plain.ok and plain.stream_valid is True) and not plain.parameter_rejected:
+            return ProbeResult(
+                id="tool_continuation", title="工具续轮回放", status="warn",
+                conclusion="本次未能验证工具续轮", detail=_error_message(plain),
+                response=plain.summary(),
+            )
 
         with_reasoning = {**assistant, "reasoning_content": "I should read the file."}
         body_with_reasoning = {
@@ -862,6 +914,10 @@ class ModelProbeRunner(ThinkingProbeMixin):
         plain_ok = bool(plain.ok and plain.stream_valid is True)
         replayed_ok = bool(replayed.ok and replayed.stream_valid is True)
         null_ok = bool(null_call.ok and null_call.stream_valid is True)
+        null_suggestion = (
+            {"requires_assistant_content_for_tool_calls": not null_ok}
+            if null_ok or null_call.parameter_rejected else {}
+        )
         if not plain_ok and replayed_ok:
             return ProbeResult(
                 id="tool_continuation",
@@ -873,7 +929,7 @@ class ModelProbeRunner(ThinkingProbeMixin):
                 suggests={
                     "requires_reasoning_replay": True,
                     "replay_assistant_reasoning_content": True,
-                    "requires_assistant_content_for_tool_calls": not null_ok,
+                    **null_suggestion,
                 },
             )
         if not plain_ok and not replayed_ok:
@@ -891,12 +947,12 @@ class ModelProbeRunner(ThinkingProbeMixin):
             status="pass",
             conclusion=(
                 "工具续轮可用"
-                + ("；assistant content 不能为 null" if not null_ok else "")
+                + ("；assistant content 不能为 null" if null_call.parameter_rejected else "")
             ),
             response=plain.summary(),
             suggests={
                 "requires_reasoning_replay": False,
-                "requires_assistant_content_for_tool_calls": not null_ok,
+                **null_suggestion,
             },
         )
 
@@ -970,7 +1026,13 @@ class ModelProbeRunner(ThinkingProbeMixin):
                 ),
                 suggests={"supports_vision": True},
             )
-        if not call.rejected:
+        fields, raw_message = extract_http_error(call.error_body)
+        image_error = f"{fields.get('code')} {fields.get('type')} {raw_message}"
+        if (
+            call.access_blocked
+            or call.status_code not in {400, 404}
+            or not _message_indicates_image_input_unsupported(image_error)
+        ):
             return ProbeResult(
                 id="vision",
                 title="图片输入",

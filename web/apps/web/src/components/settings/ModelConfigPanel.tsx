@@ -6,6 +6,7 @@ import {
   type UpdateRuntimeModelConfig,
 } from "@/agent"
 import { queryKeys } from "@/lib/query-keys"
+import { Button } from "@blade-hq/ui/components/button"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -32,6 +33,7 @@ import {
   EMPTY_MODEL_FORM,
   getModelAvailabilityPresentation,
   isModelEnabledForDisplay,
+  modelCatalogFailureReasons,
   type ModelSettingsTab,
   modelFormFromConfig,
   modelSavePayload,
@@ -215,7 +217,18 @@ export function ModelConfigPanel({
     },
     onSuccess: (collection) => {
       applyCollection(collection)
-      toast.success("所有 Provider 模型目录已刷新")
+      const reasons = modelCatalogFailureReasons(collection.provider_errors)
+      if (reasons || collection.catalog_stale) {
+        toast.warning("部分模型服务的目录刷新失败", {
+          description: reasons
+            ? `${reasons}。部分服务仍可能显示上次的模型列表。`
+            : "部分服务仍在显示上次的模型列表。",
+        })
+      } else if (collection.catalog_incomplete) {
+        toast.warning("模型目录刷新后仍有缺失，部分模型可能未显示")
+      } else {
+        toast.success("所有 Provider 模型目录已刷新")
+      }
     },
     onError: (error: Error) => toast.error(error.message || "模型目录刷新失败"),
   })
@@ -373,8 +386,13 @@ export function ModelConfigPanel({
     )
   if (query.isError || !query.data)
     return (
-      <div className="p-6 text-center text-sm text-destructive">
-        模型服务配置加载失败
+      <div className="space-y-2 p-6 text-center text-sm">
+        <p role="alert" className="text-destructive">
+          模型服务配置加载失败{query.error?.message ? `：${query.error.message}` : ""}
+        </p>
+        <Button type="button" variant="outline" disabled={query.isFetching} onClick={() => void query.refetch()}>
+          重试
+        </Button>
       </div>
     )
 

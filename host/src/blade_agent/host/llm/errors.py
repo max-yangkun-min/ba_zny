@@ -6,13 +6,17 @@ have to pattern-match raw strings: everything is normalized here.
 
 from __future__ import annotations
 
-from typing import Any
+import json
+import re
+import unicodedata
+from typing import TYPE_CHECKING, Any
 
 import httpx
-from openai import APIConnectionError, APIStatusError
+from openai import APIConnectionError, APIError, APITimeoutError
 
-from .config import LLMProfile
-from .model_capabilities import mark_model_text_only
+if TYPE_CHECKING:
+    from .config import LLMProfile
+
 
 class EmptyResponseError(RuntimeError):
     """LLM 返回了空响应（无文本内容也无工具调用）。"""
@@ -45,20 +49,178 @@ class ProviderLLMError(LLMError):
 
     @property
     def user_message(self) -> str:
-        model = f"（模型 {self.model}）" if self.model else ""
-        messages = {
-            "authentication": "模型服务身份验证失败，请稍后重试；若持续失败，请联系管理员检查服务。",
-            "billing": "当前模型服务余额不足，请联系管理员补充余额或切换其他模型。",
-            "model_not_found": "当前模型未开放或不存在，请重新选择可用模型。",
-            "rate_limit": "当前模型请求过于频繁，请稍后重试。",
-            "upstream_unavailable": "模型服务暂时不可用，请稍后重试或切换其他模型。",
-            "connection": "无法连接模型服务，请检查网络或服务状态后重试。",
-            "invalid_request": "模型服务拒绝了当前请求，请检查模型配置后重试。",
-            "unknown": "模型服务返回了未识别的错误，请稍后重试。",
-        }
-        if self.category == "authentication" and self.auth_mode in {"fixed_key", "none"}:
-            return "模型服务身份验证失败，请联系管理员检查模型密钥和服务状态。" + model
-        return messages.get(self.category, messages["unknown"]) + model
+        message = _user_message(
+            self.category, self.status_code, self.provider_message,
+            auth_mode=self.auth_mode,
+        )
+        if self.category in {"authentication", "billing", "model_not_found", "rate_limit", "upstream_unavailable"}:
+            model = safe_error_summary(self.model)
+            if model:
+                return f"{message}（模型 {model}）"
+        return message
+
+
+_MESSAGES = {
+    "authentication": "模型服务身份验证失败，请稍后重试；若持续失败，请联系管理员检查服务。",
+    "billing": "当前模型服务余额不足，请联系管理员补充余额或切换其他模型。",
+    "blade_agent_required": "模型网关未识别当前 Blade Agent 版本，请联系管理员检查部署版本或网关配置。",
+    "capability_required": "当前账号尚未开通此模型，请联系管理员或切换其他模型。",
+    "forbidden": "模型服务拒绝访问，请检查模型权限或联系管理员。",
+    "model_transitioning": "模型正在切换，请稍后重试。",
+    "capability_unavailable": "当前模型能力暂时不可用，请稍后重试或切换其他模型。",
+    "billing_unavailable": "模型计费服务暂时不可用，请稍后重试。",
+    "content_filter": "请求未通过模型服务的内容审核，请调整内容后重试。",
+    "model_not_found": "当前模型未开放或不存在，请重新选择可用模型。",
+    "resource_not_found": "未找到模型服务接口或资源，请检查服务地址。",
+    "rate_limit": "当前模型请求过于频繁，请稍后重试。",
+    "upstream_unavailable": "模型服务暂时不可用，请稍后重试或切换其他模型。",
+    "timeout": "模型服务请求超时，请稍后重试。",
+    "connection": "无法连接模型服务，请检查网络或服务状态后重试。",
+    "payload_too_large": "请求内容或附件过大，请缩减内容后重试。",
+}
+
+
+def _user_message(
+    category: str, status: int | None, message: str, *,
+    auth_mode: str | None,
+) -> str:
+    if category == "authentication" and auth_mode == "personal_key":
+        return "模型服务身份验证失败，请检查个人模型的密钥和服务配置。"
+    if category == "authentication" and auth_mode in {"fixed_key", "none"}:
+        return "模型服务身份验证失败，请联系管理员检查模型密钥和服务状态。"
+    if category == "billing" and auth_mode == "personal_key":
+        return "个人模型账户余额或额度不足，请前往模型服务商查看余额或切换其他模型。"
+    if category in _MESSAGES:
+        return _MESSAGES[category]
+    if status is None:
+        return "模型服务返回了未识别的错误，请稍后重试。"
+    summary = safe_error_summary(message)
+    prefix = f"模型服务返回错误（HTTP {status}）"
+    return f"{prefix}：{summary}" if summary else prefix
+
+
+# Drop diagnostic or credential-bearing messages entirely. Upstream providers
+# may put sensitive data in either a structured message or a plain-text body.
+_UNSAFE_SUMMARY = re.compile(
+    r"""(?ix)
+    [<>{}] | & (?: lt | gt | \# ) | \\[nrt]
+    | \b (?:bearer|basic\s+[A-Za-z0-9+/=]+|cookie|set-cookie|authorization|traceback|stack[ _-]*trace|exceptiongroup|goroutine\s+\d+|panic:) \b
+    | \b (?:[\w-]*(?:token|api[-_]?key|[-_]key|password|secret)|api\s+key|key) \b
+      \s* ["']? \s* [:=]
+    | \b (?:sk|rk|pk|secret|token|password|api[-_]key)[-_][\w-]+ | \b (?:gh[pousr]_|github_pat_|AKIA)[\w-]+
+    | [A-Za-z0-9+/=_-]{28,}
+    | \b[a-z][a-z0-9+.-]*:// | (?<![\w.~%-])[\w.~%-]+[/\\][\w.~%-]+
+    | (?:^|[\s(:="'])[/\\]\S | [a-z]:[/\\] | %(?:2f|3a|40|5c)
+    | \b(?:localhost|[\w-]+\.(?:internal|local|lan|svc|cluster\.local))\b
+    | \b(?:\d{1,3}\.){3}\d{1,3}\b | \b[\da-f]{0,4}:[\da-f:]+:[\da-f:]*\b
+    | (?<![\w.-])[\w.-]+(?:\.[a-z]{2,}\b|:\d{2,5}\b|@[\w.-]+)
+    | \bfile\s+["'] | \bat\s+\S+\s*\(
+    """
+)
+
+
+def safe_error_summary(message: object) -> str:
+    if not isinstance(message, str) or len(message) > 4096:
+        return ""
+    if any(unicodedata.category(char).startswith("C") for char in message):
+        return ""
+    if _UNSAFE_SUMMARY.search(message):
+        return ""
+    return " ".join(message.split())[:160]
+
+
+def extract_http_error(body: Any) -> tuple[dict[str, Any], str]:
+    if isinstance(body, str):
+        body = body.strip()
+        if body.startswith("<"):
+            return {}, ""
+        try:
+            decoded = json.loads(body)
+        except (ValueError, RecursionError):
+            return {}, body
+        if isinstance(decoded, dict):
+            return extract_http_error(decoded)
+        return {}, decoded.strip() if isinstance(decoded, str) else ""
+    if not isinstance(body, dict):
+        return {}, ""
+    nested = body.get("error")
+    fields = (
+        {**body, **{key: value for key, value in nested.items() if value}}
+        if isinstance(nested, dict) else body
+    )
+    for value in (nested, fields.get("message"), fields.get("detail"), body.get("message"), body.get("detail")):
+        if isinstance(value, str) and value.strip():
+            return fields, value.strip()
+    return fields, ""
+
+
+def _http_category(status: int, fields: dict[str, Any], message: str) -> tuple[str, bool]:
+    codes = {str(fields.get(key) or "").lower() for key in ("code", "type")}
+    lowered = (" ".join(sorted(codes)) + " " + message).lower()
+    if "blade_agent_required" in codes or (
+        status in {200, 400, 403, 422} and "blade agent x-title" in lowered
+    ):
+        return "blade_agent_required", False
+    if status == 402 or status in {200, 400, 403, 422, 429} and (
+        any(hint in lowered for hint in (
+            "insufficient_quota", "insufficient_balance", "billing_hard_limit_reached", "accountoverdueerror", "arrearage",
+            "credit balance is too low", "insufficient balance", "insufficient user balance",
+            "not enough balance", "余额不足", "欠费", "额度不足",
+        )) or "quota" in lowered and "exceed" in lowered
+    ):
+        return "billing", False
+    if any(hint in lowered for hint in ("content_filter", "data_inspection_failed")):
+        return "content_filter", False
+    if status in {200, 400, 422, 503}:
+        for code in ("model_transitioning", "capability_unavailable", "billing_unavailable"):
+            if code in codes:
+                return code, True
+    if status == 408:
+        return "timeout", True
+    if status == 413:
+        return "payload_too_large", False
+    if 500 <= status < 600:
+        if (
+            not message and not fields
+            or not fields and status in {502, 503, 504}
+            or any(hint in lowered for hint in (
+                "overloaded", "service_unavailable", "auth_unavailable",
+                "authentication_error", "context_length_exceeded",
+            ))
+        ):
+            return "upstream_unavailable", True
+        return "unknown", True
+    if codes & {"capability_required", "permission_denied"} and status in {200, 400, 403, 422}:
+        return "capability_required", False
+    if status == 401 or any(hint in lowered for hint in (
+        "authentication", "unauthorized", "invalid_api_key", "invalid api key",
+    )):
+        return "authentication", False
+    if status == 403 or status in {200, 400, 422} and any(
+        hint in lowered for hint in ("permission denied", "access denied", "forbidden")
+    ):
+        return "forbidden", False
+    if "model_not_found" in lowered or "model not found" in lowered:
+        return "model_not_found", False
+    if status == 404:
+        return "resource_not_found", False
+    if status == 429 or any(hint in lowered for hint in ("rate_limit", "rate limit", "cooldown")):
+        return "rate_limit", True
+    return "unknown", status == 409
+
+
+def http_error_category(status_code: int, body_or_text: Any) -> str:
+    fields, message = extract_http_error(body_or_text)
+    return _http_category(status_code, fields, message)[0]
+
+
+def safe_http_error_message(
+    status_code: int, body_or_text: Any, *,
+    auth_mode: str | None = None, model: str | None = None,
+) -> str:
+    fields, message = extract_http_error(body_or_text)
+    category, _ = _http_category(status_code, fields, message)
+    return _user_message(category, status_code, message, auth_mode=auth_mode)
 
 
 def normalize_provider_error(
@@ -67,36 +229,22 @@ def normalize_provider_error(
     """Convert OpenAI/httpx failures to stable categories; return None if unrelated."""
     if isinstance(exc, LLMError):
         return None
-    status_code, error, message = _extract_error_details(exc)
-    lowered = message.lower()
-    code = str(error.get("code") or error.get("type") or "").lower()
-    if status_code is not None and status_code >= 500:
-        category, retryable = "upstream_unavailable", True
-    elif status_code != 400 and code == "context_length_exceeded":
-        return None
-    elif status_code == 401 or "authentication" in code or "unauthorized" in lowered:
-        category, retryable = "authentication", False
-    elif status_code == 402 or "insufficient balance" in lowered or "quota" in lowered and "exceed" in lowered:
-        category, retryable = "billing", False
-    elif status_code == 404 or "model_not_found" in code or "model not found" in lowered:
-        category, retryable = "model_not_found", False
-    elif status_code == 429 or "rate limit" in lowered or "cooldown" in lowered:
-        category, retryable = "rate_limit", True
+    status, fields, message = _extract_error_details(exc)
+    if status is not None:
+        category, retryable = _http_category(status, fields, message)
+    elif isinstance(exc, (httpx.TimeoutException, APITimeoutError)):
+        category, retryable = "timeout", True
     elif isinstance(exc, (httpx.RequestError, APIConnectionError)):
         category, retryable = "connection", True
-    elif status_code == 400:
-        return None
-    elif status_code is None and not isinstance(exc, LLMError):
-        return None
+    elif isinstance(exc, APIError) and exc.body is not None:
+        # The SDK reports an SSE error frame without an HTTP status.
+        status = 200
+        category, retryable = _http_category(status, fields, message)
     else:
         return None
     return ProviderLLMError(
-        category,
-        message,
-        status_code=status_code,
-        retryable=retryable,
-        model=model,
-        auth_mode=auth_mode,
+        category, message, status_code=status, retryable=retryable,
+        model=model, auth_mode=auth_mode,
     )
 
 
@@ -116,14 +264,23 @@ def _message_indicates_image_input_unsupported(message: str) -> bool:
     lowered = message.lower()
     return (
         "no endpoints found that support image input" in lowered
+        or "image_input_unsupported" in lowered
+        or "unsupported_image_input" in lowered
         or "does not support image input" in lowered
-        or "image input" in lowered and "not support" in lowered
+        or any(kind in lowered for kind in ("image input", "image_url", "图片输入"))
+        and any(hint in lowered for hint in ("not support", "unsupported", "不支持"))
     )
 
 
 def _raise_if_image_input_unsupported(exc: Exception, profile: LLMProfile) -> None:
-    status_code, _error, message = _extract_error_details(exc)
-    if status_code in {400, 404} and _message_indicates_image_input_unsupported(message):
+    status_code, fields, message = _extract_error_details(exc)
+    if (
+        status_code in {400, 404}
+        and _http_category(status_code, fields, message)[0] != "billing"
+        and _message_indicates_image_input_unsupported(f"{fields.get('code')} {fields.get('type')} {message}")
+    ):
+        from .model_capabilities import mark_model_text_only
+
         mark_model_text_only(profile.api_base, profile.model)
         raise ImageInputUnsupported(
             f"当前模型 {profile.model} 不支持图片输入，已改为按文本模型处理。"
@@ -140,22 +297,16 @@ def _extract_error_details(exc: Exception) -> tuple[int | None, dict[str, Any], 
             status_code = response_status
 
     body = getattr(exc, "body", None)
-    if body is None and response is not None:
+    if isinstance(response, httpx.Response):
         try:
-            body = response.json()
-        except Exception:
-            body = None
+            body = response.text or body
+        except httpx.ResponseNotRead:
+            pass
 
-    error: dict[str, Any] = {}
-    if isinstance(body, dict):
-        candidate = body.get("error")
-        if isinstance(candidate, dict):
-            error = candidate
-
-    message = error.get("message")
-    if not isinstance(message, str) or not message.strip():
+    fields, message = extract_http_error(body)
+    if not message and body is None and response is None:
         message = str(exc)
-    return status_code if isinstance(status_code, int) else None, error, message
+    return status_code if isinstance(status_code, int) else None, fields, message
 
 
 def _message_indicates_context_overflow(message: str) -> bool:
@@ -207,12 +358,14 @@ def _raise_if_context_length_exceeded(exc: Exception) -> None:
         isinstance(error_type, str) and error_type.lower() == "invalid_request_error"
     )
     message_matches = _message_indicates_context_overflow(message)
+    if status_code == 400 and _http_category(status_code, error, message)[0] == "billing":
+        return
     if (
         (status_code == 400 and code_matches)
         or (invalid_request and code_matches)
         or (status_code == 400 and message_matches)
     ):
-        raise ContextLengthExceeded(message) from exc
+        raise ContextLengthExceeded("对话超出当前模型上下文上限，请精简内容或切换其他模型。") from exc
 
 
 def classify_finalization_llm_error(error: Exception) -> tuple[str, bool] | None:
@@ -227,25 +380,13 @@ def classify_finalization_llm_error(error: Exception) -> tuple[str, bool] | None
         return "incomplete_stream", True
     if isinstance(error, EmptyResponseError):
         return "empty_response", True
-    if isinstance(error, APIStatusError):
-        status_code, err_payload, message = _extract_error_details(error)
-        code = str(err_payload.get("code") or err_payload.get("type") or "").lower()
-        if (
-            status_code == 413
-            or code == "context_length_exceeded"
-            or _message_indicates_context_overflow(message)
-        ):
-            return "context_length_exceeded", False
-        if status_code in {401, 403}:
-            return "authentication", False
-        if status_code == 402:
-            return "billing", False
-        if status_code == 404:
-            return "model_not_found", False
-        if status_code == 429:
-            return "rate_limit", True
-        if status_code is not None and 400 <= status_code < 500 and status_code not in {408, 409}:
-            return "invalid_request", False
-        if status_code is not None and (status_code >= 500 or status_code in {408, 409}):
-            return "upstream_unavailable", True
-    return None
+    status, fields, message = _extract_error_details(error)
+    if status is None:
+        return None
+    codes = {str(fields.get(key) or "").lower() for key in ("code", "type")}
+    if (status in {400, 413} and "context_length_exceeded" in codes) or (
+        status == 400 and _message_indicates_context_overflow(message)
+    ):
+        return "context_length_exceeded", False
+    category, retryable = _http_category(status, fields, message)
+    return ("invalid_request" if category == "unknown" and not retryable else category), retryable

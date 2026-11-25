@@ -19,6 +19,7 @@ from ._probe_support import (
     thinking_candidates,
 )
 from .compat import OpenAICompat, REASONING_LEVELS, ReasoningLevel
+from .errors import extract_http_error
 
 _THINKING_PROBE_CONCURRENCY = 3
 _REASONING_LEVEL_RETRY_TOKENS: dict[ReasoningLevel, int] = {
@@ -35,8 +36,7 @@ _REASONING_LEVEL_RETRY_TOKENS: dict[ReasoningLevel, int] = {
 def _transient_retry_needs_backoff(call: ProbeCall) -> bool:
     return bool(
         call.status_code is None
-        or call.status_code in {408, 409, 425, 429}
-        or call.status_code >= 500
+        or not call.access_blocked and (call.status_code in {408, 409, 425, 429} or call.status_code >= 500)
     )
 
 
@@ -48,6 +48,7 @@ class ThinkingProbeMixin:
         attempts: list[dict[str, Any]] = []
         producers: list[tuple[str, str, ProbeCall]] = []
         off_calls: dict[str, ProbeCall] = {}
+        on_calls: list[ProbeCall] = []
 
         candidates = thinking_candidates(self._dialect_hint)
         hinted = next(
@@ -62,7 +63,8 @@ class ThinkingProbeMixin:
         if hinted is not None:
             name, dialect_id, compat = hinted
             call, on_level = await self._probe_thinking_on_for_format(client, compat)
-            produced = bool(call.ok and stream_has_reasoning(call.body))
+            on_calls.append(call)
+            produced = bool(call.ok and call.stream_valid is True and stream_has_reasoning(call.body))
             attempts.append(
                 {
                     "format": name,
@@ -117,7 +119,7 @@ class ThinkingProbeMixin:
                             },
                             thinking_off_supported=True,
                         )
-                    if "reasoning is mandatory" in error_message(off_call).lower():
+                    if off_call.parameter_rejected and "reasoning is mandatory" in error_message(off_call).lower():
                         level_map, level_attempts = await self._probe_reasoning_levels(
                             client, compat, off_supported=False
                         )
@@ -164,7 +166,8 @@ class ThinkingProbeMixin:
                 candidate_results[index] = await probe_candidate(remaining[index])
 
         for name, dialect_id, call in candidate_results:
-            produced = bool(call.ok and stream_has_reasoning(call.body))
+            on_calls.append(call)
+            produced = bool(call.ok and call.stream_valid is True and stream_has_reasoning(call.body))
             attempts.append(
                 {
                     "format": name,
@@ -217,7 +220,7 @@ class ThinkingProbeMixin:
                 if attempt["format"] == name:
                     attempt["off_removes_reasoning"] = controls
             if not controls:
-                if "reasoning is mandatory" in error_message(off_call).lower():
+                if off_call.parameter_rejected and "reasoning is mandatory" in error_message(off_call).lower():
                     level_map, level_attempts = await self._probe_reasoning_levels(
                         client, compat, off_supported=False
                     )
@@ -274,6 +277,17 @@ class ThinkingProbeMixin:
                 thinking_off_supported=True,
             )
 
+        failed_off = next(
+            (call for call in off_calls.values() if not call.ok or call.stream_valid is not True),
+            None,
+        )
+        if failed_off is not None:
+            return ProbeResult(
+                id="thinking_format", title="思考请求格式", status="warn",
+                conclusion="开启思考后收到推理，关闭思考未能验证",
+                detail=error_message(failed_off), request={"attempts": attempts},
+                response=failed_off.summary(),
+            )
         if producers:
             name, dialect_id, call = producers[0]
             return ProbeResult(
@@ -293,6 +307,17 @@ class ThinkingProbeMixin:
                     "dialect": dialect_id,
                     "supports_reasoning": True,
                 },
+            )
+
+        if on_calls and not any(call.ok and call.stream_valid is True for call in on_calls):
+            failure = next(
+                (call for call in on_calls if not call.ok and not call.parameter_rejected),
+                next((call for call in on_calls if not call.ok), on_calls[0]),
+            )
+            return ProbeResult(
+                id="thinking_format", title="思考请求格式", status="fail",
+                conclusion=error_message(failure), request={"attempts": attempts},
+                response=failure.summary(),
             )
 
         judged_by = "响应内容" if self._strict is False else "报错与否 + 响应内容"
@@ -362,6 +387,7 @@ class ThinkingProbeMixin:
             )
         last_call: ProbeCall | None = None
         last_level: ReasoningLevel | None = None
+        completed: tuple[ProbeCall, ReasoningLevel] | None = None
         preferred_levels: tuple[ReasoningLevel, ...] = (
             "low",
             "medium",
@@ -377,19 +403,22 @@ class ThinkingProbeMixin:
             extra_body, kwargs = compat.build_thinking_params(
                 True, level, provider_value
             )
-            last_call = await self._post(
-                client, self._thinking_body(extra_body, kwargs, level)
-            )
+            body = self._thinking_body(extra_body, kwargs, level)
+            last_call = await self._post(client, body)
             if reasoning_level_call_is_retryable(last_call):
                 await self._backoff_before_retry((last_call,))
-                last_call = await self._post(
-                    client, self._thinking_body(extra_body, kwargs, level)
-                )
+                if last_call.ok and self._stream_ended_by_length(last_call) and stream_has_reasoning(last_call.body):
+                    body = {**body, **self._limit(self._reasoning_retry_token_limit(level))}
+                last_call = await self._post(client, body)
             last_level = level
-            if last_call.ok and stream_has_reasoning(last_call.body):
-                return last_call, level
+            if last_call.ok and last_call.stream_valid is True:
+                if stream_has_reasoning(last_call.body):
+                    return last_call, level
+                completed = (last_call, level)
+            elif last_call.access_blocked:
+                break
         assert last_call is not None
-        return last_call, last_level
+        return completed or (last_call, last_level)
 
     async def _probe_reasoning_levels(
         self,
@@ -452,18 +481,20 @@ class ThinkingProbeMixin:
                 request_completed
                 and (not reasoning_returned if level == "off" else True)
             )
-            inconclusive = bool(
-                not request_completed and call.status_code not in {400, 422}
+            fields, message = extract_http_error(call.error_body)
+            rejection = " ".join(str(fields.get(key) or "") for key in ("code", "type", "param"))
+            level_rejected = call.parameter_rejected and any(
+                hint in f"{rejection} {message}".lower()
+                for hint in ("reasoning", "effort", "thinking", "valid level", "思考", "推理")
             )
+            inconclusive = not request_completed and not level_rejected
             reason = ""
             if supported and level != "off" and not reasoning_returned:
                 reason = (
                     "请求已正常完成；模型本次未输出可观察推理，可能使用了自适应思考"
                 )
-            elif inconclusive:
-                reason = "服务临时失败，本次无法确认；保留该候选档位"
             elif not supported:
-                reason = error_message(call)
+                reason = "关闭请求成功，但仍返回推理内容" if request_completed else error_message(call)
             status = (
                 "supported"
                 if supported
@@ -506,7 +537,11 @@ class ThinkingProbeMixin:
                 retried = await probe_level(level, retry_limit)
                 retried[2]["attempt_count"] = 2
                 results[index] = retried
-        level_map = {level: value for level, value, _attempt, _call in results}
+        level_map = {
+            level: value
+            for level, value, attempt, _call in results
+            if attempt["status"] != "inconclusive"
+        }
         attempts = [attempt for _level, _value, attempt, _call in results]
         return level_map, attempts
 
@@ -532,9 +567,9 @@ class ThinkingProbeMixin:
         extra_body, kwargs = compat.build_thinking_params(False)
         body = self._thinking_body(extra_body, kwargs)
         call = await self._post(client, body)
-        if not call.ok:
+        if not call.ok or call.stream_valid is not True:
             message = error_message(call)
-            if "reasoning is mandatory" in message.lower():
+            if call.parameter_rejected and "reasoning is mandatory" in message.lower():
                 return ProbeResult(
                     id="thinking_off",
                     title="关闭思考",

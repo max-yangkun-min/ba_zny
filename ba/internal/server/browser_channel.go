@@ -85,7 +85,7 @@ func (e *browserCommandError) status() int {
 		return http.StatusGatewayTimeout
 	case "tab_owned_by_other":
 		return http.StatusForbidden
-	case "no_bound_tab", "stopped_by_user", "tab_closed", "binding_changed":
+	case "no_bound_tab", "stopped_by_user", "tab_closed", "binding_changed", "open_binding_failed":
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError
@@ -368,7 +368,7 @@ func (b *browserChannel) bind(client *browserClient, binding browserBinding) err
 	b.mu.Lock()
 	if b.clients[client.browserClientKey] != client {
 		b.mu.Unlock()
-		return nil
+		return errors.New("browser client disconnected before binding")
 	}
 	var displaced *browserClient
 	oldTab, alreadyBound := b.bindings[session]
@@ -557,15 +557,19 @@ func (b *browserChannel) execute(ctx context.Context, session browserSession, ac
 		}
 		if action == "open" && outcome.result.OK {
 			var binding browserBinding
-			if json.Unmarshal(outcome.result.Data, &binding) == nil && binding.TabID != nil {
-				binding.SessionID = session.id
-				if binding.URL == nil || *binding.URL == "" {
-					binding.URL = nil
-					if url, ok := args["url"]; ok {
-						_ = json.Unmarshal(url, &binding.URL)
-					}
+			if json.Unmarshal(outcome.result.Data, &binding) != nil || binding.TabID == nil {
+				return outcome.result, &browserCommandError{"open_binding_failed", "页面已打开，但浏览器插件未返回可用于绑定的页面标识。"}
+			}
+			binding.SessionID = session.id
+			if binding.URL == nil || *binding.URL == "" {
+				binding.URL = nil
+				if url, ok := args["url"]; ok {
+					_ = json.Unmarshal(url, &binding.URL)
 				}
-				_ = b.bind(client, binding)
+			}
+			if err := b.bind(client, binding); err != nil {
+				b.unregister(client)
+				return outcome.result, &browserCommandError{"open_binding_failed", "页面已打开，但浏览器插件连接中断，未能绑定页面。"}
 			}
 		}
 		return outcome.result, outcome.err

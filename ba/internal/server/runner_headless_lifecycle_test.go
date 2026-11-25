@@ -15,11 +15,15 @@ func TestRunnerHeadlessLateSubscriptionPreservesResult(t *testing.T) {
 		for _, statusOnly := range []bool{false, true} {
 			for _, after := range []uint64{0, 2} {
 				t.Run(fmt.Sprintf("%s/status=%v/after=%d", status, statusOnly, after), func(t *testing.T) {
+					guidance := ""
+					if status == "failed" {
+						guidance = "模型服务余额不足"
+					}
 					data := fmt.Sprintf(`{"kind":"run_start","log_seq":1,"run_id":"old","run_spec":{}}
 {"kind":"run_end","log_seq":2,"run_id":"old","status":"completed","structured_result":{"answer":"old"}}
 {"kind":"run_start","log_seq":3,"run_id":"mine","run_spec":{"headless":true}}
-{"kind":"run_end","log_seq":4,"run_id":"mine","status":%q,"structured_result":{"answer":42,"err_msg":""},"finish_reason":"terminal_tool","output":"done","duration_ms":123}
-`, status)
+{"kind":"run_end","log_seq":4,"run_id":"mine","status":%q,"structured_result":{"answer":42,"err_msg":""},"finish_reason":"terminal_tool","output":"done","duration_ms":123,"error":%q}
+`, status, guidance)
 					root, path := replayFile(t, data)
 					before, err := os.ReadFile(path)
 					if err != nil {
@@ -49,6 +53,9 @@ func TestRunnerHeadlessLateSubscriptionPreservesResult(t *testing.T) {
 					}
 					if end["status"] != expectedStatus || end["finish_reason"] != "terminal_tool" || end["output"] != "done" || end["duration_ms"] != float64(123) {
 						t.Fatalf("terminal fields=%v", end)
+					}
+					if message, _ := end["error"].(string); message != guidance {
+						t.Fatalf("chat:end guidance=%q want=%q", message, guidance)
 					}
 					if !reflect.DeepEqual(end["result"], map[string]any{"answer": float64(42), "err_msg": ""}) {
 						t.Fatalf("result=%v", end["result"])

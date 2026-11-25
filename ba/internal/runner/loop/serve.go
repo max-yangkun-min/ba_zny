@@ -2,7 +2,6 @@ package loop
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -254,17 +253,18 @@ func (e *Engine) BeginDrain() { e.draining.Store(true); observability.SetDrainin
 func preparationFailure(err error) (string, string) {
 	var status *serverapi.StatusError
 	if errors.As(err, &status) {
-		var body struct {
-			Detail struct {
-				Code    string `json:"code"`
-				Source  string `json:"source"`
-				Message string `json:"user_message"`
-			} `json:"detail"`
+		if code, message := status.UserDetail(); message != "" {
+			return code, message
 		}
-		if json.Unmarshal([]byte(status.Body), &body) == nil && body.Detail.Source != "" &&
-			body.Detail.Code != "" && body.Detail.Message != "" {
-			return body.Detail.Code, body.Detail.Message
+		switch status.Code {
+		case 403:
+			return "access_denied", "当前账号没有权限处理此对话，请检查账号权限。"
+		case 404:
+			return "not_found", "找不到对话或所需的工作环境，请刷新后重试。"
 		}
+	}
+	if errors.Is(err, errRuntimeBindingMismatch) {
+		return "runtime_mismatch", "当前对话的工作环境不匹配，请刷新后重试。"
 	}
 	if errors.Is(err, runner.ErrPreparationBudget) {
 		return "preparation_timeout", "消息准备失败，请稍后重试。"

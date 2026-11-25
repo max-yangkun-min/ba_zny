@@ -301,7 +301,7 @@ export function KnowledgeBaseDetailContent() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.knowledge.market })
       navigate("/knowledge")
     },
-    onError: () => toast.error("操作失败，请稍后重试"),
+    onError: (error) => toast.error("操作失败", { description: error.message || "请稍后重试" }),
   })
 
   const onPickFiles = (list: FileList | null) => {

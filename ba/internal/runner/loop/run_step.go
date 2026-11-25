@@ -340,6 +340,7 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 	}
 	llmCtx = context.WithValue(llmCtx, modelMessagesKey{}, projection)
 	answer, err := r.sampleRoot(llmCtx, request, onDelta)
+	const overflowMessage = "对话超出当前模型上下文上限，请精简内容或切换其他模型。"
 	overflowFailure := ""
 	traceClosed := false
 	for recovery := 0; recovery < 3 && errors.Is(err, llm.ErrContextLengthExceeded) && r.workCtx.Err() == nil; recovery++ {
@@ -367,12 +368,18 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 			llmCtx = context.WithValue(llmCtx, modelMessagesKey{}, projection)
 			answer, err = r.sampleRoot(llmCtx, request, onDelta)
 			if errors.Is(err, llm.ErrContextLengthExceeded) {
-				overflowFailure = "当前模型暂时未能继续处理，请重试；已有对话仍保留"
+				overflowFailure = overflowMessage
 			}
 		} else {
-			overflowFailure = "当前模型暂时未能继续处理，请重试；已有对话仍保留"
+			overflowFailure = overflowMessage
+			if reason := compaction.FailureMessage(compactErr); reason != "" {
+				overflowFailure = "对话超出当前模型上下文上限，且未能完成对话整理。" + reason
+			}
 			if !errors.Is(compactErr, compaction.ErrSkipped) && e.Logger != nil {
 				e.Logger.Warn("forced compaction failed", "session_id", r.lookup.SessionID, "error_type", fmt.Sprintf("%T", compactErr))
+			}
+			if llm.IsNonRetryableProviderError(compactErr) {
+				break
 			}
 		}
 	}
@@ -380,7 +387,7 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 		overflowFailure = ""
 	}
 	if err == nil && strings.TrimSpace(answer.Content) == "" && len(answer.ToolCalls) == 0 {
-		err = errors.New("模型未返回有效内容，请重试")
+		err = llm.ErrEmptyResponse
 	}
 	if errors.Is(err, llm.ErrSteered) {
 		answer = llm.Message{}
@@ -396,10 +403,9 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 		if !traceClosed {
 			finishLLM(map[string]any{"status": "error"})
 		}
-		var windowErr llm.RequestWindowTooSmall
-		guidance := ""
-		if errors.As(err, &windowErr) {
-			guidance = windowErr.Error()
+		guidance := llm.SafeProviderErrorMessage(err)
+		if overflowFailure != "" {
+			guidance = overflowFailure
 		}
 		var partialErr error
 		r.branchTip, partialErr = appendInterruptedAssistant(r.ctx, r.handle, "root", r.branchTip, boundary.TurnID, "", answer, r.workCtx.Err() != nil, guidance)

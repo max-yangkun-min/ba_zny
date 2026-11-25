@@ -8,6 +8,20 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 )
 
+var errSummaryLength = errors.New("摘要达到输出上限，未完成整理")
+var errEmptySummary = errors.New("模型返回了空摘要")
+var errSummaryTooLarge = errors.New("整理后的内容仍超出当前模型窗口，请选择窗口更大的模型")
+
+// FailureMessage returns user guidance for recognized compaction and model failures.
+func FailureMessage(err error) string {
+	for _, cause := range []error{errSummaryLength, errEmptySummary, errSummaryTooLarge} {
+		if errors.Is(err, cause) {
+			return cause.Error()
+		}
+	}
+	return llm.SafeProviderErrorMessage(err)
+}
+
 func summarize(ctx context.Context, model Model, request llm.Request, text, instructions string, window, depth int) (string, error) {
 	identity := llm.CallIdentityFromContext(ctx)
 	identity.CallRole = "compaction"
@@ -47,11 +61,11 @@ func summarize(ctx context.Context, model Model, request llm.Request, text, inst
 			return "", err
 		}
 		if answer.FinishReason == "length" {
-			return "", errors.New("摘要达到输出上限，未完成整理")
+			return "", errSummaryLength
 		}
 		if summary := strings.TrimSpace(answer.Content); summary != "" {
 			return summary, nil
 		}
 	}
-	return "", errors.New("模型返回了空摘要")
+	return "", errEmptySummary
 }

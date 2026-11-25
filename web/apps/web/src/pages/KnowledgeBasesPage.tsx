@@ -76,7 +76,7 @@ export function KnowledgeBasesContent() {
         void queryClient.invalidateQueries({ queryKey: queryKeys.knowledge.market })
         navigate(`/chat?library=${kb.id}&library_name=${encodeURIComponent(kb.name)}`)
       },
-      onError: () => toast.error(`「${kb.name}」安装失败，请稍后重试`),
+      onError: (error) => toast.error(`「${kb.name}」安装失败`, { description: error.message || "请稍后重试" }),
     })
   }
 

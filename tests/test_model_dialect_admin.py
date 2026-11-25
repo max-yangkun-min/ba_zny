@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from blade_agent.host.llm._probe_support import ProbeCall
+from blade_agent.host.llm.app_identity import build_app_identity_headers
 from blade_agent.host.llm.config import EngineConfig
 from blade_agent.host.llm.model_capabilities import ExtractedModels
 from blade_agent.host.llm.probes import ModelProbeRunner
@@ -728,7 +729,7 @@ async def test_probe_zero_detects_a_strict_backend() -> None:
     assert actual_request["body"]["model"] == "house-model"
     assert actual_request["body"]["blade_probe_nonexistent_field"] == 1
     assert actual_response["status_code"] == 400
-    assert actual_response["body"] == {"error": {"message": "unknown field"}}
+    assert "unknown field" in actual_response["error"]
 
 
 @pytest.mark.asyncio
@@ -1063,7 +1064,7 @@ async def test_probe_discovers_high_only_format_and_retries_with_effort_budget()
     assert [
         body.get("max_tokens") or body.get("max_completion_tokens")
         for body in high_requests
-    ] == [256, 256, 256, 2048]
+    ] == [256, 2048, 256, 2048]
     assert [
         body.get("max_tokens") or body.get("max_completion_tokens")
         for body in max_requests
@@ -1092,12 +1093,12 @@ async def test_probe_does_not_expose_level_after_repeated_transient_failure() ->
     )
 
     thinking = next(item for item in report.results if item.id == "thinking_format")
-    assert thinking.suggests["reasoning_effort_map"]["minimal"] is None
+    assert "minimal" not in thinking.suggests["reasoning_effort_map"]
     level_attempts = thinking.request["level_attempts"]
     minimal = next(item for item in level_attempts if item["level"] == "minimal")
     assert minimal["status"] == "inconclusive"
     assert minimal["attempt_count"] == 2
-    assert "保留该候选档位" in minimal["reason"]
+    assert "过于频繁" in minimal["reason"]
 
 
 @pytest.mark.asyncio
@@ -1141,7 +1142,7 @@ async def test_probe_marks_mandatory_reasoning_model_unhealthy_when_all_levels_a
     )
 
     thinking = next(item for item in report.results if item.id == "thinking_format")
-    assert all(value is None for value in thinking.suggests["reasoning_effort_map"].values())
+    assert "reasoning_effort_map" not in thinking.suggests
     assert "chat_availability" not in thinking.suggests
     assert report.suggested_config["chat_availability"] == "available"
 
@@ -1764,7 +1765,7 @@ def test_probe_suite_uses_the_admin_token_in_per_user_mode(
         )
 
     assert response.status_code == 200
-    assert seen == [{"api_key": "pat-admin", "X-User-ID": "admin"}]
+    assert seen == [{"api_key": "pat-admin", "X-User-ID": "admin", **build_app_identity_headers()}]
     payload = response.json()
     assert payload["credential"] == "当前管理员的访问令牌"
     assert payload["warnings"] == []
@@ -1875,7 +1876,7 @@ def test_probe_suite_uses_the_platform_key_in_single_user_mode(
 
     assert response.status_code == 200
     assert seen[0]["api_key"] == "sk-fixed"
-    assert seen[0]["extra_headers"] == {}
+    assert seen[0]["extra_headers"] == build_app_identity_headers()
     assert response.json()["warnings"] == []
 
 

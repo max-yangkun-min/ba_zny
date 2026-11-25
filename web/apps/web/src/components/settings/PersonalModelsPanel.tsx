@@ -1,5 +1,6 @@
 import type {
   RuntimeModelConfig,
+  RuntimeModelConfigCollection,
   RuntimeProviderConfig,
   UpdateRuntimeProvider,
 } from "@/agent"
@@ -12,6 +13,7 @@ import { type FormEvent, useId, useState } from "react"
 import { useLocation } from "wouter"
 
 import { personalModelConfigApi } from "./model-config-api"
+import { modelCatalogFailureReasons } from "./model-config-logic"
 
 export const PERSONAL_MODELS_QUERY_KEY = ["personal-models"] as const
 const CONFIG_PATH = (providerId: string) => `/settings/models/${encodeURIComponent(providerId)}`
@@ -23,6 +25,13 @@ type ModelEdits = {
   context_window: number
   max_tokens: number | null
   supports_vision: boolean
+}
+
+function savedModelNotice(collection: RuntimeModelConfigCollection, success: string): string {
+  const reasons = modelCatalogFailureReasons(collection.provider_errors)
+  return reasons || collection.catalog_stale
+    ? `配置已保存，但模型列表刷新失败：${reasons || "当前显示的是上次的模型列表"}`
+    : success
 }
 
 function networkSettings(data: FormData) {
@@ -161,15 +170,15 @@ export function PersonalModelsPanel({ userId, onClose }: { userId: string; onClo
           supports_vision: supportsImage,
         })),
       }
-      await personalModelConfigApi.createProvider(provider)
+      const saved = await personalModelConfigApi.createProvider(provider)
       form.reset()
       setCandidates([])
       setSelectedModels([])
-      setNotice(
+      setNotice(savedModelNotice(saved,
         models.length > 1
           ? `已添加 ${models.length} 个模型。可以在对话框里选择它们了。`
           : "已添加。可以在对话框里选择这个模型了。",
-      )
+      ))
       await queryClient.invalidateQueries({ queryKey: [...PERSONAL_MODELS_QUERY_KEY, userId] })
       await queryClient.invalidateQueries({ queryKey: ["model-config"] })
     } catch (failure) {
@@ -187,7 +196,7 @@ export function PersonalModelsPanel({ userId, onClose }: { userId: string; onClo
     setNotice("")
     setBusy(true)
     try {
-      await personalModelConfigApi.updateModel(item.id, {
+      const saved = await personalModelConfigApi.updateModel(item.id, {
         model: {
           id: item.model.id,
           provider_id: item.provider_id,
@@ -198,7 +207,7 @@ export function PersonalModelsPanel({ userId, onClose }: { userId: string; onClo
           supports_vision: changes.supports_vision,
         },
       })
-      setNotice("已保存")
+      setNotice(savedModelNotice(saved, "已保存"))
       await queryClient.invalidateQueries({ queryKey: [...PERSONAL_MODELS_QUERY_KEY, userId] })
       await queryClient.invalidateQueries({ queryKey: ["model-config"] })
     } catch (failure) {
@@ -210,14 +219,15 @@ export function PersonalModelsPanel({ userId, onClose }: { userId: string; onClo
 
   async function removeModel(item: RuntimeModelConfig) {
     setError("")
+    setNotice("")
     setBusy(true)
     try {
       await personalModelConfigApi.deleteModel(item.id)
       setNotice("已删除模型")
       await queryClient.invalidateQueries({ queryKey: [...PERSONAL_MODELS_QUERY_KEY, userId] })
       await queryClient.invalidateQueries({ queryKey: ["model-config"] })
-    } catch {
-      setError("删除失败，请稍后重试")
+    } catch (failure) {
+      setError(failure instanceof Error && failure.message ? `删除模型失败：${failure.message}` : "删除模型失败，请稍后重试")
     } finally {
       setBusy(false)
     }
@@ -225,14 +235,15 @@ export function PersonalModelsPanel({ userId, onClose }: { userId: string; onClo
 
   async function removeProvider(providerId: string) {
     setError("")
+    setNotice("")
     setBusy(true)
     try {
       await personalModelConfigApi.deleteProvider(providerId)
       setNotice("已删除")
       await queryClient.invalidateQueries({ queryKey: [...PERSONAL_MODELS_QUERY_KEY, userId] })
       await queryClient.invalidateQueries({ queryKey: ["model-config"] })
-    } catch {
-      setError("删除失败，请稍后重试")
+    } catch (failure) {
+      setError(failure instanceof Error && failure.message ? `删除服务失败：${failure.message}` : "删除服务失败，请稍后重试")
     } finally {
       setBusy(false)
     }
@@ -249,9 +260,14 @@ export function PersonalModelsPanel({ userId, onClose }: { userId: string; onClo
 
       {collection.isLoading ? <p className="text-sm text-muted-foreground">正在加载模型…</p> : null}
       {collection.isError ? (
-        <Button type="button" variant="outline" onClick={() => void collection.refetch()}>
-          加载失败，重试
-        </Button>
+        <div className="space-y-2">
+          <p role="alert" className="text-sm text-destructive">
+            模型加载失败{collection.error.message ? `：${collection.error.message}` : ""}
+          </p>
+          <Button type="button" variant="outline" disabled={collection.isFetching} onClick={() => void collection.refetch()}>
+            重试
+          </Button>
+        </div>
       ) : null}
 
       {providers.map((provider) => (
@@ -264,8 +280,9 @@ export function PersonalModelsPanel({ userId, onClose }: { userId: string; onClo
             if (!key) return false
             setBusy(true)
             setError("")
+            setNotice("")
             try {
-              await personalModelConfigApi.updateProvider(provider.id, {
+              const saved = await personalModelConfigApi.updateProvider(provider.id, {
                 name: provider.name,
                 enabled: provider.enabled,
                 headers: provider.headers,
@@ -276,6 +293,7 @@ export function PersonalModelsPanel({ userId, onClose }: { userId: string; onClo
                   api_key: key,
                 },
               })
+              setNotice(savedModelNotice(saved, ""))
               await queryClient.invalidateQueries({ queryKey: [...PERSONAL_MODELS_QUERY_KEY, userId] })
               await queryClient.invalidateQueries({ queryKey: ["model-config"] })
               return true

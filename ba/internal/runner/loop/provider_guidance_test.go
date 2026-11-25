@@ -77,6 +77,8 @@ func TestProviderSafeGuidanceReachesDurableAndHeadlessOutcome(t *testing.T) {
 			{"json-model", 200, "", `{"error":{"code":"model_not_found","message":"cooldown; raw-private-diagnostic"}}`, "模型未开放或不存在"},
 			{"admin-auth", 401, "fixed_key", `{"error":{"message":"raw-private-diagnostic"}}`, "管理员检查模型密钥"},
 			{"no-auth", 401, "none", `{"error":{"message":"raw-private-diagnostic"}}`, "管理员检查模型密钥"},
+			{"gateway-header", 403, "", `{"code":"blade_agent_required","message":"raw-private-diagnostic"}`, "模型网关未识别"},
+			{"structured-fallback", 422, "", `{"detail":"Invalid schema; Bearer raw-private-diagnostic"}`, "HTTP 422）：Invalid schema"},
 			{"billing", 402, "", `{"error":{"message":"raw-private-diagnostic"}}`, "余额不足"},
 			{"resource", 404, "", `{"error":{"message":"raw-private-diagnostic"}}`, "模型服务找不到请求的资源"},
 			{"model", 404, "", `{"error":{"code":"model_not_found","message":"raw-private-diagnostic"}}`, "模型未开放或不存在"},
@@ -94,11 +96,20 @@ func TestProviderSafeGuidanceReachesDurableAndHeadlessOutcome(t *testing.T) {
 				if err := engine.Run(context.Background(), claim); err == nil {
 					t.Fatal("provider failure succeeded")
 				}
-				found := false
+				found, foundAssistant := false, false
 				for _, entry := range s1ChatRecords(t, workspace) {
 					raw, _ := json.Marshal(entry)
 					if strings.Contains(string(raw), "raw-private-diagnostic") {
 						t.Fatal("raw provider response reached history")
+					}
+					if entry.Kind == "message" && entry.LoopName == "root" {
+						var msg llm.Message
+						if json.Unmarshal(entry.Message, &msg) == nil && msg.Role == "assistant" && msg.Error {
+							foundAssistant = true
+							if !strings.Contains(msg.ErrorMessage, tc.guidance) {
+								t.Errorf("assistant guidance=%q want=%q", msg.ErrorMessage, tc.guidance)
+							}
+						}
 					}
 					if entry.Kind != "run_end" {
 						continue
@@ -118,8 +129,8 @@ func TestProviderSafeGuidanceReachesDurableAndHeadlessOutcome(t *testing.T) {
 						}
 					}
 				}
-				if !found {
-					t.Fatal("no durable outcome")
+				if !found || !foundAssistant {
+					t.Fatalf("missing durable failure: run_end=%t, assistant=%t", found, foundAssistant)
 				}
 			})
 		}
@@ -144,7 +155,7 @@ func TestInBandProviderRetryDiscardsAbandonedTools(t *testing.T) {
 				attempt := calls.Add(1)
 				if attempt <= tc.failCount {
 					fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"partial-%d\",\"reasoning_details\":[{\"type\":\"reasoning.encrypted\",\"data\":\"opaque-%d\",\"signature\":\"signed\"}],\"tool_calls\":[{\"index\":0,\"id\":\"partial-call-%d\",\"function\":{\"name\":\"Write\",\"arguments\":\"{}\"}}]}}]}\n\n", attempt, attempt, attempt)
-					fmt.Fprintf(w, "data: {\"error\":{\"message\":\"%s; raw-private-diagnostic\"}}\n\n", tc.failure)
+					fmt.Fprintf(w, "data: {\"error\":{\"message\":\"%s; Bearer raw-private-diagnostic\"}}\n\n", tc.failure)
 					return
 				}
 				fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\",\"reasoning_details\":[{\"type\":\"reasoning.encrypted\",\"data\":\"accepted-opaque\",\"signature\":\"signed\"}]}}]}\n\ndata: [DONE]\n\n")
@@ -198,5 +209,22 @@ func TestInBandProviderRetryDiscardsAbandonedTools(t *testing.T) {
 				t.Fatalf("assistants=%d", assistants)
 			}
 		})
+	}
+}
+
+func TestPreparationFailureDistinguishesPermissionsAndRuntime(t *testing.T) {
+	for _, tc := range []struct {
+		err           error
+		code, message string
+	}{
+		{&serverapi.StatusError{Code: 403, Body: "private"}, "access_denied", "权限"},
+		{&serverapi.StatusError{Code: 404, Body: "private"}, "not_found", "找不到"},
+		{errRuntimeBindingMismatch, "runtime_mismatch", "工作环境不匹配"},
+		{&serverapi.StatusError{Code: 403, Body: `{"detail":{"code":"required","source":"model","user_message":"请先选择模型。"}}`}, "required", "请先选择模型"},
+	} {
+		code, message := preparationFailure(fmt.Errorf("private: %w", tc.err))
+		if code != tc.code || !strings.Contains(message, tc.message) || strings.Contains(message, "private") {
+			t.Errorf("preparation error: %q %q", code, message)
+		}
 	}
 }

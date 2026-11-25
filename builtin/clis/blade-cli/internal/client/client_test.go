@@ -117,7 +117,7 @@ func TestClientErrorUsesJSONDetail(t *testing.T) {
 }
 
 func TestClientErrorUsesEmptyResponseFallback(t *testing.T) {
-	if got := errorMessage(""); got != "<empty response>" {
+	if got, _ := decodeErrorBody(""); got != "<empty response>" {
 		t.Fatalf("empty error message = %q", got)
 	}
 }
@@ -151,7 +151,26 @@ func TestSnippetKeepsHeadAndTailWhenOversized(t *testing.T) {
 func TestForbiddenPreservesBusinessReason(t *testing.T) {
 	err := (&Client{}).handleStatus(http.StatusForbidden, `{"detail":"当前工作区为只读"}`)
 	typed := AsTypedError(err)
-	if typed == nil || typed.Kind != ErrAuth || err.Error() != "request denied (status 403): 当前工作区为只读" {
+	if typed == nil || typed.Kind != ErrAuth || typed.Status != http.StatusForbidden || err.Error() != "request denied (status 403): 当前工作区为只读" {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestHTTPFailureClassificationKeepsStructuredGuidance(t *testing.T) {
+	for _, tc := range []struct {
+		status       int
+		body         string
+		kind         ErrKind
+		code, detail string
+	}{
+		{402, `{"error":{"code":"insufficient_balance","message":"余额不足"}}`, ErrServer, "insufficient_balance", "余额不足"},
+		{403, `{"detail":{"code":"access_denied","user_message":"此工作区为只读"}}`, ErrAuth, "access_denied", "此工作区为只读"},
+		{429, `{"detail":null,"error":{"message":"请稍后重试"}}`, ErrServer, "", "请稍后重试"},
+	} {
+		failure := AsTypedError((&Client{}).handleStatus(tc.status, tc.body))
+		if failure == nil || failure.Kind != tc.kind || failure.Status != tc.status || failure.Code != tc.code ||
+			failure.Detail != tc.detail || !strings.HasSuffix(failure.Message, tc.detail) {
+			t.Errorf("status %d: %+v", tc.status, failure)
+		}
 	}
 }

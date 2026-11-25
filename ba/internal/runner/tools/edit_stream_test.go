@@ -65,7 +65,7 @@ func TestEditStreamFailuresNeverMutate(t *testing.T) {
 	}{
 		{"copy integrity", errors.New("file changed during read: checksum mismatch"), false},
 		{"canceled", context.Canceled, false},
-		{"disconnected", execution.ErrDisconnected, true},
+		{"disconnected", execution.ErrDisconnected, false},
 		{"desktop unknown", errors.Join(execution.ErrResultUnknown, io.ErrUnexpectedEOF), false},
 	} {
 		for _, opening := range []bool{false, true} {
@@ -109,7 +109,11 @@ func TestFileMutationsExplainUnknownCommitWithoutSuccessMetadata(t *testing.T) {
 				env := &uncertainFileEnvironment{planWriteEnv: planWriteEnv{content: []byte("old")}, writeErr: err}
 				d := &Dispatcher{execution: env, spec: serverapi.RunSpec{CWD: "/workspace", WorkspaceRoot: "/workspace"}}
 				result := d.Call(context.Background(), "root", name, "call", map[string]any{"path": "note.txt", "content": "new", "edits": []any{map[string]any{"old_text": "old", "new_text": "new"}}})
-				if result.Interrupted != disconnected || result.Metadata != nil || (!disconnected && (!result.IsError || !strings.Contains(result.Output, "文件可能已更新") || !strings.Contains(result.Output, "先检查内容"))) {
+				want := "文件可能已更新"
+				if disconnected {
+					want = disconnectedMessage
+				}
+				if result.Interrupted || !result.IsError || result.Metadata != nil || !strings.Contains(result.Output, want) {
 					t.Fatalf("unsafe write result: %+v", result)
 				}
 			})

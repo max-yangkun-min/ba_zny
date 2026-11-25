@@ -137,12 +137,17 @@ def test_symlink_target_recorded(tmp_path: Path) -> None:
     assert rec["symlink_target"] == "real.cjs"
 
 
-def test_missing_dir_returns_empty(tmp_path: Path) -> None:
+def test_missing_dir_is_reported_unreadable(tmp_path: Path) -> None:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
         res = _add_dir_to_tar(tf, tmp_path / "nope", "root/project_files")
     assert res.file_count == 0
-    assert res.skipped == []
+    assert res.skipped == [{
+        "path": "root/project_files",
+        "reason": "unreadable_directory",
+        "error": "目录或文件不存在",
+    }]
+    assert res.readable is False
     assert res.pruned_dirs == []
 
 
@@ -181,3 +186,52 @@ def test_required_session_snapshot_rejects_skipped_files(
                 snapshot,
                 "root/session/.blade/session-skills",
             )
+
+
+@pytest.mark.parametrize("project_readable", [True, False])
+def test_workspace_directory_failure_is_reported_in_export_sse(tmp_path, monkeypatch, project_readable):
+    import json
+    import queue
+    from types import SimpleNamespace
+
+    project = SimpleNamespace(
+        id=1, user_id="user", name="Export", workspace_path="/root/project",
+        description="", create_mode="",
+    )
+    project_path = tmp_path / "project"
+    if project_readable:
+        project_path.mkdir()
+        (project_path / "readable.txt").write_text("ok", encoding="utf-8")
+    store = SimpleNamespace(**{
+        f"list_{name}": lambda _project_id: []
+        for name in ("sessions", "agent_configs", "tasks", "all_task_events")
+    })
+    temp = tmp_path / "exports"
+    monkeypatch.setattr(ie, "_export_dir", lambda: temp)
+    messages = queue.Queue()
+
+    ie._export_in_thread(
+        None, store, project, False, ["/root/missing-assets"], lambda _: tmp_path, messages,
+    )
+
+    events = {}
+    while (message := messages.get_nowait()) is not ie._SENTINEL:
+        event, body, *_ = message.splitlines()
+        events[event.removeprefix("event: ")] = json.loads(body.removeprefix("data: "))
+    if project_readable:
+        result = events["done"]
+        assert result["workspace_failures"] == [
+            {"directory": "missing-assets", "error": "目录或文件不存在"},
+        ]
+        archive, _ = ie._consume_download(result["download_token"])
+        with tarfile.open(archive, "r:gz") as tf:
+            report = json.load(tf.extractfile("Export-export/export_report.json"))
+            assert report["skipped_files"][0]["directory"] == "missing-assets"
+            assert report["skipped_files"][0]["reason"] == "unreadable_directory"
+    else:
+        assert "done" not in events
+        assert "工作空间无法读取" in events["error"]["message"]
+        assert {item["directory"] for item in events["error"]["workspace_failures"]} == {
+            "project", "missing-assets",
+        }
+        assert not list(temp.iterdir())

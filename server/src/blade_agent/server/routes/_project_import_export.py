@@ -30,6 +30,7 @@ from starlette.responses import StreamingResponse
 from blade_agent.host.agent_board.models import (
     AgentBoardTaskStatus,
 )
+from blade_agent.host.llm.errors import safe_error_summary
 from blade_agent.host.solutions import (
     BuiltinSolutionRef,
     CreateFromSessionSnapshot,
@@ -266,6 +267,18 @@ class _DirAddResult:
     file_count: int
     skipped: list[dict[str, Any]]
     pruned_dirs: list[str]
+    readable: bool = True
+
+
+def _file_access_error(exc: Exception) -> str:
+    if isinstance(exc, FileNotFoundError):
+        return "目录或文件不存在"
+    if isinstance(exc, PermissionError):
+        return "没有读取权限"
+    if isinstance(exc, NotADirectoryError):
+        return "路径不是目录"
+    message = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
+    return safe_error_summary(message) or "无法读取目录或文件"
 
 
 def _describe_skipped(
@@ -275,7 +288,7 @@ def _describe_skipped(
     rec: dict[str, Any] = {
         "path": f"{arcname_prefix}/{rel.as_posix()}",
         "reason": "unreadable",
-        "error": str(exc),
+        "error": _file_access_error(exc),
     }
     try:
         if file_path.is_symlink():
@@ -299,16 +312,25 @@ def _add_dir_to_tar(
     （如容器创建的 Linux 符号链接，原生 Windows Python 跟不动 → WinError 1920）跳过但
     记录到 skipped，而非中断整个导出。
     """
-    if not source_dir.is_dir():
-        return _DirAddResult(0, [], [])
     count = 0
+    walked = False
     skipped: list[dict[str, Any]] = []
     pruned: list[str] = []
     runtime_names = PROJECT_RUNTIME_IGNORED_NAMES if project_files else {".pb", "pb_data"}
     ignored_dir_names = _casefolded_names(
         (_EXPORT_IGNORED_DIRS - PROJECT_RUNTIME_IGNORED_NAMES) | runtime_names
     )
-    for root, dirnames, filenames in os.walk(source_dir):
+    def record_walk_error(exc: OSError) -> None:
+        failed = Path(exc.filename) if exc.filename else source_dir
+        rel = failed.relative_to(source_dir).as_posix() if failed.is_relative_to(source_dir) else "."
+        skipped.append({
+            "path": arcname_prefix if rel == "." else f"{arcname_prefix}/{rel}",
+            "reason": "unreadable_directory",
+            "error": _file_access_error(exc),
+        })
+
+    for root, dirnames, filenames in os.walk(source_dir, onerror=record_walk_error):
+        walked = True
         root_path = Path(root)
         kept: list[str] = []
         for d in dirnames:
@@ -325,6 +347,7 @@ def _add_dir_to_tar(
                 pruned.append(f"{arcname_prefix}/{rel.as_posix()}")
                 continue
             arcname = f"{arcname_prefix}/{rel.as_posix()}"
+            archive_offset = tf.offset
             try:
                 if file_path.is_symlink():
                     skipped.append({
@@ -338,9 +361,12 @@ def _add_dir_to_tar(
                 tf.add(str(file_path), arcname=arcname, filter=_regular_tar_member)
                 count += 1
             except OSError as exc:
+                if tf.offset != archive_offset:
+                    raise tarfile.TarError("打包文件时读取中断，无法生成完整归档") from exc
                 skipped.append(_describe_skipped(file_path, rel, arcname_prefix, exc))
                 continue
-    return _DirAddResult(count, skipped, pruned)
+    readable = walked and (count > 0 or not any(item["reason"] != "symlink" for item in skipped))
+    return _DirAddResult(count, skipped, pruned, readable)
 
 
 def _add_required_snapshot_dir_to_tar(
@@ -360,6 +386,12 @@ def _add_required_snapshot_dir_to_tar(
         details = "、".join(path for path in problem_paths if path) or str(source_dir)
         raise RuntimeError(f"会话运行快照无法完整导出：{details}")
     return result
+
+
+class _UnreadableWorkspaceExport(Exception):
+    def __init__(self, failures: list[dict[str, Any]]) -> None:
+        self.failures = failures
+        super().__init__("工作空间无法读取，项目导出失败")
 
 
 _SENTINEL = object()
@@ -550,6 +582,7 @@ def _export_in_thread(
 
             all_skipped: list[dict[str, Any]] = []
             all_pruned: list[str] = []
+            workspace_failures: list[dict[str, Any]] = []
 
             with tarfile.open(fileobj=tmp, mode="w:gz", dereference=True) as tf:
                 _add_json_to_tar(tf, manifest, f"{root_name}/manifest.json")
@@ -585,6 +618,13 @@ def _export_in_thread(
                 )
                 all_skipped += res.skipped
                 all_pruned += res.pruned_dirs
+                workspace_readable = res.readable
+                project_failure = next((item for item in res.skipped if item.get("error")), None)
+                if project_failure is not None:
+                    workspace_failures.append({
+                        "directory": project_basename,
+                        "error": project_failure["error"],
+                    })
                 queue.put(
                     _sse(
                         "progress",
@@ -651,28 +691,37 @@ def _export_in_thread(
                                 },
                             )
                         )
+                        logical_name = PurePosixPath(wp).name
+                        arcname = f"{root_name}/workspace_files/{dir_name}"
                         try:
-                            if host_dir.is_dir():
-                                wres = _add_dir_to_tar(
-                                    tf,
-                                    host_dir,
-                                    f"{root_name}/workspace_files/{dir_name}",
-                                )
-                                all_skipped += wres.skipped
-                                all_pruned += wres.pruned_dirs
-                                queue.put(
-                                    _sse(
-                                        "progress",
-                                        {
-                                            "step": "workspace_files",
-                                            "message": f"工作空间目录 {dir_name} 打包完成（{wres.file_count} 个文件）",
-                                        },
-                                    )
-                                )
-                        except Exception:
-                            logger.warning(
-                                "导出工作空间目录 %s 失败，跳过", wp, exc_info=True
-                            )
+                            wres = _add_dir_to_tar(tf, host_dir, arcname)
+                        except tarfile.TarError:
+                            raise
+                        except Exception as exc:
+                            logger.warning("导出工作空间目录 %s 失败", wp, exc_info=True)
+                            wres = _DirAddResult(0, [{
+                                "path": arcname,
+                                "reason": "unreadable_directory",
+                                "error": _file_access_error(exc),
+                            }], [], readable=False)
+                        all_skipped.extend(
+                            {**item, "directory": logical_name} for item in wres.skipped
+                        )
+                        all_pruned += wres.pruned_dirs
+                        workspace_readable |= wres.readable
+                        if wres.skipped:
+                            failure = next((item for item in wres.skipped if item.get("error")), None)
+                            if failure is not None:
+                                workspace_failures.append({
+                                    "directory": logical_name, "error": failure["error"],
+                                })
+                        queue.put(_sse("progress", {
+                            "step": "workspace_files",
+                            "message": f"工作空间目录 {logical_name} 已打包 {wres.file_count} 个文件",
+                        }))
+
+                if not workspace_readable:
+                    raise _UnreadableWorkspaceExport(workspace_failures)
 
                 _add_json_to_tar(
                     tf,
@@ -692,8 +741,9 @@ def _export_in_thread(
                         "progress",
                         {
                             "step": "skipped",
-                            "message": f"{len(all_skipped)} 个文件无法访问已跳过（详见包内 export_report.json）",
+                            "message": f"{len(all_skipped)} 个文件或目录已跳过（详见包内 export_report.json）",
                             "skipped_count": len(all_skipped),
+                            "workspace_failures": workspace_failures,
                         },
                     )
                 )
@@ -715,6 +765,7 @@ def _export_in_thread(
                         "filename": filename,
                         "size_bytes": size_bytes,
                         "skipped_count": len(all_skipped),
+                        "workspace_failures": workspace_failures,
                     },
                 )
             )
@@ -726,9 +777,12 @@ def _export_in_thread(
         finally:
             tmp.close()
 
+    except _UnreadableWorkspaceExport as exc:
+        queue.put(_sse("error", {"message": str(exc), "workspace_failures": exc.failures}))
     except Exception as exc:
         logger.exception("项目导出失败")
-        queue.put(_sse("error", {"message": f"导出失败: {exc}"}))
+        detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+        queue.put(_sse("error", {"message": f"导出失败：{safe_error_summary(detail) or '无法打包项目文件'}"}))
     finally:
         queue.put(_SENTINEL)
 

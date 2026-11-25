@@ -101,7 +101,7 @@ func replayTestGateway(t *testing.T, database *sql.DB) *serverapi.Client {
 }
 
 func TestReplayNativePublishesDurableTurnWithoutModel(t *testing.T) {
-	for _, scenario := range []string{"sandbox_files_only", "live_tools", "skip_failed_tool", "interrupted_tool"} {
+	for _, scenario := range []string{"sandbox_files_only", "live_tools", "skip_failed_tool", "unconfirmed_tool"} {
 		t.Run(scenario, func(t *testing.T) {
 			mode := scenario
 			if scenario != "sandbox_files_only" {
@@ -141,7 +141,7 @@ func TestReplayNativePublishesDurableTurnWithoutModel(t *testing.T) {
 {"kind":"message","id":"result","parent_id":"card","log_seq":7,"message":{"role":"tool","tool_call_id":"read","content":"old result"}}
 {"kind":"message","id":"ask","parent_id":"result","log_seq":8,"message":{"role":"assistant","tool_calls":[{"id":"question","function":{"name":"AskUserQuestion","arguments":"{}"}}]}}
 {"kind":"ask_user_answer","id":"selection","parent_id":"ask","log_seq":9,"data":{"tool_call_id":"question","answer":"selected"}}
-{"kind":"message","id":"answer","parent_id":"selection","log_seq":10,"message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"image_url","image_url":{"url":"/api/sessions/source/media/` + asset + `"}}]}}
+{"kind":"message","id":"answer","parent_id":"selection","log_seq":10,"message":{"role":"assistant","_error":true,"_error_message":"原模型服务余额不足","content":[{"type":"text","text":"done"},{"type":"image_url","image_url":{"url":"/api/sessions/source/media/` + asset + `"}}]}}
 {"kind":"message","id":"next","parent_id":"answer","log_seq":11,"message":{"role":"user","content":"next"}}
 `
 			if err := os.WriteFile(filepath.Join(source, "session.jsonl"), []byte(records), 0600); err != nil {
@@ -157,8 +157,8 @@ func TestReplayNativePublishesDurableTurnWithoutModel(t *testing.T) {
 				tool.result.PluginPresentation = &sessionmcp.Presentation{UI: map[string]any{"resourceHTML": "<p>live card</p>"}}
 			case "skip_failed_tool":
 				tool.result = ToolResult{IsError: true, Output: "private live failure"}
-			case "interrupted_tool":
-				tool.result = ToolResult{Interrupted: true, IsError: true, Output: "unknown"}
+			case "unconfirmed_tool":
+				tool.result = ToolResult{ResultUnknown: true, IsError: true, Output: "unknown"}
 			}
 			engine.NewTools = func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (Tool, error) {
 				if mode != "live_tools" {
@@ -200,7 +200,7 @@ func TestReplayNativePublishesDurableTurnWithoutModel(t *testing.T) {
 			}
 			claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "native-replay", Kind: "start",
 				Input: &runner.ChatInput{StartReason: "replay", Message: json.RawMessage(`"play"`), ClientRequestID: "request-one"}})
-			if scenario == "interrupted_tool" {
+			if scenario == "unconfirmed_tool" {
 				if err := engine.Run(ctx, claim); err == nil {
 					t.Fatal("unknown result did not stop replay")
 				}
@@ -255,6 +255,9 @@ func TestReplayNativePublishesDurableTurnWithoutModel(t *testing.T) {
 			}
 			if visible[4].Kind != "ask_user_answer" || !strings.Contains(string(visible[4].Extra["data"]), `"tool_call_id":"question"`) {
 				t.Fatalf("recorded answer lost: %+v", visible[4])
+			}
+			if !strings.Contains(string(visible[5].Message), `"_error_message":"原模型服务余额不足"`) {
+				t.Fatalf("recorded failure guidance lost: %s", visible[5].Message)
 			}
 			if !strings.Contains(string(visible[5].Message), "/api/sessions/s1/media/"+asset) {
 				t.Fatalf("image not rebound: %s", visible[5].Message)

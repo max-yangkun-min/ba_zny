@@ -50,6 +50,8 @@ type ToolResult struct {
 	Truncated          bool
 	AppendRecords      []sessions.Entry
 	Interrupted        bool
+	// ResultUnknown preserves uncertain side effects without marking the run as interrupted.
+	ResultUnknown bool
 	// Canceled confirms that execution stopped and Output retains its audit.
 	// Interrupted instead means that execution state could not be confirmed.
 	Canceled bool
@@ -148,7 +150,7 @@ func callWithHooks(ctx context.Context, hookRunner *hooks.Runner, sessionID, nam
 		return ToolResult{IsError: true, Output: before.Err.Error()}, args
 	}
 	result = run(args)
-	if ctx.Err() != nil && !result.Interrupted && !result.Canceled {
+	if ctx.Err() != nil && !result.Interrupted && !result.Canceled && !result.ResultUnknown {
 		return ToolResult{Output: "已停止", IsError: true, CompletedEvidence: result.CompletedEvidence}, args
 	}
 	if ctx.Err() == nil {
@@ -157,7 +159,7 @@ func callWithHooks(ctx context.Context, hookRunner *hooks.Runner, sessionID, nam
 			result.ExtraContent = append(result.ExtraContent, map[string]any{"type": "text", "text": after.Err.Error()})
 			result.IsError = true
 		} else if after.Decision == "deny" {
-			result = ToolResult{Output: after.Reason, IsError: true, Interrupted: result.Interrupted, CompletedEvidence: result.CompletedEvidence}
+			result = ToolResult{Output: after.Reason, IsError: true, Interrupted: result.Interrupted, ResultUnknown: result.ResultUnknown, CompletedEvidence: result.CompletedEvidence}
 		} else if after.ToolResult != nil {
 			result.Output = *after.ToolResult
 		}
@@ -478,12 +480,6 @@ func headlessExceptionResult(err error, schema json.RawMessage) json.RawMessage 
 	message := llm.SafeProviderErrorMessage(err)
 	if message == "" {
 		message = "执行失败，原因未知。"
-	}
-	if errors.Is(err, llm.ErrContextLengthExceeded) {
-		message = "当前对话超出模型上下文限制，请开启新会话"
-	}
-	if errors.Is(err, llm.ErrIdle) {
-		message = "模型响应超时，请稍后重试"
 	}
 	result := map[string]any{"description": "执行失败", "err_msg": message}
 	if len(schema) == 0 || string(schema) == "null" {

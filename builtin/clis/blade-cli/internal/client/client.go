@@ -24,7 +24,7 @@ const (
 type ErrKind int
 
 const (
-	ErrUnknown     ErrKind = iota
+	ErrUnknown ErrKind = iota
 	ErrConfig
 	ErrAuth
 	ErrServer
@@ -37,6 +37,8 @@ const (
 type Error struct {
 	Kind    ErrKind
 	Status  int
+	Code    string
+	Detail  string
 	Message string
 }
 
@@ -499,37 +501,57 @@ func (c *Client) handle(resp *resty.Response, err error) error {
 }
 
 func (c *Client) handleStatus(code int, rawBody string) error {
-	body := errorMessage(rawBody)
-	switch {
-	case code >= 200 && code < 300:
+	if code >= 200 && code < 300 {
 		return nil
-	case code == 401:
-		return newError(ErrAuth, "auth failed (status %d): %s", code, body)
-	case code == 403:
-		return newError(ErrAuth, "request denied (status %d): %s", code, body)
-	case code >= 400 && code < 500:
-		return newError(ErrInput, "request rejected (status %d): %s", code, body)
-	case code >= 500:
-		return newError(ErrServer, "server error (status %d): %s", code, body)
-	default:
-		return newError(ErrUnknown, "unexpected status %d: %s", code, body)
 	}
+	body, errorCode := decodeErrorBody(rawBody)
+	var failure *Error
+	switch {
+	case code == 401:
+		failure = newError(ErrAuth, "auth failed (status %d): %s", code, body)
+	case code == 402:
+		failure = newError(ErrServer, "服务余额或额度不足 (status %d): %s", code, body)
+	case code == 403:
+		failure = newError(ErrAuth, "request denied (status %d): %s", code, body)
+	case code == 429:
+		failure = newError(ErrServer, "请求过于频繁 (status %d): %s", code, body)
+	case code >= 400 && code < 500:
+		failure = newError(ErrInput, "request rejected (status %d): %s", code, body)
+	case code >= 500:
+		failure = newError(ErrServer, "server error (status %d): %s", code, body)
+	default:
+		failure = newError(ErrUnknown, "unexpected status %d: %s", code, body)
+	}
+	failure.Status, failure.Code, failure.Detail = code, errorCode, body
+	return failure
 }
 
-func errorMessage(body string) string {
+func decodeErrorBody(body string) (message, code string) {
 	body = strings.TrimSpace(body)
 	if body == "" {
-		return "<empty response>"
+		return "<empty response>", ""
 	}
 	var payload map[string]any
 	if err := json.Unmarshal([]byte(body), &payload); err == nil {
 		for _, key := range []string{"detail", "message", "error"} {
-			if value, ok := payload[key]; ok {
-				return snippet(formatErrorValue(value))
+			value := payload[key]
+			if value == nil {
+				continue
+			}
+			if object, ok := value.(map[string]any); ok {
+				code, _ = object["code"].(string)
+				for _, field := range []string{"user_message", "message", "error"} {
+					if message, ok := object[field].(string); ok && strings.TrimSpace(message) != "" {
+						return snippet(message), code
+					}
+				}
+			}
+			if message := formatErrorValue(value); message != "" {
+				return snippet(message), code
 			}
 		}
 	}
-	return snippet(body)
+	return snippet(body), ""
 }
 
 func formatErrorValue(value any) string {

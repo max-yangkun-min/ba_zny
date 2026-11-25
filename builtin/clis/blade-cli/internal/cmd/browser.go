@@ -167,39 +167,12 @@ func getBrowserStatus(sessionID string) (*browserStatusResp, error) {
 
 func browserHTTPError(err error) error {
 	typed := client.AsTypedError(err)
-	if typed == nil {
+	if typed == nil || typed.Code == "" {
 		return nil
 	}
-	code, message := parseBrowserErrorDetail(typed.Message)
-	if code == "" {
-		return nil
-	}
-	return &client.Error{
-		Kind:    typed.Kind,
-		Status:  typed.Status,
-		Message: "页面操作失败：" + browserErrorMessage(code, message),
-	}
-}
-
-func parseBrowserErrorDetail(message string) (string, string) {
-	start := strings.Index(message, "{")
-	end := strings.LastIndex(message, "}")
-	if start < 0 || end < start {
-		return "", ""
-	}
-	var payload map[string]any
-	if err := json.Unmarshal([]byte(message[start:end+1]), &payload); err != nil {
-		return "", ""
-	}
-	if detail, ok := payload["detail"].(map[string]any); ok {
-		payload = detail
-	}
-	code, _ := payload["code"].(string)
-	detailMessage, _ := payload["message"].(string)
-	if detailMessage == "" {
-		detailMessage, _ = payload["error"].(string)
-	}
-	return strings.TrimSpace(code), strings.TrimSpace(detailMessage)
+	failure := *typed
+	failure.Message = "页面操作失败：" + browserErrorMessage(typed.Code, typed.Detail)
+	return &failure
 }
 
 func browserErrorMessage(code string, message string) string {

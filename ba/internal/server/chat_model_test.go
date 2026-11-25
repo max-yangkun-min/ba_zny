@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -59,9 +60,22 @@ func TestSelectModelResumesOnlyModelFailureAndRetainsRuntimeSettings(t *testing.
 				selected = input.(map[string]any)["model"].(string)
 				return json.Unmarshal([]byte(`{"model":"new"}`), output)
 			}
+			wantStatus := "ok"
+			if reason == "model_error" {
+				c.business.broadcast = func(context.Context, string, string, any) error {
+					return errors.New("relay unavailable")
+				}
+				wantStatus = "error"
+			}
 			value, err := c.selectModelNow(ctx, socketiogateway.Identity{UserID: "u"}, []any{map[string]any{"session_id": "s1", "model": "new"}})
-			if err != nil || value.(map[string]any)["status"] != "ok" || selected != "new" {
+			if err != nil || value.(map[string]any)["status"] != wantStatus || selected != "new" {
 				t.Fatalf("selection: %v %v", value, err)
+			}
+			if wantStatus == "error" {
+				ack := value.(map[string]any)
+				if ack["model"] != "new" || !strings.Contains(ack["message"].(string), "模型已切换") {
+					t.Fatalf("partial success was not reported: %v", ack)
+				}
 			}
 			runs := pendingQueueRuns(t, c.queue)
 			if reason != "model_error" && reason != "context_length_exceeded" {

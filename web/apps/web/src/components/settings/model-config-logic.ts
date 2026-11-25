@@ -453,3 +453,9 @@ export function buildEffectiveConfig(
     },
   }
 }
+
+export function modelCatalogFailureReasons(providerErrors?: Record<string, string>): string {
+  return Object.entries(providerErrors ?? {})
+    .map(([id, reason]) => `${id}：${reason}`)
+    .join("；")
+}

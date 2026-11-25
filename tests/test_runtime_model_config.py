@@ -2482,3 +2482,73 @@ def test_cold_runner_profile_discovers_only_selected_provider_with_current_pat(
     assert exc.value.status_code == 422
     assert _read_model_profile(engine, "auto", "alice").model == "shared"
     assert [call[0] for call in calls] == [second.base_url, second.base_url, default.base_url]
+
+
+def test_admin_model_test_preserves_gateway_reason_and_app_identity(user_db, monkeypatch):
+    import httpx
+
+    user_db.grant_admin("admin")
+    startup = EngineConfig(model="gateway/a", base_url="https://gateway.example/v1")
+    monkeypatch.setattr(deps, "get_user_model_pat", lambda _user_id: "user-pat")
+    monkeypatch.setenv("BLADE_AGENT_VERSION", "test-release")
+
+    def upstream(_url, *, headers, **_kwargs):
+        assert httpx.Headers(headers).get_list("x-title") == ["Blade Agent test-release"]
+        assert headers["X-User-ID"] == "admin"
+        return httpx.Response(403, json={"error": {"code": "blade_agent_required"}})
+
+    monkeypatch.setattr(admin_model_config.httpx, "post", upstream)
+    with _client(
+        user_db=user_db, engine=_engine(startup), store=RuntimeModelSettingsStore(user_db),
+        catalog_service=ModelCatalogService(), startup=startup, user_id="admin",
+    ) as client:
+        response = client.post("/api/admin/model-config/test", json={"model_id": "gateway/a"})
+
+    assert response.status_code == 422
+    assert "未识别当前 Blade Agent" in response.json()["detail"]
+
+
+def test_catalog_reports_refresh_failure_even_when_using_stale_data(user_db, monkeypatch):
+    import httpx
+
+    user_db.grant_admin("admin")
+    startup = EngineConfig(model="gateway/a", base_url="https://gateway.example/v1", api_key="fixed")
+    store = RuntimeModelSettingsStore(user_db)
+    monkeypatch.setattr(deps, "_runtime_model_config_store", store)
+    monkeypatch.setattr(deps, "_startup_model_config", startup)
+    settings = store.load_settings(startup)
+    catalog = ModelCatalogService()
+    responses = iter([
+        httpx.Response(200, json={"data": [{"id": "gateway/a"}]}),
+        httpx.Response(402, json={"type": "insufficient_balance"}),
+        httpx.Response(200, text="not json"),
+        httpx.Response(403, json={"code": "blade_agent_required"}),
+        httpx.Response(429, json={"type": "insufficient_quota"}),
+    ])
+    monkeypatch.setattr(model_capabilities.httpx, "get", lambda *_a, **_kw: next(responses))
+
+    assert catalog.get(settings, force_refresh=True).ids == ("gateway/a",)
+    assert catalog.get(settings, force_refresh=True).stale
+    provider_id = settings.get_provider().id
+
+    with _client(
+        user_db=user_db, engine=_engine(startup), store=store,
+        catalog_service=catalog, startup=startup, user_id="admin",
+    ) as client:
+        collection = client.get("/api/admin/model-config").json()
+        bad_listing = client.post("/api/admin/model-config/candidates", json={
+            "service": {"base_url": "https://another.example/v1", "auth_mode": "fixed_key"},
+        })
+        model_capabilities.clear_model_capabilities_cache()
+        blocked_listing = client.post("/api/admin/model-config/detect-context-window", json={
+            "model_id": "gateway/a",
+        })
+        sync = client.post(f"/api/admin/model-config/providers/{provider_id}/sync")
+
+    assert collection["catalog_stale"] is True
+    assert "余额不足" in collection["provider_errors"][provider_id]
+    assert bad_listing.status_code == blocked_listing.status_code == 422
+    assert "有效的 JSON" in bad_listing.json()["detail"]
+    assert "未识别当前 Blade Agent" in blocked_listing.json()["detail"]
+    assert sync.status_code == 422
+    assert "余额不足" in sync.json()["detail"]

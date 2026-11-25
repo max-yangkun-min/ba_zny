@@ -110,7 +110,7 @@ func TestDispatchExecutionUncertainty(t *testing.T) {
 	}{
 		{"confirmed timeout", context.DeadlineExceeded, false, "命令执行超时，已停止"},
 		{"stop unconfirmed", execution.ErrStopUnconfirmed, true, ""},
-		{"disconnected", execution.ErrDisconnected, true, ""},
+		{"disconnected", execution.ErrDisconnected, false, disconnectedMessage},
 		{"desktop deadline unknown", errors.Join(execution.ErrResultUnknown, context.DeadlineExceeded), false, "结果未知"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -123,8 +123,8 @@ func TestDispatchExecutionUncertainty(t *testing.T) {
 		})
 	}
 	d := &Dispatcher{execution: &fakeEnvironment{fileErr: errors.Join(execution.ErrDisconnected, errors.New("closed"))}}
-	if result := d.write(context.Background(), "write", map[string]any{"path": "a", "content": "b"}); !result.Interrupted {
-		t.Fatalf("unknown write result must interrupt: %+v", result)
+	if result := d.write(context.Background(), "write", map[string]any{"path": "a", "content": "b"}); result.Interrupted || !result.IsError || !result.ResultUnknown || result.Output != disconnectedMessage {
+		t.Fatalf("disconnected write must explain the uncertain result: %+v", result)
 	}
 }
 
@@ -213,5 +213,21 @@ func TestSubagentExecutionRejectsFrozenBlockedTools(t *testing.T) {
 		if !result.IsError {
 			t.Fatalf("subagent executed blocked tool %s: %+v", name, result)
 		}
+	}
+}
+
+func TestPlatformToolKeepsBusinessRejection(t *testing.T) {
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"detail":{"code":"integration_forbidden","user_message":"当前账号未开通此服务。"}}`, http.StatusForbidden)
+	}))
+	defer endpoint.Close()
+	api, err := serverapi.New(endpoint.URL, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &Dispatcher{api: api, lookup: serverapi.Lookup{SessionID: "s1", UserID: "u1"}}
+	result := d.Call(context.Background(), "root", "platform:tool", "call-1", nil)
+	if !result.IsError || result.Interrupted || !strings.Contains(result.Output, "integration_forbidden") || !strings.Contains(result.Output, "当前账号未开通此服务") {
+		t.Fatalf("business rejection lost: %+v", result)
 	}
 }

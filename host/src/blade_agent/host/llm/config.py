@@ -18,7 +18,9 @@ from pydantic_settings import BaseSettings
 
 from blade_agent.core.runtime.types import LLMRequestConfig
 
+from .app_identity import merge_app_identity_headers
 from .compat import ThinkingRequestFormatSetting
+from .errors import normalize_provider_error
 
 logger = logging.getLogger(__name__)
 USER_ID_HEADER = "X-User-ID"
@@ -75,7 +77,7 @@ def detect_backend(base_url: str, api_key: str = "") -> str:
         if (_time.monotonic() - ts) < _BACKEND_CACHE_TTL:
             return value
 
-    headers: dict[str, str] = {}
+    headers = merge_app_identity_headers()
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     url = f"{base_url.rstrip('/')}/models"
@@ -143,19 +145,22 @@ _TOOL_CALL_CHECK_TOOLS = [
 _tool_call_verified: dict[str, bool] = {}
 
 
-def verify_tool_call(base_url: str, model: str, api_key: str = "") -> bool:
+def verify_tool_call(
+    base_url: str, model: str, api_key: str = "", *,
+    extra_headers: dict[str, str] | None = None,
+) -> bool | None:
     """发送一次带 tools 的请求，验证模型返回的 tool call arguments 是合法 JSON。
 
-    结果按 (base_url, model) 缓存，同一进程内不会重复探测。
+    缓存已完成的检查。请求失败时返回 None，启动仍可继续。
     """
     cache_key = f"{base_url}|{model}"
     if cache_key in _tool_call_verified:
         return _tool_call_verified[cache_key]
 
     if not base_url or not model:
-        return True
+        return None
 
-    headers: dict[str, str] = {"Content-Type": "application/json"}
+    headers = merge_app_identity_headers({"Content-Type": "application/json", **(extra_headers or {})})
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
@@ -184,7 +189,11 @@ def verify_tool_call(base_url: str, model: str, api_key: str = "") -> bool:
             verify=get_ssl_verify(),
         )
         response.raise_for_status()
-        data = response.json()
+        try:
+            data = response.json()
+        except ValueError:
+            logger.warning("Tool call verification unavailable: 模型服务返回了无法识别的结果")
+            return None
         tool_calls = (
             (data.get("choices") or [{}])[0].get("message", {}).get("tool_calls")
         )
@@ -208,8 +217,9 @@ def verify_tool_call(base_url: str, model: str, api_key: str = "") -> bool:
         _tool_call_verified[cache_key] = False
         return False
     except Exception as exc:
-        logger.warning("Tool call verification skipped: %s", exc)
-        return True
+        error = normalize_provider_error(exc)
+        logger.warning("Tool call verification unavailable: %s", error or "模型服务返回了无法识别的结果")
+        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -615,7 +625,7 @@ class EngineConfig(BaseSettings):
             return self.model
         try:
             base = self.base_url.rstrip("/")
-            headers: dict[str, str] = {}
+            headers = merge_app_identity_headers(self.provider_headers)
             if self.api_key:
                 headers["Authorization"] = f"Bearer {self.api_key}"
             resp = httpx.get(
@@ -704,7 +714,9 @@ class EngineConfig(BaseSettings):
         if (
             probe_service
             and not self.gateway_mode
-            and not verify_tool_call(self.base_url, self.model, self.api_key)
+            and verify_tool_call(
+                self.base_url, self.model, self.api_key, extra_headers=self.provider_headers
+            ) is False
         ):
             logger.error(
                 "Model '%s' at '%s' produces invalid tool call JSON — "
@@ -712,10 +724,7 @@ class EngineConfig(BaseSettings):
                 self.model,
                 self.base_url,
             )
-        from .app_identity import build_app_identity_headers
-
-        extra_headers = build_app_identity_headers()
-        extra_headers.update(self.provider_headers)
+        extra_headers = merge_app_identity_headers(self.provider_headers)
 
         context_window = self._resolve_context_window(
             model=self.model,

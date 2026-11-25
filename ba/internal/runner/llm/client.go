@@ -29,7 +29,10 @@ var ErrContextLengthExceeded = errors.New("LLM context length exceeded")
 
 var errIncompleteStream = errors.New("LLM stream ended without DONE or finish_reason")
 var errTruncatedStreamFrame = errors.New("truncated LLM stream frame")
-var errEmptyResponse = errors.New("LLM returned an empty response (no content or tool calls)")
+var errInvalidResponse = errors.New("invalid LLM response")
+var errInvalidURL = errors.New("invalid LLM URL")
+var errContentFilter = errors.New("LLM content filter")
+var ErrEmptyResponse = errors.New("LLM returned an empty response (no content or tool calls)")
 
 type truncatedStreamFrameError struct {
 	err error
@@ -239,8 +242,8 @@ func (c *Client) Complete(ctx context.Context, req Request, onDelta func(DeltaEv
 		message, err := c.completeOnce(ctx, req, onDelta, started, &captured, nonStreamFallbackUsed)
 		if ctx.Err() != nil {
 			err = ctx.Err()
-		} else if err == nil && message.Content == "" && len(message.ToolCalls) == 0 {
-			err = errEmptyResponse
+		} else if err == nil && strings.TrimSpace(message.Content) == "" && len(message.ToolCalls) == 0 {
+			err = ErrEmptyResponse
 		}
 		if errors.Is(context.Cause(ctx), ErrSteered) {
 			message = Message{}
@@ -309,9 +312,10 @@ func (c *Client) Complete(ctx context.Context, req Request, onDelta func(DeltaEv
 }
 
 type providerHTTPError struct {
-	authMode string
-	status   int
-	message  string
+	authMode    string
+	status      int
+	message     string
+	safeSummary *string
 }
 
 func (e *providerHTTPError) Error() string {
@@ -322,13 +326,20 @@ func retryableProviderError(err error) bool {
 	if errors.Is(err, context.Canceled) {
 		return false
 	}
-	if errors.Is(err, ErrIdle) || errors.Is(err, errIncompleteStream) || errors.Is(err, errTruncatedStreamFrame) || errors.Is(err, errEmptyResponse) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+	if errors.Is(err, ErrIdle) || errors.Is(err, errIncompleteStream) || errors.Is(err, errTruncatedStreamFrame) || errors.Is(err, ErrEmptyResponse) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
 	var status *providerHTTPError
 	if errors.As(err, &status) {
 		category := providerErrorCategory(status.status, status.message)
-		return category == "rate_limit" || category == "upstream_unavailable"
+		switch category {
+		case "rate_limit", "upstream_unavailable", "timeout", "model_transitioning", "capability_unavailable", "billing_unavailable":
+			return true
+		case "":
+			return status.status >= http.StatusInternalServerError
+		default:
+			return false
+		}
 	}
 	// url.Error implements net.Error even for invalid URLs and certificate
 	// failures. Inspect its cause rather than retrying every HTTP client error.
@@ -336,9 +347,8 @@ func retryableProviderError(err error) bool {
 	if errors.As(err, &requestError) {
 		err = requestError.Err
 	}
-	var certificateError *tls.CertificateVerificationError
 	var tlsHeaderError tls.RecordHeaderError
-	if errors.As(err, &certificateError) || errors.As(err, &tlsHeaderError) {
+	if isCertificateError(err) || errors.As(err, &tlsHeaderError) {
 		return false
 	}
 	var networkError net.Error
@@ -371,7 +381,13 @@ func redactProviderError(req Request, err error) error {
 			replacements = append(replacements, secret, "[redacted]")
 		}
 	}
-	clean := strings.NewReplacer(replacements...).Replace(err.Error())
+	redact := strings.NewReplacer(replacements...)
+	var failure *providerHTTPError
+	if errors.As(err, &failure) {
+		summary := sanitizeProviderSummary(redact.Replace(providerSummary(failure.message)))
+		failure.safeSummary = &summary
+	}
+	clean := redact.Replace(err.Error())
 	if clean == err.Error() {
 		return err
 	}
@@ -382,8 +398,8 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	if err := ctx.Err(); err != nil {
 		return Message{}, err
 	}
-	if req.URL == "" || req.Model == "" {
-		return Message{}, errors.New("LLM URL and model are required")
+	if req.Model == "" {
+		return Message{}, errors.New("LLM model is required")
 	}
 	payload := map[string]any{
 		"model": req.Model, "messages": req.Messages, "tools": req.Tools, "stream": !nonStream,
@@ -500,13 +516,16 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	})
 	endpoint, err := url.Parse(req.URL)
 	if err != nil {
-		return Message{}, err
+		return Message{}, fmt.Errorf("%w: %w", errInvalidURL, err)
+	}
+	if endpoint.Hostname() == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") {
+		return Message{}, errInvalidURL
 	}
 	endpoint.RawPath = strings.TrimRight(endpoint.EscapedPath(), "/") + "/chat/completions"
 	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/chat/completions"
 	request, err := http.NewRequestWithContext(streamCtx, http.MethodPost, endpoint.String(), bytes.NewReader(body))
 	if err != nil {
-		return Message{}, err
+		return Message{}, fmt.Errorf("%w: %w", errInvalidURL, err)
 	}
 	request.Body = progressReadCloser{ReadCloser: request.Body, progress: progress}
 	getBody := request.GetBody
@@ -588,15 +607,27 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	stream := newStreamAccumulator(req.Model, started, onDelta, requestMessages(req))
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 4096), 4<<20)
-	finished := false
+	finished, errorEvent := false, false
 	for scanner.Scan() {
 		line := scanner.Text()
+		if strings.HasPrefix(line, "event:") {
+			errorEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:")) == "error"
+			continue
+		}
+		if line == "" {
+			errorEvent = false
+			continue
+		}
 		if !strings.HasPrefix(line, "data:") {
 			continue
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if data == "" {
 			continue
+		}
+		if errorEvent {
+			message, _ := stream.finish(time.Now())
+			return message, providerResponseError(req, response.StatusCode, data)
 		}
 		if data == "[DONE]" {
 			return stream.finish(time.Now())
@@ -626,7 +657,7 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 			if isTruncatedStreamFrame(data, err) {
 				return message, truncatedStreamFrameError{err: err}
 			}
-			return message, fmt.Errorf("invalid LLM stream frame: %w", err)
+			return message, fmt.Errorf("%w: invalid LLM stream frame: %w", errInvalidResponse, err)
 		}
 		if len(frame.Error) > 0 && string(frame.Error) != "null" {
 			message, _ := stream.finish(time.Now())

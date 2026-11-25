@@ -235,7 +235,7 @@ export function TextEditor({
     } catch (error) {
       console.error("Failed to save file:", error)
       if (!renderToolbar) {
-        toast.error("保存失败")
+        toast.error("保存失败", { description: error instanceof Error ? error.message : undefined })
         setSaveStatus("idle")
         return
       }

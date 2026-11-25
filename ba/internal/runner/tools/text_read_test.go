@@ -72,11 +72,11 @@ func TestPlainReadDispatchSkipsBinaryTransfer(t *testing.T) {
 	}
 }
 
-func TestPlainReadPagePreservesInterruptedEnvironment(t *testing.T) {
+func TestPlainReadPageReportsDisconnectedEnvironment(t *testing.T) {
 	env := &onlyTextReadEnvironment{fakeEnvironment: fakeEnvironment{fileErr: execution.ErrDisconnected}}
 	d := &Dispatcher{execution: env}
 	got := d.readPlainPage(context.Background(), "large.csv", nil)
-	if !got.Interrupted || got.IsError {
-		t.Fatalf("read lost interruption: %+v", got)
+	if got.Interrupted || !got.IsError || got.Output != disconnectedMessage {
+		t.Fatalf("read lost connection failure guidance: %+v", got)
 	}
 }

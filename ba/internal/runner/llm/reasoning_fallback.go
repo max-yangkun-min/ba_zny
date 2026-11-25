@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
@@ -22,22 +21,10 @@ var reasoningLeadingConjunction = regexp.MustCompile(`(?i)^(?:and|or)\s+`)
 
 func reasoningFallback(options []ReasoningFallback, err error) (map[string]any, bool) {
 	var response *providerHTTPError
-	if len(options) == 0 || !errors.As(err, &response) || response.status != 400 {
+	if len(options) == 0 || !errors.As(err, &response) || response.status != 400 || providerErrorCategory(response.status, response.message) != "" {
 		return nil, false
 	}
-	message := response.message
-	var body map[string]any
-	if json.Unmarshal([]byte(message), &body) == nil {
-		if text, ok := body["error"].(string); ok {
-			message = text
-		}
-		if nested, ok := body["error"].(map[string]any); ok {
-			body = nested
-		}
-		if text, ok := body["message"].(string); ok {
-			message = text
-		}
-	}
+	message := errorDetails(response.message).Message
 	match := validReasoningLevels.FindStringSubmatch(message)
 	if len(match) < 2 {
 		return nil, false

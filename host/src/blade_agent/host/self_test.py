@@ -13,6 +13,7 @@ import httpx
 from blade_agent.core.runtime.types import LLMRequestConfig
 
 from .llm.config import get_ssl_verify
+from .llm.errors import ProviderLLMError, safe_error_summary
 
 _SERVICE_NAME = "blade-agent"
 _MAX_DETAIL_LENGTH = 4000
@@ -59,12 +60,15 @@ async def _run_step(name: str, action: Any, *, timeout: float) -> SelfTestStep:
         detail = await asyncio.wait_for(action(), timeout=timeout)
         return SelfTestStep(name, _elapsed_ms(start), _safe_detail(detail))
     except Exception as exc:
-        return SelfTestStep(
-            name,
-            _elapsed_ms(start),
-            _safe_detail(f"{type(exc).__name__}: {exc}"),
-            "unhealthy",
-        )
+        if isinstance(exc, ProviderLLMError):
+            detail = exc.user_message
+        elif isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+            detail = "自检请求超时"
+        elif isinstance(exc, httpx.HTTPStatusError):
+            detail = f"自检服务返回错误（HTTP {exc.response.status_code}）"
+        else:
+            detail = safe_error_summary(str(exc)) or "自检未能完成"
+        return SelfTestStep(name, _elapsed_ms(start), detail, "unhealthy")
 
 
 async def _check_llm(engine: Any) -> str:

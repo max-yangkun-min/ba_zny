@@ -261,7 +261,7 @@ func writeRunnerMaintenanceError(w http.ResponseWriter, sessionID string, err er
 	} else if errors.Is(err, context.DeadlineExceeded) {
 		status = http.StatusGatewayTimeout
 	}
-	writeHistoryJSON(w, status, map[string]any{"error": err.Error()})
+	writeHistoryJSON(w, status, map[string]any{"error": runnerHistoryErrorMessage(status)})
 }
 
 func decodeRunnerRequest(w http.ResponseWriter, r *http.Request, target any) bool {
@@ -275,6 +275,7 @@ func decodeRunnerRequest(w http.ResponseWriter, r *http.Request, target any) boo
 }
 
 func writeRunnerError(w http.ResponseWriter, err error) {
+	log.Printf("runner history operation failed: %v", err)
 	code := http.StatusBadRequest
 	if errors.Is(err, sessions.ErrHistoryBusy) {
 		code = http.StatusConflict
@@ -282,7 +283,22 @@ func writeRunnerError(w http.ResponseWriter, err error) {
 	if errors.Is(err, context.DeadlineExceeded) {
 		code = http.StatusGatewayTimeout
 	}
-	writeHistoryJSON(w, code, map[string]any{"error": err.Error()})
+	writeHistoryJSON(w, code, map[string]any{"error": runnerHistoryErrorMessage(code)})
+}
+
+func runnerHistoryErrorMessage(status int) string {
+	switch status {
+	case http.StatusConflict:
+		return "对话记录正在处理中，请稍后重试。"
+	case http.StatusGatewayTimeout:
+		return "处理对话记录超时，请稍后重试。"
+	case http.StatusForbidden:
+		return "当前账号没有权限操作此对话记录。"
+	case http.StatusNotFound:
+		return "找不到所需的对话记录。"
+	default:
+		return "暂时无法处理对话记录，请稍后重试。"
+	}
 }
 
 func awaitHistoryWrite(ctx context.Context, writes runner.HistoryWrites, sid, commandID string) (sessions.Entry, error) {

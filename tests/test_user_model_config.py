@@ -379,6 +379,56 @@ def test_adding_a_provider_does_not_persist_the_empty_placeholder(user_db: UserD
     assert "alice-service" in names
 
 
+def test_personal_model_test_reports_billing_without_sending_platform_headers(user_db, monkeypatch):
+    import httpx
+    from blade_agent.server.runtime_model_config import (
+        RuntimeModelOverride,
+        RuntimeModelSettings,
+        RuntimeProviderSpec,
+        make_model_config_id,
+    )
+
+    monkeypatch.setenv("BLADE_AGENT_VERSION", "personal-test")
+    provider = RuntimeProviderSpec(
+        id="personal", name="Personal", auth_mode="none",
+        service_config=EngineConfig(model="private-model", base_url="https://model.example/v1"),
+        headers={
+            "x-title": "", "X-User-ID": "platform-user", "X-Eval-Token": "platform-token",
+            "Proxy-Authorization": "platform-proxy",
+        },
+    )
+    model_id = make_model_config_id(provider.id, "private-model")
+    store = RuntimeModelSettingsStore(user_db)
+    store.bound_to("alice").save_settings(RuntimeModelSettings(
+        service_config=provider.service_config, auth_mode=provider.auth_mode,
+        active_provider_id=provider.id, providers=(provider,),
+        model_overrides=(RuntimeModelOverride(
+            model_id="private-model", config_id=model_id, provider_id=provider.id, custom=True,
+        ),),
+        allow_no_providers=True,
+    ))
+
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(402, json={"error": {"type": "insufficient_balance"}})
+
+    monkeypatch.setattr(
+        admin_model_config, "_personal_http",
+        lambda *_a, **_kw: httpx.Client(transport=httpx.MockTransport(respond)),
+    )
+    with _user_app(user_db=user_db, store=store, user_id="alice") as client:
+        response = client.post(f"{USER_MODEL_CONFIG_PREFIX}/test", json={"model_id": model_id})
+
+    assert response.status_code == 422
+    assert "个人模型账户余额" in response.json()["detail"]
+    assert len(requests) == 1
+    headers = requests[0].headers
+    assert headers.get_list("x-title") == ["Blade Agent personal-test"]
+    assert set(headers).isdisjoint({"x-user-id", "x-eval-token", "proxy-authorization"})
+
+
 def test_user_model_save_keeps_a_mark_when_only_the_display_name_changed(
     user_db: UserDB, monkeypatch, tmp_path
 ) -> None:

@@ -139,7 +139,9 @@ export function useBrowserTabs({
     } else {
       setTarget(id)
     }
-    browserApi(sessionId, "POST", `/tabs/${id}/activate`).catch(() => {})
+    void browserApi(sessionId, "POST", `/tabs/${id}/activate`).catch((error: unknown) => {
+      toast.error("切换标签页失败", { description: error instanceof Error ? error.message : undefined })
+    })
   }
 
   // 用户手动点标签条切标签：跟 act()/newTab()/closeTab() 同一条规则——没接管，

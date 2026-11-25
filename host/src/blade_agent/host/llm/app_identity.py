@@ -57,3 +57,17 @@ def build_app_identity_headers() -> dict[str, str]:
         "X-Title": build_app_title(),
         "HTTP-Referer": build_app_referer(),
     }
+
+
+def merge_app_identity_headers(
+    extra_headers: dict[str, str] | None = None,
+) -> dict[str, str]:
+    headers = build_app_identity_headers()
+    names = {name.lower(): name for name in headers}
+    for name, value in (extra_headers or {}).items():
+        lower = name.lower()
+        canonical = names.get(lower, name)
+        if lower not in {"x-title", "http-referer"} or value.strip():
+            headers[canonical] = value
+            names[lower] = canonical
+    return headers

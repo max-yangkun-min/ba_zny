@@ -282,3 +282,15 @@ func TestTurnWaitIgnoresHistoricalCompletion(t *testing.T) {
 		t.Fatalf("status=%q error=%v", status, err)
 	}
 }
+
+func TestTurnWaitReportsErrorFromMatchingTerminal(t *testing.T) {
+	fake := &fakeChatSocket{events: make(chan bladesocket.Event, 2), errors: make(chan error)}
+	fake.events <- bladesocket.Event{Name: "chat:end", SessionID: "s1", RunID: "old", Status: "failed", Data: map[string]any{"error": "old diagnostic"}}
+	fake.events <- bladesocket.Event{Name: "chat:end", SessionID: "s1", RunID: "new", Status: "failed", Data: map[string]any{"error": "模型服务余额不足"}}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	status, err := waitForNewTurnTerminal(ctx, nil, &turnChatSocket{bladeChatSocket: fake, runID: "new"}, "s1", 0)
+	if failure := client.AsTypedError(err); status != "failed" || failure == nil || failure.Kind != client.ErrServer || failure.Message != "模型服务余额不足" {
+		t.Fatalf("status=%q error=%v", status, err)
+	}
+}

@@ -6,12 +6,15 @@ import logging
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
 
+from .app_identity import merge_app_identity_headers
 from .config import get_ssl_verify
+from .errors import safe_http_error_message
 
 logger = logging.getLogger(__name__)
 
@@ -309,6 +312,26 @@ def extract_model_capabilities(payload: Any) -> ExtractedModels | None:
     )
 
 
+def read_model_capabilities(
+    request: Callable[[], httpx.Response], *, auth_mode: str | None = None
+) -> tuple[ExtractedModels | None, str]:
+    try:
+        response = request()
+    except httpx.TimeoutException:
+        return None, "读取模型列表超时，请稍后重试"
+    except (httpx.RequestError, httpx.InvalidURL):
+        return None, "无法连接模型服务，请检查服务地址和网络"
+    if response.status_code != 200:
+        return None, safe_http_error_message(response.status_code, response.text, auth_mode=auth_mode)
+    try:
+        capabilities = extract_model_capabilities(response.json())
+    except ValueError:
+        return None, "模型服务返回的模型列表不是有效的 JSON"
+    if capabilities is None:
+        return None, "模型服务返回了无法识别的模型列表"
+    return capabilities, ""
+
+
 def fetch_model_capabilities(
     *,
     base_url: str,
@@ -316,13 +339,16 @@ def fetch_model_capabilities(
     timeout: float = 5,
     extra_headers: dict[str, str] | None = None,
     force_refresh: bool = False,
+    errors: list[str] | None = None,
 ) -> ExtractedModels | None:
     base = base_url.rstrip("/")
     if not base:
+        if errors is not None:
+            errors.append("模型服务地址未配置")
         return None
 
     ssl_verify = get_ssl_verify()
-    headers = dict(extra_headers or {})
+    headers = merge_app_identity_headers(extra_headers)
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     cache_key = (base, api_key, tuple(sorted(headers.items())), id(httpx.get))
@@ -334,28 +360,20 @@ def fetch_model_capabilities(
                 return cached[0]
             _capabilities_cache.pop(cache_key, None)
 
-    try:
-        response = httpx.get(
-            f"{base}/models",
-            headers=headers,
-            timeout=timeout,
-            verify=ssl_verify,
-        )
-        if response.status_code != 200:
-            return None
-        capabilities = extract_model_capabilities(response.json())
-        if capabilities is not None:
-            with _capabilities_cache_lock:
-                if len(_capabilities_cache) >= _CAPABILITIES_CACHE_MAX_SIZE:
-                    oldest = min(
-                        _capabilities_cache,
-                        key=lambda key: _capabilities_cache[key][1],
-                    )
-                    _capabilities_cache.pop(oldest, None)
-                _capabilities_cache[cache_key] = (capabilities, time.monotonic())
-        return capabilities
-    except Exception:
-        logger.debug(
-            "model capabilities fetch failed: base_url=%s", base, exc_info=True
-        )
+    capabilities, error = read_model_capabilities(
+        lambda: httpx.get(f"{base}/models", headers=headers, timeout=timeout, verify=ssl_verify)
+    )
+    if capabilities is None:
+        if errors is not None:
+            errors.append(error)
+        logger.debug("Model list request failed: %s", error)
         return None
+    with _capabilities_cache_lock:
+        if len(_capabilities_cache) >= _CAPABILITIES_CACHE_MAX_SIZE:
+            oldest = min(
+                _capabilities_cache,
+                key=lambda key: _capabilities_cache[key][1],
+            )
+            _capabilities_cache.pop(oldest, None)
+        _capabilities_cache[cache_key] = (capabilities, time.monotonic())
+    return capabilities

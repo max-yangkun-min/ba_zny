@@ -46,7 +46,7 @@ export function PhonePanel() {
       }))
       toast.success("已生成新密钥，之前的密钥立即失效")
     },
-    onError: () => toast.error("生成失败，请稍后重试"),
+    onError: (error) => toast.error("生成失败", { description: error.message || "请稍后重试" }),
   })
 
   const revokeKey = useMutation({
@@ -55,7 +55,7 @@ export function PhonePanel() {
       void queryClient.invalidateQueries({ queryKey: ["phone-key"] })
       toast.success("密钥已作废，已连接的手机会断开")
     },
-    onError: () => toast.error("作废失败，请稍后重试"),
+    onError: (error) => toast.error("作废失败", { description: error.message || "请稍后重试" }),
   })
 
   const remove = useMutation({
@@ -64,7 +64,7 @@ export function PhonePanel() {
       void queryClient.invalidateQueries({ queryKey: ACCOUNT_PHONES_QUERY_KEY })
       toast.success("手机已移除")
     },
-    onError: () => toast.error("移除失败，请稍后重试"),
+    onError: (error) => toast.error("移除失败", { description: error.message || "请稍后重试" }),
   })
 
   const copy = async (kind: "key" | "url", value: string) => {

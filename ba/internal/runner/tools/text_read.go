@@ -23,7 +23,7 @@ func (d *Dispatcher) readPlainPage(ctx context.Context, path string, args map[st
 	page, err := d.execution.ReadText(ctx, d.resolvePath(path), offset-1, limit)
 	if err != nil {
 		if errors.Is(err, execution.ErrResultUnknown) {
-			return toolError("电脑连接中断，结果未知；请先检查状态：" + err.Error())
+			return loop.ToolResult{Output: disconnectedMessage, IsError: true, ResultUnknown: true}
 		}
 		return environmentError(err)
 	}

@@ -120,6 +120,7 @@ export interface RuntimeModelConfigCollection {
   source: "saved" | "startup"
   catalog_incomplete: boolean
   catalog_stale: boolean
+  provider_errors?: Record<string, string>
 }
 
 export interface UpdateRuntimeModelService {

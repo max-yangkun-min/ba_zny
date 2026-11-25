@@ -387,8 +387,12 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 			if record["status"] == "interrupted" {
 				kind = "compaction:abort"
 			}
+			reason := record["finish_reason"]
+			if message, ok := record["error"].(string); kind == "compaction:error" && ok && message != "" {
+				reason = message
+			}
 			control = notification(kind, map[string]any{
-				"run_id": runID, "trigger": "manual", "reason": record["finish_reason"],
+				"run_id": runID, "trigger": "manual", "reason": reason,
 			})
 		}
 		if entry.Kind == "run_preparation" {
@@ -405,11 +409,15 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 			if status == "waiting_for_input" {
 				status = "paused"
 			}
-			control = map[string]any{"type": name, "payload": map[string]any{
+			payload := map[string]any{
 				"status": status, "chat_run_id": record["run_id"], "pause_tool_data": record["pause_tool_data"],
 				"result": record["structured_result"], "finish_reason": record["finish_reason"],
 				"output": record["output"], "duration_ms": record["duration_ms"],
-			}}
+			}
+			if message, ok := record["error"].(string); ok && message != "" {
+				payload["error"] = message
+			}
+			control = map[string]any{"type": name, "payload": payload}
 		}
 
 		events := []map[string]any{}

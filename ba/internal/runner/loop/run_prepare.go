@@ -17,6 +17,8 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 )
 
+var errRuntimeBindingMismatch = errors.New("mismatched runtime binding")
+
 func (r *runState) prepareRuntime() error {
 	e := r.e
 	sessionID := r.claim.Request.SessionID
@@ -149,7 +151,7 @@ func (r *runState) prepareSpec() (bool, error) {
 			return true, err
 		}
 		if fresh.SessionID != r.spec.SessionID || fresh.UserID != r.spec.UserID {
-			return true, errors.New("mismatched runtime binding")
+			return true, errRuntimeBindingMismatch
 		}
 		r.spec.BgHostRoot, r.spec.BgContainerRoot = fresh.BgHostRoot, fresh.BgContainerRoot
 		r.spec.BgWrapperPath = fresh.BgWrapperPath
@@ -173,7 +175,7 @@ func (r *runState) prepareSpec() (bool, error) {
 	r.lookup.RuntimeEnv = nil
 	r.lookup.PrefixConfig, r.lookup.PrefixWorkspace = nil, ""
 	if r.spec.SessionID != r.lookup.SessionID || r.spec.UserID != r.lookup.UserID || len(r.spec.Raw) == 0 {
-		return true, errors.New("server returned a mismatched or empty run spec")
+		return true, errRuntimeBindingMismatch
 	}
 	if r.prepared.Configs == nil && r.spec.StartReason != "manual-compaction" && r.spec.StartReason != "replay" {
 		if source, ok := e.Server.(interface {

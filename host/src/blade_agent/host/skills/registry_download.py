@@ -16,6 +16,7 @@ import httpx
 from ..llm.config import get_ssl_verify
 from .frontmatter import extract_skill_attrs_from_content
 from .info import read_skill_id
+from .registry_errors import SkillHubError
 from .registry_url import registry_enabled
 
 logger = logging.getLogger(__name__)
@@ -61,10 +62,14 @@ def download_skill_impl(
                 response.raise_for_status()
                 resolved_skill_id = candidate
                 break
-            except Exception:
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 404:
+                    raise SkillHubError.from_request(exc) from exc
                 response = None
+            except httpx.RequestError as exc:
+                raise SkillHubError.from_request(exc) from exc
         if response is None:
-            raise RuntimeError(f"无法下载技能 {skill_name!r}")
+            return None
 
         if response.headers.get("X-Skill-Installed") == "false":
             raise SkillNotInstalledError(skill_name)
@@ -115,7 +120,7 @@ def download_skill_impl(
         )
         if final_md is None:
             logger.warning("下载的技能 %r 缺少 SKILL.md 或 COMMAND.md", skill_name)
-            return None
+            raise SkillHubError(502, "Blade Hub 的技能下载包缺少技能说明文件")
 
         content = final_md.read_text(encoding="utf-8")
         parsed_name, description, sandbox_type, agent, stages, parallel_modes = (
@@ -138,8 +143,8 @@ def download_skill_impl(
             stages=stages,
             parallel_modes=parallel_modes,
         )
-    except SkillNotInstalledError:
+    except (SkillNotInstalledError, SkillHubError):
         raise
     except Exception as exc:
         logger.warning("下载技能 %r 失败：%s", skill_name, exc)
-        return None
+        raise SkillHubError(502, "无法解包或保存从 Blade Hub 下载的技能") from exc

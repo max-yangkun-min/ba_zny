@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -238,4 +239,18 @@ func importProvenanceFixture(t *testing.T, pg bool) (consumer.Consumer, runner.H
 		}
 	}
 	return c, writes
+}
+
+func TestRunnerHistoryDoesNotExposeStoragePaths(t *testing.T) {
+	failure := &os.PathError{Op: "open", Path: "/private/workspace/session.jsonl", Err: os.ErrPermission}
+	for _, write := range []func(http.ResponseWriter, error){
+		writeRunnerError,
+		func(w http.ResponseWriter, err error) { writeRunnerMaintenanceError(w, "s1", err) },
+	} {
+		recorder := httptest.NewRecorder()
+		write(recorder, failure)
+		if body := recorder.Body.String(); !strings.Contains(body, "对话记录") || strings.Contains(body, failure.Path) {
+			t.Fatalf("unsafe response: %s", body)
+		}
+	}
 }

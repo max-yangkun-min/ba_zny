@@ -245,6 +245,16 @@ func TestBrowserChannelBindingsAndCommandRouting(t *testing.T) {
 	}
 	browserBarrier(t, foreign)
 
+	incompleteOpen := fixture.command("open", "owned")
+	incomplete := readBrowserFrame(t, latest, "execute")
+	sendBrowserFrame(t, latest, map[string]any{"type": "result", "id": incomplete["id"], "ok": true, "data": map[string]any{"title": "Opened"}})
+	body := browserChannelResponse(t, <-incompleteOpen, http.StatusConflict)
+	detail, _ := body["detail"].(map[string]any)
+	message, _ := detail["message"].(string)
+	if detail["code"] != "open_binding_failed" || !strings.Contains(message, "页面已打开") {
+		t.Fatalf("missing partial success detail: %v", body)
+	}
+
 	opened := fixture.command("open", "owned")
 	execute := readBrowserFrame(t, latest, "execute")
 	if execute["action"] != "open" || execute["tab_id"] != nil {

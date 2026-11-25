@@ -1,5 +1,6 @@
 import { apiFetch } from "@/agent"
 import { queryKeys } from "@/lib/query-keys"
+import { BladeApiError } from "@blade-hq/agent-client"
 import { Button } from "@blade-hq/ui/composites/button"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { Monitor, Pencil, Terminal, Trash2 } from "lucide-react"
@@ -182,7 +183,13 @@ export function DaemonCard({
       onRefresh()
       toast.success("电脑连接已删除")
     },
-    onError: () => toast.error("删除失败，电脑可能仍在线"),
+    onError: (error) => {
+      const onlineConflict = error instanceof BladeApiError && error.status === 409 &&
+        error.message === "daemon 在线时不能删除，请先停止 daemon 进程"
+      toast.error("删除失败", {
+        description: onlineConflict ? "电脑仍在线，请先关闭电脑上的连接程序。" : error.message || "请稍后重试",
+      })
+    },
   })
 
   const renameMutation = useMutation({

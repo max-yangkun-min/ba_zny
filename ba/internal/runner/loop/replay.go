@@ -21,6 +21,8 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
+var errReplayToolUnconfirmed = errors.New("工具执行未确认，不能重试该步骤")
+
 func (e *Engine) runReplay(ctx context.Context, claim runner.PendingRun) error {
 	if e.draining.Load() {
 		return &PreclaimError{Err: errDraining}
@@ -81,8 +83,11 @@ func (e *Engine) runReplay(ctx context.Context, claim runner.PendingRun) error {
 		status, reason = "failed", "replay_error"
 	}
 	outcome := sessions.RunOutcome{Status: status, FinishReason: reason}
-	if replayErr != nil {
-		outcome.Error = replayErr.Error()
+	if status == "failed" {
+		outcome.Error = "回放未能完成，请检查原对话是否可用后重试。"
+		if errors.Is(replayErr, errReplayToolUnconfirmed) {
+			outcome.Error = errReplayToolUnconfirmed.Error()
+		}
 	}
 	return errors.Join(replayErr, owned.EndWithOutcome(endCtx, outcome))
 }
@@ -355,7 +360,7 @@ func (e *Engine) playRecordedHistory(ctx context.Context, lookup serverapi.Looku
 				}
 			}
 			clean := make(map[string]json.RawMessage)
-			for _, field := range []string{"role", "content", "tool_calls", "tool_call_id", "name", "_error", "_result_unknown", "_duration_ms", "replayed_fallback"} {
+			for _, field := range []string{"role", "content", "tool_calls", "tool_call_id", "name", "_error", "_error_message", "_result_unknown", "_duration_ms", "replayed_fallback"} {
 				if value := recorded[field]; len(value) != 0 {
 					clean[field] = value
 				}
@@ -552,7 +557,7 @@ func (e *Engine) runReplayTool(ctx context.Context, lookup serverapi.Lookup, own
 		case name != "":
 			result = tool.Call(ctx, "root", name, call.ID, args)
 		}
-		unknown := result.Interrupted || ctx.Err() != nil
+		unknown := result.Interrupted || result.ResultUnknown || ctx.Err() != nil
 		failed := result.IsError || unknown || result.Canceled
 		resultCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		var err error
@@ -585,7 +590,7 @@ func (e *Engine) runReplayTool(ctx context.Context, lookup serverapi.Lookup, own
 			return tip, false, err
 		}
 		if unknown || result.Canceled {
-			return tip, false, errors.New("工具执行未确认，不能重试该步骤")
+			return tip, false, errReplayToolUnconfirmed
 		}
 		failureID = newID("replay-failure")
 		if err := e.updateReplayState(ctx, lookup, map[string]any{

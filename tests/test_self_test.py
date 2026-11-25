@@ -98,3 +98,12 @@ async def test_self_test_uses_model_thinking_setting() -> None:
     await _check_llm(engine)
 
     assert engine._llm.last_config.enable_thinking is None
+
+
+@pytest.mark.asyncio
+async def test_self_test_hides_diagnostic_credentials_and_paths():
+    result = await run_engine_self_test(
+        _engine(RuntimeError("failed at /private/workspace with Bearer secret"), remote=False)
+    )
+    assert result["steps"][0]["detail"] == "自检未能完成"
+    assert result["steps"][1]["detail"] == "Blade Hub 未配置"

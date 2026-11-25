@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -185,7 +186,7 @@ func personalClient(proxyURL string, verifyTLS bool) (*http.Client, func(), erro
 		var err error
 		proxy, err = url.Parse(proxyURL)
 		if err != nil || proxy.Hostname() == "" || (proxy.Scheme != "http" && proxy.Scheme != "https") {
-			return nil, nil, errors.New("模型代理地址必须是有效的 HTTP 或 HTTPS URL")
+			return nil, nil, fmt.Errorf("%w: 模型代理地址必须是有效的 HTTP 或 HTTPS URL", errInvalidURL)
 		}
 		if PrivateModelHost(proxy.Hostname()) {
 			return nil, nil, errors.New("不能把模型代理指向本机或平台内部地址")

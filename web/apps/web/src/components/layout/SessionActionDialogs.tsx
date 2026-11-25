@@ -116,7 +116,7 @@ function ExtractSkillDialog({
       )
     } catch (error) {
       console.error("Failed to extract skill:", error)
-      toast.error("提取技能失败")
+      toast.error("提取技能失败", { description: error instanceof Error ? error.message : undefined })
     } finally {
       setLoading(false)
     }
@@ -220,7 +220,7 @@ function GenerateAppDialog({
       window.open(`/sol/app-dev/sess/${encodeURIComponent(newSessionId)}`, "_blank")
     } catch (error) {
       console.error("Failed to generate app from conversation:", error)
-      toast.error("生成应用失败")
+      toast.error("生成应用失败", { description: error instanceof Error ? error.message : undefined })
     } finally {
       setLoading(false)
     }
@@ -492,7 +492,7 @@ function PublicShareDialog({
       })
       .catch((error) => {
         console.error("Failed to create share link:", error)
-        toast.error("生成分享链接失败")
+        toast.error("生成分享链接失败", { description: error instanceof Error ? error.message : undefined })
       })
       .finally(() => {
         if (!cancelled) {
@@ -524,7 +524,7 @@ function PublicShareDialog({
       onClose()
     } catch (error) {
       console.error("Failed to revoke share link:", error)
-      toast.error("撤销分享链接失败")
+      toast.error("撤销分享链接失败", { description: error instanceof Error ? error.message : undefined })
     } finally {
       setRevoking(false)
     }

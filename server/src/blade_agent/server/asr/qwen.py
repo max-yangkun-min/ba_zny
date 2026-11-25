@@ -18,6 +18,7 @@ from typing import Any, Literal
 
 import httpx
 
+from blade_agent.host.llm.app_identity import merge_app_identity_headers
 from blade_agent.host.llm.config import get_ssl_verify
 from blade_agent.server.asr.base import AsrCallbacks
 
@@ -254,7 +255,7 @@ class QwenAsrBridge:
         ) as client:
             if self._config.stream:
                 async with client.stream(
-                    "POST", url, headers=self._headers(), json=payload
+                    "POST", url, headers=merge_app_identity_headers(self._headers()), json=payload
                 ) as resp:
                     await self._ensure_success(resp)
                     self._ensure_sse_content_type(resp)
@@ -262,7 +263,7 @@ class QwenAsrBridge:
                 final_text = emitted.strip() if saw_tag else _fallback_strip_control(raw).strip()
                 await self._cb.on_final(final_text)
                 return
-            resp = await client.post(url, headers=self._headers(), json=payload)
+            resp = await client.post(url, headers=merge_app_identity_headers(self._headers()), json=payload)
             await self._ensure_success(resp)
             if "json" not in resp.headers.get("content-type", "").lower():
                 raise ValueError("Qwen ASR response Content-Type is not JSON")

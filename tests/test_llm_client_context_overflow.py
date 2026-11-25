@@ -116,7 +116,7 @@ async def test_complete_raises_context_length_exceeded_for_message_keywords(
 
 
 @pytest.mark.asyncio
-async def test_complete_keeps_plain_bad_request_errors_unchanged(
+async def test_complete_surfaces_safe_bad_request_summary(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     exc = _FakeOpenAIError(
@@ -129,10 +129,13 @@ async def test_complete_keeps_plain_bad_request_errors_unchanged(
 
     client = _make_client()
 
-    with pytest.raises(_FakeOpenAIError) as raised:
+    from blade_agent.host.llm.errors import ProviderLLMError
+
+    with pytest.raises(ProviderLLMError) as raised:
         await client.complete([{"role": "user", "content": "hello"}])
 
-    assert raised.value is exc
+    assert raised.value.__cause__ is exc
+    assert raised.value.user_message == "模型服务返回错误（HTTP 400）：bad request"
 
 
 @pytest.mark.asyncio

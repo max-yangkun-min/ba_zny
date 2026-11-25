@@ -55,9 +55,10 @@ type historyToolCall struct {
 }
 
 type aggregatedHistoryMessage struct {
-	Role      string            `json:"role"`
-	Content   any               `json:"content"`
-	ToolCalls []historyToolCall `json:"tool_calls,omitempty"`
+	Role         string            `json:"role"`
+	Content      any               `json:"content"`
+	ToolCalls    []historyToolCall `json:"tool_calls,omitempty"`
+	ErrorMessage string            `json:"_error_message,omitempty"`
 }
 
 type aggregatedHistoryEntry struct {
@@ -304,7 +305,7 @@ blade chat wait SESSION_ID --timeout 10m`,
 				return err
 			}
 			if isTerminalSessionStatus(detail.Status) {
-				return renderChatCompletion(api, sessionID, detail.Status, baselineForLatestTurn(messages), false)
+				return renderChatCompletion(api, sessionID, detail.Status, baselineForLatestTurn(messages), false, nil)
 			}
 			if detail.Status == "created" && len(messages) == 0 {
 				return client.NewInputError("session %s has not started a chat", sessionID)
@@ -318,7 +319,7 @@ blade chat wait SESSION_ID --timeout 10m`,
 				if pollErr != nil {
 					return pollErr
 				}
-				return renderChatCompletion(api, sessionID, status, baselineForLatestTurn(messages), false)
+				return renderChatCompletion(api, sessionID, status, baselineForLatestTurn(messages), false, nil)
 			}
 			defer socket.Close()
 			if err := subscribeSession(ctx, socket, sessionID, true); err != nil {
@@ -331,11 +332,11 @@ blade chat wait SESSION_ID --timeout 10m`,
 			status := detail.Status
 			if !isTerminalSessionStatus(status) {
 				status, err = waitForTerminal(ctx, api, socket, sessionID)
-				if err != nil {
+				if err != nil && status == "" {
 					return err
 				}
 			}
-			return renderChatCompletion(api, sessionID, status, baselineForLatestTurn(messages), false)
+			return renderChatCompletion(api, sessionID, status, baselineForLatestTurn(messages), false, err)
 		},
 	}
 	command.Flags().DurationVar(&timeout, "timeout", 30*time.Minute, "最长等待时间")
@@ -442,10 +443,10 @@ func runChatTurn(
 		)
 	}
 	status, err := waitForNewTurnTerminal(ctx, api, socket, sessionID, baseline)
-	if err != nil {
+	if err != nil && status == "" {
 		return err
 	}
-	return renderChatCompletion(api, sessionID, status, baseline, false)
+	return renderChatCompletion(api, sessionID, status, baseline, false, err)
 }
 
 func dispatchChatTurn(
@@ -543,7 +544,7 @@ func waitForStart(
 			case "chat:start":
 				return "running", nil
 			case "chat:end":
-				return event.Status, nil
+				return chatEndStatus(event)
 			case "chat:error", "system:error":
 				return "", client.NewServerError("%s", event.Message)
 			}
@@ -608,7 +609,7 @@ func waitForNewTurnTerminal(
 			case "chat:start":
 				sawRunning = true
 			case "chat:end":
-				return normalizeTerminalStatus(event.Status), nil
+				return chatEndStatus(event)
 			case "chat:error", "system:error":
 				return "", client.NewServerError("%s", event.Message)
 			}
@@ -674,7 +675,7 @@ func waitForTerminal(
 			}
 			switch event.Name {
 			case "chat:end":
-				return normalizeTerminalStatus(event.Status), nil
+				return chatEndStatus(event)
 			case "chat:error", "system:error":
 				return "", client.NewServerError("%s", event.Message)
 			}
@@ -700,6 +701,14 @@ func waitForTerminal(
 			}
 		}
 	}
+}
+
+func chatEndStatus(event bladesocket.Event) (string, error) {
+	status := normalizeTerminalStatus(event.Status)
+	if message, _ := event.Data["error"].(string); strings.TrimSpace(message) != "" {
+		return status, client.NewServerError("%s", message)
+	}
+	return status, nil
 }
 
 func waitForTerminalREST(
@@ -770,6 +779,7 @@ func renderChatCompletion(
 	sessionID, status string,
 	baseline int,
 	allowInterrupted bool,
+	terminalErr error,
 ) error {
 	var (
 		messages []aggregatedHistoryEntry
@@ -779,7 +789,7 @@ func renderChatCompletion(
 	for attempt := 0; attempt < 20; attempt++ {
 		messages, err = getMessages(api, sessionID)
 		if err != nil {
-			return err
+			return errors.Join(terminalErr, err)
 		}
 		filtered = assistantMessagesAfter(messages, baseline)
 		normalized := normalizeTerminalStatus(status)
@@ -796,7 +806,18 @@ func renderChatCompletion(
 	if err := format.Render(os.Stdout, currentFormatOptions(), result, renderChatResult); err != nil {
 		return err
 	}
+	if terminalErr != nil {
+		return terminalErr
+	}
 	switch result.Status {
+	case "failed":
+		for i := len(messages) - 1; i >= max(0, baseline); i-- {
+			entry := messages[i]
+			if (entry.LoopName == "" || entry.LoopName == "root") && entry.Message.Role == "assistant" && entry.Message.ErrorMessage != "" {
+				return client.NewServerError("%s", entry.Message.ErrorMessage)
+			}
+		}
+		return client.NewServerError("chat ended with status %s", result.Status)
 	case "completed", "waiting_for_input":
 		return nil
 	case "interrupted":

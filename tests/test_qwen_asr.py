@@ -233,3 +233,21 @@ async def test_sse_protocol_errors_and_timeout_emit_error(respx_mock) -> None:
         httpx.AsyncClient = original
     assert recorder.final == []
     assert recorder.errors
+
+
+@pytest.mark.asyncio
+async def test_chat_completion_asr_sends_runtime_identity(respx_mock, monkeypatch) -> None:
+    monkeypatch.setenv("BLADE_AGENT_VERSION", "test-release")
+    route = respx_mock.post("https://asr.example/v1/chat/completions").mock(
+        return_value=httpx.Response(200, json={"choices": [{"message": {"content": "OK"}}]}),
+    )
+    recorder = CallbackRecorder()
+    bridge = QwenAsrBridge(
+        QwenAsrConfig(base_url="https://asr.example/v1", api_mode="chat_completions", stream=False),
+        recorder.callbacks(),
+    )
+
+    await bridge.send_audio(_pcm(), is_last=True)
+
+    assert route.calls[0].request.headers.get_list("x-title") == ["Blade Agent test-release"]
+    assert route.calls[0].request.headers["http-referer"] == "https://test-release.bladeai.com"

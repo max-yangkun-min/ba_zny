@@ -86,6 +86,7 @@ export function ModelProbeReport({
     queryFn: () => getModelProbeRun(runId ?? ""),
     enabled: Boolean(runId),
     refetchInterval: (query) => {
+      if (query.state.status === "error") return false
       const status = query.state.data?.status
       return status === "completed" || status === "failed" ? false : 500
     },
@@ -153,6 +154,11 @@ export function ModelProbeReport({
   }, [runQuery.data])
 
   const isRunning = shouldShowProbeProgress(report, runMutation.isPending, runId)
+  const progressError = runQuery.isError
+    ? runQuery.error.message || "无法查询检测进度，请重试"
+    : runQuery.data?.status === "completed" && !runQuery.data.report
+      ? "检测已结束，但没有收到检测报告"
+      : null
   const suggestions = useMemo(
     () => buildProbeSuggestions(report, currentValues, dialectReasoningMaps),
     [currentValues, dialectReasoningMaps, report],
@@ -164,7 +170,14 @@ export function ModelProbeReport({
 
   return (
     <div className="space-y-3">
-      {isRunning ? <ModelProbeProgressDialog run={runQuery.data} /> : null}
+      {isRunning ? (
+        <ModelProbeProgressDialog
+          run={runQuery.data}
+          error={progressError}
+          onRetry={runQuery.isFetching ? undefined : () => void runQuery.refetch()}
+          onClose={() => setRunId(null)}
+        />
+      ) : null}
       {!hideActions ? <div className="flex flex-wrap items-center gap-2">
         <Button
           type="button"

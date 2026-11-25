@@ -6,12 +6,12 @@ from typing import Any, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from openai import APIConnectionError, APIStatusError, AsyncOpenAI
+from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
 from openai.types.chat import ChatCompletion
 from pydantic import BaseModel, ConfigDict, Field
 
 from blade_agent.host.llm.config import get_ssl_verify
-from blade_agent.host.llm.errors import normalize_provider_error
+from blade_agent.host.llm.errors import safe_http_error_message
 from blade_agent.host.llm.personal_transport import async_transport, endpoint
 from blade_agent.server import deps
 from blade_agent.server.auth import AuthenticatedUser
@@ -79,8 +79,16 @@ async def create_chat_completion(
                 target = str(endpoint(profile.api_base, "/chat/completions")) if personal else "/chat/completions"
                 return await client.post(target, cast_to=ChatCompletion, body=payload)
             except APIStatusError as error:
-                guidance = normalize_provider_error(error, auth_mode=profile.model_auth_mode)
-                detail = guidance.user_message if guidance else f"模型服务返回错误（HTTP {error.status_code}）"
-                raise HTTPException(502, detail) from error
+                status = error.status_code
+                downstream_status = status if status in {400, 401, 402, 403, 404, 413, 422, 429, 503} else 502
+                raise HTTPException(
+                    downstream_status,
+                    safe_http_error_message(
+                        status, error.response.text or error.body,
+                        auth_mode=profile.model_auth_mode, model=profile.model,
+                    ),
+                ) from error
+            except APITimeoutError as error:
+                raise HTTPException(504, "模型服务请求超时") from error
             except APIConnectionError as error:
                 raise HTTPException(502, "无法连接模型服务") from error

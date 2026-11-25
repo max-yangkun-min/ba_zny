@@ -94,7 +94,7 @@ func TestGoQueueEventsUseOwnerAuthorizationAndCommittedSnapshots(t *testing.T) {
 	}
 	item := draft.Items[1]
 	response := call("owner", "chat:queue:update", map[string]any{"session_id": "s1", "item_id": item.ID, "expected_version": item.Version, "message": "updated"}).(map[string]any)
-	if response["status"] != "ok" || broadcasts != 1 {
+	if response["status"] != "ok" || response["message"] != "队列已更新，但未能通知当前页面，请刷新确认。" || broadcasts != 1 {
 		t.Fatalf("broadcast failure changed committed result: %v", response)
 	}
 	response = call("owner", "chat:queue:update", map[string]any{"session_id": "s1", "item_id": item.ID, "expected_version": item.Version, "message": "stale"}).(map[string]any)
@@ -102,7 +102,7 @@ func TestGoQueueEventsUseOwnerAuthorizationAndCommittedSnapshots(t *testing.T) {
 		t.Fatalf("stale edit changed queue: %v", response)
 	}
 	response = call("owner", "chat:append", map[string]any{"session_id": "s1", "client_request_id": "accepted-before-notify", "message": "durable", "options": map[string]any{}}).(map[string]any)
-	if response["status"] != "ok" || response["delivery"].(chatqueue.Receipt).Status != "accepted" {
+	if response["status"] != "ok" || response["message"] == nil || response["delivery"].(chatqueue.Receipt).Status != "accepted" {
 		t.Fatalf("notification failure changed reception: %v", response)
 	}
 

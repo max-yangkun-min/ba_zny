@@ -1,4 +1,5 @@
 import type { ProbeRun } from "@/agent"
+import { Button } from "@blade-hq/ui/components/button"
 import {
   Dialog,
   DialogContent,
@@ -6,7 +7,27 @@ import {
   DialogTitle,
 } from "@blade-hq/ui/composites/dialog"
 
-export function ModelProbeProgressDialog({ run }: { run: ProbeRun | undefined }) {
+export function ModelProbeProgressDialog({ run, error, onRetry, onClose }: {
+  run: ProbeRun | undefined
+  error?: string | null
+  onRetry?: () => void
+  onClose?: () => void
+}) {
+  if (error) {
+    return (
+      <Dialog open onOpenChange={(open) => { if (!open) onClose?.() }}>
+        <DialogContent showCloseButton={false}>
+          <DialogTitle>无法获取检测结果</DialogTitle>
+          <DialogDescription role="alert">{error}</DialogDescription>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={onClose}>关闭</Button>
+            <Button type="button" onClick={onRetry} disabled={!onRetry}>重试查询</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    )
+  }
+
   return (
     <Dialog open>
       <DialogContent

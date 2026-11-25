@@ -41,6 +41,20 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("server %s: HTTP %d: %s", e.Path, e.Code, e.Body)
 }
 
+// UserDetail exposes the explicit business guidance in an internal API error.
+func (e *StatusError) UserDetail() (code, message string) {
+	var body struct {
+		Detail struct {
+			Code    string `json:"code"`
+			Message string `json:"user_message"`
+		} `json:"detail"`
+	}
+	if json.Unmarshal([]byte(e.Body), &body) == nil && body.Detail.Code != "" {
+		return body.Detail.Code, strings.TrimSpace(body.Detail.Message)
+	}
+	return "", ""
+}
+
 func New(baseURL string, key []byte) (*Client, error) {
 	if len(key) != 32 || baseURL == "" {
 		return nil, errors.New("server URL and service key are required")

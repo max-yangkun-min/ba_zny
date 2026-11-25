@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from blade_agent.host import Engine
+from blade_agent.host.llm.errors import safe_error_summary
 
 from .runner_business import new_ticket, settle_owned_run
 from .scheduled_tasks import (
@@ -179,7 +180,7 @@ class SchedulerService:
             raise
         except Exception as exc:
             logger.exception("scheduled task run failed: task=%s run=%s", task.id, run.id)
-            error = str(exc)
+            error = safe_error_summary(str(exc)) or "定时任务对话执行失败"
         finally:
             await settle_owned_run(
                 self._engine, ticket, owner,
@@ -203,7 +204,8 @@ def _now() -> datetime:
 
 def _chat_result_error(result: Any) -> str:
     status = str(getattr(result, "status", "unknown"))
-    finish_reason = str(getattr(result, "finish_reason", "") or "")
+    finish_reason = safe_error_summary(getattr(result, "finish_reason", ""))
+    error = safe_error_summary(getattr(result, "error", None))
     pause_tool = getattr(result, "pause_tool", None)
 
     if status == "paused":
@@ -215,10 +217,12 @@ def _chat_result_error(result: Any) -> str:
             return f"paused: {finish_reason}"
         return "paused: tool approval required"
 
-    output = str(getattr(result, "output", "") or "").strip()
+    output = safe_error_summary(getattr(result, "output", ""))
     parts = [f"chat ended with status {status!r}"]
     if finish_reason:
         parts.append(f"finish_reason={finish_reason!r}")
-    if output:
-        parts.append(f"output={output[:200]!r}")
+    if error:
+        parts.append(f"error={error}")
+    elif output:
+        parts.append(f"output={output!r}")
     return "; ".join(parts)

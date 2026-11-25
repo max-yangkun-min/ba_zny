@@ -89,6 +89,7 @@ class EffectiveModelCatalog:
     incomplete: bool = False
     stale: bool = False
     unavailable_provider_ids: frozenset[str] = frozenset()
+    provider_errors: dict[str, str] = field(default_factory=dict)
 
     @property
     def ids(self) -> tuple[str, ...]:
@@ -123,7 +124,7 @@ class ModelCatalogService:
     def __init__(self, *, refresh_seconds: float = 30.0) -> None:
         self._refresh_seconds = refresh_seconds
         self._lock = threading.RLock()
-        self._snapshots: dict[str, tuple[ExtractedModels | None, float, bool]] = {}
+        self._snapshots: dict[str, tuple[ExtractedModels | None, float, bool, str]] = {}
 
     def get(
         self,
@@ -140,6 +141,7 @@ class ModelCatalogService:
         只有集合内的 Provider 可以发起网络请求，其他 Provider 只读快照。
         """
         catalogs: list[EffectiveModelCatalog] = []
+        provider_errors: dict[str, str] = {}
         now = time.monotonic()
         for provider in settings.providers:
             if not provider.enabled:
@@ -185,21 +187,25 @@ class ModelCatalogService:
                 provider_headers = dict(provider.headers)
                 if provider.auth_mode == "current_user":
                     provider_headers = {k: v for k, v in provider_headers.items() if k.lower() not in {"authorization", "x-user-id"}}
+                errors: list[str] = []
                 fetched = fetch_model_capabilities(
                     base_url=config.base_url,
                     api_key=api_key,
                     extra_headers={**provider_headers, **auth_headers},
                     force_refresh=True,
+                    errors=errors,
                 )
                 if fetched is not None:
-                    cached = (fetched, now, False)
+                    cached = (fetched, now, False, "")
                 else:
                     previous = (
                         cached[0] if cached is not None and provider.auth_mode != "current_user" else None
                     )
-                    cached = (previous, now, previous is not None)
+                    cached = (previous, now, previous is not None, errors[0] if errors else "无法读取模型列表")
                 with self._lock:
                     self._snapshots[key] = cached
+            if cached is not None and cached[3]:
+                provider_errors[provider.id] = cached[3]
             capabilities = fetched or (cached[0] if cached is not None else None)
             catalogs.append(
                 _build_provider_catalog(
@@ -214,6 +220,7 @@ class ModelCatalogService:
             tuple(model for catalog in catalogs for model in catalog.models),
             incomplete=any(catalog.incomplete for catalog in catalogs),
             stale=any(catalog.stale for catalog in catalogs),
+            provider_errors=provider_errors,
             unavailable_provider_ids=frozenset(
                 provider_id
                 for catalog in catalogs

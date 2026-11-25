@@ -543,3 +543,22 @@ async def test_prompt_schedule_wakes_without_script_and_keeps_execution_settings
     assert run.status == "completed"
     assert run.awakened is True
     assert engine.chats[0]["message"] == "整理日报"
+
+
+def test_scheduled_chat_failure_keeps_safe_terminal_reason():
+    from blade_agent.host.runner_port import RunResult
+    from blade_agent.server.scheduler import _chat_result_error
+
+    result = RunResult(
+        status="failed",
+        finish_reason="llm_error",
+        error="模型服务请求超时，请稍后重试。",
+        output="Bearer secret",
+    )
+    summary = _chat_result_error(result)
+    assert "模型服务请求超时" in summary
+    assert "secret" not in summary
+
+    summary = _chat_result_error(result.model_copy(update={"error": "Cookie: session=private"}))
+    assert "private" not in summary
+    assert "llm_error" in summary

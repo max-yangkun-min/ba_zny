@@ -3,7 +3,6 @@ package loop
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -43,7 +42,7 @@ func (m *partialChildModel) Complete(_ context.Context, req llm.Request, _ func(
 		answer.Content = "child partial"
 		answer.Reasoning = "child thinking"
 		answer.Blocks = []llm.ResponseBlock{{"type": "text", "text": "child partial"}}
-		return answer, errors.New("provider disconnected")
+		return answer, llm.ErrIdle
 	}
 	return answer, nil
 }
@@ -70,7 +69,7 @@ func TestChildMalformedAndPartialNeverExecute(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			paired, partial := false, false
+			paired, partial, parentGuidance := false, false, false
 			for _, entry := range entries {
 				var msg map[string]any
 				_ = json.Unmarshal(entry.Message, &msg)
@@ -80,15 +79,19 @@ func TestChildMalformedAndPartialNeverExecute(t *testing.T) {
 						t.Fatalf("unpaired failure: %v", msg)
 					}
 				}
+				if msg["role"] == "tool" && msg["tool_call_id"] == "agent-1" && msg["_error"] == true {
+					content, _ := msg["content"].(string)
+					parentGuidance = strings.Contains(content, "模型长时间未返回")
+				}
 				if msg["content"] == "child partial" {
 					partial = true
-					if msg["_error"] != true || msg["_reasoning"] != "child thinking" || msg["_parent_fork_tool_call_id"] != "agent-1" || msg["_blocks"] == nil || entry.Timestamp == "" {
+					if msg["_error"] != true || msg["_error_message"] != llm.SafeProviderErrorMessage(llm.ErrIdle) || msg["_reasoning"] != "child thinking" || msg["_parent_fork_tool_call_id"] != "agent-1" || msg["_blocks"] == nil || entry.Timestamp == "" {
 						t.Fatalf("partial lost metadata: %+v %v", entry, msg)
 					}
 				}
 			}
-			if !paired || (fail && !partial) {
-				t.Fatalf("paired=%v partial=%v", paired, partial)
+			if !paired || (fail && (!partial || !parentGuidance)) {
+				t.Fatalf("paired=%v partial=%v parent_guidance=%v", paired, partial, parentGuidance)
 			}
 		})
 	}

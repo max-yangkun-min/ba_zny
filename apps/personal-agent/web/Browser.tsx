@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode, type PointerEvent as React
 import { Globe2, X, Maximize2, Minimize2, LoaderCircle, RefreshCw, Check } from 'lucide-react';
 import type { BrowserCard as BrowserCardData } from '../shared/types';
 import { createRequestId } from './request-id';
-import { request } from './api';
+import { describeError, request } from './api';
 import type { BrowserCapability } from '@blade-hq/agent-client';
 import './browser.css';
 
@@ -126,7 +126,7 @@ function AvailableBrowserPanel({ browser, onClose, controlRef, toolbar }: { brow
         let message: any; try { message = JSON.parse(e.data); } catch { return; }
         if (message.type === 'pa:ready') {
           streamReady.current = true; setReady(true); setError('');
-          if (manualRef.current) void control('start').catch(() => { manualRef.current = false; setManual(false); setError('控制连接未确认，请重新接管'); });
+          if (manualRef.current) void control('start').catch((error) => { manualRef.current = false; setManual(false); setError(describeError('控制连接未确认，请重新接管', error)); });
         }
         if (message.type === 'error') { if (message.code === 'BROWSER_DISABLED') disabled = true; setError(message.msg || '浏览器暂时无法连接'); }
         if (message.type === 'active' && !manualRef.current && message.id) setTarget(message.id);
@@ -146,7 +146,7 @@ function AvailableBrowserPanel({ browser, onClose, controlRef, toolbar }: { brow
     return () => { cancelled = true; clearTimeout(timer); clearInterval(ping); socket.current?.close(); socket.current = null; };
   }, [base, target, retry]);
   useEffect(() => {
-    const heartbeat = setInterval(() => { if (manualRef.current) void control('start').catch(() => { manualRef.current = false; setManual(false); setError('控制连接未确认，请重新接管'); }); }, 15000);
+    const heartbeat = setInterval(() => { if (manualRef.current) void control('start').catch((error) => { manualRef.current = false; setManual(false); setError(describeError('控制连接未确认，请重新接管', error)); }); }, 15000);
     return () => { clearInterval(heartbeat); manualRef.current = false; void control('stop', true).catch(() => undefined); if (objectUrl.current) URL.revokeObjectURL(objectUrl.current); };
   }, [base]);
   useEffect(() => {
@@ -159,7 +159,7 @@ function AvailableBrowserPanel({ browser, onClose, controlRef, toolbar }: { brow
     try {
       await control(next ? 'start' : 'stop'); manualRef.current = next; setManual(next);
       if (next) ime.current?.focus({ preventScroll: true });
-    } catch { manualRef.current = false; setManual(true); setError('控制切换尚未确认，请点“结束控制”重试交还'); }
+    } catch (error) { manualRef.current = false; setManual(true); setError(describeError('控制切换尚未确认，请点“结束控制”重试交还', error)); }
     finally { setChanging(false); }
   }
   const point = (event: { clientX: number; clientY: number }) => {
@@ -185,13 +185,13 @@ function AvailableBrowserPanel({ browser, onClose, controlRef, toolbar }: { brow
   const current = tabs.find(t => t.id === target);
   return <aside className={`browser-panel ${expanded ? 'browser-expanded' : ''}`} aria-label="浏览器预览">
     <header className="browser-panel-header"><div><strong>{browser.title}</strong><p>{manual ? '正在由你控制' : '浏览器预览'} · {current ? host(current.url) : browser.host}</p></div><button className={`browser-control ${manual ? 'controlled' : ''}`} disabled={changing || !ready} onClick={() => { void toggleControl(); }}>{changing ? <LoaderCircle size={15} className="spin" /> : manual ? <Check size={15} /> : null}{manual ? '结束控制' : '控制浏览器'}</button>{toolbar&&<div className="surface-controls">{toolbar}</div>}<button aria-label={expanded ? '还原浏览器' : '展开浏览器'} className="icon-button" onClick={() => setExpanded(!expanded)}>{expanded ? <Minimize2 size={18} /> : <Maximize2 size={18} />}</button><button className="icon-button" aria-label="关闭浏览器预览" onClick={onClose}><X size={19} /></button></header>
-    <nav className="browser-tabs" aria-label="浏览器标签">{tabs.map(tab => <button key={tab.id} className={tab.id === target ? 'selected' : ''} onClick={() => { if (manualRef.current) void request(`${base}/tabs/${encodeURIComponent(tab.id)}/activate`, { method: 'POST' }).then(() => setTarget(tab.id)).catch(() => setError('标签页切换未确认，请重试')); else setTarget(tab.id); }} title={tab.title}>{host(tab.url)}</button>)}</nav>
+    <nav className="browser-tabs" aria-label="浏览器标签">{tabs.map(tab => <button key={tab.id} className={tab.id === target ? 'selected' : ''} onClick={() => { if (manualRef.current) void request(`${base}/tabs/${encodeURIComponent(tab.id)}/activate`, { method: 'POST' }).then(() => setTarget(tab.id)).catch((error) => setError(describeError('标签页切换未确认，请重试', error))); else setTarget(tab.id); }} title={tab.title}>{host(tab.url)}</button>)}</nav>
     <div className="browser-stage" ref={stage} onPointerDown={e => pointer('down', e)} onPointerUp={e => pointer('up', e)} onPointerMove={e => { if (e.buttons) pointer('move', e); }} onPointerCancel={e => pointer('up', e)} onContextMenu={e => e.preventDefault()} onWheel={e => { if (!manualRef.current || !hasFrame) return; input({ type: 'wheel', ...point(e), deltaX: e.deltaX, deltaY: e.deltaY, modifiers: mods(e) }); }}>
       <img ref={image} alt="实时浏览器画面" draggable={false} style={{ visibility: hasFrame ? 'visible' : 'hidden' }} />
       <textarea ref={ime} className="browser-ime" aria-label="向浏览器输入" disabled={!manual} onKeyDown={key} onPaste={e => { e.preventDefault(); input({ type: 'paste', text: e.clipboardData.getData('text/plain') }); }} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={e => { composing.current = false; if (e.currentTarget.value) input({ type: 'key', sub: 'char', text: e.currentTarget.value }); e.currentTarget.value = ''; }} onChange={e => { if (!composing.current && e.currentTarget.value) { input({ type: 'key', sub: 'char', text: e.currentTarget.value }); e.currentTarget.value = ''; } }} />
       {!hasFrame && !error && <div className="browser-connecting"><LoaderCircle className="spin" size={18} />正在连接浏览器</div>}
     </div>
-    {error && <div className="browser-warning" role="alert">{error}<button onClick={() => { setError(''); void request(`${base}/wake`, { method: 'POST' }).then(() => setRetry(n => n + 1)).catch(() => setError('浏览器尚未恢复，请重试')); }}><RefreshCw size={14} />重新连接</button></div>}
+    {error && <div className="browser-warning" role="alert">{error}<button onClick={() => { setError(''); void request(`${base}/wake`, { method: 'POST' }).then(() => setRetry(n => n + 1)).catch((error) => setError(describeError('浏览器尚未恢复，请重试', error))); }}><RefreshCw size={14} />重新连接</button></div>}
     {manual && !error && <footer className="browser-manual-note">你可以在页面中点击、输入或扫码登录。完成后点“结束控制”，再告诉助手继续。</footer>}
   </aside>;
 }

@@ -126,13 +126,16 @@ def search_skills(
 ):
     """Search skills by query using semantic search."""
     engine = get_engine()
-    results = engine.search_skills(
+    results, hub_error = engine.search_skills_with_status(
         q,
         top_k=limit,
         registry_token=_registry_token(auth),
         include_builtin=include_builtin,
     )
-    return {"results": results}
+    payload: dict[str, Any] = {"results": results}
+    if hub_error:
+        payload["hub_error"] = hub_error
+    return payload
 
 
 @router.get("/installed")
@@ -186,10 +189,10 @@ def install_store_skill(
         engine.skill_registry.install_hub_skill(
             body.skill, registry_token=_registry_token(auth)
         )
-    except RuntimeError as exc:
-        raise HTTPException(503, str(exc)) from exc
+    except SkillUseError as exc:
+        _raise_skill_error(exc)
     except Exception as exc:
-        raise HTTPException(502, f"安装失败：{exc}") from exc
+        raise HTTPException(502, "安装 Blade Hub 技能失败") from exc
     return {"ok": True}
 
 

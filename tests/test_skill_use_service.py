@@ -1007,3 +1007,64 @@ def test_tools_ast_follows_reexport_into_submodules(tmp_path: Path) -> None:
     assert [s.name for s in summaries] == ["acquire", "assess"]
     assert summaries[0].signature["properties"] == {}
     assert "weights" in summaries[1].signature["properties"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "http_status", "detail"), [
+    (401, 401, "身份验证失败"),
+    (403, 403, "拒绝访问"),
+    (503, 502, "HTTP 503"),
+    (None, 504, "超时"),
+])
+async def test_explicit_hub_operations_preserve_request_failures(
+    tmp_path, monkeypatch, status, http_status, detail
+):
+    import httpx
+    from blade_agent.host.skills.use_service import SkillUseError
+
+    def upstream(url, **_kwargs):
+        if status is None:
+            raise httpx.ReadTimeout("Bearer private")
+        return httpx.Response(status, text="<html>Bearer private</html>", request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", upstream)
+    monkeypatch.setattr(httpx, "post", upstream)
+    service = _service(
+        tmp_path, SkillRegistry(registry_url="https://skills.example"),
+        registry_token_resolver=lambda _sid: "private",
+    )
+
+    with pytest.raises(SkillUseError) as search:
+        service.search_hub("s1", "demo")
+    with pytest.raises(SkillUseError) as install:
+        await service.install_hub_skill("s1", "org/demo")
+    with pytest.raises(SkillUseError) as download:
+        await service.use_hub_skill("s1", "org/demo")
+
+    for error in (search.value, install.value, download.value):
+        assert error.status_code == http_status
+        assert detail in str(error)
+        assert "private" not in str(error)
+
+
+def test_hub_download_only_falls_back_on_404(tmp_path, monkeypatch):
+    import httpx
+    from blade_agent.host.skills.use_service import SkillUseError
+
+    registry = SkillRegistry(registry_url="https://skills.example")
+    monkeypatch.setattr(registry, "_id_candidates", lambda _: ["missing/demo", "private/demo"])
+    calls = []
+
+    def upstream(url, **_kwargs):
+        calls.append(url)
+        return httpx.Response(
+            404 if len(calls) == 1 else 403, request=httpx.Request("GET", url),
+        )
+
+    monkeypatch.setattr(httpx, "get", upstream)
+    assert registry.download_skill("missing/demo", tmp_path, registry_token="token") is None
+    calls.clear()
+    with pytest.raises(SkillUseError) as raised:
+        registry.download_skill("demo", tmp_path, registry_token="token")
+    assert len(calls) == 2
+    assert raised.value.status_code == 403

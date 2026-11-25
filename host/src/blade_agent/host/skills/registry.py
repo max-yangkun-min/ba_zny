@@ -38,6 +38,7 @@ from .registry_resources import (
 )
 from .registry_url import normalized_registry_url, registry_enabled
 from .registry_download import download_skill_impl
+from .registry_errors import SkillHubError
 from .registry_files import (
     canonical_to_disk,
     copy_skill_common,  # noqa: F401 - shared snapshot helper
@@ -540,11 +541,20 @@ class SkillRegistry:
         if session_only:
             return results[:top_k]
 
-        for remote_skill in self.search_hub(
-            query,
-            top_k=top_k,
-            registry_token=registry_token,
-        ):
+        try:
+            remote_skills = self.search_hub(
+                query,
+                top_k=top_k,
+                registry_token=registry_token,
+            )
+        except SkillHubError as exc:
+            logger.warning(
+                "Hub search unavailable during combined skill search; returning local matches: %s",
+                exc,
+            )
+            remote_skills = []
+
+        for remote_skill in remote_skills:
             if remote_skill.skill_id in seen:
                 continue
             seen.add(remote_skill.skill_id)
@@ -581,10 +591,13 @@ class SkillRegistry:
             )
             response.raise_for_status()
             payload = response.json()
-            items = payload.get("results", []) if isinstance(payload, dict) else []
-        except Exception as exc:
-            logger.warning("Blade Hub search failed: %s", exc)
-            return []
+            items = payload.get("results") if isinstance(payload, dict) else None
+            if not isinstance(items, list):
+                raise ValueError("invalid search results")
+        except httpx.HTTPError as exc:
+            raise SkillHubError.from_request(exc) from exc
+        except ValueError as exc:
+            raise SkillHubError(502, "Blade Hub 返回了无法识别的技能搜索结果") from exc
 
         results: list[SkillMeta] = []
         seen: set[str] = set()
@@ -625,18 +638,21 @@ class SkillRegistry:
     ) -> None:
         """Install (star) one Skill in Blade Hub for the current user."""
         if not registry_enabled(self._registry_url):
-            raise RuntimeError("Blade Hub is not configured")
+            raise SkillHubError(503, "Blade Hub 未配置")
         if not registry_token:
-            raise RuntimeError("Blade Hub authentication is unavailable")
+            raise SkillHubError(401, "缺少 Blade Hub 访问凭据，请重新登录后重试")
         org, skill_name = _skill_id_parts(skill_id)
-        response = httpx.post(
-            f"{self._registry_url}/api/me/skills/"
-            f"{quote(org, safe='')}/{quote(skill_name, safe='')}/install",
-            headers=_registry_auth_headers(registry_token),
-            timeout=20,
-            verify=get_ssl_verify(),
-        )
-        response.raise_for_status()
+        try:
+            response = httpx.post(
+                f"{self._registry_url}/api/me/skills/"
+                f"{quote(org, safe='')}/{quote(skill_name, safe='')}/install",
+                headers=_registry_auth_headers(registry_token),
+                timeout=20,
+                verify=get_ssl_verify(),
+            )
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise SkillHubError.from_request(exc) from exc
 
     def fetch_remote_content(
         self,

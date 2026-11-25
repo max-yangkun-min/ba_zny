@@ -928,6 +928,23 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     expect(html).not.toContain("文件已更新")
   })
 
+  it("没有目录的具体失败原因原样展示", () => {
+    const html = renderChatStatic(
+      <FileEditRenderer
+        toolCall={{
+          id: "execution-file-edit-conflict",
+          name: "MultiEdit",
+          arguments: "{}",
+          result: JSON.stringify({ error: "文件已被修改，请重新读取" }),
+          status: "error",
+        }}
+      />,
+    )
+
+    expect(html).toContain("文件已被修改，请重新读取")
+    expect(html).not.toContain("文件操作失败")
+  })
+
   it("失败的文件编辑只显示文件名，不展示错误中的工作区路径", () => {
     const html = renderChatStatic(
       <FileEditRenderer
@@ -941,8 +958,8 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       />,
     )
 
-    expect(html).toContain("文件操作失败")
-    expect(html).not.toContain("/workspace/内部报告.md")
+    expect(html).toContain("文件不存在: 内部报告.md")
+    expect(html).not.toContain("/workspace/")
   })
 
   it("失败路径含空格时也完整隐藏目录", () => {
@@ -958,7 +975,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       />,
     )
 
-    expect(html).toContain("文件操作失败")
+    expect(html).toContain("文件不存在: 内部报告.md")
     expect(html).not.toContain("Quarterly Reports")
     expect(html).not.toContain("/workspace/")
   })
@@ -976,7 +993,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       />,
     )
 
-    expect(html).toContain("文件操作失败")
+    expect(html).toContain("请使用路径: PLAN.yaml")
     expect(html).not.toContain("/workspace/PLAN.yaml")
   })
 
@@ -995,7 +1012,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       />,
     )
 
-    expect(html).toContain("文件操作失败")
+    expect(html).toContain("不允许写入: report.md。请使用路径: PLAN.yaml")
     expect(html).not.toContain("/workspace/")
   })
 
@@ -1012,7 +1029,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       />,
     )
 
-    expect(html).toContain("文件操作失败")
+    expect(html).toContain("文件不存在: 报告.md")
     expect(html).not.toContain("server\\share")
   })
 
@@ -1029,7 +1046,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       />,
     )
 
-    expect(html).toContain("文件操作失败")
+    expect(html).toContain("规划模式不允许写入: report.md")
     expect(html).not.toContain("reports/")
   })
 
@@ -1046,7 +1063,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       />,
     )
 
-    expect(html).toContain("文件操作失败")
+    expect(html).toContain("规划模式不允许写入: report.md")
     expect(html).not.toContain("Quarterly Reports")
   })
 
@@ -1063,7 +1080,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       />,
     )
 
-    expect(html).toContain("文件操作失败")
+    expect(html).toContain("open report.md: permission denied")
     expect(html).not.toContain("/workspace/report.md")
   })
 
@@ -1084,7 +1101,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       />,
     )
 
-    expect(html).toContain("文件操作失败")
+    expect(html).toContain(`文件不存在: ${fileName}: permission denied`)
     expect(html).not.toContain(path)
   })
 
@@ -1101,7 +1118,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       />,
     )
 
-    expect(html).toContain("文件操作失败")
+    expect(html).toContain("[Errno 13] Permission denied: &#x27;report.md&#x27;")
     expect(html).not.toContain("/workspace/secret/report.md")
   })
 
@@ -1118,7 +1135,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       />,
     )
 
-    expect(html).toContain("文件操作失败")
+    expect(html).toContain("Permission denied: &quot;report.md&quot;")
     expect(html).not.toContain("/workspace/Client")
   })
 
@@ -1135,7 +1152,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       />,
     )
 
-    expect(html).toContain("文件操作失败")
+    expect(html).toContain("文件不存在: report.md")
     expect(html).not.toContain("/workspace/Client")
   })
 
@@ -1152,7 +1169,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       />,
     )
 
-    expect(html).toContain("文件操作失败")
+    expect(html).toContain("文件不存在: Client&#x27;s report.md")
     expect(html).not.toContain("/workspace/")
   })
 
@@ -1169,7 +1186,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       />,
     )
 
-    expect(html).toContain("文件操作失败")
+    expect(html).toContain("文件不存在: Client&#x27;s report.md")
     expect(html).not.toContain("/home/user/")
     expect(html).not.toContain("My Workspace")
   })
@@ -1187,7 +1204,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       />,
     )
 
-    expect(html).toContain("文件操作失败")
+    expect(html).toContain("文件不存在: README")
     expect(html).not.toContain(".config")
     expect(html).not.toContain("目标文件README")
   })
@@ -1208,8 +1225,16 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       />,
     )
 
-    expect(html).toContain("文件操作失败")
+    expect(html).toContain(`规划模式不允许写入: ${fileName}`)
     expect(html).not.toContain(path)
+  })
+
+  it("没有具体原因时展示文件操作失败", () => {
+    const html = renderChatStatic(
+      <FileEditRenderer toolCall={{ id: "edit-error", name: "Edit", arguments: "{}", status: "error" }} />,
+    )
+
+    expect(html).toContain("文件操作失败")
   })
 
   it("展开子智能体时内联结果仍只渲染一次", () => {

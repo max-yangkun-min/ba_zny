@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
 from fastapi import File as FormFile
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
+from blade_agent.host.llm.errors import extract_http_error, safe_error_summary
 from blade_agent.host.skills.registry_url import normalized_registry_url, registry_enabled
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import get_current_auth, get_registry_pat_for_user_async
@@ -30,6 +31,13 @@ async def _registry_token(auth: AuthenticatedUser) -> str | None:
         )
         or auth.token
     )
+
+
+def _upstream_error_detail(response: httpx.Response) -> str:
+    _, message = extract_http_error(response.text)
+    summary = safe_error_summary(message)
+    prefix = f"Blade Hub 返回错误（HTTP {response.status_code}）"
+    return f"{prefix}：{summary}" if summary else prefix
 
 
 async def _proxy(
@@ -58,7 +66,7 @@ async def _proxy(
                 resp.raise_for_status()
             except httpx.HTTPStatusError as exc:
                 mark_upstream_status()
-                raise HTTPException(exc.response.status_code, exc.response.text or "Upstream registry error") from exc
+                raise HTTPException(exc.response.status_code, _upstream_error_detail(exc.response)) from exc
 
             data: Any
             try:
@@ -192,7 +200,7 @@ async def upload_solution(
             except httpx.HTTPStatusError as exc:
                 mark_upstream_status()
                 raise HTTPException(
-                    exc.response.status_code, exc.response.text or "Upstream registry error"
+                    exc.response.status_code, _upstream_error_detail(exc.response)
                 ) from exc
             try:
                 return resp.json()

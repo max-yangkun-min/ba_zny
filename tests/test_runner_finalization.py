@@ -442,7 +442,9 @@ async def test_memory_finalization_reuses_compaction_and_archive_projection(monk
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("offline_app_runtime")
-async def test_server_background_model_uses_runner_pat_not_runtime_envelope(tmp_path, monkeypatch):
+async def test_server_background_model_uses_runner_pat_not_runtime_envelope(
+    tmp_path, monkeypatch, offline_model_metadata,
+):
     """Exercise init_deps wiring: a raw-PAT fake resolver used to hide this bug."""
     import asyncio
     from blade_agent.host.llm import EngineConfig
@@ -452,6 +454,7 @@ async def test_server_background_model_uses_runner_pat_not_runtime_envelope(tmp_
     from blade_agent.server import deps, model_request, service_auth
     from blade_agent.server.app import create_app
     from blade_agent.server.purpose_credentials import open_credential
+    from blade_agent.server.runtime_model_config import RuntimeModelSettings, RuntimeProviderSpec
 
     profiles = []
 
@@ -468,6 +471,17 @@ async def test_server_background_model_uses_runner_pat_not_runtime_envelope(tmp_
         model="wire-model", model_auth_mode="current_user", base_url="https://model.example/v1",
         provider_headers={"Authorization": "Bearer stale", "X-User-ID": "stale"},
     )
+    offline_model_metadata.catalog = {"data": [{"id": "wire-model"}]}
+    deps.get_runtime_model_config_store().save_settings(RuntimeModelSettings(
+        service_config=configured, auth_mode="current_user",
+        providers=tuple(
+            RuntimeProviderSpec(
+                id=provider, name=provider, service_config=configured,
+                auth_mode="current_user", headers=configured.provider_headers,
+            )
+            for provider in ("default", "platform")
+        ),
+    ))
     engine.apply_model_configs((configured, configured.model_copy(
         update={"model_config_id": "platform::wire-model"},
     )), default_model="wire-model")

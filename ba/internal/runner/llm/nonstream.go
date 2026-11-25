@@ -20,7 +20,8 @@ func needsNonStreamFallback(err error) bool {
 	}
 	var httpError *providerHTTPError
 	return errors.As(err, &httpError) &&
-		strings.Contains(strings.ToLower(err.Error()), "provider returned an empty response")
+		providerErrorCategory(httpError.status, httpError.message) == "" &&
+		strings.Contains(strings.ToLower(errorDetails(httpError.message).Message), "provider returned an empty response")
 }
 
 func readCompletion(reader io.Reader, req Request, started time.Time, onDelta func(DeltaEvent), captured *attemptRequest, streaming bool) (Message, error) {
@@ -37,13 +38,13 @@ func readCompletion(reader io.Reader, req Request, started time.Time, onDelta fu
 		} `json:"choices"`
 	}
 	if err := json.NewDecoder(reader).Decode(&response); err != nil {
-		return Message{}, fmt.Errorf("invalid LLM JSON completion: %w", err)
+		return Message{}, fmt.Errorf("%w: invalid LLM JSON completion: %w", errInvalidResponse, err)
 	}
 	if len(response.Error) > 0 && string(response.Error) != "null" {
 		return Message{}, providerResponseError(req, http.StatusOK, `{"error":`+string(response.Error)+`}`)
 	}
 	if response.Choices == nil {
-		return Message{}, errors.New("LLM JSON completion has no choices")
+		return Message{}, fmt.Errorf("%w: JSON completion has no choices", errInvalidResponse)
 	}
 	if streaming {
 		onDelta = nil
@@ -67,7 +68,7 @@ func readCompletion(reader io.Reader, req Request, started time.Time, onDelta fu
 		}
 	}
 	message, err := stream.finish(time.Now())
-	if streaming {
+	if streaming && !errors.Is(err, errContentFilter) {
 		return message, errNonStreamResponse
 	}
 	return message, err

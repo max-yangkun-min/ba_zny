@@ -6,6 +6,7 @@ import json
 
 import httpx
 
+from blade_agent.host.llm.app_identity import merge_app_identity_headers
 from blade_agent.host.llm.config import EngineConfig, get_ssl_verify
 
 CheckResult = tuple[str, str, dict[str, object], str]
@@ -45,7 +46,7 @@ def build_chat_url(cfg: EngineConfig) -> str:
 
 
 def build_auth_headers(cfg: EngineConfig) -> dict[str, str]:
-    headers: dict[str, str] = {"Content-Type": "application/json"}
+    headers = merge_app_identity_headers({"Content-Type": "application/json", **cfg.provider_headers})
     if cfg.api_key:
         headers["Authorization"] = f"Bearer {cfg.api_key}"
     return headers

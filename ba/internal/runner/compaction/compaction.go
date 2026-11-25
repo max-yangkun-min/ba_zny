@@ -116,13 +116,16 @@ func run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 		open = true
 		return nil
 	}
-	failureReason := "摘要生成失败，稍后会自动重试"
+	failureReason := "未能整理对话"
 	defer func() {
 		if runErr == nil || (!open && trigger != "manual") {
 			return
 		}
 		interrupted := errors.Is(runErr, context.Canceled)
 		reason := failureReason
+		if guidance := FailureMessage(runErr); guidance != "" {
+			reason += "：" + guidance
+		}
 		if errors.Is(runErr, ErrSkipped) {
 			reason = ErrSkipped.Error()
 		}
@@ -274,11 +277,15 @@ func run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 		if errors.Is(cause, context.Canceled) {
 			return "", cause
 		}
+		failureReason = "摘要生成失败"
+		if llm.IsNonRetryableProviderError(cause) {
+			return "", cause
+		}
 		failures, stateErr := nextFailureCount(statePath)
 		if stateErr != nil {
 			return "", stateErr
 		}
-		failureReason = fmt.Sprintf("摘要生成失败（第 %d 次），稍后会自动重试", failures)
+		failureReason = fmt.Sprintf("摘要生成失败（第 %d 次）", failures)
 		slog.Warn("compaction summary failed", "session_id", sessionID, "compaction_id", id, "failures", failures, "error_type", fmt.Sprintf("%T", cause))
 		if failures >= 3 && trigger == "forced_retry" {
 			tip, fallbackErr := commitTruncationFallback(ctx, branchTip, id, trigger, startedAt, started,
@@ -339,8 +346,8 @@ func run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 			shortenReq = withOutputLimit(shortenReq, shortenLimit)
 			shortened, shortenErr := summarize(ctx, model, shortenReq, summary,
 				summaryInstructions+"\n进一步缩短，保留用户目标、请求来源归属（主人本人 vs 外部事件/协作者）、限制、已完成证据与下一步。", window, 0)
-			if shortenErr != nil || strings.TrimSpace(shortened) == "" {
-				break
+			if shortenErr != nil {
+				return summaryFailed(shortenErr)
 			}
 			summary = shortened
 			after, err = buildPostAfter(summary)
@@ -350,7 +357,7 @@ func run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 		}
 	}
 	if after > availableBudget {
-		return "", errors.New("整理后的内容仍超出当前模型窗口，请选择窗口更大的模型")
+		return "", errSummaryTooLarge
 	}
 	summary += conversationSuffix
 	content := "<compaction-summary>\n" + summary + "\n</compaction-summary>"

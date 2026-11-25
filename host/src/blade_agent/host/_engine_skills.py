@@ -111,12 +111,31 @@ class EngineSkillMixin:
         registry_token: str | None = None,
         include_builtin: bool = True,
     ) -> list[Any]:
+        results, _hub_error = self.search_skills_with_status(
+            query,
+            top_k=top_k,
+            registry_token=registry_token,
+            include_builtin=include_builtin,
+        )
+        return results
+
+    def search_skills_with_status(
+        self,
+        query: str,
+        *,
+        top_k: int = 10,
+        registry_token: str | None = None,
+        include_builtin: bool = True,
+    ) -> tuple[list[Any], str | None]:
         """技能补全菜单的搜索源：本地技能和 Blade Hub 各占一半名额。
 
         本地技能一多就会把 Hub 结果整个挤出 ``top_k``，用户在搜索框里
         永远看不到还没安装的 Hub 技能。这里给本地留一半（至少 1 个）、
-        其余让给 Hub；任一侧不够时另一侧补满。
+        其余让给 Hub；任一侧不够时另一侧补满。Hub 不可用时保留本地结果，
+        并把远端失败原因单独返回。
         """
+        from .skills.registry_errors import SkillHubError
+
         local_by_id = {meta.skill_id: meta for meta in self._local_skill_candidates()}
         local_matches = [
             meta
@@ -130,16 +149,9 @@ class EngineSkillMixin:
                 meta.description,
             )
         ]
-        hub_matches = [
-            replace(
-                meta,
-                local=True,
-                source_kind=local_by_id[meta.skill_id].source_kind,
-                has_flow=local_by_id[meta.skill_id].has_flow,
-            )
-            if meta.skill_id in local_by_id
-            else meta
-            for meta in self._skill_registry.search_hub(
+        hub_error: str | None = None
+        try:
+            raw_hub_matches = self._skill_registry.search_hub(
                 query,
                 top_k=top_k
                 + (
@@ -151,6 +163,24 @@ class EngineSkillMixin:
                 ),
                 registry_token=registry_token,
             )
+        except SkillHubError as exc:
+            logger.warning(
+                "Hub search unavailable during combined skill search; keeping local matches: %s",
+                exc,
+            )
+            hub_error = str(exc)
+            raw_hub_matches = []
+
+        hub_matches = [
+            replace(
+                meta,
+                local=True,
+                source_kind=local_by_id[meta.skill_id].source_kind,
+                has_flow=local_by_id[meta.skill_id].has_flow,
+            )
+            if meta.skill_id in local_by_id
+            else meta
+            for meta in raw_hub_matches
         ]
 
         if not include_builtin:
@@ -168,7 +198,7 @@ class EngineSkillMixin:
                 continue
             seen.add(meta.skill_id)
             results.append(meta)
-        return [self._skill_search_result(meta) for meta in results]
+        return [self._skill_search_result(meta) for meta in results], hub_error
 
     def _local_skill_candidates(self) -> list[SkillMeta]:
         """内置技能排在前面，且优先于技能目录里的同名技能。"""

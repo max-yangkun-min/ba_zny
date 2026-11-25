@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
 from blade_agent.host import Engine
+from blade_agent.host.llm.app_identity import merge_app_identity_headers
 from blade_agent.host.llm.compat import (
     DIALECT_LABELS,
     DIALECTS,
@@ -29,11 +30,12 @@ from blade_agent.host.llm.compat import (
     suggest_dialect,
 )
 from blade_agent.host.llm.config import EngineConfig, get_ssl_verify
+from blade_agent.host.llm.errors import safe_http_error_message
 from blade_agent.host.llm.model_capabilities import (
     clear_model_capability_overrides,
     clear_model_text_only_override,
-    extract_model_capabilities,
     fetch_model_capabilities,
+    read_model_capabilities,
 )
 from blade_agent.host.llm.personal_transport import endpoint, sync_transport, validate_url
 from blade_agent.server import deps, personal_models
@@ -227,6 +229,7 @@ class ModelConfigCollectionResponse(BaseModel):
     source: str
     catalog_incomplete: bool = False
     catalog_stale: bool = False
+    provider_errors: dict[str, str] = Field(default_factory=dict)
 
 
 class ModelServiceInput(BaseModel):
@@ -638,6 +641,7 @@ def _collection_response(
         source=source,
         catalog_incomplete=catalog.incomplete,
         catalog_stale=catalog.stale,
+        provider_errors=catalog.provider_errors,
     )
 
 
@@ -915,15 +919,15 @@ def _save_and_apply(
         else frozenset()
     )
     if failed_provider_ids and not allow_manual_catalog:
-        failed_names = [
-            provider.name
-            for provider_id in sorted(failed_provider_ids)
-            if (provider := settings.get_provider(provider_id)) is not None
-        ]
-        target = "、".join(f"“{name}”" for name in failed_names) or "当前模型服务"
+        failures = []
+        for provider_id in sorted(failed_provider_ids):
+            provider = settings.get_provider(provider_id)
+            name = provider.name if provider else provider_id
+            reason = catalog.provider_errors.get(provider_id, "无法连接模型服务")
+            failures.append(f"“{name}”：{reason}")
         raise HTTPException(
             status_code=422,
-            detail=f"无法刷新模型列表：{target}连接失败，请检查该模型服务配置后重试",
+            detail="无法刷新模型列表：" + "；".join(failures),
         )
     new_catalog_items = [
         item
@@ -1772,12 +1776,14 @@ def list_model_candidates(
     if store.owner != PLATFORM_USER_ID:
         _validate_personal_input(body.service, body.proxy_url)
     config = _draft_service_config(body, engine=engine, store=store)
+    errors: list[str] = []
     if store.owner == PLATFORM_USER_ID:
         api_key, headers = _catalog_auth(body.service.auth_mode, config, auth)
         capabilities = fetch_model_capabilities(
             base_url=config.base_url,
             api_key=api_key,
             timeout=10,
+            errors=errors,
             extra_headers={**body.headers, **headers},
         )
     else:
@@ -1787,18 +1793,19 @@ def list_model_candidates(
             if provider.service_config.base_url == config.base_url:
                 api_key = personal_models.decrypt_key(store.owner, provider.id, provider.encrypted_api_key)
         with _personal_http(config.base_url, body.proxy_url, body.verify_ssl, timeout=10) as client:
-            try:
-                response = client.get(
+            capabilities, error = read_model_capabilities(
+                lambda: client.get(
                     endpoint(config.base_url, "/models"),
-                    headers=_personal_headers(body.headers, api_key),
-                )
-                capabilities = extract_model_capabilities(response.json()) if response.is_success else None
-            except (httpx.HTTPError, ValueError):
-                capabilities = None
+                    headers=merge_app_identity_headers(_personal_headers(body.headers, api_key)),
+                ),
+                auth_mode="personal_key",
+            )
+            if error:
+                errors.append(error)
     if capabilities is None:
         raise HTTPException(
             status_code=422,
-            detail="无法读取候选模型，请检查服务地址、网络和 API Key",
+            detail=errors[0] if errors else "无法读取候选模型",
         )
     if not capabilities.ids:
         raise HTTPException(status_code=422, detail="模型服务没有返回可用的文本模型")
@@ -1848,26 +1855,32 @@ def detect_context_window(
     config = _draft_config(body, engine=engine, store=store)
     settings = _current_settings(store, engine)
     provider, _ = _model_target(settings, body.model_id)
+    errors: list[str] = []
     if store.owner == PLATFORM_USER_ID:
         api_key, headers = _catalog_auth(provider.auth_mode, config, auth)
         capabilities = fetch_model_capabilities(
             base_url=config.base_url,
             api_key=api_key,
             timeout=10,
+            errors=errors,
             extra_headers={**provider.headers, **headers},
         )
     else:
         api_key = personal_models.decrypt_key(store.owner, provider.id, provider.encrypted_api_key)
         with _personal_http(config.base_url, provider.proxy_url, provider.verify_ssl, timeout=10) as client:
-            try:
-                response = client.get(endpoint(config.base_url, "/models"), headers=_personal_headers(provider.headers, api_key))
-                capabilities = extract_model_capabilities(response.json()) if response.is_success else None
-            except (httpx.HTTPError, ValueError):
-                capabilities = None
+            capabilities, error = read_model_capabilities(
+                lambda: client.get(
+                    endpoint(config.base_url, "/models"),
+                    headers=merge_app_identity_headers(_personal_headers(provider.headers, api_key)),
+                ),
+                auth_mode="personal_key",
+            )
+            if error:
+                errors.append(error)
     if capabilities is None:
         raise HTTPException(
             status_code=422,
-            detail="无法读取模型服务的模型列表，请检查服务地址、网络和 API Key",
+            detail=errors[0] if errors else "无法读取模型服务的模型列表",
         )
     resolved_model = capabilities.resolve_model_id(config.model)
     if resolved_model is None:
@@ -1899,6 +1912,7 @@ def test_model_config(
     provider, _ = _model_target(settings, body.model_id)
     headers = {"Content-Type": "application/json"}
     headers.update(provider.headers)
+    headers = merge_app_identity_headers(headers)
     personal = store.owner != PLATFORM_USER_ID
     if personal:
         key = personal_models.decrypt_key(store.owner, provider.id, provider.encrypted_api_key)
@@ -1931,19 +1945,18 @@ def test_model_config(
                 timeout=30,
                 verify=get_ssl_verify(),
             )
-    except httpx.RequestError as exc:
+    except httpx.TimeoutException as exc:
+        raise HTTPException(status_code=422, detail="模型服务请求超时，请稍后重试") from exc
+    except (httpx.RequestError, httpx.InvalidURL) as exc:
         raise HTTPException(
             status_code=422,
             detail="无法连接模型服务，请检查服务地址和网络",
         ) from exc
-    if response.status_code in {401, 403}:
-        raise HTTPException(status_code=422, detail="认证失败，请检查 API Key")
-    if response.status_code == 404:
-        raise HTTPException(status_code=422, detail="未找到对话接口或指定模型")
-    if response.status_code < 200 or response.status_code >= 300:
+    auth_mode = "personal_key" if personal else provider.auth_mode
+    if not 200 <= response.status_code < 300:
         raise HTTPException(
             status_code=422,
-            detail=f"模型服务测试失败（HTTP {response.status_code}）",
+            detail=safe_http_error_message(response.status_code, response.text, auth_mode=auth_mode, model=config.model),
         )
     try:
         payload = response.json()
@@ -1951,6 +1964,8 @@ def test_model_config(
         raise HTTPException(
             status_code=422, detail="模型服务返回了无法识别的结果"
         ) from exc
+    if isinstance(payload, dict) and payload.get("error"):
+        raise HTTPException(422, safe_http_error_message(response.status_code, payload, auth_mode=auth_mode))
     if not isinstance(payload, dict) or not isinstance(payload.get("choices"), list):
         raise HTTPException(status_code=422, detail="模型服务返回了不完整的对话结果")
     if not payload["choices"]:

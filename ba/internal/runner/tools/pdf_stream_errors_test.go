@@ -45,8 +45,8 @@ func TestPDFStreamingErrorClassification(t *testing.T) {
 		interrupted      bool
 		output           string
 	}{
-		{name: "first chunk disconnect", openErr: execution.ErrDisconnected, interrupted: true},
-		{name: "later chunk disconnect", readErr: execution.ErrDisconnected, interrupted: true},
+		{name: "first chunk disconnect", openErr: execution.ErrDisconnected, output: disconnectedMessage},
+		{name: "later chunk disconnect", readErr: execution.ErrDisconnected, output: disconnectedMessage},
 		{name: "later chunk stop unconfirmed", readErr: execution.ErrStopUnconfirmed, interrupted: true},
 		{name: "ordinary read failure", readErr: errors.New("file changed during read"), output: "file changed during read"},
 		{name: "HTTP conversion failure", status: 503, output: "HTTP 503"},
@@ -72,7 +72,7 @@ func TestPDFStreamingErrorClassification(t *testing.T) {
 			if result.Interrupted != tc.interrupted {
 				t.Fatalf("want Interrupted=%v, got %+v", tc.interrupted, result)
 			}
-			if !tc.interrupted && (!result.IsError || !strings.HasPrefix(result.Output, "PDF 转换不可用：") || !strings.Contains(result.Output, tc.output)) {
+			if !tc.interrupted && (!result.IsError || !strings.Contains(result.Output, tc.output)) {
 				t.Fatalf("ordinary failure changed: %+v", result)
 			}
 		})

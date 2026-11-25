@@ -22,6 +22,24 @@ interface DiffLine {
 
 const MAX_DIFF_LINES = 200
 const FILE_PATH_FIELDS = ["file_path", "path"] as const
+const PATH_SEPARATOR = String.raw`[/\\]`
+const PATH_WORD = String.raw`(?:[^\s/\\:："'“”‘’<>,，。；;!?！？()[\]{}=]|['’](?=[^\s/\\:："'“”‘’]))+`
+const PATH_PART = `${PATH_WORD}(?:[ \\t]+${PATH_WORD})*`
+const ERROR_PATH = new RegExp(
+  [
+    String.raw`(^|[\s:："'“”‘’<>,，。；;!?！？()[\]{}=])`,
+    // Keep the syscall name when its argument is a relative path with spaces.
+    String.raw`((?:(?:open|stat|lstat|mkdir|remove|unlink|rename|readlink)[ \t]+)?)`,
+    `((?:(?:[A-Za-z]:|~)?${PATH_SEPARATOR}{1,2}(?:${PATH_PART}${PATH_SEPARATOR})*|(?:${PATH_PART}${PATH_SEPARATOR})+)${PATH_PART})`,
+  ].join(""),
+  "g",
+)
+
+function hideErrorPathDirectories(message: string): string {
+  return message.replace(ERROR_PATH, (_match, boundary, action, path) =>
+    `${boundary}${action}${getFileName(path)}`,
+  )
+}
 
 function computeDiff(oldText: string, newText: string): DiffLine[] {
   const oldLines = oldText.split("\n")
@@ -238,7 +256,9 @@ export function FileEditRenderer({ toolCall }: ToolRendererProps) {
   const filePath = extractToolFilePath(toolCall) ?? partialFilePath
   const fileName = getFileName(filePath)
   const errorMessage = extractErrorMessage(toolCall.result)
-  const displayErrorMessage = errorMessage ? "文件操作失败" : null
+  const displayErrorMessage = errorMessage
+    ? hideErrorPathDirectories(errorMessage)
+    : toolCall.status === "error" ? "文件操作失败" : null
   const checksum = extractChecksum(toolCall.result)
   const description =
     getStringValue(args, "description") ??

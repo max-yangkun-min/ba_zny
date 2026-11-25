@@ -507,3 +507,28 @@ def test_get_session_skills_prefers_skill_id_file(tmp_path: Path) -> None:
 
     assert [item.skill_id for item in session_skills] == ["custom/demo"]
     assert session_skills[0].display_name == "友好展示名"
+
+
+def test_combined_skill_search_preserves_local_matches_when_hub_fails(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    import httpx
+
+    session_dir = tmp_path / "session"
+    skill_dir = session_dir / ".agents" / "skills" / "local-demo"
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: local-demo\ndescription: 本地测试技能\n---\nbody\n",
+        encoding="utf-8",
+    )
+    registry = SkillRegistry(registry_url="https://skills.example")
+
+    def _timeout(*_args: Any, **_kwargs: Any) -> Any:
+        raise httpx.ReadTimeout("hub timed out")
+
+    monkeypatch.setattr("blade_agent.host.skills.registry.httpx.get", _timeout)
+
+    results = registry.search("local-demo", session_dir=session_dir, registry_token="token")
+
+    assert [item.skill_id for item in results] == ["local-demo"]

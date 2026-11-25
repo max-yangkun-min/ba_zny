@@ -186,3 +186,34 @@ def test_search_excludes_builtins_before_filling_result_quota(
     )
     assert developer.status_code == 200
     assert developer.json()["results"][0]["builtin"] is True
+
+
+def test_skill_search_preserves_local_results_and_reports_hub_error(
+    tmp_path, monkeypatch
+) -> None:
+    from blade_agent.host.skills.registry import SkillMeta
+    from blade_agent.host.skills.registry_errors import SkillHubError
+
+    client, user_id = _make_client(tmp_path)
+    engine = get_engine()
+    monkeypatch.setattr(
+        engine,
+        "_builtin_skills",
+        [SkillMeta(skill_id="local-skill", description="本地技能", source_kind="builtin")],
+    )
+
+    def _fail_hub(*_args, **_kwargs):
+        raise SkillHubError(504, "Blade Hub 请求超时，请稍后重试")
+
+    monkeypatch.setattr(engine._skill_registry, "search_hub", _fail_hub)
+
+    response = client.get(
+        "/api/skills/search",
+        params={"q": "local-skill", "limit": 5},
+        headers=_auth(user_id),
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert [item["skill_id"] for item in body["results"]] == ["local-skill"]
+    assert body["hub_error"] == "Blade Hub 请求超时，请稍后重试"

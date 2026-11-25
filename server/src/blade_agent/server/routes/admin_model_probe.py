@@ -18,11 +18,13 @@ from pydantic import BaseModel, Field, field_validator
 from pydantic import ValidationError as PydanticValidationError
 
 from blade_agent.host import Engine
+from blade_agent.host.llm.app_identity import merge_app_identity_headers
 from blade_agent.host.llm.client import (
     _build_request_kwargs,
     _resolve_dialect_for,
     _reasoning_decision,
 )
+from blade_agent.host.llm.errors import safe_error_summary
 from blade_agent.host.llm.messages import prepare_messages_for_request
 from blade_agent.host.llm.probes import ModelProbeRunner
 from blade_agent.host.llm.repair import Repair
@@ -153,7 +155,7 @@ def _probe_auth(
     if provider is None:
         raise HTTPException(status_code=404, detail="Provider 不存在")
     api_key, headers = _catalog_auth(provider.auth_mode, provider.service_config, auth)
-    return api_key, {**provider.headers, **headers}
+    return api_key, merge_app_identity_headers({**provider.headers, **headers})
 
 
 def _probe_target(settings: RuntimeModelSettings, config_id: str):
@@ -189,7 +191,7 @@ async def _execute_probe_run(
         run.status = "completed"
     except Exception as exc:
         run.status = "failed"
-        run.error = str(exc) or "自动检测失败"
+        run.error = safe_error_summary(str(exc)) or "自动检测失败"
     finally:
         _PROBE_TASKS.pop(run.id, None)
 
@@ -429,11 +431,11 @@ def apply_probe_suite(
             else existing.supports_stream_usage
         ),
         reasoning_effort_map=(
-            None
-            if body.reasoning_effort_map == {}
-            else body.reasoning_effort_map
-            if body.reasoning_effort_map is not None
-            else existing.reasoning_effort_map
+            existing.reasoning_effort_map
+            if body.reasoning_effort_map is None
+            else None
+            if not body.reasoning_effort_map
+            else {**(existing.reasoning_effort_map or {}), **body.reasoning_effort_map}
         ),
         thinking_off_mode=body.thinking_off_mode or existing.thinking_off_mode,
         enabled=False if system_disabled else existing.enabled,

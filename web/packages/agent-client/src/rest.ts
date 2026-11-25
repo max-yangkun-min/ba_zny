@@ -17,28 +17,40 @@ export class BladeApiError extends Error {
 }
 
 /**
- * 从 FastAPI 风格的错误响应中提取 detail 字段，作为用户可读的中文错误文案。
+ * 从 API 错误响应中提取用户可读的文案，保留原响应供调用方检查。
  * 失败时返回 undefined，调用方会回退到默认提示。
  */
-export async function extractErrorDetail(response: Response): Promise<string | undefined> {
+export async function extractErrorDetail(
+  response: Response,
+  { allowUnlabelledJson = false } = {},
+): Promise<string | undefined> {
   try {
-    const cloned = response.clone()
-    const contentType = cloned.headers.get("content-type") ?? ""
-    if (contentType.includes("application/json")) {
-      const data = (await cloned.json()) as { detail?: unknown }
-      const detail = data?.detail
-      if (typeof detail === "string" && detail.trim()) return detail
-      if (Array.isArray(detail) && detail.length > 0) {
-        const first = detail[0] as { msg?: unknown }
-        if (first && typeof first.msg === "string") return first.msg
-      }
-    } else {
-      const text = (await cloned.text()).trim()
-      if (text) return text
+    const contentType = response.headers.get("content-type")?.toLowerCase() ?? ""
+    const body = (await response.clone().text()).trim()
+    if (!body) return undefined
+    if (contentType.includes("text/html") || /^<(?:!doctype\s+html|html[\s>])/i.test(body)) {
+      return `服务返回异常页面（HTTP ${response.status}），请稍后重试`
     }
+    if (!contentType.includes("json") && !(allowUnlabelledJson && body.startsWith("{"))) {
+      return body
+    }
+    const data = JSON.parse(body) as {
+      detail?: string | { user_message?: unknown; message?: unknown } | { msg?: unknown }[]
+      error?: string | { message?: unknown }
+      message?: unknown
+    } | null
+    const detail = data?.detail
+    const error = data?.error
+    return [
+      typeof detail === "string" ? detail : undefined,
+      Array.isArray(detail) ? detail[0]?.msg : typeof detail === "object" ? detail?.user_message : undefined,
+      !Array.isArray(detail) && typeof detail === "object" ? detail?.message : undefined,
+      typeof error === "string" ? error : error?.message,
+      data?.message,
+    ].find((value): value is string => typeof value === "string" && Boolean(value.trim()))
   } catch {
+    return undefined
   }
-  return undefined
 }
 
 /** 401/403 补充"怎么办"的指引，避免初级开发者对着裸状态码发呆。 */

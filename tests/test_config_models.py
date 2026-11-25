@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from blade_agent.host.llm import LLMProfile, REASONING_LEVELS, model_capabilities
+from blade_agent.host.llm.app_identity import build_app_identity_headers
 from blade_agent.server.model_options import parse_model_aliases
 from blade_agent.server.model_catalog import EffectiveModel, EffectiveModelCatalog
 from blade_agent.server.routes import config
@@ -71,7 +72,7 @@ def test_models_config_returns_default_and_remote_models(monkeypatch) -> None:
 
     def fake_get(url: str, **kwargs):
         assert url == "http://model.test/v1/models"
-        assert kwargs["headers"] == {"Authorization": "Bearer secret"}
+        assert kwargs["headers"] == {"Authorization": "Bearer secret", **build_app_identity_headers()}
         return httpx.Response(
             200,
             json={

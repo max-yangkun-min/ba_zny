@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"unicode/utf8"
 
@@ -198,5 +201,61 @@ func TestCompactionAfterSwitchToSmallerModel(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestCompactionPreservesProviderErrorWhileShorteningSummary(t *testing.T) {
+	ctx := context.Background()
+	workspace := t.TempDir()
+	for _, rel := range []string{".blade/history", "workspace"} {
+		if err := os.MkdirAll(filepath.Join(workspace, "s1", rel), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writer, err := sessions.OpenWriter(workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	tip := ""
+	for _, row := range []struct{ id, role string }{{"u1", "user"}, {"a1", "assistant"}, {"u2", "user"}} {
+		message, _ := json.Marshal(map[string]string{"role": row.role, "content": "continue task"})
+		if _, err := writer.Append(ctx, sessions.Entry{Kind: "message", ID: row.id, ParentID: tip, LoopName: "root", Message: message}); err != nil {
+			t.Fatal(err)
+		}
+		tip = row.id
+	}
+	var calls atomic.Int32
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{
+				map[string]any{"message": map[string]string{"content": strings.Repeat("待整理的对话", 2000)}},
+			}})
+			return
+		}
+		w.WriteHeader(http.StatusPaymentRequired)
+		_, _ = w.Write([]byte(`{"error":{"code":"insufficient_balance","message":"private account diagnostic"}}`))
+	}))
+	defer endpoint.Close()
+	spec := serverapi.RunSpec{CompactionRatio: .75, Provider: serverapi.Provider{Model: "test", ContextWindow: 2048}}
+	credential := serverapi.Credential{LLMAPIBase: endpoint.URL, LLMExtraBody: map[string]any{"stream": false}}
+	_, err = Run(ctx, workspace, "s1", tip, "manual", spec, credential, llm.New(), writer, runner.Redis{})
+	if calls.Load() != 2 || !strings.Contains(FailureMessage(err), "余额不足") {
+		t.Fatalf("shortening failure: calls=%d error=%v", calls.Load(), err)
+	}
+	entries, err := writer.Entries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failure struct {
+		Status string `json:"status"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(entries[len(entries)-1].Extra["data"], &failure); err != nil {
+		t.Fatal(err)
+	}
+	if failure.Status != "failed" || !strings.Contains(failure.Reason, "余额不足") ||
+		strings.Contains(failure.Reason, "自动重试") || strings.Contains(failure.Reason, "private") {
+		t.Fatalf("unexpected compaction failure: %+v", failure)
 	}
 }

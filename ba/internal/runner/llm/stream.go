@@ -1,7 +1,7 @@
 package llm
 
 import (
-	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -138,7 +138,7 @@ func (s *streamAccumulator) finish(finished time.Time) (Message, error) {
 	for _, index := range indices {
 		call := s.calls[index]
 		if index < 0 || !call.created {
-			invalid = errors.New("LLM tool call has no valid index, id or name")
+			invalid = fmt.Errorf("%w: tool call has no valid index, id or name", errInvalidResponse)
 			continue
 		}
 		value := call.call
@@ -156,6 +156,9 @@ func (s *streamAccumulator) finish(finished time.Time) (Message, error) {
 			wire["id"], wire["name"], wire["arguments"] = block.call.call.ID, block.call.call.Function.Name, block.call.args.String()
 		}
 		message.Blocks = append(message.Blocks, wire)
+	}
+	if strings.EqualFold(message.FinishReason, "content_filter") && strings.TrimSpace(message.Content) == "" && len(message.ToolCalls) == 0 {
+		return message, errContentFilter
 	}
 	return message, invalid
 }

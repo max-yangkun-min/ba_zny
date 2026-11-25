@@ -3,7 +3,6 @@ package loop
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -277,13 +276,20 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 		callCtx := context.WithValue(ctx, modelMessagesKey{}, modelMessages{messageOptions(provider, apiBase), buildMessages})
 		answer, err := modelForContext(ctx, e.Model).Complete(callCtx, request, nil)
 		if err == nil && strings.TrimSpace(answer.Content) == "" && len(answer.ToolCalls) == 0 {
-			err = errors.New("模型未返回有效内容，请重试")
+			err = llm.ErrEmptyResponse
 		}
 		if err != nil {
-			if _, partialErr := appendInterruptedAssistant(ctx, handle, loopName, branchTip, "", callID, answer, ctx.Err() != nil, ""); partialErr != nil {
+			guidance := llm.SafeProviderErrorMessage(err)
+			if _, partialErr := appendInterruptedAssistant(ctx, handle, loopName, branchTip, "", callID, answer, ctx.Err() != nil, guidance); partialErr != nil {
+				return ToolResult{Output: "无法保存子智能体的失败记录。", IsError: true}
+			}
+			if ctx.Err() != nil {
 				return ToolResult{Interrupted: true}
 			}
-			return ToolResult{Output: "子智能体请求失败", IsError: true}
+			if guidance == "" {
+				guidance = "子智能体请求失败"
+			}
+			return ToolResult{Output: guidance, IsError: true}
 		}
 		argumentFailures := sanitizeToolArguments(&answer)
 		assistant := answerMessage(answer)
@@ -355,12 +361,8 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 			if err != nil {
 				return ToolResult{Interrupted: true}
 			}
-			var content any = result.Output
-			if len(result.ExtraContent) > 0 {
-				content = append([]any{map[string]any{"type": "text", "text": result.Output}}, result.ExtraContent...)
-			}
-			message := map[string]any{"role": "tool", "tool_call_id": call.ID, "name": name, "content": content,
-				"_error": result.IsError, "_parent_fork_tool_call_id": callID}
+			message := toolResultMessage(call.ID, name, result)
+			message["_error"], message["_parent_fork_tool_call_id"] = result.IsError, callID
 			attachEvidence(resultCtx, message, result, loopName, branchTip)
 			applyWorkspaceMetadata(message, result.Metadata)
 			presentation := normalizeToolPresentation(message)

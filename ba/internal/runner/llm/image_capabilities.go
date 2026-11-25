@@ -51,7 +51,13 @@ func imageInputUnsupportedResponse(status int, message string) bool {
 	if status != http.StatusBadRequest && status != http.StatusNotFound {
 		return false
 	}
-	lowered := strings.ToLower(errorDetails(message).Message)
+	details := errorDetails(message)
+	description := details.Message
+	if description == "" {
+		// Older providers put their image rejection text in code or type.
+		description = details.Code + " " + details.Type
+	}
+	lowered := strings.ToLower(description)
 	return strings.Contains(lowered, "no endpoints found that support image input") ||
 		strings.Contains(lowered, "does not support image input") ||
 		strings.Contains(lowered, "image input") && strings.Contains(lowered, "not support")

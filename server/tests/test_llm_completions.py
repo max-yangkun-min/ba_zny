@@ -27,7 +27,8 @@ async def test_completion_forwards_tools_with_user_credentials_off_loop(monkeypa
     original = httpx.AsyncClient
     class MockClient(original):
         def __init__(self, **kwargs):
-            super().__init__(**kwargs, transport=httpx.MockTransport(upstream))
+            kwargs["transport"] = httpx.MockTransport(upstream)
+            super().__init__(**kwargs)
     monkeypatch.setattr(llm.httpx, 'AsyncClient', MockClient)
     body = llm.ChatCompletionRequest(model='provider::model', messages=[{'role': 'user', 'content': '记住'}], tools=[{'type': 'function', 'function': {'name': 'title', 'parameters': {'type': 'object'}}}], tool_choice='required')
     result = await llm.create_chat_completion(body, SimpleNamespace(user_id='alice'))
@@ -58,3 +59,49 @@ async def test_route_requires_authentication(monkeypatch):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
         response = await client.post('/api/llm/chat/completions', json={'model': 'test', 'messages': [{'role': 'user', 'content': 'hi'}]})
     assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "payload", "expected_status", "detail"),
+    [
+        (400, {"error": "Unknown parameter"}, 400, "Unknown parameter"),
+        (401, {}, 401, "身份验证失败"),
+        (402, {}, 402, "余额不足"),
+        (403, {"code": "blade_agent_required"}, 403, "未识别当前 Blade Agent"),
+        (404, {"code": "model_not_found"}, 404, "模型未开放或不存在"),
+        (413, {}, 413, "附件过大"),
+        (422, {"detail": "Bearer private"}, 422, "HTTP 422"),
+        (429, {"type": "insufficient_quota"}, 429, "余额不足"),
+        (500, {"detail": "Unknown gateway error"}, 502, "HTTP 500"),
+        (503, {"code": "billing_unavailable"}, 503, "计费服务"),
+        (None, httpx.ReadTimeout("private"), 504, "超时"),
+        (None, httpx.ConnectError("private"), 502, "无法连接"),
+    ],
+)
+async def test_proxy_forwards_status_and_safe_detail(monkeypatch, status, payload, expected_status, detail):
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(llm, "resolve_profile", lambda *_: LLMProfile(
+        api_base="https://model.test/v1", model="demo", api_key="private",
+    ))
+
+    def upstream(_request):
+        if isinstance(payload, Exception):
+            raise payload
+        return httpx.Response(status, json=payload)
+
+    original = httpx.AsyncClient
+
+    class MockClient(original):
+        def __init__(self, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(upstream)
+            super().__init__(**kwargs)
+
+    monkeypatch.setattr(llm.httpx, "AsyncClient", MockClient)
+    body = llm.ChatCompletionRequest(model="demo", messages=[{"role": "user", "content": "hi"}])
+    with pytest.raises(HTTPException) as raised:
+        await llm.create_chat_completion(body, SimpleNamespace(user_id="alice"))
+    assert raised.value.status_code == expected_status
+    assert detail in raised.value.detail
+    assert "private" not in raised.value.detail

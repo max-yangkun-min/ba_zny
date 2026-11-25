@@ -38,7 +38,7 @@ func EventsFromRecord(entry map[string]any) []Event {
 		name := "compaction:end"
 		if entry["status"] == "failed" {
 			name = "compaction:error"
-			payload["reason"] = "对话整理未完成，可以继续发送消息"
+			payload["reason"] = stringOrDefault(entry["error"], "对话整理未完成，可以继续发送消息")
 		} else if entry["status"] == "interrupted" {
 			name = "compaction:abort"
 			payload["reason"] = "对话整理已中断，可以继续发送消息"

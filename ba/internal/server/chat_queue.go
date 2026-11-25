@@ -262,6 +262,7 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 				return r, e
 			}
 			var snapshot chatqueue.Snapshot
+			var notice string
 			switch event {
 			case "chat:append":
 				if p.Options != nil && (identity.TrustedOwner || q.backendToken != nil && q.backendToken(identity.Token)) {
@@ -270,7 +271,7 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 						ctx = context.WithValue(ctx, interactivePreparedProducerKey{}, true)
 					}
 				}
-				snapshot, e = q.enqueueInputWithMeta(ctx, p.SessionID, p.Message, p.RequestID, p.Options, p.AppContext, p.Resolution, chatqueue.InputMeta{
+				snapshot, notice, e = q.enqueueInputWithMeta(ctx, p.SessionID, p.Message, p.RequestID, p.Options, p.AppContext, p.Resolution, chatqueue.InputMeta{
 					InputKind:  strings.TrimSpace(p.InputKind),
 					ReceivedAt: strings.TrimSpace(p.ReceivedAt),
 					TimeZone:   strings.TrimSpace(p.TimeZone),
@@ -323,22 +324,30 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 			if event != "chat:queue:list" && broadcast != nil {
 				if err := broadcast(ctx, "chat:queue:updated", p.SessionID, snapshot); err != nil {
 					log.Printf("queue snapshot broadcast deferred: session=%s error=%v", p.SessionID, err)
+					if notice == "" {
+						notice = "队列已更新，但未能通知当前页面，请刷新确认。"
+					}
 				}
 			}
-			ack := queueAck("ok", snapshot, "")
+			ack := queueAck("ok", snapshot, notice)
 			if event == "chat:append" || event == "chat:queue:resume" {
 				if q.notify != nil {
 					if err := q.notify(ctx, p.SessionID); err != nil {
 						log.Printf("queue dispatch notification deferred: session=%s error=%v", p.SessionID, err)
+						if notice == "" {
+							ack["message"] = "队列已更新，暂时无法确认何时开始处理。"
+						}
 					}
 				}
 				if event == "chat:append" && p.Options != nil {
 					receipt, err := store.Prepared(ctx, p.SessionID, p.RequestID)
 					if err != nil {
-						return nil, err
+						log.Printf("queue receipt lookup failed after enqueue: session=%s error=%v", p.SessionID, err)
+						ack["message"] = "消息已加入队列，但暂时无法读取提交回执。"
+					} else {
+						receipt.Options = nil
+						ack["delivery"] = receipt
 					}
-					receipt.Options = nil
-					ack["delivery"] = receipt
 				}
 			}
 			return ack, nil
@@ -411,16 +420,20 @@ func (q queueBusiness) enqueueWithMeta(ctx context.Context, sid, message string,
 	return snapshot, updateQueueRequestContext(q.workspace, sid, *request, active)
 }
 
-func (q queueBusiness) enqueueInputWithMeta(ctx context.Context, sid string, message json.RawMessage, request string, options, captured json.RawMessage, resolution string, meta chatqueue.InputMeta) (chatqueue.Snapshot, error) {
+func (q queueBusiness) enqueueInputWithMeta(ctx context.Context, sid string, message json.RawMessage, request string, options, captured json.RawMessage, resolution string, meta chatqueue.InputMeta) (chatqueue.Snapshot, string, error) {
 	snapshot, err := q.store.EnqueueInputWithMeta(ctx, sid, request, message, options, captured, resolution, meta)
 	if err != nil {
-		return snapshot, err
+		return snapshot, "", err
 	}
 	active, err := q.store.RequestActive(ctx, sid, request)
-	if err != nil {
-		return snapshot, err
+	if err == nil {
+		err = updateQueueRequestContext(q.workspace, sid, request, active)
 	}
-	return snapshot, updateQueueRequestContext(q.workspace, sid, request, active)
+	if err != nil {
+		log.Printf("queue context update failed after enqueue: session=%s error=%v", sid, err)
+		return snapshot, "消息已加入队列，但未能更新关联资料的状态。", nil
+	}
+	return snapshot, "", nil
 }
 
 func (q queueBusiness) writeAccess(ctx context.Context, userID, sessionID string) (string, error) {

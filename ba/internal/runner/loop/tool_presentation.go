@@ -21,7 +21,11 @@ func toolResultMessage(callID, name string, result ToolResult) map[string]any {
 		parts := []any{map[string]any{"type": "text", "text": result.Output}}
 		content = append(parts, result.ExtraContent...)
 	}
-	return map[string]any{"role": "tool", "tool_call_id": callID, "name": name, "content": content}
+	message := map[string]any{"role": "tool", "tool_call_id": callID, "name": name, "content": content}
+	if result.ResultUnknown {
+		message["_result_unknown"] = true
+	}
+	return message
 }
 
 func toolResultPresentation(message map[string]any, result ToolResult) []sessions.Entry {

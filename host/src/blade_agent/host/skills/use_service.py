@@ -35,6 +35,7 @@ from ..paths import session_workspace_display_path
 from .mcp_runtime import build_mcp_runtime, ensure_local_mcp_executable
 from .path_display import session_skill_display_path
 from .registry import _matches_query
+from .registry_errors import SkillHubError, SkillUseError
 from .tools_ast import summarize_skill_tools, summarize_tools_entry
 
 logger = logging.getLogger(__name__)
@@ -82,10 +83,6 @@ async def _read_container_py_files(
         if rel:
             files[rel] = body
     return files
-
-
-class SkillUseError(Exception):
-    status_code = 400
 
 
 class SkillNotFoundError(SkillUseError):
@@ -430,6 +427,10 @@ class SkillUseService:
             if self._kernel._registry_token_resolver is not None
             else None
         )
+        if not self._skill_registry.remote_configured:
+            raise SkillHubError(503, "Blade Hub 未配置")
+        if not token:
+            raise SkillHubError(401, "缺少 Blade Hub 访问凭据，请重新登录后重试")
         results = self._skill_registry.search_hub(
             q,
             top_k=limit,
@@ -467,10 +468,10 @@ class SkillUseService:
 
         try:
             await self._with_session_skills(session_id, install)
-        except SkillArgumentError:
+        except SkillUseError:
             raise
         except Exception as exc:
-            raise SkillExecutionError(f"安装 Blade Hub Skill 失败：{exc}") from exc
+            raise SkillExecutionError("安装 Blade Hub 技能失败") from exc
         return {
             "installed": True,
             "skill_id": requested,
@@ -501,6 +502,10 @@ class SkillUseService:
                 raise SkillAmbiguousError(self._candidates(exc.skill_ids)) from exc
             if meta is not None:
                 return meta, False
+            if not self._skill_registry.remote_configured:
+                raise SkillHubError(503, "Blade Hub 未配置")
+            if not registry_token:
+                raise SkillHubError(401, "缺少 Blade Hub 访问凭据，请重新登录后重试")
             meta = self._skill_registry.download_skill(
                 requested,
                 session_root,
@@ -588,12 +593,12 @@ class SkillUseService:
 
         try:
             updated = await self._with_session_skills(session_id, update)
-        except (SkillAmbiguousError, SkillArgumentError, SkillNotFoundError):
+        except SkillUseError:
             raise
         except ValueError as exc:
             raise SkillArgumentError(str(exc)) from exc
         except Exception as exc:
-            raise SkillExecutionError(f"更新 Skill 失败：{exc}") from exc
+            raise SkillExecutionError("更新 Blade Hub 技能失败") from exc
         if updated is None:
             raise SkillExecutionError(
                 f"无法从 Blade Hub 获取 Skill '{requested}' 的最新版本"

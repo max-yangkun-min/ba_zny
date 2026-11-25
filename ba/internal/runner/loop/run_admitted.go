@@ -76,7 +76,7 @@ func (r *runState) runManualCompaction() (bool, error) {
 		} else {
 			_, compactErr = r.compact(r.spec.BranchTip, "manual")
 		}
-		status, reason := "completed", "completed"
+		status, reason, guidance := "completed", "completed", ""
 		if compactErr != nil {
 			if errors.Is(compactErr, context.Canceled) && r.workCtx.Err() != nil {
 				status, reason = "interrupted", "user_cancel"
@@ -87,6 +87,10 @@ func (r *runState) runManualCompaction() (bool, error) {
 				}
 			} else {
 				status, reason = "failed", "compaction_error"
+				guidance = compaction.FailureMessage(compactErr)
+				if guidance == "" {
+					guidance = "未能整理对话，请稍后重试。"
+				}
 			}
 		}
 		if r.workCtx.Err() != nil {
@@ -97,7 +101,7 @@ func (r *runState) runManualCompaction() (bool, error) {
 		}
 		finished := r.handle
 		r.handle = nil
-		err := r.endOwned(r.ctx, finished, sessions.RunOutcome{Status: status, FinishReason: reason, CompactionRun: true})
+		err := r.endOwned(r.ctx, finished, sessions.RunOutcome{Status: status, FinishReason: reason, Error: guidance, CompactionRun: true})
 		if err == nil {
 			r.runStatus = status
 		}

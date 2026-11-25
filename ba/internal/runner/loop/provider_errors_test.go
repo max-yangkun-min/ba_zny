@@ -29,6 +29,7 @@ func TestProviderContextOverflowCompactsBeforeRetry(t *testing.T) {
 		{"structured-json-200", 200, `{"error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"too many tokens"}}`, true},
 		{"message-sse-200", 200, "data: {\"error\":{\"message\":\"Maximum context length exceeded\"}}\n\n", false},
 		{"code-only-json-200", 200, `{"error":{"code":"context_length_exceeded","message":"too many tokens"}}`, false},
+		{"compaction-billing", 400, `{"error":{"message":"Maximum context length exceeded"}}`, true},
 		{"message-400", 400, `{"error":{"message":"Maximum context length exceeded"}}`, true},
 		{"message-413", 413, `{"error":{"message":"Maximum context length exceeded"}}`, false},
 		{"code-only-413", 413, `{"error":{"code":"context_length_exceeded","message":"too many tokens"}}`, false},
@@ -46,6 +47,11 @@ func TestProviderContextOverflowCompactsBeforeRetry(t *testing.T) {
 				text, _ := json.Marshal(request.Messages)
 				if strings.Contains(request.Messages[0]["content"].(string), "压缩助手") {
 					summaries.Add(1)
+					if tc.name == "compaction-billing" {
+						w.WriteHeader(http.StatusPaymentRequired)
+						fmt.Fprint(w, `{"error":{"code":"insufficient_balance","message":"private billing diagnostic"}}`)
+						return
+					}
 					fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"provider summary\"}}]}\n\ndata: [DONE]\n\n")
 					return
 				}
@@ -69,6 +75,35 @@ func TestProviderContextOverflowCompactsBeforeRetry(t *testing.T) {
 			engine.Server, engine.Model = service, llm.New()
 			claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "overflow", Kind: "start", Input: &runner.ChatInput{Message: json.RawMessage(`"latest task"`)}})
 			err := engine.Run(context.Background(), claim)
+			if tc.name == "compaction-billing" {
+				if err != nil || chats.Load() != 1 || summaries.Load() != 1 {
+					t.Fatalf("compaction retried a billing error: chats=%d summaries=%d err=%v", chats.Load(), summaries.Load(), err)
+				}
+				var terminal, assistant, compactionFailure string
+				for _, record := range s1ChatRecords(t, workspace) {
+					switch record.Kind {
+					case "run_end":
+						_ = json.Unmarshal(record.Extra["error"], &terminal)
+					case "message":
+						var message llm.Message
+						if json.Unmarshal(record.Message, &message) == nil && message.Error {
+							assistant = message.ErrorMessage
+						}
+					case "compaction":
+						var data struct {
+							Reason string `json:"reason"`
+						}
+						_ = json.Unmarshal(record.Extra["data"], &data)
+						compactionFailure = data.Reason
+					}
+				}
+				if !strings.Contains(terminal, "对话超出当前模型上下文上限") || !strings.Contains(terminal, "余额不足") ||
+					terminal != assistant || !strings.Contains(compactionFailure, "余额不足") || strings.Contains(compactionFailure, "自动重试") ||
+					strings.Contains(terminal+compactionFailure, "private") {
+					t.Fatalf("terminal=%q assistant=%q compaction=%q", terminal, assistant, compactionFailure)
+				}
+				return
+			}
 			if tc.overflow {
 				if err != nil || chats.Load() != 2 || summaries.Load() != 1 {
 					t.Fatalf("overflow failed to compact: chats=%d summaries=%d err=%v", chats.Load(), summaries.Load(), err)

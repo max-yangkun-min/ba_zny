@@ -254,7 +254,7 @@ func (d *Dispatcher) call(ctx context.Context, loopName, name, callID string, ar
 	default:
 		result, err := d.api.CallPlatformTool(ctx, d.lookup, loopName, name, callID, args)
 		if err != nil {
-			return toolError("平台暂时不可用，请稍后重试")
+			return platformToolError(err)
 		}
 		records := make([]sessions.Entry, 0, len(result.AppendRecords))
 		for _, raw := range result.AppendRecords {
@@ -282,8 +282,31 @@ func (d *Dispatcher) call(ctx context.Context, loopName, name, callID string, ar
 func toolError(message string) loop.ToolResult {
 	return loop.ToolResult{Output: message, IsError: true}
 }
+func platformToolError(err error) loop.ToolResult {
+	var status *serverapi.StatusError
+	if errors.As(err, &status) {
+		if code, message := status.UserDetail(); message != "" {
+			return builtinError(message, code)
+		}
+		switch status.Code {
+		case 401, 403:
+			return builtinError("当前账号没有权限使用此工具。", "access_denied")
+		case 400, 422:
+			return builtinError("工具参数无效，请检查后重试。", "invalid_arguments")
+		case 404:
+			return builtinError("找不到此工具或所需资源。", "not_found")
+		}
+	}
+	return toolError("平台暂时不可用，请稍后重试")
+}
+
+const disconnectedMessage = "电脑连接中断，操作结果待确认"
+
 func environmentError(err error) loop.ToolResult {
-	if errors.Is(err, execution.ErrDisconnected) || errors.Is(err, execution.ErrStopUnconfirmed) {
+	if errors.Is(err, execution.ErrDisconnected) {
+		return loop.ToolResult{Output: disconnectedMessage, IsError: true, ResultUnknown: true}
+	}
+	if errors.Is(err, execution.ErrStopUnconfirmed) {
 		return loop.ToolResult{Interrupted: true}
 	}
 	return toolError(err.Error())
@@ -291,7 +314,7 @@ func environmentError(err error) loop.ToolResult {
 
 func fileMutationError(err error) loop.ToolResult {
 	result := environmentError(err)
-	if !result.Interrupted && errors.Is(err, execution.ErrResultUnknown) {
+	if !result.Interrupted && !errors.Is(err, execution.ErrDisconnected) && errors.Is(err, execution.ErrResultUnknown) {
 		result.Output = "文件写入结果未知，文件可能已更新；请先检查内容再决定是否重试：" + err.Error()
 	}
 	return result
@@ -323,7 +346,7 @@ func (d *Dispatcher) bash(ctx context.Context, args map[string]any) loop.ToolRes
 		output.Write(data)
 	})
 	if err != nil {
-		if errors.Is(err, execution.ErrResultUnknown) {
+		if errors.Is(err, execution.ErrResultUnknown) && !errors.Is(err, execution.ErrDisconnected) {
 			return toolError("电脑连接中断，结果未知，命令可能仍在执行；请先检查状态再决定是否重试")
 		}
 		return environmentError(err)
@@ -710,7 +733,7 @@ func (d *Dispatcher) read(ctx context.Context, callID string, args map[string]an
 	data, err := d.readBytes(ctx, path)
 	if err != nil {
 		if errors.Is(err, execution.ErrResultUnknown) {
-			return toolError("电脑连接中断，结果未知；请先检查状态：" + err.Error())
+			return loop.ToolResult{Output: disconnectedMessage, IsError: true, ResultUnknown: true}
 		}
 		return environmentError(err)
 	}
