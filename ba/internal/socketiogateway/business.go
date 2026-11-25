@@ -15,6 +15,15 @@ var ErrPythonBusiness = errors.New("retained Python business capability")
 
 type BusinessHandler func(context.Context, Identity, []any) (any, error)
 
+type publicSocketEventKey struct{}
+
+// IsPublicSocketEvent reports whether dispatch came through the public Socket.IO
+// connection, rather than application transport or a direct internal call.
+func IsPublicSocketEvent(ctx context.Context) bool {
+	public, _ := ctx.Value(publicSocketEventKey{}).(bool)
+	return public
+}
+
 // ConfigureBusiness is called during assembly, before accepting connections.
 func (g *Gateway) ConfigureBusiness(handlers map[string]BusinessHandler) {
 	g.business = handlers

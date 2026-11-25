@@ -6,9 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"unicode/utf8"
+
+	"github.com/google/uuid"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
@@ -17,6 +21,8 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runnerstream"
 	"github.com/blade-hq/blade-agent/ba/internal/socketiogateway"
 )
+
+var warnLegacySocketAppend sync.Once
 
 type trustedPreparedProducerKey struct{}
 type interactivePreparedProducerKey struct{}
@@ -76,13 +82,27 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 				return invalid, nil
 			}
 			var messageText string
+			legacyAppend := false
 			switch event {
 			case "chat:append":
-				if !textWithin(p.RequestID, 1, 128) {
-					return invalid, nil
-				}
 				var flat map[string]json.RawMessage
 				_ = json.Unmarshal(raw, &flat)
+				if strings.TrimSpace(p.RequestID) == "" {
+					_, hasRequestID := flat["client_request_id"]
+					// Interactive browser JWT sessions have TrustedOwner=true; only
+					// internal backend service callers (backendToken) are excluded here.
+					trustedBackend := q.backendToken != nil && q.backendToken(identity.Token)
+					var legacyText string
+					if hasRequestID || !socketiogateway.IsPublicSocketEvent(ctx) || trustedBackend || len(flat) != 2 ||
+						flat["session_id"] == nil || json.Unmarshal(p.Message, &legacyText) != nil || strings.TrimSpace(legacyText) == "" {
+						return invalid, nil
+					}
+					legacyAppend = true
+					// The legacy append steers a live run and starts one when idle.
+					p.Options = json.RawMessage(`{"queue_when_running":false}`)
+				} else if !textWithin(p.RequestID, 1, 128) {
+					return invalid, nil
+				}
 				if approval := flat["approve_plan"]; len(approval) > 0 && string(approval) != "null" {
 					options := map[string]json.RawMessage{}
 					if len(p.Options) > 0 && string(p.Options) != "null" {
@@ -174,6 +194,9 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 					}
 					return nil, err
 				}
+			}
+			if legacyAppend {
+				p.RequestID = "legacy-append-" + uuid.NewString()
 			}
 			if event == "chat:append" {
 				var options sendQueueOptions
@@ -320,6 +343,11 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 			}
 			if e != nil {
 				return nil, e
+			}
+			if legacyAppend {
+				warnLegacySocketAppend.Do(func() {
+					slog.Warn("Deprecated Socket.IO chat:append without client_request_id; supply a stable client_request_id")
+				})
 			}
 			if event != "chat:queue:list" && broadcast != nil {
 				if err := broadcast(ctx, "chat:queue:updated", p.SessionID, snapshot); err != nil {

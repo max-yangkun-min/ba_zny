@@ -13,3 +13,7 @@ class BladeChatError(BladeAgentKitError):
 
 class BladeAuthError(BladeAgentKitError):
     """Raised when SDK-side authentication configuration is invalid."""
+
+
+class BladeChatAcceptanceUnconfirmed(BladeChatError):
+    """The server may have accepted the input, but did not identify its run."""

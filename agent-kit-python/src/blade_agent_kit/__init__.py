@@ -1,6 +1,6 @@
 from blade_agent_kit.auth import ExchangedToken, exchange_code
 from blade_agent_kit.client import BladeAgentClient
-from blade_agent_kit.errors import BladeAgentKitError, BladeAuthError, BladeChatError
+from blade_agent_kit.errors import BladeAgentKitError, BladeAuthError, BladeChatAcceptanceUnconfirmed, BladeChatError
 from blade_agent_kit.events import ChatEnd, Event, RawEvent, SystemError, TurnEnd, TurnPatch, TurnStart
 from blade_agent_kit.headless import HeadlessError, HeadlessRunner
 from blade_agent_kit.models import (
@@ -36,6 +36,7 @@ __all__ = [
     "BladeAgentClient",
     "BladeAgentKitError",
     "BladeAuthError",
+    "BladeChatAcceptanceUnconfirmed",
     "BladeChatError",
     "ChatEnd",
     "ChatSendPayload",

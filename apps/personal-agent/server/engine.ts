@@ -544,7 +544,7 @@ export class Engine {
       const binding = this.blade.bindInputOrigins(command, { sessionId: session.sessionId ?? conversation?.ba_id ?? '', requestId: options.requestId }, controller.signal);
       if (binding) await binding;
       controller.signal.throwIfAborted();
-      return await session.send(content, { ...options, signal: controller.signal });
+      return await session.send(content, { ...options, waitForSubscription: false, signal: controller.signal });
     }
     finally { if (this.submissionWaits.get(command.id) === controller) this.submissionWaits.delete(command.id); }
   }

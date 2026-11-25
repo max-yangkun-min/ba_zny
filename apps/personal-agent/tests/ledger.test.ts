@@ -802,7 +802,7 @@ test('主助手用户输入在原生等待与压缩期间可继续，旧回执�
       const session = {
         sessionId: 'main-ba', getState: () => state,
         getDelivery: async () => ({ status: 'not_found' }),
-        send: async (content: string, options: any = {}) => { const { signal: _signal, requestId, ...intent } = options; const request = { sessionId: 'main-ba', requestId, content, options: intent };
+        send: async (content: string, options: any = {}) => { const { signal: _signal, requestId, waitForSubscription, ...intent } = options; assert.equal(waitForSubscription, false); const request = { sessionId: 'main-ba', requestId, content, options: intent };
           requests.push(request);
           return { status: requests.length === 1 ? 'unknown' : 'accepted', message: '接收结果未知' };
          },

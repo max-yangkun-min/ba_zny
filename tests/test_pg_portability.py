@@ -910,13 +910,14 @@ def test_alembic_autogenerate_is_empty_after_upgrade() -> None:
     from alembic.autogenerate import compare_metadata
     from alembic.migration import MigrationContext
 
+    from blade_agent.host.db import _include_schema_object
     from blade_agent.host.db_models import Base
     from blade_agent.server import db as db_module
 
     db_module.get_sessionmaker(Path("/tmp/unused-autogen.db"))
     engine = db_module.get_engine(Path("/tmp/unused-autogen.db"))
     with engine.connect() as conn:
-        migration_ctx = MigrationContext.configure(conn)
+        migration_ctx = MigrationContext.configure(conn, opts={"include_object": _include_schema_object})
         diff = compare_metadata(migration_ctx, Base.metadata)
     assert diff == [], f"non-empty autogenerate diff after upgrade head: {diff}"
 
@@ -1099,72 +1100,50 @@ def test_port_reconcile_reads_renewal_after_waiting_for_user_rows(tmp_path, monk
     assert pool.list_user_block("u1") == block
 
 
-def test_pg_retires_template_columns_without_changing_active_solutions(tmp_path):
+def test_pg_template_backfill_preserves_legacy_fields_and_active_solutions():
     import json
-    import runpy
+    from uuid import uuid4
 
     import sqlalchemy as sa
-    from alembic.migration import MigrationContext
-    from alembic.operations import Operations
+    from alembic import command
 
     from blade_agent.host import db
-    from blade_agent.host.sessions.index import SessionIndex
-    from blade_agent.host.solutions import HubSolutionRef
 
-    index = SessionIndex(tmp_path)
-    index.create("retired", "Old")
-    index.create(
-        "active",
-        "Hub",
-        solution_ref=HubSolutionRef(org="acme", name="review"),
-        biz_role_id="reviewer",
-    )
-    path = (
-        Path(__file__).parents[1]
-        / "server/alembic/versions/f6a9c2e5b801_retire_session_template_fields.py"
-    )
-    migration = runpy.run_path(str(path))
-    engine = db.get_engine(tmp_path / ".sessions.db")
+    engine = db.get_engine(Path("/tmp/unused-template.db"))
+    schema = "template_migration_" + uuid4().hex
     with engine.begin() as conn:
-        with Operations.context(MigrationContext.configure(conn)):
-            migration["downgrade"]()
-            conn.execute(
-                sa.text(
-                    "UPDATE sessions SET solution_identity_json=NULL, template_id='obsolete-template' WHERE id='retired'"
-                )
-            )
-            before = conn.execute(
-                sa.text(
-                    "SELECT solution_identity_json, biz_role_id FROM sessions WHERE id='active'"
-                )
-            ).one()
-            migration["upgrade"]()
-            assert not {
-                "template_id",
-                "primary_skill_id",
-                "bound_skill_id",
-                "entry_type",
-            }.intersection(
-                column["name"] for column in sa.inspect(conn).get_columns("sessions")
-            )
-            identity = conn.execute(
-                sa.text(
-                    "SELECT solution_identity_json FROM sessions WHERE id='retired'"
-                )
-            ).scalar_one()
-            assert json.loads(identity)["source_ref"] == {
-                "source": "builtin",
-                "name": "general_chat",
+        conn.exec_driver_sql(f"CREATE SCHEMA {schema}")
+        conn.exec_driver_sql(f"SET LOCAL search_path TO {schema}")
+        cfg = db._alembic_config(str(engine.url))
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "5c8d1e4f7091")
+        conn.exec_driver_sql("""
+            INSERT INTO sessions(
+                id, intent, created_at, updated_at, template_id, primary_skill_id,
+                bound_skill_id, entry_type, solution_id, solution_identity_json, biz_role_id
+            ) VALUES
+                ('retired', 'Old', '2026', '2026', 'old', 'p', 'b', 'entry', 'default', NULL, NULL),
+                ('editor', 'Editor', '2026', '2026', 'skill_editor', 'ep', 'eb', 'ee', NULL, NULL, NULL),
+                ('active', 'Hub', '2026', '2026', 'old', 'ap', 'ab', 'ae', 'review', '{"active":true}', 'reviewer')
+        """)
+        command.upgrade(cfg, "f6a9c2e5b801")
+        rows = conn.exec_driver_sql("""
+            SELECT template_id, primary_skill_id, bound_skill_id, entry_type,
+                   solution_id, solution_identity_json, biz_role_id
+            FROM sessions ORDER BY id
+        """).all()
+        assert rows[0] == ("old", "ap", "ab", "ae", "review", '{"active":true}', "reviewer")
+        for row, legacy, solution in (
+            (rows[1], ("skill_editor", "ep", "eb", "ee"), "skill_editor"),
+            (rows[2], ("old", "p", "b", "entry"), "general_chat"),
+        ):
+            assert row[:5] == (*legacy, None)
+            assert json.loads(row[5]) == {
+                "solution_id": solution, "source_ref": {"source": "builtin", "name": solution},
             }
-            assert (
-                conn.execute(
-                    sa.text(
-                        "SELECT solution_identity_json, biz_role_id FROM sessions WHERE id='active'"
-                    )
-                ).one()
-                == before
-            )
-
+            assert row[6] == "default"
+        assert sa.inspect(conn).has_table("sessions")
+        conn.exec_driver_sql(f"DROP SCHEMA {schema} CASCADE")
 
 def test_pg_room_same_name_user_conflict(tmp_path):
     from blade_agent.host.chat_rooms import ChatRoomStore

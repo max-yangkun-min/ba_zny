@@ -7,6 +7,8 @@ import { AuthBusyReconnect } from "../shared/auth-busy"
 import { acknowledgeTurnEvents, type RawEvent } from "../shared/projection"
 import { AgentSession, type ChatEndPayload, type SessionDetailSnapshot, type SessionRuntime } from "./agent-session"
 import { Emitter } from "./events"
+import { subscriptionError } from "./errors"
+import { isRecord } from "../shared/type-guards"
 import type { ConnectionStatus } from "./state"
 
 /**
@@ -28,6 +30,8 @@ export interface SessionHubEvents {
   }
   /** 运行错误（system:error）。 */
   runError: { sessionId: string; message: string; code?: string }
+  /** A background status subscription failed. This does not describe an execution. */
+  statusSubscriptionError: { sessionId: string; message: string; code?: string }
   /** 会话属性被服务端更新（session:updated），`data` 是载荷原文。 */
   sessionUpdated: { sessionId: string; data: Record<string, unknown> }
 }
@@ -108,8 +112,8 @@ export class SessionHub {
     this.statusWatchCounts.set(sessionId, count + 1)
     if (count === 0) {
       this.ensureBound()
+      if (this.client.socket().connected && !this.sessions.has(sessionId)) this.emitStatusSubscribe([sessionId])
       this.ensureConnected()
-      if (!this.sessions.has(sessionId)) this.emitStatusSubscribe([sessionId])
     }
     let released = false
     return () => {
@@ -343,20 +347,39 @@ export class SessionHub {
 
   private emitStatusSubscribe(sessionIds: string[]): void {
     if (sessionIds.length === 0) return
-    // biome-ignore lint/suspicious/noExplicitAny: 后端自定义事件
-    const socket = this.client.socket() as any
-    const payload = (sessionId: string) => ({
+    const socket = this.client.socket()
+    const connectionId = socket.id
+    const watches = new Map(sessionIds.map((sessionId) => [sessionId, this.statusCursor(sessionId)] as const))
+    const sessions = [...watches].map(([sessionId, cursor]) => ({
       session_id: sessionId,
       mode: "status",
       event_format: "log",
-      ...this.statusCursor(sessionId).subscription(),
-    })
-    if (sessionIds.length === 1) {
-      socket.emit("session:subscribe", payload(sessionIds[0]!))
-      return
+      ...cursor.subscription(),
+    }))
+    const report = (sessionId: string, message: string, code?: string) => {
+      if (this.client.socket() !== socket || socket.id !== connectionId ||
+        this.statusLogCursors.get(sessionId) !== watches.get(sessionId) || this.sessions.has(sessionId)) return
+      this.hubEmitter.emit("statusSubscriptionError", { sessionId, message, code })
     }
-    socket.emit("session:subscribe_batch", {
-      sessions: sessionIds.map(payload),
+    const single = sessions.length === 1
+    void this.client.requestCommand(
+      single ? "session:subscribe" : "session:subscribe_batch",
+      single ? sessions[0]! : { sessions },
+      5_000,
+    ).then((response) => {
+      const results = !single && Array.isArray(response?.results)
+        ? new Map(response.results.filter(isRecord).map((result) => [result.session_id, result]))
+        : null
+      const batchFailure = response?.ok === false ? response : undefined
+      for (const sessionId of sessionIds) {
+        const result = single ? response : results?.get(sessionId) ?? batchFailure
+        const error = subscriptionError(result, sessionId)
+        if (error) report(sessionId, error.message, error.code)
+      }
+    }, (error: unknown) => {
+      for (const sessionId of sessionIds) {
+        report(sessionId, error instanceof Error ? error.message : "Session subscription failed", "subscription_failed")
+      }
     })
   }
 

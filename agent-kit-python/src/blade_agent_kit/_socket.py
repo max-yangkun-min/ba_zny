@@ -12,7 +12,7 @@ from typing import Any
 
 import socketio  # type: ignore[import-untyped]
 
-from .errors import BladeChatError
+from .errors import BladeChatAcceptanceUnconfirmed, BladeChatError
 from .events import ChatEnd, Event, RawEvent, SystemError
 from ._log_cursor import LogCursor
 from .payloads import ChatSendPayload
@@ -84,6 +84,7 @@ class SocketClient:
             else float(os.environ.get("BLADE_AGENT_SOCKET_RECONNECT_GRACE_SECS", "30"))
         )
         self._disconnect_task: asyncio.Task[None] | None = None
+        self._restore_task: asyncio.Task[None] | None = None
         self._pending_stops: set[asyncio.Task[None]] = set()
         self._pending_chat_acks: set[EventSubscription] = set()
         self._close_task: asyncio.Task[None] | None = None
@@ -123,6 +124,10 @@ class SocketClient:
         await asyncio.shield(self._close_task)
 
     async def _close_transport(self) -> None:
+        if self._restore_task is not None:
+            self._restore_task.cancel()
+            await asyncio.gather(self._restore_task, return_exceptions=True)
+            self._restore_task = None
         try:
             async with asyncio.timeout(_ACK_TIMEOUT_SECONDS):
                 await asyncio.gather(*(stream.close(send_stop=True)
@@ -179,32 +184,39 @@ class SocketClient:
         sio.on("connect", self._dispatch_connect)
 
     def _dispatch_disconnect(self, *_args: Any) -> None:
+        if self._restore_task is not None:
+            self._restore_task.cancel()
+            self._restore_task = None
         if not self._subs or self._disconnect_task is not None:
             return
         self._disconnect_task = asyncio.create_task(self._fail_after_reconnect_grace())
 
     def _dispatch_connect(self, *_args: Any) -> None:
+        if self._disconnect_task is not None:
+            self._disconnect_task.cancel()
+            self._disconnect_task = None
         if self._subs:
-            asyncio.create_task(self._restore_subscriptions())
+            self._restore_task = asyncio.create_task(self._restore_subscriptions())
 
     async def _restore_subscriptions(self) -> None:
         if self._sio is None or not self._sio.connected:
             return
-        try:
-            for subs in list(self._subs.values()):
-                streams = [stream for stream in subs if not stream._closed]
-                if not streams:
-                    continue
-                stream = min(streams, key=lambda item: item._cursor.sequence)
-                payload = stream._subscribe_payload(resume=True)
-                payload["after_sequence"] = min(item._last_stream_sequence for item in streams)
-                await stream._emit_ack("session:subscribe", payload)
-        except Exception:
-            logger.warning("socket reconnect subscription restore failed", exc_info=True)
+        await asyncio.gather(*(self._restore_session(list(subs)) for subs in list(self._subs.values())))
+
+    async def _restore_session(self, subscriptions: list[EventSubscription]) -> None:
+        streams = [stream for stream in subscriptions if not stream._closed]
+        if not streams:
             return
-        if self._disconnect_task is not None:
-            self._disconnect_task.cancel()
-            self._disconnect_task = None
+        stream = min(streams, key=lambda item: item._cursor.sequence)
+        payload = stream._subscribe_payload(resume=True)
+        payload["after_sequence"] = min(item._last_stream_sequence for item in streams)
+        try:
+            await stream._subscribe(payload, restoring=True)
+        except Exception as exc:
+            logger.warning("socket reconnect subscription restore failed for %s", stream.session_id, exc_info=True)
+            for failed in streams:
+                failed._enqueue_disconnect(str(exc) or "session:subscribe timed out")
+                await failed.close(send_stop=False)
 
     async def _fail_after_reconnect_grace(self) -> None:
         try:
@@ -215,7 +227,8 @@ class SocketClient:
         except asyncio.CancelledError:
             return
         finally:
-            self._disconnect_task = None
+            if self._disconnect_task is asyncio.current_task():
+                self._disconnect_task = None
 
     def _make_dispatcher(
         self, event_name: str, factory: Callable[[dict[str, Any]], Event]
@@ -327,7 +340,7 @@ class EventSubscription:
         if self._close_task is not None:
             await asyncio.shield(self._close_task)
             return
-        self._stop_requested = send_stop and self._send_payload is not None and not self._finished and not self._rejected
+        self._stop_requested = send_stop and self._send_ack_deadline > 0 and not self._finished and not self._rejected
         self._closed = True
         if self._ack_waiter is not None and not self._ack_waiter.done():
             self._ack_waiter.set_exception(_SubscriptionClosed())
@@ -392,10 +405,7 @@ class EventSubscription:
         self._client._track(self)
         try:
             subscribe_started = time.monotonic()
-            await self._emit_ack(
-                "session:subscribe",
-                self._subscribe_payload(),
-            )
+            await self._subscribe(self._subscribe_payload())
             _socket_trace(
                 "socket client subscribe session=%s subscribe_ms=%.3f",
                 self.session_id,
@@ -418,10 +428,20 @@ class EventSubscription:
             await self.close(send_stop=True)
             raise
 
-    async def _emit_ack(self, name: str, payload: dict[str, Any]) -> dict[str, Any]:
+    async def _subscribe(self, payload: dict[str, Any], *, restoring: bool = False) -> None:
+        result = await self._emit_ack("session:subscribe", payload, track_waiter=not restoring)
+        if result.get("ok") is not True or ("session_id" in result and result["session_id"] != self.session_id):
+            reason = result.get("message") or result.get("error") or "missing or invalid subscription acknowledgment"
+            code = result.get("code")
+            raise BladeChatError(f"session:subscribe failed: {reason}" + (f" ({code})" if code else ""))
+
+    async def _emit_ack(
+        self, name: str, payload: dict[str, Any], *, track_waiter: bool = True,
+    ) -> dict[str, Any]:
         assert self._sio is not None
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
-        self._ack_waiter = future
+        if track_waiter:
+            self._ack_waiter = future
         acknowledged = False
         if name == "chat:send":
             self._send_ack_deadline = asyncio.get_running_loop().time() + _ACK_TIMEOUT_SECONDS
@@ -433,13 +453,14 @@ class EventSubscription:
                 return
             acknowledged = True
             result = response if isinstance(response, dict) else {}
+            failure = None
             if name == "chat:send":
                 self._send_ack_received.set()
                 self._client._pending_chat_acks.discard(self)
                 run_id = result.get("chat_run_id")
                 self._send_ack_pending = False
                 pending, self._pending_lifecycle = self._pending_lifecycle, []
-                if result.get("status") == "error" or result.get("ok") is False:
+                if result.get("status") in ("error", "rejected") or result.get("ok") is False:
                     self._rejected = True
                 elif isinstance(run_id, str) and run_id:
                     self._chat_run_id = run_id
@@ -452,19 +473,23 @@ class EventSubscription:
                         remaining = self._close_deadline - asyncio.get_running_loop().time()
                         self._start_stop_task(timeout=remaining if remaining > 0 else _ACK_TIMEOUT_SECONDS)
                 else:
-                    self._rejected = True
                     rejection = next((item for item in pending
                                       if not result and isinstance(item, _ErrorItem)
                                       and item.event.session_id == self.session_id
                                       and not item.event.raw.get("chat_run_id")), None)
                     if rejection is not None:
+                        self._rejected = True
                         if not self._closed:
                             self._queue.put_nowait(rejection)
                     else:
-                        result = {"status": "error", "message": "chat:send acknowledgment missing chat_run_id"}
-                        logger.warning("chat:send acknowledgment missing run ID for session %s; targeted stop is unconfirmed", self.session_id)
+                        failure = BladeChatAcceptanceUnconfirmed(
+                            "chat:send acknowledgment missing chat_run_id; the server may already have accepted the input"
+                        )
             if not future.done():
-                future.set_result(result)
+                if failure is not None:
+                    future.set_exception(failure)
+                else:
+                    future.set_result(result)
 
         try:
             await self._sio.emit(name, payload, callback=received)
@@ -472,7 +497,8 @@ class EventSubscription:
         finally:
             if self._ack_waiter is future:
                 self._ack_waiter = None
-        if result.get("status") == "error" or result.get("ok") is False:
+            future.cancel()
+        if name == "chat:send" and self._rejected and result:
             raise BladeChatError(str(result.get("message") or result.get("error") or f"{name} rejected"))
         return result
 
@@ -576,17 +602,17 @@ class EventSubscription:
             return
         self._queue.put_nowait(_ErrorItem(event))
 
-    def _enqueue_disconnect(self) -> None:
+    def _enqueue_disconnect(self, reason: str = "socket disconnected") -> None:
         if self._closed:
             return
         if self._ack_waiter is not None and not self._ack_waiter.done():
-            self._ack_waiter.set_exception(BladeChatError("socket disconnected"))
+            self._ack_waiter.set_exception(BladeChatError(reason))
         self._queue.put_nowait(
             _ErrorItem(
                 SystemError(
-                    message="socket disconnected",
+                    message=reason,
                     session_id=self.session_id,
-                    raw={"message": "socket disconnected", "session_id": self.session_id},
+                    raw={"message": reason, "session_id": self.session_id},
                 )
             )
         )

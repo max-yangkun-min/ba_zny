@@ -2,7 +2,9 @@ import { readFileSync, existsSync, mkdirSync, renameSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
 
-export const DEFAULT_BA_URL = 'https://agent.preview.bladeai.com.cn';
+export const DEFAULT_BA_URL = 'http://localhost:8020';
+// Unmarked flat data directories were created before explicit endpoint scoping.
+const LEGACY_BA_URL = 'https://agent.preview.bladeai.com.cn';
 const schema = z.object({
   port: z.number().int().min(1).max(65535).default(3100),
   publicUrl: z.url().default('http://localhost:5173'),
@@ -32,7 +34,7 @@ export function adoptLegacyDataDir(dataDir: string, baUrl: string) {
   const to = (entry: string) => join(target, entry);
   const settled = () => existsSync(to('assistant.sqlite'));
   if (settled() || !existsSync(from('assistant.sqlite'))) return target;
-  const recorded = existsSync(from('endpoint')) ? readFileSync(from('endpoint'), 'utf8').trim() : DEFAULT_BA_URL;
+  const recorded = existsSync(from('endpoint')) ? readFileSync(from('endpoint'), 'utf8').trim() : LEGACY_BA_URL;
   if (recorded !== baUrl) return target;
   mkdirSync(target, { recursive: true, mode: 0o700 });
   for (const entry of ['assistant.sqlite', 'assistant.sqlite-wal', 'assistant.sqlite-shm', 'key', 'files', 'endpoint']) {

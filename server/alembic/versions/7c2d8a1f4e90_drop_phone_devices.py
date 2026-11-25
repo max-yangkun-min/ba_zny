@@ -1,11 +1,4 @@
-"""drop phone_devices: 手机改走 daemon 体系（os=android 的 daemon instance）。
-
-remote-adb 的 phone_devices 表（设备登记 + 会话绑定）已被废弃：手机现在和电脑
-一样是 daemon device，登记在同表的 daemon_instances 里，靠 os=android 区分、
-在「手机」板块展示。这里只删表，不迁数据——旧手机登记没有保留价值，重新连一次
-就会按新机制登记成 daemon instance。
-"""
-from __future__ import annotations
+"""Keep legacy phone registrations after switching to daemon devices."""
 
 import sqlalchemy as sa
 from alembic import op
@@ -21,10 +14,8 @@ def _table_exists(name: str) -> bool:
 
 
 def upgrade() -> None:
-    if _table_exists("phone_devices"):
-        op.drop_index("idx_phone_devices_session", table_name="phone_devices")
-        op.drop_index("idx_phone_devices_user", table_name="phone_devices")
-        op.drop_table("phone_devices")
+    # Keep historical data available for the expand-only upgrade.
+    pass
 
 
 def downgrade() -> None:

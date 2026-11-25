@@ -45,7 +45,7 @@ def test_subagent_migration_upgrades_previous_head(tmp_path, postgres):
                 "INSERT INTO sessions(id,intent,created_at,updated_at) VALUES ('parent','parent','2026','2026')"
             )
             connection.commit()
-            command.upgrade(config, "head")
+            command.upgrade(config, "d4673a1b2c3d")
             with connection.begin_nested():
                 original = connection.exec_driver_sql(
                     "SELECT parent_session_id,subagent_readonly FROM sessions WHERE id='parent'"
@@ -63,7 +63,7 @@ def test_subagent_migration_upgrades_previous_head(tmp_path, postgres):
                         connection.execute(insert, dict(id="other", parent="parent", name=name, request=request))
                 connection.execute(insert, dict(id="allowed", parent="another", name="/root/one", request="request"))
             connection.commit()
-            command.downgrade(config, "c4464b0a1b2c")
+            command.downgrade(config, "e81ab940c732")
             assert "subagent_name" not in {item["name"] for item in sa.inspect(connection).get_columns("sessions")}
     finally:
         db.dispose()

@@ -127,9 +127,9 @@ describe("projected history page reducer", () => {
 
   it("approves exactly the displayed draft through durable chat:append", async () => {
     const draft: PlanDocument = { plan_id: "p1", revision: 3, phase: "draft", title: "核对账单", nodes: [] }
-    const emit = vi.fn<SessionRuntime["emitWithAck"]>(async () => ({
-      status: "ok", delivery: { status: "accepted", item_id: "item" },
-    }))
+    const emit = vi.fn<SessionRuntime["emitWithAck"]>(async (event) => event === "session:subscribe"
+      ? { ok: true }
+      : { status: "ok", delivery: { status: "accepted", item_id: "item" } })
     const dependencies = runtime(async () => projectedPage([]))
     dependencies.emitWithAck = emit
     dependencies.fetchSessionInfo = async () => ({ active_plan: draft, active_branch_tip: "tip" })
@@ -147,7 +147,7 @@ describe("projected history page reducer", () => {
         approve_plan: { plan_id: "p1", revision: 3, expected_branch_tip: "tip" },
       }),
     }, expect.any(Number))
-    const [, wire] = emit.mock.calls[0]
+    const [, wire] = emit.mock.calls.find(([event]) => event === "chat:append")!
     expect(wire).not.toHaveProperty("options.branch_tip")
     expect(await session.approvePlan({ ...draft, revision: 2 })).toMatchObject({
       status: "rejected", message: "计划已更新，请重新确认",
@@ -156,7 +156,7 @@ describe("projected history page reducer", () => {
     expect(await session.approvePlan({ ...draft, title: "其他分支的草稿" })).toMatchObject({
       status: "rejected", message: "计划已更新，请重新确认",
     })
-    expect(emit).toHaveBeenCalledTimes(1)
+    expect(emit.mock.calls.filter(([event]) => event === "chat:append")).toHaveLength(1)
     session.dispose()
   })
 

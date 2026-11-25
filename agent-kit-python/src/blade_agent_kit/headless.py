@@ -6,7 +6,7 @@ import asyncio
 from typing import TYPE_CHECKING, Any
 
 from .events import ChatEnd, SystemError
-from .errors import BladeChatError
+from .errors import BladeChatAcceptanceUnconfirmed, BladeChatError
 
 if TYPE_CHECKING:
     from .client import BladeAgentClient
@@ -89,6 +89,10 @@ class HeadlessRunner:
                     )
             except StopAsyncIteration:
                 break
+            except BladeChatAcceptanceUnconfirmed as exc:
+                raise HeadlessError(
+                    str(exc), detail={"session_id": session_id, "code": "acceptance_unconfirmed"},
+                ) from exc
             except BladeChatError as exc:
                 raise HeadlessError(
                     pending_system_error.message if pending_system_error else str(exc),

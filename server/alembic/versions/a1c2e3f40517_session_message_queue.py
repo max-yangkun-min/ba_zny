@@ -124,26 +124,23 @@ def upgrade() -> None:
                     updated_at=rows[-1].created_at,
                 )
             )
-    op.drop_index(
-        "idx_pending_chat_messages_session", table_name="pending_chat_messages"
-    )
-    op.drop_table("pending_chat_messages")
 
 
 def downgrade() -> None:
-    op.create_table(
-        "pending_chat_messages",
-        sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
-        sa.Column("session_id", sa.Text(), nullable=False),
-        sa.Column("message", sa.Text(), nullable=False),
-        sa.Column("created_at", sa.Text(), nullable=False),
-        sa.PrimaryKeyConstraint("id"),
-    )
-    op.create_index(
-        "idx_pending_chat_messages_session",
-        "pending_chat_messages",
-        ["session_id", "id"],
-    )
+    if not sa.inspect(op.get_bind()).has_table("pending_chat_messages"):
+        op.create_table(
+            "pending_chat_messages",
+            sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
+            sa.Column("session_id", sa.Text(), nullable=False),
+            sa.Column("message", sa.Text(), nullable=False),
+            sa.Column("created_at", sa.Text(), nullable=False),
+            sa.PrimaryKeyConstraint("id"),
+        )
+        op.create_index(
+            "idx_pending_chat_messages_session",
+            "pending_chat_messages",
+            ["session_id", "id"],
+        )
     op.drop_index("idx_queued_chat_messages_session", table_name="queued_chat_messages")
     op.drop_table("queued_chat_messages")
     op.drop_table("session_message_queues")

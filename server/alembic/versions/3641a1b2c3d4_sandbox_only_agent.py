@@ -1,6 +1,4 @@
-"""Retire session and project execution-environment selection."""
-from alembic import op
-import sqlalchemy as sa
+"""Keep the retired session and project runtime tables."""
 
 revision = "3641a1b2c3d4"
 down_revision = "3626d4e5f6a7"
@@ -9,10 +7,8 @@ depends_on = None
 
 
 def upgrade() -> None:
-    tables = set(sa.inspect(op.get_bind()).get_table_names())
-    for table in ("agent_board_project_runtime", "session_runtime"):
-        if table in tables:
-            op.drop_table(table)
+    # Keep historical data available for the expand-only upgrade.
+    pass
 
 
 def downgrade() -> None:

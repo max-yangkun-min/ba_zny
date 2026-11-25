@@ -129,9 +129,12 @@ function makeClient(socket: QueueSocket, turns: TurnProjection[] = []): BladeCli
 
 /** 直接驱动 AgentSession 的假 runtime；需要时用 overrides 换掉单条通道。 */
 function makeRuntime(overrides: Partial<SessionRuntime> = {}): SessionRuntime {
+  const { emitWithAck = vi.fn(async () => ({})), ...rest } = overrides
   return {
     emitEvent: vi.fn(),
-    emitWithAck: vi.fn(async () => ({})),
+    emitWithAck: (event, data, timeout) => event === "session:subscribe"
+      ? Promise.resolve({ ok: true })
+      : emitWithAck(event, data, timeout),
     ensureConnected: vi.fn(),
     fetchTurnIndex: vi.fn(async (sessionId: string) => ({ sessionId, items: [] })),
     fetchTurnsPage: vi.fn(async () => ({
@@ -151,7 +154,7 @@ function makeRuntime(overrides: Partial<SessionRuntime> = {}): SessionRuntime {
       digest: "test",
     })),
     onDispose: vi.fn(() => true),
-    ...overrides,
+    ...rest,
   }
 }
 
@@ -576,6 +579,7 @@ describe("single send replay decisions", () => {
       ensureConnected() {},
       onDispose() { return () => {} },
       async emitWithAck(event: string, payload: Record<string, unknown>) {
+        if (event === "session:subscribe") return { ok: true }
         expect(event).toBe("chat:append")
         calls.push(JSON.parse(JSON.stringify(payload)))
         if (calls.length === 1) return { status: "decision_required", replay_mismatch: { actual_message: "new", expected_message: "old" } }
@@ -600,7 +604,7 @@ describe("single send replay decisions", () => {
 
   it("releases an unanswered decision locally without submitting a second input", async () => {
     const submit = vi.fn(async () => ({ status: "decision_required", replay_mismatch: { actual_message: "new", expected_message: "old" } }))
-    const session = new AgentSession("s1", { ensureConnected() {}, onDispose() { return () => {} }, emitWithAck: submit } as unknown as SessionRuntime, "connected")
+    const session = new AgentSession("s1", makeRuntime({ emitWithAck: submit }), "connected")
     const controller = new AbortController()
     session.on("replayMismatch", () => controller.abort(new Error("local timeout")))
     await expect(session.send("new", { requestId: "waiting", signal: controller.signal, queueWhenRunning: true })).rejects.toThrow("local timeout")

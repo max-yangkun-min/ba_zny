@@ -72,7 +72,7 @@ def test_unit_navigation_empty(migration_connection):
     raw = _seed(conn, [])
     _MIGRATION.upgrade()
     assert conn.exec_driver_sql("SELECT COUNT(*) FROM pack_install").scalar_one() == 0
-    assert _MIGRATION._preference(conn, _MIGRATION._KEY) is None
+    assert _MIGRATION._preference(conn, _MIGRATION._KEY) == raw
     assert _MIGRATION._preference(conn, _MIGRATION._BACKUP) == raw
     _MIGRATION.downgrade()
     assert _MIGRATION._preference(conn, _MIGRATION._KEY) == raw
@@ -102,11 +102,11 @@ def test_unit_navigation_migration(migration_connection):
         {"op": "move", "region": "nav", "target": "nav.factory", "after": "nav.apps"},
         {"op": "add", "region": "nav", "component": portal["id"], "after": "nav.factory"},
     ]
-    assert _MIGRATION._preference(conn, _MIGRATION._KEY) is None
+    assert _MIGRATION._preference(conn, _MIGRATION._KEY) == raw
     assert _MIGRATION._preference(conn, _MIGRATION._BACKUP) == raw
     assert conn.exec_driver_sql(
-        """SELECT user_id FROM user_preferences WHERE "key"='nav.runtime_config'"""
-    ).scalar_one() == "personal"
+        """SELECT user_id FROM user_preferences WHERE "key"='nav.runtime_config' ORDER BY user_id"""
+    ).scalars().all() == ["__platform__", "personal"]
     _MIGRATION.upgrade()
     _MIGRATION.downgrade()
     assert _MIGRATION._preference(conn, _MIGRATION._KEY) == raw
@@ -153,7 +153,7 @@ def test_unit_navigation_existing_unit(migration_connection, enabled):
     assert "right.phone" in new["locks"]["hidden"]
     assert new["layout"][-1] == original["layout"][-1]
     assert releases[1][1] == old_files
-    assert _MIGRATION._preference(conn, _MIGRATION._KEY) is None
+    assert _MIGRATION._preference(conn, _MIGRATION._KEY) == raw
     assert _MIGRATION._preference(conn, _MIGRATION._BACKUP) == raw
     _MIGRATION.downgrade()
     assert _MIGRATION._preference(conn, _MIGRATION._KEY) == raw
@@ -225,7 +225,7 @@ def test_site_visits_migration_with_existing_navigation(migration_connection, vi
         "user": "__platform__", "key": _SITE_VISITS_MIGRATION._KEY, "value": raw,
     })
     _SITE_VISITS_MIGRATION.upgrade()
-    assert _MIGRATION._preference(conn, _SITE_VISITS_MIGRATION._KEY) is None
+    assert _MIGRATION._preference(conn, _SITE_VISITS_MIGRATION._KEY) == raw
     assert _MIGRATION._preference(conn, _SITE_VISITS_MIGRATION._BACKUP) == raw
 
     installed = _MIGRATION._installation(conn)
@@ -269,3 +269,30 @@ def test_downgrade_restores_preferences_after_version_pruning(migration_connecti
         assert _MIGRATION._preference(conn, _MIGRATION._KEY) == navigation
     assert _MIGRATION._installation(conn).version == last_version
     assert not _MIGRATION._installation(conn).enabled
+
+
+@pytest.mark.parametrize("site_visits", [False, True], ids=["navigation", "site-visits"])
+def test_preference_conflict_keeps_both_values_and_reuses_converted_unit(migration_connection, caplog, site_visits):
+    conn = migration_connection
+    migration = _SITE_VISITS_MIGRATION if site_visits else _MIGRATION
+    raw = json.dumps({"visible": True} if site_visits else {"tabs": _TABS})
+    backup = json.dumps({"visible": False} if site_visits else {"tabs": []})
+    insert = sa.text('INSERT INTO user_preferences VALUES (:user, :key, :value)')
+    conn.execute(insert, {"user": "__platform__", "key": migration._KEY, "value": raw})
+    conn.execute(insert, {"user": "__platform__", "key": migration._BACKUP, "value": backup})
+
+    migration.upgrade()
+    migration.upgrade()
+    assert migration._BACKUP in caplog.text
+    assert _MIGRATION._preference(conn, migration._KEY) == raw
+    assert _MIGRATION._preference(conn, migration._BACKUP) == backup
+    assert conn.exec_driver_sql("SELECT COUNT(*) FROM pack_version").scalar_one() == 1
+    assert _MIGRATION._installation(conn).version == "1"
+
+    migration.downgrade()
+    assert _MIGRATION._preference(conn, migration._KEY) == raw
+    conn.execute(sa.text('DELETE FROM user_preferences WHERE user_id=:user AND "key"=:key'), {
+        "user": "__platform__", "key": migration._KEY,
+    })
+    migration.downgrade()
+    assert _MIGRATION._preference(conn, migration._KEY) == backup

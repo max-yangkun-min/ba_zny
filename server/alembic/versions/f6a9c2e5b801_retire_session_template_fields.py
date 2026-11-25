@@ -70,13 +70,10 @@ def upgrade() -> None:
             biz_role_id="default",
         )
     )
-    # Native DROP COLUMN avoids rebuilding the referenced sessions table and
-    # preserves its indexes, inbound foreign keys, and row identities on SQLite.
-    for name in _RETIRED_COLUMNS:
-        if name in columns:
-            op.drop_column("sessions", name)
 
 
 def downgrade() -> None:
+    columns = {column["name"] for column in sa.inspect(op.get_bind()).get_columns("sessions")}
     for name in _RETIRED_COLUMNS:
-        op.add_column("sessions", sa.Column(name, sa.Text(), nullable=True))
+        if name not in columns:
+            op.add_column("sessions", sa.Column(name, sa.Text(), nullable=True))

@@ -65,7 +65,7 @@ pnpm --filter @agent/personal-agent... install --frozen-lockfile
 pnpm --filter @agent/personal-agent dev
 ```
 
-打开 http://localhost:5173，登录后浏览器转交一次授权码，PA 后端换取凭据并加密保存。PA 主动连接 BA 的应用工具通道。配置从 [预览配置](deploy/config.preview.json) 起步，字段与默认值见 [config.ts](server/config.ts)；BA 地址须为浏览器和后端都可访问的根地址。
+打开 http://localhost:5173，登录后浏览器转交一次授权码，PA 后端换取凭据并加密保存。PA 主动连接 BA 的应用工具通道。本地开发默认连接 http://localhost:8020。部署时在配置中填写浏览器和 PA 后端都能访问的 BA 根地址，预览环境使用 [预览配置](deploy/config.preview.json)。字段见 [config.ts](server/config.ts)。
 
 数据按 BA 地址隔离，切回原 BA 可继续使用原数据。备份整个数据目录，保留 SQLite、附件和加密 key；单实例运行。切换与恢复见 [本轮交付记录](../../docs/specs/261102-pa-modular-redesign/validation.md)。
 

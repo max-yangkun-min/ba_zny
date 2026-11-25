@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +23,9 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/loop"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
+	"github.com/blade-hq/blade-agent/ba/internal/socketiogateway"
+	"github.com/gorilla/websocket"
+	"github.com/redis/go-redis/v9"
 )
 
 func dispatchFixture(t *testing.T) (*queueDispatcher, runner.HistoryWrites) {
@@ -511,10 +517,16 @@ func contextRequestName(request string) string {
 	return hex.EncodeToString(digest[:]) + ".json"
 }
 
-type queueDispatchModel struct{ calls int }
+type queueDispatchModel struct {
+	calls   int
+	onFirst func()
+}
 
 func (m *queueDispatchModel) Complete(context.Context, llm.Request, func(llm.DeltaEvent)) (llm.Message, error) {
 	m.calls++
+	if m.calls == 1 && m.onFirst != nil {
+		m.onFirst()
+	}
 	return llm.Message{Role: "assistant", Content: "completed"}, nil
 }
 
@@ -574,6 +586,159 @@ func TestQueueDispatchRecoveredDeliveryExecutesOnlyOnceInRealGoLoop(t *testing.T
 	snapshot, err := d.business.store.Snapshot(ctx, "s1")
 	if err != nil || len(snapshot.Items) != 0 {
 		t.Fatalf("receipt not settled: %+v %v", snapshot, err)
+	}
+}
+
+func TestLegacySocketAppendStartsIdleRunAndSteersIdenticalTextInThatRun(t *testing.T) {
+	d, writes := dispatchFixture(t)
+	ctx := context.Background()
+	d.business.access = func(_ context.Context, user, sid string) (string, error) {
+		if user == "u" && sid == "s1" {
+			return "owner", nil
+		}
+		return "", nil
+	}
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"generation": "test", "session": map[string]any{"user_id": "u"}})
+	}))
+	defer worker.Close()
+	gateway, err := socketiogateway.New(ctx, d.queue.Client.(*redis.Client).Options(), []string{worker.URL}, nil, func(context.Context, *http.Request) (socketiogateway.Identity, error) {
+		// Mirror real interactive browser JWT sessions, which set TrustedOwner=true.
+		return socketiogateway.Identity{UserID: "u", TrustedOwner: true}, nil
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gateway.Close()
+	handlers := d.business.handlers()
+	gateway.ConfigureBusiness(handlers)
+	server := httptest.NewServer(gateway.Handler())
+	defer server.Close()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/socket.io/?EIO=4&transport=websocket", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	read := func(prefix string) string {
+		t.Helper()
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		for {
+			_, value, err := conn.ReadMessage()
+			if err != nil {
+				t.Fatalf("waiting for %s: %v", prefix, err)
+			}
+			if strings.HasPrefix(string(value), prefix) {
+				return string(value)
+			}
+		}
+	}
+	send := func(frame string) {
+		t.Helper()
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read("0")
+	send(`40{"token":"verified"}`)
+	read("40")
+	for _, frame := range []string{
+		`42["chat:append",{"session_id":"s1","message":"hello","client_request_id":""}]`,
+		`42["chat:append",{"session_id":"s1","message":"hello","client_request_id":"  "}]`,
+		`42["chat:append",{"session_id":"s1","message":"hello","options":{}}]`,
+		`42["chat:append",{"session_id":"s1","message":"hello","attachments":[]}]`,
+		`42["chat:append",{"session_id":"other","message":"hello"}]`,
+	} {
+		send(frame)
+		errorFrame := read(`42["system:error",`)
+		if !strings.Contains(errorFrame, `"session_id":`) || !strings.Contains(errorFrame, `"message":`) {
+			t.Fatalf("undirected append error: %s", errorFrame)
+		}
+	}
+	legacyPayload := map[string]any{"session_id": "s1", "message": "hello"}
+	value, err := handlers["chat:append"](ctx, socketiogateway.Identity{UserID: "u"}, []any{legacyPayload})
+	if err != nil || value.(map[string]any)["status"] != "rejected" {
+		t.Fatalf("direct producer accepted missing ID: %v %v", value, err)
+	}
+	if snapshot, err := d.business.store.Snapshot(ctx, "s1"); err != nil || len(snapshot.Items) != 0 {
+		t.Fatalf("invalid input entered queue: %+v %v", snapshot, err)
+	}
+
+	// The published 2608 SDK emits this exact frame without an ACK callback.
+	const legacyFrame = `42["chat:append",{"session_id":"s1","message":"hello"}]`
+	// An ACK on the next ordered event makes preceding no-ACK processing observable.
+	barrier := func() {
+		send(`421["chat:queue:list",{"session_id":"s1"}]`)
+		read("431[")
+	}
+	send(legacyFrame)
+	barrier()
+	if err := d.dispatch(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	runs := pendingQueueRuns(t, d.queue)
+	if len(runs) != 1 || !strings.HasPrefix(runs[0].Input.ClientRequestID, "legacy-append-") {
+		t.Fatalf("idle append did not dispatch: %+v", runs)
+	}
+	firstID := runs[0].Input.ClientRequestID
+	runID := runs[0].RunID
+	model := &queueDispatchModel{onFirst: func() {
+		d.business.control = func(context.Context, string) (runnerControlState, error) {
+			return runnerControlState{Status: "running", Source: "runner", RunID: runID}, nil
+		}
+		send(legacyFrame)
+		const modernFrame = `422["chat:append",{"session_id":"s1","message":"with ID","client_request_id":"modern","options":{"queue_when_running":false}}]`
+		for range 2 {
+			send(modernFrame)
+			if ack := read("432["); !strings.Contains(ack, `"status":"accepted"`) {
+				t.Fatalf("modern append: %s", ack)
+			}
+		}
+		if err := d.dispatch(ctx, "s1"); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	engine := loop.Engine{Redis: d.queue, Workspace: writes.Workspace, RunnerID: "legacy", ServiceKey: d.key, UserLimit: 2, Model: model, Server: replayPublicServer{}, NewTools: func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (loop.Tool, error) {
+		return replayPublicTools{}, nil
+	}}
+	if err := d.queue.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := d.queue.ClaimNew(ctx, "legacy", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claims: %+v %v", claims, err)
+	}
+	if err := engine.Run(ctx, claims[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.business.reconcile(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	history, err := d.history(ctx, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumed := map[string]int{}
+	for _, entry := range history.ActiveBranchEntries() {
+		var message struct{ Role string }
+		_ = json.Unmarshal(entry.Message, &message)
+		if entry.Kind != "message" || message.Role != "user" {
+			continue
+		}
+		var request string
+		_ = json.Unmarshal(entry.Extra["client_request_id"], &request)
+		consumed[request]++
+	}
+	if len(consumed) != 3 || consumed[firstID] != 1 || consumed["modern"] != 1 || model.calls < 2 {
+		t.Fatalf("consumed inputs: %v", consumed)
+	}
+	for id, count := range consumed {
+		if (id != "modern" && !strings.HasPrefix(id, "legacy-append-")) || count != 1 {
+			t.Fatalf("unexpected input identity: %q (%d)", id, count)
+		}
+		receipt, err := d.business.store.Prepared(ctx, "s1", id)
+		if err != nil || receipt.Status != "accepted" || receipt.QueueStatus != chatqueue.Consumed || receipt.ExecutionID == nil || *receipt.ExecutionID != runID {
+			t.Fatalf("durable receipt %s: %+v %v", id, receipt, err)
+		}
 	}
 }
 

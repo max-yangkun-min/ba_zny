@@ -2223,6 +2223,7 @@ signal: AbortSignal | undefined
 thinkingOverride: boolean | undefined
 timeZone: string | undefined
 topicAssetRefs: TopicAssetRef[] | undefined
+waitForSubscription: boolean | undefined
 whatif: { from_step: number; quotes: Array<Record<string, unknown>>; deprecate_entry_ids: string[]; } | undefined
 ```
 

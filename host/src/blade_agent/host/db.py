@@ -44,6 +44,7 @@ _PG_MIGRATED: set[str] = set()
 _LOCK = threading.Lock()
 
 _PG_ALEMBIC_LOCK_KEY = 728313
+_PG_ALEMBIC_LOCK_TIMEOUT = "10s"
 PG_ADMIN_BOOTSTRAP_LOCK_KEY = 728314
 PG_PORT_POOL_LOCK_KEY = 728315
 PG_VIBE_PORT_LOCK_KEY = 728316
@@ -255,8 +256,34 @@ _GO_TABLES = {
 }
 
 
+_RETAINED_TABLES = {
+    "action_approval_events",
+    "agent_board_project_runtime",
+    "connector_approvals",
+    "pending_chat_messages",
+    "phone_devices",
+    "session_runtime",
+}
+_RETAINED_COLUMNS = {
+    "action_origins": {"private_read"},
+    "agent_board_task_run": {"cleaned_at", "cleanup_state", "cleanup_lease_until", "cleanup_attempts"},
+    "sessions": {"template_id", "primary_skill_id", "bound_skill_id", "entry_type"},
+}
+_RETAINED_INDEXES = {"agent_board_task_run": {"idx_agent_board_task_run_cleanup_state"}}
+
+
 def _include_schema_object(obj, name, type_, reflected, compare_to):
-    return not (type_ == "table" and name in _GO_TABLES)
+    if type_ == "table" and name in _GO_TABLES:
+        return False
+    if not reflected or compare_to is not None:
+        return True
+    if type_ == "table":
+        return name not in _RETAINED_TABLES
+    if type_ == "column":
+        return name not in _RETAINED_COLUMNS.get(obj.table.name, ())
+    if type_ == "index":
+        return name not in _RETAINED_INDEXES.get(obj.table.name, ())
+    return True
 
 
 def _missing_columns(differences) -> list[str]:
@@ -294,29 +321,45 @@ def _run_alembic_upgrade(url: str) -> None:
         command.upgrade(cfg, "head")
         return
 
-    heads = set(ScriptDirectory.from_config(cfg).get_heads())
-    lock_engine = create_engine(url, poolclass=NullPool)
+    heads = ScriptDirectory.from_config(cfg).get_heads()
+    engine = create_engine(url, poolclass=NullPool)
     try:
-        with lock_engine.connect() as conn:
-            if set(MigrationContext.configure(conn).get_current_heads()) == heads:
-                return
-            conn.execute(
-                sa.text("SELECT pg_advisory_lock(:k)"), {"k": _PG_ALEMBIC_LOCK_KEY}
-            )
-            conn.commit()
+        with engine.connect() as conn:
+            current_heads = None
+            phase = "revision lookup"
+            timeout = sa.text("SELECT set_config('lock_timeout', :timeout, true)")
+            settings = {"timeout": _PG_ALEMBIC_LOCK_TIMEOUT}
             try:
-                current_heads = set(MigrationContext.configure(conn).get_current_heads())
-                conn.rollback()  # Release the read transaction before Alembic runs DDL.
-                if current_heads != heads:
-                    command.upgrade(cfg, "head")
-            finally:
-                conn.execute(
-                    sa.text("SELECT pg_advisory_unlock(:k)"),
-                    {"k": _PG_ALEMBIC_LOCK_KEY},
+                with conn.begin():
+                    conn.execute(timeout, settings)
+                    current_heads = MigrationContext.configure(conn).get_current_heads()
+                    if set(current_heads) == set(heads):
+                        return
+                    phase = "advisory lock"
+                    logger.info(
+                        "Waiting for PostgreSQL migration advisory lock (timeout %s)",
+                        _PG_ALEMBIC_LOCK_TIMEOUT,
+                    )
+                    conn.execute(sa.text("SELECT pg_advisory_lock(:k)"), {"k": _PG_ALEMBIC_LOCK_KEY})
+                # The session lock stays held on this connection until NullPool closes it.
+                phase = "migration DDL"
+                with conn.begin():
+                    conn.execute(timeout, settings)
+                    current_heads = MigrationContext.configure(conn).get_current_heads()
+                    if set(current_heads) != set(heads):
+                        cfg.attributes["connection"] = conn
+                        command.upgrade(cfg, "head")
+            except sa.exc.DBAPIError as exc:
+                if getattr(exc.orig, "sqlstate", None) != "55P03":
+                    raise
+                message = (
+                    f"PostgreSQL {phase} timed out after {_PG_ALEMBIC_LOCK_TIMEOUT} "
+                    f"while upgrading from {current_heads!r} to {heads} (SQLSTATE 55P03)"
                 )
-                conn.commit()
+                logger.error("%s. Check competing sessions in pg_locks and pg_stat_activity.", message)
+                raise RuntimeError(message) from None
     finally:
-        lock_engine.dispose()
+        engine.dispose()
 
 
 def prepare_business_database(db_path: str | Path) -> None:

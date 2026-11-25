@@ -27,12 +27,13 @@ describe("声明式会话", () => {
   })
 
   it.each(["request", "shortcut", "profile", "connected", "declared"] as const)(
-    "%s 入口在不接受 initiator 的服务端仍能创建并读取会话", async (entry) => {
+    "%s 入口在不接受冗余默认字段的旧服务端仍能创建并读取会话", async (entry) => {
       const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         if (init?.method === "POST") {
           const body = JSON.parse(String(init.body))
-          if ("initiator" in body) return Response.json({ detail: [{
-            type: "extra_forbidden", loc: ["body", "initiator"], msg: "Extra inputs are not permitted",
+          const extra = ["initiator", "compaction_preference"].find((key) => key in body)
+          if (extra) return Response.json({ detail: [{
+            type: "extra_forbidden", loc: ["body", extra], msg: "Extra inputs are not permitted",
           }] }, { status: 422 })
           expect(body.intent).toBe("")
           return Response.json({ session_id: "s1" })
@@ -53,6 +54,22 @@ describe("声明式会话", () => {
 
       expect(sessionId).toBe("s1")
       expect(await client.sessions.getSession(sessionId)).toMatchObject({ id: sessionId })
+      expect(fetchImpl).toHaveBeenCalledTimes(2)
+    },
+  )
+
+  it.each([undefined, "default", "economical"] as const)(
+    "普通和声明式创建仅提交非默认压缩偏好 %s", async (preference) => {
+      const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const payload = JSON.parse(String(init?.body))
+        if (preference === "economical") expect(payload.compaction_preference).toBe("economical")
+        else expect(payload).not.toHaveProperty("compaction_preference")
+        return Response.json({ session_id: "s1" })
+      })
+      const client = new BladeClient({ baseUrl: "https://blade.example.com", fetchImpl })
+      vi.spyOn(client.sessions, "connect").mockResolvedValue({ sessionId: "s1" } as AgentSession)
+      await client.sessions.createSessionWithRequest({ compaction_preference: preference })
+      await client.sessions.create({ config: { compactionPreference: preference } })
       expect(fetchImpl).toHaveBeenCalledTimes(2)
     },
   )

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { BladeClient } from "../src/blade-client"
+import { HeadlessResource } from "../src/resources/headless"
 import type { TurnProjection } from "../src/schemas/projection"
 import type { ReplaySpeed, ReplayState } from "../src/schemas/session"
 import { AgentSession } from "../src/session/agent-session"
@@ -2073,7 +2074,9 @@ describe("AgentSession + SessionHub", () => {
   it("host command transport receives the same unified send for messages and answers", async () => {
     const socket = new FakeSocket()
     const client = makeClient(socket)
-    const transport = vi.fn(async () => ({ status: "ok", delivery: { status: "accepted", item_id: "host-one" } }))
+    const transport = vi.fn((event: string) => event === "chat:append"
+      ? Promise.resolve({ status: "ok", delivery: { status: "accepted", item_id: "host-one" } })
+      : undefined)
     ;(client.options as { commandTransport?: unknown }).commandTransport = transport
     const hub = new SessionHub(client)
     for (const answer of [undefined, { tool_call_id: "ask", answer: "继续" }]) {
@@ -2113,6 +2116,81 @@ describe("AgentSession + SessionHub", () => {
     await Promise.resolve()
     expect(socket.emittedEvents("chat:append")).toHaveLength(1)
     expect(socket.emittedEvents("chat:append")[0].data).toMatchObject({ client_request_id: "second", app_context: { route: "/second" } })
+  })
+
+  it.each([
+    [{}, "subscription_failed"],
+    [{ ok: false, code: "unsupported_event_format", message: "Unsupported log format" }, "unsupported_event_format"],
+    [{ ok: true, session_id: "other", is_running: true }, "subscription_failed"],
+  ] as const)("an unconfirmed first subscription blocks sends started by the setup hook", async (reply, code) => {
+    const socket = new FakeSocket()
+    socket.ackResponses["session:subscribe"] = reply
+    const hub = new SessionHub(makeClient(socket))
+    let sendFailure: Promise<unknown> | undefined
+    await expect(hub.connect("s1", {
+      setup: session => {
+        sendFailure = session.send("input", { requestId: "saved" }).catch(error => error)
+      },
+    })).rejects.toMatchObject({ code })
+    expect(await sendFailure).toMatchObject({ code })
+    expect(socket.emittedEvents("chat:append")).toHaveLength(0)
+    expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
+    expect(hub.peek("s1")).toBeUndefined()
+  })
+
+  it("headless preserves the subscription rejection without starting an execution", async () => {
+    const socket = new FakeSocket()
+    socket.ackResponses["session:subscribe"] = { ok: false, code: "access_denied", message: "Denied" }
+    const client = makeClient(socket)
+    Object.assign(client, { hub: new SessionHub(client) })
+    await expect(new HeadlessResource(client).runInSession("s1", "input")).rejects.toMatchObject({
+      code: "access_denied", message: "Denied",
+    })
+    expect(socket.emittedEvents("chat:append")).toHaveLength(0)
+    expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
+  })
+
+  it("waits for the pending reconnect subscription before first append", async () => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket))
+    const session = await hub.connect("s1")
+    socket.disconnect()
+    socket.fire("disconnect")
+    socket.deferAcks = true
+    socket.connect()
+    await vi.waitFor(() => expect(socket.emittedEvents("session:subscribe")).toHaveLength(2))
+    const sent = session.send("queued", { requestId: "one", queueWhenRunning: true })
+    expect(socket.emittedEvents("chat:append")).toHaveLength(0)
+    socket.deferAcks = false
+    socket.flushNextAck()
+    socket.flushNextAck()
+    await expect(sent).resolves.toMatchObject({ requestId: "one", status: "accepted", executionId: null })
+    expect(socket.emittedEvents("chat:append")).toHaveLength(1)
+    expect(socket.emittedEvents("session:subscribe")).toHaveLength(2)
+  })
+
+  it("durable producer recovers the original receipt after losing the append ACK during a failed rejoin", async () => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket))
+    const session = await hub.connect("s1")
+    socket.ackResponses["session:subscribe"] = {}
+    socket.ackErrors["chat:append"] = new Error("ACK lost after acceptance")
+    socket.ackResponses["chat:queue:request"] = { status: "accepted", item_id: "original", queue_status: "pending" }
+    socket.disconnect()
+    socket.fire("disconnect")
+    socket.connect()
+    const controller = new AbortController()
+    const pending = session.send("original", { requestId: "persisted", waitForSubscription: false, signal: controller.signal })
+    const failure = pending.catch(error => error)
+    await vi.waitFor(() => expect(socket.emittedEvents("chat:append")).toHaveLength(1))
+    controller.abort(new Error("recover from durable receipt"))
+    expect(await failure).toEqual(new Error("recover from durable receipt"))
+    await expect(session.getDelivery("persisted")).resolves.toMatchObject({
+      status: "accepted", requestId: "persisted", itemId: "original", executionId: null,
+    })
+    expect(socket.emittedEvents("chat:queue:request")[0]?.data).toMatchObject({ client_request_id: "persisted" })
+    expect(socket.emittedEvents("chat:append")[0]?.data).toMatchObject({ client_request_id: "persisted" })
+    expect(socket.emittedEvents("chat:append")).toHaveLength(1)
   })
 
   it("a missing old page cannot hide an explicit intent conflict behind a recovered receipt", async () => {

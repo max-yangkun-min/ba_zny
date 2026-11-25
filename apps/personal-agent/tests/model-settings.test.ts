@@ -107,7 +107,7 @@ test('主助手、worker、追加和内部回执统一使用运行时配置，�
       getState: () => ({ status: 'idle', isStreaming: false, queue: { items: [] }, messages: [] }),
       sessionId: id,
       getDelivery: async () => ({ status: 'not_found' }),
-      send: async (content: string, options: any) => { const {signal:_,requestId,...intent}=options; const request = {sessionId:id, requestId,content,options:intent}; requests.push(request); if (lost) throw new Error('回执丢失'); return { status: 'accepted', requestId: request.requestId }; },
+      send: async (content: string, options: any) => { const {signal:_,requestId,waitForSubscription,...intent}=options; assert.equal(waitForSubscription,false); const request = {sessionId:id, requestId,content,options:intent}; requests.push(request); if (lost) throw new Error('回执丢失'); return { status: 'accepted', requestId: request.requestId }; },
     })) as any;
     for (const owner of ['alice', 'bob']) {
       const main = s.store.main(owner);

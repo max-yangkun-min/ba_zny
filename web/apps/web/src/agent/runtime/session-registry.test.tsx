@@ -35,8 +35,10 @@ function fakeClient() {
     on: () => undefined,
     emit: (event: string, data: unknown) => emitted.push({ event, data }),
     timeout: () => ({
-      emit: (_event: string, _data: unknown, callback: (error: null, response: unknown) => void) =>
-        queueMicrotask(() => callback(null, { ok: true, is_running: false })),
+      emit: (event: string, data: unknown, callback: (error: null, response: unknown) => void) => {
+        emitted.push({ event, data })
+        queueMicrotask(() => callback(null, { ok: true, is_running: false }))
+      },
     }),
     connect: () => undefined,
     disconnect: () => undefined,

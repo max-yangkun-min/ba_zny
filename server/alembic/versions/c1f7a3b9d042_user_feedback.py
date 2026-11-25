@@ -12,16 +12,17 @@ depends_on = None
 
 
 def upgrade() -> None:
-    if not op.get_context().as_sql:
-        connection = op.get_bind()
-        # Legacy SQLite bootstrap creates all four tables and their indexes
-        # from current metadata before running the versioned migration chain.
-        if connection.dialect.name == "sqlite" and {
-            "feedback_thread", "feedback_message",
-            "feedback_attachment", "feedback_webhook",
-        } <= set(sa.inspect(connection).get_table_names()):
-            return
-    op.create_table(
+    inspector = None if op.get_context().as_sql else sa.inspect(op.get_bind())
+
+    def create_table(name, *columns):
+        if inspector is None or not inspector.has_table(name):
+            op.create_table(name, *columns)
+
+    def create_index(name, table, columns):
+        if inspector is None or name not in {index["name"] for index in inspector.get_indexes(table)}:
+            op.create_index(name, table, columns)
+
+    create_table(
         "feedback_thread",
         sa.Column("id", sa.Text(), nullable=False),
         sa.Column("user_id", sa.Text(), nullable=False),
@@ -36,13 +37,13 @@ def upgrade() -> None:
         sa.Column("updated_at", sa.Text(), nullable=False),
         sa.PrimaryKeyConstraint("id"),
     )
-    op.create_index(
+    create_index(
         "idx_feedback_thread_user", "feedback_thread", ["user_id", "created_at"]
     )
-    op.create_index(
+    create_index(
         "idx_feedback_thread_admin", "feedback_thread", ["status", "last_message_at"]
     )
-    op.create_table(
+    create_table(
         "feedback_message",
         sa.Column("id", sa.Text(), nullable=False),
         sa.Column("thread_id", sa.Text(), nullable=False),
@@ -54,10 +55,10 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["thread_id"], ["feedback_thread.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
     )
-    op.create_index(
+    create_index(
         "idx_feedback_message_thread", "feedback_message", ["thread_id", "created_at"]
     )
-    op.create_table(
+    create_table(
         "feedback_attachment",
         sa.Column("id", sa.Text(), nullable=False),
         sa.Column("thread_id", sa.Text(), nullable=False),
@@ -73,10 +74,10 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id"),
     )
-    op.create_index(
+    create_index(
         "idx_feedback_attachment_message", "feedback_attachment", ["message_id"]
     )
-    op.create_table(
+    create_table(
         "feedback_webhook",
         sa.Column("id", sa.Text(), nullable=False),
         sa.Column("label", sa.Text(), server_default="", nullable=False),

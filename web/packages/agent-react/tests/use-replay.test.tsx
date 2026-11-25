@@ -84,7 +84,8 @@ describe("useReplay", () => {
     const frames: Record<string, unknown>[] = []
     const session = new AgentSession("s1", {
       ensureConnected() {},
-      async emitWithAck(_event: string, payload: Record<string, unknown>) {
+      async emitWithAck(event: string, payload: Record<string, unknown>) {
+        if (event === "session:subscribe") return { ok: true }
         frames.push(payload)
         return frames.length === 1 ? {status:"decision_required",replay_mismatch:{actual_message:"新问题",expected_message:"原问题"}} : {status:"ok",delivery:{status:"accepted",item_id:"one"}}
       },

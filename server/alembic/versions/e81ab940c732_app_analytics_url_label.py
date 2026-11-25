@@ -10,15 +10,18 @@ depends_on = None
 
 
 def upgrade() -> None:
-    # Legacy SQLite bootstrap may create the table from current models before
-    # stamping its historical revision.
-    context = op.get_context()
-    if context.dialect.name == "sqlite" and not context.as_sql:
-        columns = sa.inspect(op.get_bind()).get_columns("app_analytics_apps")
-        if any(column["name"] == "url_label" for column in columns):
-            return
+    if not op.get_context().as_sql:
+        inspector = sa.inspect(op.get_bind())
+        if not inspector.has_table("app_analytics_apps"):
+            raise RuntimeError(f"{revision}: missing app_analytics_apps table")
+        for column in inspector.get_columns("app_analytics_apps"):
+            if column["name"] == "url_label":
+                if not isinstance(column["type"], sa.Text) or not column["nullable"]:
+                    raise RuntimeError(f"{revision}: app_analytics_apps.url_label must be nullable TEXT")
+                return
     op.add_column("app_analytics_apps", sa.Column("url_label", sa.Text(), nullable=True))
 
 
 def downgrade() -> None:
-    op.drop_column("app_analytics_apps", "url_label")
+    # The other release branch may still use this shared column.
+    pass

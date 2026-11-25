@@ -488,7 +488,7 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     session_solution_files: request.session_solution_files,
     solution_snapshot_session_id: request.solution_snapshot_session_id ?? null,
     compaction_ratio: request.compaction_ratio ?? null,
-    compaction_preference: request.compaction_preference ?? "default",
+    compaction_preference: request.compaction_preference === "default" ? undefined : request.compaction_preference,
     ...(request.chat_group_id ? { chat_group_id: request.chat_group_id } : {}),
   }
 }

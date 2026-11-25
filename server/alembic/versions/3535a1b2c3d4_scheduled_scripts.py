@@ -11,41 +11,52 @@ depends_on = None
 
 def upgrade() -> None:
     inspector = sa.inspect(op.get_bind())
-    if not {"scheduled_tasks", "scheduled_task_runs"} & set(inspector.get_table_names()):
+    tables = set(inspector.get_table_names())
+    for table, additions in (
+        ("scheduled_tasks", (
+            sa.Column("script", sa.Text(), nullable=True),
+            sa.Column("description", sa.Text(), nullable=False, server_default=""),
+            sa.Column("workdir", sa.Text(), nullable=False, server_default="/root"),
+            sa.Column("binding_json", sa.Text(), nullable=True),
+            sa.Column("deleted", sa.Boolean(), nullable=False, server_default=sa.false()),
+        )),
+        ("scheduled_task_runs", (
+            sa.Column("script_output", sa.Text(), nullable=False, server_default=""),
+            sa.Column("exit_code", sa.Integer(), nullable=True),
+            sa.Column("script_error", sa.Text(), nullable=True),
+            sa.Column("awakened", sa.Boolean(), nullable=False, server_default=sa.false()),
+        )),
+    ):
+        if table in tables:
+            columns = {column["name"] for column in inspector.get_columns(table)}
+            for column in additions:
+                if column.name not in columns:
+                    op.add_column(table, column)
+    if not {"scheduled_tasks", "scheduled_task_runs"} & tables:
         return
-    task_columns = {column["name"] for column in inspector.get_columns("scheduled_tasks")}
-    run_columns = {column["name"] for column in inspector.get_columns("scheduled_task_runs")}
-    for column in (
-        sa.Column("script", sa.Text(), nullable=True),
-        sa.Column("description", sa.Text(), nullable=False, server_default=""),
-        sa.Column("workdir", sa.Text(), nullable=False, server_default="/root"),
-        sa.Column("binding_json", sa.Text(), nullable=True),
-        sa.Column("deleted", sa.Boolean(), nullable=False, server_default=sa.false()),
-    ):
-        if column.name not in task_columns:
-            op.add_column("scheduled_tasks", column)
-    for column in (
-        sa.Column("script_output", sa.Text(), nullable=False, server_default=""),
-        sa.Column("exit_code", sa.Integer(), nullable=True),
-        sa.Column("script_error", sa.Text(), nullable=True),
-        sa.Column("awakened", sa.Boolean(), nullable=False, server_default=sa.false()),
-    ):
-        if column.name not in run_columns:
-            op.add_column("scheduled_task_runs", column)
-    if "scheduled_task_sessions" not in inspector.get_table_names():
+    if "scheduled_task_sessions" not in tables:
         op.create_table(
             "scheduled_task_sessions",
             sa.Column("session_id", sa.Text(), sa.ForeignKey("sessions.id", ondelete="CASCADE"), primary_key=True),
             sa.Column("task_id", sa.Text(), nullable=False),
             sa.Column("context_json", sa.Text(), nullable=False),
         )
+    if "scheduled_task_runs" not in tables:
+        return
+    # A session has one context. Use its most recent scheduled run, with
+    # the run ID as a stable tie-breaker, and keep any existing context.
     op.execute(sa.text("""
         INSERT INTO scheduled_task_sessions(session_id,task_id,context_json)
-        SELECT r.session_id,r.task_id,'{}' FROM scheduled_task_runs r
-        JOIN sessions s ON s.id=r.session_id
-        WHERE r.session_id IS NOT NULL
-          AND NOT EXISTS (SELECT 1 FROM scheduled_task_sessions st WHERE st.session_id=r.session_id)
-        GROUP BY r.session_id,r.task_id
+        SELECT ranked.session_id,ranked.task_id,'{}' FROM (
+            SELECT r.session_id,r.task_id,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY r.session_id ORDER BY r.triggered_at DESC, r.id DESC
+                   ) AS run_rank
+            FROM scheduled_task_runs r JOIN sessions s ON s.id=r.session_id
+        ) ranked
+        WHERE ranked.run_rank=1 AND NOT EXISTS (
+            SELECT 1 FROM scheduled_task_sessions st WHERE st.session_id=ranked.session_id
+        )
     """))
 
 

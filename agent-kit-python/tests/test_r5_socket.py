@@ -10,7 +10,7 @@ import pytest
 from blade_agent_kit._log_cursor import LogCursor
 from blade_agent_kit._socket import SocketClient
 from blade_agent_kit.client import BladeAgentClient
-from blade_agent_kit.errors import BladeChatError
+from blade_agent_kit.errors import BladeChatAcceptanceUnconfirmed, BladeChatError
 from blade_agent_kit.events import ChatEnd, SystemError
 from blade_agent_kit.headless import HeadlessError
 from blade_agent_kit.models import Session
@@ -31,6 +31,7 @@ class ControlledSocket:
         self.stop_sent = asyncio.Queue()
         self.auto_stop_ack = True
         self.stop_reply = None
+        self.subscribe_acks = {}
 
     def on(self, name, callback):
         self.handlers[name] = callback
@@ -50,6 +51,9 @@ class ControlledSocket:
             self.stop_sent.put_nowait(payload)
             if self.auto_stop_ack and callback is not None:
                 callback(self.stop_reply or {"status": "stopping", "chat_run_id": payload["chat_run_id"]})
+        elif name == "session:subscribe":
+            session_id = payload["session_id"]
+            callback(self.subscribe_acks.get(session_id, {"ok": True, "session_id": session_id}))
         elif callback:
             callback({"ok": True})
 
@@ -185,6 +189,109 @@ async def test_timeout_before_ack_never_sends_session_wide_stop(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("ack", "reason"), [
+    (None, "missing or invalid subscription acknowledgment"),
+    ([], "missing or invalid subscription acknowledgment"),
+    ({"ok": 1}, "missing or invalid subscription acknowledgment"),
+    ({"ok": False, "code": "access_denied", "message": "denied"}, r"denied \(access_denied\)"),
+    ({"ok": True, "session_id": "other"}, "missing or invalid subscription acknowledgment"),
+])
+async def test_subscription_requires_positive_ack_for_the_session(ack, reason):
+    client, fake = clients()
+    fake.subscribe_acks["s1"] = ack
+    with pytest.raises(BladeChatError, match=f"session:subscribe failed: {reason}"):
+        await client.chat("s1", "task").__aenter__()
+    assert [name for name, _ in fake.emits] == ["session:subscribe", "session:unsubscribe"]
+    assert not client._socket._subs and not client._socket._pending_chat_acks
+
+
+@pytest.mark.asyncio
+async def test_subscription_timeout_does_not_wait_for_or_stop_a_send(monkeypatch):
+    from blade_agent_kit import _socket
+
+    monkeypatch.setattr(_socket, "_ACK_TIMEOUT_SECONDS", 0.01)
+    client, fake = clients()
+    emit = fake.emit
+
+    async def lose_subscribe_ack(name, payload, callback=None):
+        await emit(name, payload, (lambda _: None) if name == "session:subscribe" else callback)
+
+    fake.emit = lose_subscribe_ack
+    with pytest.raises(TimeoutError):
+        await anext(client.chat("s1", "task"))
+    assert [name for name, _ in fake.emits] == ["session:subscribe", "session:unsubscribe"]
+    assert not client._socket._subs and not client._socket._pending_chat_acks
+
+
+@pytest.mark.asyncio
+async def test_restore_timeout_does_not_delay_a_healthy_session(monkeypatch):
+    from blade_agent_kit import _socket
+
+    monkeypatch.setattr(_socket, "_ACK_TIMEOUT_SECONDS", 0.05)
+    client, fake = clients()
+    first = client.chat("s1", "task")
+    second = client.chat("s2", "task")
+    await first.__aenter__()
+    await second.__aenter__()
+    emit = fake.emit
+    restored = asyncio.Event()
+
+    async def lose_first_resume(name, payload, callback=None):
+        if name == "session:subscribe" and payload.get("resume"):
+            if payload["session_id"] == "s1":
+                return
+            restored.set()
+        await emit(name, payload, callback)
+
+    fake.emit = lose_first_resume
+    reconnect = asyncio.create_task(client._socket._restore_subscriptions())
+    await asyncio.wait_for(restored.wait(), timeout=1)
+    assert not reconnect.done()
+    fake.end("s2", 1, "run-2")
+    assert isinstance(await anext(second), ChatEnd)
+    await reconnect
+    assert set(client._socket._subs) == {"s2"}
+    event = await anext(first)
+    assert isinstance(event, SystemError) and "session:subscribe timed out" in event.message
+    with pytest.raises(BladeChatError, match="session:subscribe timed out"):
+        await anext(first)
+    await second.close()
+    assert not fake.stops()
+
+
+@pytest.mark.asyncio
+async def test_subscription_failure_does_not_unsubscribe_an_active_same_session_chat():
+    client, fake = clients()
+    active = client.chat("s1", "first")
+    await active.__aenter__()
+    fake.subscribe_acks["s1"] = {}
+    with pytest.raises(BladeChatError, match="session:subscribe failed"):
+        await client.chat("s1", "second").__aenter__()
+    assert client._socket._subs["s1"] == {active}
+    assert not any(name == "session:unsubscribe" for name, _ in fake.emits)
+    fake.end("s1", 1, "run-1")
+    assert isinstance(await anext(active), ChatEnd)
+    await active.close()
+    assert len(fake.acks) == 1 and not fake.stops()
+
+
+@pytest.mark.asyncio
+async def test_headless_reports_unconfirmed_acceptance_separately():
+    client, fake = clients()
+    fake.auto_ack = False
+    client.create_session = AsyncMock(return_value=Session(id="s1", intent="", created_at="", raw={}))
+    task = asyncio.create_task(client.headless.run("task", timeout_secs=1))
+    await fake.sent.get()
+    fake.end("s1", 1, "unrelated-run")
+    fake.acks[0]({"status": "accepted"})
+    with pytest.raises(HeadlessError, match="may already have accepted") as failure:
+        await task
+    assert failure.value.detail["code"] == "acceptance_unconfirmed"
+    assert isinstance(failure.value.__cause__, BladeChatAcceptanceUnconfirmed)
+    assert len(fake.acks) == 1 and not fake.stops()
+
+
+@pytest.mark.asyncio
 async def test_rejected_or_malformed_ack_never_stops_an_unrelated_run():
     for reply in ({"status": "error", "message": "busy"}, {"status": "accepted"}):
         client, fake = clients()
@@ -232,9 +339,9 @@ async def test_empty_ack_does_not_adopt_unrelated_buffered_error(error):
     await fake.sent.get()
     fake.handlers["system:error"](error)
     fake.acks[0](None)
-    with pytest.raises(BladeChatError, match="acknowledgment missing chat_run_id"):
+    with pytest.raises(BladeChatAcceptanceUnconfirmed, match="acknowledgment missing chat_run_id"):
         await pending
-    assert stream._rejected and not stream._pending_lifecycle
+    assert not stream._rejected and not stream._pending_lifecycle
     assert not fake.stops()
 
 
@@ -251,9 +358,11 @@ async def test_nonempty_ack_is_not_replaced_by_buffered_validation_error(reply, 
     await fake.sent.get()
     fake.handlers["system:error"]({"session_id": "s1", "message": "buffered validation error"})
     fake.acks[0](reply)
-    with pytest.raises(BladeChatError, match=message):
+    rejected = reply["status"] == "error"
+    with pytest.raises(BladeChatError if rejected else BladeChatAcceptanceUnconfirmed, match=message):
         await pending
-    assert stream._rejected and not stream._pending_lifecycle
+    assert stream._rejected == rejected
+    assert not stream._pending_lifecycle
     assert not fake.stops()
 
 

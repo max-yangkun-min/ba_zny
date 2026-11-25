@@ -1,8 +1,4 @@
-"""Drop the retired board run cleanup fields.
-
-Revision ID: f274c19d0a82
-Revises: d4673b1c2d3e
-"""
+"""Keep the retired board run cleanup fields and index."""
 
 import sqlalchemy as sa
 from alembic import op
@@ -12,23 +8,14 @@ down_revision = "d4673b1c2d3e"
 branch_labels = None
 depends_on = None
 
+
 TABLE = "agent_board_task_run"
 INDEX = "idx_agent_board_task_run_cleanup_state"
 
 
 def upgrade() -> None:
-    inspector = sa.inspect(op.get_bind())
-    if not inspector.has_table(TABLE):
-        return
-
-    if any(index["name"] == INDEX for index in inspector.get_indexes(TABLE)):
-        op.drop_index(INDEX, table_name=TABLE)
-
-    columns = {column["name"] for column in inspector.get_columns(TABLE)}
-    # Native DROP COLUMN preserves the table referenced by board task events.
-    for name in ("cleaned_at", "cleanup_state", "cleanup_lease_until", "cleanup_attempts"):
-        if name in columns:
-            op.drop_column(TABLE, name)
+    # Keep historical data available for the expand-only upgrade.
+    pass
 
 
 def downgrade() -> None:

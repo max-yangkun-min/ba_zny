@@ -166,6 +166,13 @@ def _preference(conn, key):
     ), {"user": _PLATFORM, "key": key}).scalar_one_or_none()
 
 
+def _insert_preference(conn, key, value):
+    conn.execute(sa.text("""
+        INSERT INTO user_preferences(user_id,"key",value) VALUES (:user,:key,:value)
+        ON CONFLICT(user_id,"key") DO NOTHING
+    """), {"user": _PLATFORM, "key": key, "value": value})
+
+
 def _installation(conn):
     return conn.execute(sa.text("""
         SELECT i.version,i.enabled,v.manifest,v.files
@@ -204,6 +211,10 @@ def upgrade() -> None:
     raw = _preference(conn, _KEY)
     if raw is None:
         return
+    backup = _preference(conn, _BACKUP)
+    if backup is not None and backup != raw:
+        _LOG.warning("Keeping existing preference for user %s, key %s", _PLATFORM, _BACKUP)
+    _insert_preference(conn, _BACKUP, raw)
     manifest = _convert(raw)
     fingerprint = hashlib.sha256(raw.encode()).hexdigest()
     previous = json.loads(_preference(conn, _STATUS) or "{}")
@@ -216,6 +227,9 @@ def upgrade() -> None:
         del previous["resume"]
         _save_status(conn, previous)
         _LOG.info("Restored migrated unit selection %s", resume[0])
+    elif previous:
+        if resume or previous.get("source") != fingerprint:
+            _LOG.warning("Keeping existing migration status for user %s, key %s", _PLATFORM, _STATUS)
     elif manifest is not None:
         files = "{}"
         outcome = "created"
@@ -243,9 +257,6 @@ def upgrade() -> None:
             "source": fingerprint, "outcome": outcome, "version": version, "previous": _selection(existing),
         })
         _LOG.info("Legacy navigation migrated to unit version %s (%s)", version, outcome)
-    conn.execute(sa.text(
-        'UPDATE user_preferences SET "key"=:backup WHERE user_id=:user AND "key"=:key'
-    ), {"user": _PLATFORM, "key": _KEY, "backup": _BACKUP})
 
 
 def downgrade() -> None:
@@ -254,7 +265,8 @@ def downgrade() -> None:
     if raw is None:
         return
     status = json.loads(_preference(conn, _STATUS) or "{}")
-    if status and status["source"] == hashlib.sha256(raw.encode()).hexdigest():
+    source = _preference(conn, _KEY)
+    if status and status["source"] == hashlib.sha256((source if source is not None else raw).encode()).hexdigest():
         current = _installation(conn)
         if current and int(current.version) >= int(status["version"]):
             previous = status["previous"]
@@ -267,6 +279,4 @@ def downgrade() -> None:
                 status["resume"] = _selection(current)
                 _select_release(conn, *(previous or [None, False]))
                 _save_status(conn, status)
-    conn.execute(sa.text(
-        'UPDATE user_preferences SET "key"=:key WHERE user_id=:user AND "key"=:backup'
-    ), {"user": _PLATFORM, "key": _KEY, "backup": _BACKUP})
+    _insert_preference(conn, _KEY, raw)

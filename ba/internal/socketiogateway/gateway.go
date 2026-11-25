@@ -382,6 +382,19 @@ func frameSize(frame *packet.Packet) int64 {
 func (g *Gateway) dispatch(p *peer, sid, event string, args []any, ack socket.Ack) {
 	started := time.Now()
 	stage := "stopping"
+	legacyAppendError := func(value any) {
+		data, ok := value.(map[string]any)
+		if !ok || data["status"] == "ok" {
+			return
+		}
+		message, _ := data["message"].(string)
+		if message == "" {
+			message = "无法提交追加消息，请查看当前会话状态。"
+		}
+		_ = p.emit("system:error", map[string]any{
+			"session_id": sessionID(event, args), "message": message, "code": data["code"],
+		})
+	}
 	reply := func(v []any, err error) {
 		if err != nil {
 			g.logFailure(event, sid, sessionID(event, args), stage, started, err)
@@ -389,6 +402,8 @@ func (g *Gateway) dispatch(p *peer, sid, event string, args []any, ack socket.Ac
 		}
 		if ack != nil {
 			ack(v, nil)
+		} else if event == "chat:append" && p.socket != nil && len(v) > 0 {
+			legacyAppendError(v[0])
 		} else if err != nil {
 			_ = p.emit("system:error", v[0])
 		}
@@ -398,9 +413,7 @@ func (g *Gateway) dispatch(p *peer, sid, event string, args []any, ack socket.Ac
 		return
 	}
 	if id := sessioncap.SessionID(p.user); id != "" && !anonymousEventAllowed(event, args, id) {
-		if ack != nil {
-			ack([]any{map[string]any{"ok": false, "status": "error", "code": "access_denied", "message": "会话链接只允许访问对应的匿名会话"}}, nil)
-		}
+		reply([]any{map[string]any{"ok": false, "status": "error", "code": "access_denied", "message": "会话链接只允许访问对应的匿名会话"}}, nil)
 		return
 	}
 	stage = "admission"
@@ -421,7 +434,9 @@ func (g *Gateway) dispatch(p *peer, sid, event string, args []any, ack socket.Ac
 	}
 	ctx, cancel := context.WithTimeout(g.ctx, budget)
 	if handler := g.business[event]; handler != nil {
-
+		if event == "chat:append" && p.socket != nil {
+			ctx = context.WithValue(ctx, publicSocketEventKey{}, true)
+		}
 		stage = "business_handler"
 		value, err := handler(ctx, p.identity, args)
 		if !errors.Is(err, ErrPythonBusiness) {
@@ -431,7 +446,9 @@ func (g *Gateway) dispatch(p *peer, sid, event string, args []any, ack socket.Ac
 				var upstream *auth.UpstreamError
 				if errors.As(err, &upstream) && upstream.Status == http.StatusForbidden {
 					message := "证书校验失败：证书无效或已过期"
-					_ = p.emit("system:error", map[string]any{"session_id": sessionID(event, args), "message": message})
+					if event != "chat:append" || p.socket == nil || ack != nil {
+						_ = p.emit("system:error", map[string]any{"session_id": sessionID(event, args), "message": message})
+					}
 					reply([]any{map[string]any{"status": "error", "message": message}}, nil)
 					return
 				}

@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_BA_URL, dataDirFor, loadConfig } from '../server/config.js';
+import { dataDirFor, loadConfig } from '../server/config.js';
 import { Store } from '../server/store.js';
+
+const PREVIEW_BA_URL = 'https://agent.preview.bladeai.com.cn';
 
 function withConfig(config: unknown) {
   const directory = mkdtempSync(join(tmpdir(), 'pa-endpoint-'));
@@ -15,10 +17,10 @@ function withConfig(config: unknown) {
   try { return loadConfig(); } finally { process.argv.length = 0; process.argv.push(...previous); }
 }
 
-test('baUrl 决定 BA 地址，缺省回落到预览环境，且只保留 origin', () => {
+test('baUrl 决定 BA 地址，缺省连接本地开发 BA，且只保留 origin', () => {
   const configured = withConfig({ dataDir: '/tmp/pa-endpoint-data', baUrl: 'https://ba.example.test/some/path?x=1' });
   assert.equal(configured.baUrl, 'https://ba.example.test');
-  assert.equal(withConfig({ dataDir: '/tmp/pa-endpoint-data' }).baUrl, DEFAULT_BA_URL);
+  assert.equal(withConfig({ dataDir: '/tmp/pa-endpoint-data' }).baUrl, 'http://localhost:8020');
 });
 
 test('每个 BA 一份数据目录，按 host 命名并记录完整地址', () => {
@@ -58,19 +60,22 @@ test('切换 BA 使用另一份完全独立的数据，互不影响也不互相�
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
 
-test('升级时把默认 BA 的旧数据搬进新的按 host 目录，不重建空库', () => {
+test('显式使用预览 BA 时接续未标记的旧数据目录', () => {
   const base = mkdtempSync(join(tmpdir(), 'pa-endpoint-legacy-'));
   try {
     mkdirSync(base, { recursive: true });
     writeFileSync(join(base, 'assistant.sqlite'), 'legacy-db');
     writeFileSync(join(base, 'key'), 'legacy-key');
-    const config = { dataDir: base, baUrl: DEFAULT_BA_URL };
+    const local = withConfig({ dataDir: base });
+    assert.equal(local.dataDir, join(base, 'localhost:8020'));
+    assert.equal(readFileSync(join(base, 'assistant.sqlite'), 'utf8'), 'legacy-db');
+    const config = { dataDir: base, baUrl: PREVIEW_BA_URL };
     const previous = process.argv.slice();
     const filename = join(base, 'config.json'); writeFileSync(filename, JSON.stringify(config));
     process.argv.push(`--config=${filename}`);
     let loaded;
     try { loaded = loadConfig(); } finally { process.argv.length = 0; process.argv.push(...previous); }
-    assert.equal(loaded.dataDir, join(base, DEFAULT_BA_URL.replace('https://', '')));
+    assert.equal(loaded.dataDir, join(base, new URL(PREVIEW_BA_URL).host));
     assert.equal(readFileSync(join(loaded.dataDir, 'assistant.sqlite'), 'utf8'), 'legacy-db');
     assert.equal(readFileSync(join(loaded.dataDir, 'key'), 'utf8'), 'legacy-key');
     assert.equal(existsSync(join(base, 'assistant.sqlite')), false);
@@ -82,13 +87,13 @@ test('旧数据属于另一个 BA 时不搬动，留给运维处理', () => {
   try {
     writeFileSync(join(base, 'assistant.sqlite'), 'legacy-db');
     writeFileSync(join(base, 'endpoint'), 'https://old.ba.test\n');
-    const config = { dataDir: base, baUrl: DEFAULT_BA_URL };
+    const config = { dataDir: base, baUrl: PREVIEW_BA_URL };
     const previous = process.argv.slice();
     const filename = join(base, 'config.json'); writeFileSync(filename, JSON.stringify(config));
     process.argv.push(`--config=${filename}`);
     let loaded;
     try { loaded = loadConfig(); } finally { process.argv.length = 0; process.argv.push(...previous); }
-    assert.equal(loaded.dataDir, join(base, DEFAULT_BA_URL.replace('https://', '')));
+    assert.equal(loaded.dataDir, join(base, new URL(PREVIEW_BA_URL).host));
     assert.equal(existsSync(join(loaded.dataDir, 'assistant.sqlite')), false);
     assert.equal(readFileSync(join(base, 'assistant.sqlite'), 'utf8'), 'legacy-db');
   } finally { rmSync(base, { recursive: true, force: true }); }
@@ -100,8 +105,8 @@ test('中断的搬迁会在下次启动接完，不会留下空库配新 key', (
     writeFileSync(join(base, 'assistant.sqlite'), 'legacy-db');
     writeFileSync(join(base, 'key'), 'legacy-key');
     writeFileSync(join(base, 'files'), '');
-    mkdirSync(dataDirFor(base, DEFAULT_BA_URL), { recursive: true });
-    const config = { dataDir: base, baUrl: DEFAULT_BA_URL };
+    mkdirSync(dataDirFor(base, PREVIEW_BA_URL), { recursive: true });
+    const config = { dataDir: base, baUrl: PREVIEW_BA_URL };
     const previous = process.argv.slice();
     const filename = join(base, 'config.json'); writeFileSync(filename, JSON.stringify(config));
     process.argv.push(`--config=${filename}`);
@@ -116,11 +121,11 @@ test('中断的搬迁会在下次启动接完，不会留下空库配新 key', (
 test('已存在的按 host 目录不会被升级搬家覆盖', () => {
   const base = mkdtempSync(join(tmpdir(), 'pa-endpoint-settled-'));
   try {
-    const target = dataDirFor(base, DEFAULT_BA_URL);
+    const target = dataDirFor(base, PREVIEW_BA_URL);
     mkdirSync(target, { recursive: true });
     writeFileSync(join(target, 'assistant.sqlite'), 'current-db');
     writeFileSync(join(base, 'assistant.sqlite'), 'stale-db');
-    const config = { dataDir: base, baUrl: DEFAULT_BA_URL };
+    const config = { dataDir: base, baUrl: PREVIEW_BA_URL };
     const previous = process.argv.slice();
     const filename = join(base, 'config.json'); writeFileSync(filename, JSON.stringify(config));
     process.argv.push(`--config=${filename}`);

@@ -248,6 +248,39 @@ describe("状态订阅与 Hub 级事件", () => {
     expect(socket.emitted).toContainEqual({ event: "session:subscribe", data: { session_id: "bg-2", mode: "status", event_format: "log" } })
   })
 
+  it("分别报告单项和部分批量订阅失败，保持运行事件独立", async () => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket).client)
+    const failed = vi.fn()
+    const ended = vi.fn()
+    const runError = vi.fn()
+    hub.on("statusSubscriptionError", failed)
+    hub.on("runEnded", ended)
+    hub.on("runError", runError)
+    socket.ackResponses["session:subscribe"] = {}
+    hub.watchStatus("denied")
+    await settle()
+    expect(failed).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "denied", code: "subscription_failed" }))
+    socket.ackResponses["session:subscribe"] = { ok: true }
+    hub.watchStatus("running")
+    hub.watchStatus("omitted")
+    await settle()
+    failed.mockClear()
+    socket.ackResponses["session:subscribe_batch"] = { ok: true, results: [
+      { ok: true, session_id: "running", is_running: true },
+      { ok: false, session_id: "denied", code: "access_denied", message: "denied" },
+    ] }
+    socket.fire("connect")
+    await settle()
+    expect(failed.mock.calls.map(([event]) => [event.sessionId, event.code])).toEqual([
+      ["denied", "access_denied"], ["omitted", "subscription_failed"],
+    ])
+    expect(ended).not.toHaveBeenCalled()
+    expect(runError).not.toHaveBeenCalled()
+    socket.fire("chat:end", { session_id: "running", status: "completed" })
+    expect(ended).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "running" }))
+  })
+
   it("完整订阅的会话释放后，若仍有状态订阅则补回状态房间", async () => {
     const socket = new FakeSocket()
     const hub = new SessionHub(makeClient(socket).client)

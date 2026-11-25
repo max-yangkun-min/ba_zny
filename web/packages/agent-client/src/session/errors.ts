@@ -1,3 +1,5 @@
+import { isRecord } from "../shared/type-guards"
+
 /**
  * 一次会话操作的失败。
  *
@@ -12,4 +14,15 @@ export class AgentSessionError extends Error {
     super(message)
     this.code = code
   }
+}
+
+export function subscriptionError(response: unknown, sessionId: string): AgentSessionError | undefined {
+  if (isRecord(response) && response.ok === true &&
+    (!("session_id" in response) || response.session_id === sessionId)) return undefined
+  const data = isRecord(response) ? response : {}
+  return new AgentSessionError(
+    (typeof data.message === "string" && data.message) ||
+      (typeof data.error === "string" && data.error) || "Session subscription failed",
+    typeof data.code === "string" ? data.code : "subscription_failed",
+  )
 }

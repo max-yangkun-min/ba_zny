@@ -61,7 +61,7 @@ import {
   type ConnectionStatus,
   type SessionState,
 } from "./state"
-import { AgentSessionError } from "./errors"
+import { AgentSessionError, subscriptionError } from "./errors"
 import { isWorkflowEvent } from "./workflow"
 
 /** SessionHub 注入给 AgentSession 的运行时依赖（socket 收发 + REST 补数）。 */
@@ -158,6 +158,8 @@ export interface SendOptions {
   requestId?: string
   /** Stops local waiting only; never serialized or treated as a BA rejection. */
   signal?: AbortSignal
+  /** Set to false for a durable producer that recovers execution independently of the live stream. */
+  waitForSubscription?: boolean
   headless?: boolean
   outputSchema?: Record<string, unknown>
 
@@ -752,7 +754,7 @@ export class AgentSession {
    */
   async send(content: MessageContent, options: SendOptions = {}): Promise<DeliveryReceipt> {
     if (this.disposed) throw new AgentSessionError("会话已关闭，原输入保留待恢复。", "session_disposed")
-    const { signal: callerSignal, ...explicitOptions } = options
+    const { signal: callerSignal, waitForSubscription = true, ...explicitOptions } = options
     const saved = JSON.parse(JSON.stringify({ content, options: explicitOptions })) as { content: MessageContent; options: SendOptions }
     const requestId = saved.options.requestId ?? createClientRequestId()
     const controller = new AbortController()
@@ -798,6 +800,12 @@ export class AgentSession {
         queue_priority: intent.queuePriority, release_native_wait: intent.releaseNativeWait, batch_key: intent.batchKey,
         input_kind: intent.inputKind, received_at: intent.receivedAt, time_zone: intent.timeZone,
       })) as Record<string, unknown>
+      if (controller.signal.aborted) throw controller.signal.reason
+      if (waitForSubscription) {
+        this.runtime.ensureConnected()
+        await this.awaitSubmission(this.ensureJoined(), controller.signal)
+        if (!this.joined) throw new AgentSessionError("Session subscription was interrupted", "subscription_failed")
+      }
       let attempt = 0
       let replayResolution: "keep_replay" | "continue_replay" | undefined
       while (true) {
@@ -1113,6 +1121,10 @@ export class AgentSession {
 
   _setConnection(connection: ConnectionStatus): void {
     if (this.state.connection === connection) return
+    if (connection === "disconnected" || connection === "reconnecting") {
+      this.joined = false
+      this.joinPending = null
+    }
     this.update((s) => ({ ...s, connection }))
   }
 
@@ -1133,9 +1145,9 @@ export class AgentSession {
     const reconnectLiveRevision = this.liveRevision
     const reconnectModeRevision = this.modeRevision
     const commandRecoveryGeneration = this.beginCommandRecovery()
+    this.joined = false
     return this.enqueueSubscription(async () => {
       this.joined = false
-      this.joinPending = null
       try {
         this.subscriptionReplaySource = "reconnect_replay"
         try {
@@ -2194,20 +2206,17 @@ export class AgentSession {
         5_000,
       )
       .then((response) => {
-        if (response && response.ok === false) {
-          throw new AgentSessionError(
-            typeof response.message === "string" && response.message
-              ? response.message
-              : "Session subscription failed",
-            typeof response.code === "string" ? response.code : undefined,
-          )
+        if (this.joinPending !== join || this.disposed) {
+          throw new AgentSessionError("Session subscription was interrupted", "subscription_failed")
         }
+        const error = subscriptionError(response, this.sessionId)
+        if (error) throw error
         this.joined = true
         this.joinedStreamTokens = streamTokens
         this._applyRunningState(Boolean(response?.is_running), liveRevisionBoundary)
       })
       .finally(() => {
-        this.joinPending = null
+        if (this.joinPending === join) this.joinPending = null
       })
 
     this.joinPending = join

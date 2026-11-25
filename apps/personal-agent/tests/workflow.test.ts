@@ -1116,7 +1116,7 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
     const session = {
       sessionId: 'main-ba', getState: () => ({ messages: [], askAnswers: {}, queue: { paused: false, items: [] } }),
       getDelivery: async () => ({ status: 'not_found' }),
-      send: async (content: string, options: any = {}) => { const { signal: _signal, requestId, ...intent } = options; const request = { sessionId: 'main-ba', requestId, content, options: intent };
+      send: async (content: string, options: any = {}) => { const { signal: _signal, requestId, waitForSubscription, ...intent } = options; assert.equal(waitForSubscription, false); const request = { sessionId: 'main-ba', requestId, content, options: intent };
         const saved = JSON.parse(s.store.get<any>('SELECT payload FROM commands WHERE id=?', commandId)!.payload);
         assert.deepEqual(saved.prepared, request);
         assert.equal(request.content, '任务已完成');
