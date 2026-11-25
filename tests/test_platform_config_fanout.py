@@ -32,7 +32,7 @@ from blade_agent.host.llm.model_capabilities import (
     mark_model_text_only,
 )
 from blade_agent.host.tool_host import WebAccessConfig
-from blade_agent.server import deps, platform_config_fanout
+from blade_agent.server import deps, platform_config_fanout, service_auth
 from blade_agent.server.http_admission import (
     PLATFORM_CONFIG_RELOAD_PATH,
     request_class,
@@ -42,6 +42,7 @@ from blade_agent.server.model_catalog import ModelCatalogService
 from blade_agent.server.platform_config_fanout import (
     PLATFORM_CONFIG_KINDS,
     RELOAD_PATH,
+    VisionResetTarget,
     apply_reload,
     config_apply_lock,
     fanout_enabled,
@@ -50,8 +51,13 @@ from blade_agent.server.platform_config_fanout import (
 )
 from blade_agent.server.routes import (
     admin_model_config,
+    admin_model_probe,
     admin_sandbox_limits,
     admin_web_access,
+)
+from blade_agent.server.routes.user_model_config import (
+    USER_MODEL_CONFIG_PREFIX,
+    build_user_app,
 )
 from blade_agent.server.runtime_model_config import RuntimeModelSettingsStore
 from blade_agent.server.runtime_sandbox_limits import RuntimeSandboxLimitsStore
@@ -319,7 +325,7 @@ def test_concurrent_reloads_never_apply_a_stale_snapshot(
 
 def test_reload_rejects_an_unlisted_kind() -> None:
     """handler 照着类别去调 Engine 的 apply_*，不设白名单就成了任意配置重放入口。"""
-    assert PLATFORM_CONFIG_KINDS == {"model", "sandbox_limits", "web_access"}
+    assert PLATFORM_CONFIG_KINDS == {"model", "sandbox_limits", "web_access", "vision"}
     with pytest.raises(ValueError):
         apply_reload("anything_else")  # type: ignore[arg-type]
 
@@ -613,3 +619,125 @@ def test_model_config_save_notifies_the_other_workers(
 
     assert response.status_code == 200
     assert [body for _, body in posted] == [{"kind": "model"}]
+
+
+def test_publish_vision_resets_carries_only_the_affected_pairs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """用户保存后，其余 worker 要清掉同一对 epoch，否则旧结论继续生效。"""
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
+    monkeypatch.setenv("BLADE_AGENT_SERVICE_URL", "http://127.0.0.1:18020")
+    posted = _Posted()
+    posted.install(monkeypatch)
+
+    publish_reload(
+        "vision",
+        vision_targets=[
+            VisionResetTarget(base_url="https://provider.example/v1", model="vision-chat")
+        ],
+    )
+
+    assert posted == [
+        (
+            "http://127.0.0.1:18022/internal/platform-config/reload",
+            {
+                "kind": "vision",
+                "vision_targets": [
+                    {"base_url": "https://provider.example/v1", "model": "vision-chat"}
+                ],
+            },
+        )
+    ]
+
+
+def test_vision_reload_clears_only_the_listed_pairs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
+    mark_model_text_only("https://provider.example/v1", "vision-chat")
+    mark_model_text_only("https://provider.example/v1", "other-chat")
+
+    apply_reload(
+        "vision",
+        vision_targets=[
+            VisionResetTarget(base_url="https://provider.example/v1", model="vision-chat")
+        ],
+    )
+
+    assert is_model_marked_text_only("https://provider.example/v1", "vision-chat") is False
+    assert is_model_marked_text_only("https://provider.example/v1", "other-chat") is True
+
+
+def test_user_model_save_notifies_peers_about_cleared_vision_marks(
+    monkeypatch: pytest.MonkeyPatch, user_db: UserDB
+) -> None:
+    """用户改图片策略后，其他 worker 的旧 epoch 也必须失效。"""
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
+    monkeypatch.setenv("BLADE_AGENT_SERVICE_URL", "http://127.0.0.1:18020")
+    monkeypatch.setattr(service_auth, "_load_or_create_key", lambda: b"s" * 32)
+    posted = _Posted()
+    posted.install(monkeypatch)
+    startup = EngineConfig(model="startup-model", base_url="")
+    store = RuntimeModelSettingsStore(user_db)
+    sub = build_user_app(admin_model_config.router, admin_model_probe.router)
+    sub.dependency_overrides[deps.get_current_auth] = lambda: _auth("alice")
+    sub.dependency_overrides[deps.get_user_db] = lambda: user_db
+    sub.dependency_overrides[deps.get_engine] = lambda: SimpleNamespace(_config=startup)
+    sub.dependency_overrides[deps.get_runtime_model_config_store] = lambda: store
+    sub.dependency_overrides[deps.get_model_catalog_service] = lambda: ModelCatalogService()
+    sub.dependency_overrides[deps.get_startup_model_config] = lambda: startup
+    app = FastAPI()
+    app.mount(USER_MODEL_CONFIG_PREFIX, sub)
+    client = TestClient(app)
+    base_url = "https://provider.example/v1"
+
+    created = client.post(
+        f"{USER_MODEL_CONFIG_PREFIX}/providers",
+        json={
+            "name": "alice-service",
+            "headers": {},
+            "enabled": True,
+            "service": {
+                "base_url": base_url,
+                "api_key": "sk-personal",
+                "thinking_request_format": "auto",
+                "auth_mode": "fixed_key",
+            },
+            "models": [
+                {
+                    "id": "vision-chat",
+                    "display_name": "vision-chat",
+                    "enabled": True,
+                    "context_window": 32000,
+                    "supports_vision": True,
+                }
+            ],
+        },
+    )
+    assert created.status_code == 200
+    model = next(
+        item for item in created.json()["items"] if item["model"]["id"] == "vision-chat"
+    )
+    posted.clear()
+
+    saved = client.put(
+        f"{USER_MODEL_CONFIG_PREFIX}/models/{model['id']}",
+        json={
+            "model": {
+                "id": "vision-chat",
+                "provider_id": model["provider_id"],
+                "display_name": "vision-chat",
+                "enabled": True,
+                "context_window": 32000,
+                "supports_vision": False,
+            }
+        },
+    )
+
+    assert saved.status_code == 200
+    assert [body for _, body in posted] == [
+        {
+            "kind": "vision",
+            "vision_targets": [{"base_url": base_url, "model": "vision-chat"}],
+        }
+    ]

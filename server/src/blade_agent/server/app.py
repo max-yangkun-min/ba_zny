@@ -1070,7 +1070,11 @@ def create_app(
         收到后不再往外转：源头那一跳已经发给了全部 worker。
         """
         try:
-            await asyncio.to_thread(apply_platform_config_reload, payload.kind)
+            await asyncio.to_thread(
+                apply_platform_config_reload,
+                payload.kind,
+                vision_targets=payload.vision_targets,
+            )
         except Exception:
             logger.warning(
                 "platform config reload failed: kind=%s", payload.kind, exc_info=True

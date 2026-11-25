@@ -298,3 +298,109 @@ def test_credentials_are_looked_up_by_provider_not_model_route_id():
     assert personal_models.provider_id_of("provider-1::chat-large") == "provider-1"
     # A route id from the platform's own provider has no separator.
     assert personal_models.provider_id_of("deepseek-flash") == "deepseek-flash"
+
+
+def test_personal_profile_does_not_inherit_platform_vision_policy(monkeypatch, tmp_path):
+    """A user's own service keeps its image policy independent of the platform.
+
+    ``SUPPORTS_VISION=false`` describes the platform's default service. Inheriting
+    it made every personal model text-only even when the user configured a vision
+    model, while the picker (fed by the provider catalogue/override) still showed
+    image support.
+    """
+    from blade_agent.host.llm.config import EngineConfig
+    from blade_agent.server.auth import UserDB
+    from blade_agent.server.runtime_model_config import (
+        RuntimeModelOverride,
+        RuntimeModelSettings,
+        RuntimeModelSettingsStore,
+        RuntimeProviderSpec,
+    )
+    from blade_agent.server.routes.internal_runner import _runner_provider
+
+    monkeypatch.setenv("SUPPORTS_VISION", "false")
+    monkeypatch.setenv("TOOL_RESULT_IMAGE_MODE", "disabled")
+    monkeypatch.setattr(service_auth, "_load_or_create_key", lambda: b"s" * 32)
+    store = RuntimeModelSettingsStore(UserDB(tmp_path / "personal.db"))
+    service = EngineConfig(
+        model="chat",
+        base_url="https://model.example/v1",
+        supports_vision=False,
+        tool_result_image_mode="disabled",
+    )
+    store.bound_to("alice").save_settings(
+        RuntimeModelSettings(
+            service_config=service,
+            auth_mode="fixed_key",
+            active_provider_id="provider-1",
+            providers=(
+                RuntimeProviderSpec(
+                    id="provider-1",
+                    name="alice-service",
+                    service_config=service,
+                    auth_mode="fixed_key",
+                    encrypted_api_key=personal_models.encrypt_key("alice", "provider-1", "secret"),
+                ),
+            ),
+            model_overrides=(
+                RuntimeModelOverride(
+                    model_id="chat",
+                    config_id=MODEL_ID,
+                    provider_id="provider-1",
+                    context_window=32000,
+                ),
+            ),
+        )
+    )
+    monkeypatch.setattr(deps, "get_runtime_model_config_store", lambda: store)
+
+    profile = personal_models.resolve_profile("alice", MODEL_ID)
+
+    assert profile.supports_vision is True
+    assert profile.tool_result_image_mode == "user_message"
+    assert _runner_provider(profile)["supports_vision"] is True
+
+
+def test_personal_profile_keeps_an_explicit_text_only_choice(monkeypatch, tmp_path):
+    from blade_agent.host.llm.config import EngineConfig
+    from blade_agent.server.auth import UserDB
+    from blade_agent.server.runtime_model_config import (
+        RuntimeModelOverride,
+        RuntimeModelSettings,
+        RuntimeModelSettingsStore,
+        RuntimeProviderSpec,
+    )
+
+    monkeypatch.setattr(service_auth, "_load_or_create_key", lambda: b"s" * 32)
+    store = RuntimeModelSettingsStore(UserDB(tmp_path / "personal.db"))
+    service = EngineConfig(model="chat", base_url="https://model.example/v1")
+    store.bound_to("alice").save_settings(
+        RuntimeModelSettings(
+            service_config=service,
+            auth_mode="fixed_key",
+            active_provider_id="provider-1",
+            providers=(
+                RuntimeProviderSpec(
+                    id="provider-1",
+                    name="alice-service",
+                    service_config=service,
+                    auth_mode="fixed_key",
+                    encrypted_api_key=personal_models.encrypt_key("alice", "provider-1", "secret"),
+                ),
+            ),
+            model_overrides=(
+                RuntimeModelOverride(
+                    model_id="chat",
+                    config_id=MODEL_ID,
+                    provider_id="provider-1",
+                    context_window=32000,
+                    supports_vision=False,
+                ),
+            ),
+        )
+    )
+    monkeypatch.setattr(deps, "get_runtime_model_config_store", lambda: store)
+
+    profile = personal_models.resolve_profile("alice", MODEL_ID)
+
+    assert profile.supports_vision is False

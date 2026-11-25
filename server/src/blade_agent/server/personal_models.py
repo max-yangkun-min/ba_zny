@@ -12,6 +12,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from blade_agent.host.llm.config import LLMProfile
 
 from . import deps, service_auth
+from .runtime_model_config import personal_service_baseline
 
 AUTH_MODE = "personal_key"
 UNAVAILABLE = "个人模型不可用，请重新选择"
@@ -69,9 +70,7 @@ def _saved_settings(user_id: str) -> Any:
     cached = _SETTINGS_CACHE.get((user_id, raw))
     if cached is not None:
         return cached
-    from blade_agent.host.llm.config import EngineConfig
-
-    settings = store.load_settings(EngineConfig())
+    settings = store.load_settings(personal_service_baseline())
     if len(_SETTINGS_CACHE) > 256:
         _SETTINGS_CACHE.clear()
     _SETTINGS_CACHE[(user_id, raw)] = settings

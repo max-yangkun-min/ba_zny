@@ -33,10 +33,11 @@ import threading
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from collections.abc import Sequence
 from typing import Literal, get_args
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .http_admission import worker_count
 from .internal_http import internal_client
@@ -46,8 +47,20 @@ logger = logging.getLogger(__name__)
 
 RELOAD_PATH = "/internal/platform-config/reload"
 
-PlatformConfigKind = Literal["model", "sandbox_limits", "web_access"]
+PlatformConfigKind = Literal["model", "sandbox_limits", "web_access", "vision"]
 PLATFORM_CONFIG_KINDS: frozenset[str] = frozenset(get_args(PlatformConfigKind))
+
+
+class VisionResetTarget(BaseModel):
+    """一对待清除的 endpoint+model 文本-only 标记。
+
+    这不是配置值：接收方只用它调用 ``clear_model_text_only_override``，不能借它
+    注入配置。用户保存模型后，处理保存的 worker 之外还有别的 worker 持有自己的
+    epoch；不同步清除的话，被分到旧 worker 的会话会继续按旧结论拒图，直到重启。
+    """
+
+    base_url: str
+    model: str
 
 
 class PlatformConfigReloadPayload(BaseModel):
@@ -59,6 +72,7 @@ class PlatformConfigReloadPayload(BaseModel):
     """
 
     kind: PlatformConfigKind
+    vision_targets: list[VisionResetTarget] = Field(default_factory=list)
 
 _RELOAD_TIMEOUT_SECONDS = 5.0
 
@@ -91,7 +105,11 @@ def peer_service_urls() -> list[str]:
     return [url for url in urls if url != own]
 
 
-def publish_reload(kind: PlatformConfigKind) -> None:
+def publish_reload(
+    kind: PlatformConfigKind,
+    *,
+    vision_targets: Sequence[VisionResetTarget] = (),
+) -> None:
     """告诉其他 worker 这一类配置变了，让它们各自回库里重新加载。
 
     同步实现是有意的：三个调用点都是同步的管理路由，FastAPI 把它们放在线程池里
@@ -114,18 +132,23 @@ def publish_reload(kind: PlatformConfigKind) -> None:
     with internal_client(timeout=_RELOAD_TIMEOUT_SECONDS) as client:
         with ThreadPoolExecutor(max_workers=len(targets)) as pool:
             # httpx.Client 是线程安全的，可以共用一个连接池。
-            for _ in pool.map(lambda url: _deliver(client, url, kind), targets):
+            payload = {"kind": kind}
+            if vision_targets:
+                payload["vision_targets"] = [
+                    target.model_dump() for target in vision_targets
+                ]
+            for _ in pool.map(lambda url: _deliver(client, url, payload), targets):
                 pass
 
 
-def _deliver(client: httpx.Client, url: str, kind: PlatformConfigKind) -> None:
+def _deliver(client: httpx.Client, url: str, payload: dict[str, object]) -> None:
     """投一个目标。失败只记日志——见模块开头"不重试、不抛异常"。"""
     try:
-        response = client.post(f"{url}{RELOAD_PATH}", json={"kind": kind})
+        response = client.post(f"{url}{RELOAD_PATH}", json=payload)
     except httpx.HTTPError as exc:
         logger.warning(
             "platform config reload delivery failed: kind=%s target=%s error=%s",
-            kind,
+            payload.get("kind"),
             url,
             exc,
         )
@@ -133,7 +156,7 @@ def _deliver(client: httpx.Client, url: str, kind: PlatformConfigKind) -> None:
     if response.status_code != 200:
         logger.warning(
             "platform config reload rejected: kind=%s target=%s status=%s",
-            kind,
+            payload.get("kind"),
             url,
             response.status_code,
         )
@@ -159,7 +182,11 @@ def config_apply_lock(kind: PlatformConfigKind) -> Iterator[None]:
         yield
 
 
-def apply_reload(kind: PlatformConfigKind) -> None:
+def apply_reload(
+    kind: PlatformConfigKind,
+    *,
+    vision_targets: Sequence[VisionResetTarget] = (),
+) -> None:
     """在本进程重新加载一类配置并装进 Engine。
 
     收到之后不再往外转：源头那一跳已经发给了全部 worker，再转一次会放大成 N²。
@@ -169,8 +196,18 @@ def apply_reload(kind: PlatformConfigKind) -> None:
             _reload_model_config()
         elif kind == "sandbox_limits":
             _reload_sandbox_limits()
+        elif kind == "vision":
+            _apply_vision_resets(vision_targets)
         else:
             _reload_web_access()
+
+
+def _apply_vision_resets(targets: Sequence[VisionResetTarget]) -> None:
+    """清除本 worker 对这几对 endpoint+model 的文本-only 标记。"""
+    from blade_agent.host.llm.model_capabilities import clear_model_text_only_override
+
+    for target in targets:
+        clear_model_text_only_override(target.base_url, target.model)
 
 
 def _reload_model_config() -> None:

@@ -383,7 +383,14 @@ def _profile_supports_image_input(profile: LLMProfile) -> bool:
 def _profile_supports_image_input_fast(profile: LLMProfile) -> bool:
     if not profile.supports_vision:
         return False
-    if is_known_text_only_model(profile.model):
+    # The name heuristic only stands in for a capability nobody has resolved yet.
+    # Once the profile carries a resolved answer (provider catalog, admin config
+    # or the user's own model settings), that answer wins; otherwise a vision
+    # model that happens to share a known text-only name is silently downgraded
+    # even though the rest of the platform (model picker, attachments) still
+    # treats it as image-capable. A wrong claim is corrected at runtime by the
+    # rejection mark below once the provider refuses an image.
+    if not profile.model_capabilities_resolved and is_known_text_only_model(profile.model):
         return False
     if is_model_marked_text_only(profile.api_base, profile.model):
         return False

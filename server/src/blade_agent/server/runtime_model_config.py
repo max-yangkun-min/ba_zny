@@ -7,7 +7,7 @@ import logging
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
-from blade_agent.host.llm.config import EngineConfig
+from blade_agent.host.llm.config import EngineConfig, ToolResultImageMode
 
 from .auth import PLATFORM_USER_ID, UserDB
 
@@ -56,6 +56,27 @@ ModelAuthMode = Literal["current_user", "fixed_key", "none"]
 ChatAvailability = Literal["unknown", "available", "unsupported", "unhealthy"]
 DisabledBy = Literal["admin", "system"]
 DEFAULT_PROVIDER_ID = "default"
+
+
+def personal_service_baseline() -> EngineConfig:
+    """The fallback a user's own provider is decoded against.
+
+    User providers persist only their connection fields, so every other field is
+    read from this fallback. ``EngineConfig()`` picks up the platform's
+    ``SUPPORTS_VISION`` / ``TOOL_RESULT_IMAGE_MODE`` environment, which describe
+    the platform's own default model and used to make every personal model
+    text-only whenever the platform default could not read images. A user's
+    service has its own capability, so image policy starts neutral here and is
+    decided by the user's model settings, the provider catalogue, or the runtime
+    rejection mark.
+    """
+    base = EngineConfig(base_url="", api_key="", model="")
+    return base.model_copy(
+        update={
+            "supports_vision": True,
+            "tool_result_image_mode": ToolResultImageMode.USER_MESSAGE,
+        }
+    )
 
 
 def merge_model_config(base: EngineConfig, values: dict[str, Any]) -> EngineConfig:

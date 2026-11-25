@@ -31,6 +31,7 @@ from blade_agent.host.llm.compat import (
 from blade_agent.host.llm.config import EngineConfig, get_ssl_verify
 from blade_agent.host.llm.model_capabilities import (
     clear_model_capability_overrides,
+    clear_model_text_only_override,
     extract_model_capabilities,
     fetch_model_capabilities,
 )
@@ -45,12 +46,14 @@ from blade_agent.server.model_catalog import (
 )
 from blade_agent.server.model_runtime import apply_runtime_model_settings
 from blade_agent.server.platform_config_fanout import (
+    VisionResetTarget,
     config_apply_lock,
     publish_reload,
 )
 from blade_agent.server.model_options import parse_model_aliases
 from blade_agent.server.runtime_model_config import (
     DEFAULT_PROVIDER_ID,
+    personal_service_baseline,
     ModelAuthMode,
     RuntimeModelOverride,
     RuntimeModelSettings,
@@ -266,7 +269,8 @@ class ModelDetailsInput(BaseModel):
     enabled: bool = True
     context_window: Annotated[int | None, Field(ge=1, le=10_000_000)] = None
     supports_text: bool = True
-    supports_vision: bool = True
+    # None means "not stated": the catalogue (or the service baseline) decides.
+    supports_vision: bool | None = None
     supports_reasoning: bool | None = None
     reasoning_capability_probed: bool | None = None
     # 留空 / None 表示跟随服务默认，不写入模型级覆盖。
@@ -722,6 +726,7 @@ def _model_override_from_body(
     config_id: str | None = None,
     provider_id: str | None = None,
     user_auth: tuple[str, dict[str, str]] | None = None,
+    keep_explicit_capabilities: bool = False,
 ) -> RuntimeModelOverride:
     resolved_provider_id = provider_id or body.provider_id or current.active_provider_id
     resolved_config_id = config_id or make_model_config_id(
@@ -815,7 +820,12 @@ def _model_override_from_body(
         supports_text=body.supports_text,
         supports_vision=(
             body.supports_vision
-            if custom or body.supports_vision != gateway_item.supports_vision
+            if body.supports_vision is not None
+            and (
+                custom
+                or keep_explicit_capabilities
+                or body.supports_vision != gateway_item.supports_vision
+            )
             else None
         ),
         supports_reasoning=body.supports_reasoning,
@@ -1058,6 +1068,58 @@ def _check_user_budget(
         )
 
 
+def _changed_image_targets(
+    previous: RuntimeModelSettings,
+    current: RuntimeModelSettings,
+) -> set[tuple[str, str]]:
+    """Endpoint+wire-model pairs whose image policy this save changed.
+
+    The runtime text-only mark is keyed on exactly that pair, so it survives only
+    when both the provider connection and the model's capability setting are
+    unchanged. A changed key (credential rotation) counts as a connection change:
+    the new credential may well allow images the old one was refused for.
+    """
+    old_providers = {provider.id: provider for provider in previous.providers}
+    old_overrides = {override.route_id: override for override in previous.model_overrides}
+    changed: set[tuple[str, str]] = set()
+    for provider in current.providers:
+        base_url = provider.service_config.base_url.strip()
+        if not base_url:
+            continue
+        old_provider = old_providers.get(provider.id)
+        connection_changed = old_provider is None or (
+            old_provider.service_config.base_url.strip() != base_url
+            or old_provider.auth_mode != provider.auth_mode
+            or old_provider.headers != provider.headers
+            or old_provider.encrypted_api_key != provider.encrypted_api_key
+        )
+        for override in current.model_overrides:
+            if override.provider_id != provider.id:
+                continue
+            old_override = old_overrides.get(override.route_id)
+            # A recreated model has no previous override but may still carry the
+            # mark left by the deleted one, so a missing entry counts as changed.
+            capability_changed = (
+                old_override is None
+                or old_override.supports_vision != override.supports_vision
+            )
+            if connection_changed or capability_changed:
+                changed.add((base_url, override.model_id))
+    # Deleted models keep their mark too; a later recreation under the same wire
+    # name would otherwise inherit it (a new provider/override adds the pair above).
+    remaining = {override.route_id for override in current.model_overrides}
+    for old_override in previous.model_overrides:
+        if old_override.route_id in remaining:
+            continue
+        old_provider = old_providers.get(old_override.provider_id)
+        old_base_url = (
+            old_provider.service_config.base_url.strip() if old_provider is not None else ""
+        )
+        if old_base_url:
+            changed.add((old_base_url, old_override.model_id))
+    return changed
+
+
 def _save_user_settings(
     settings: RuntimeModelSettings,
     *,
@@ -1101,8 +1163,28 @@ def _save_user_settings(
                 else settings.service_config
             ),
         )
+    # A rejected image leaves a text-only mark on the endpoint+model pair until a
+    # process restart. Only a save that changes that pair's image policy or the
+    # provider connection invalidates the observation; an unrelated rename or a
+    # provider sync must keep a valid rejection, or every sync re-sends an image
+    # the provider already refused.
+    previous = store.load_settings(personal_service_baseline())
+    stale_targets = _changed_image_targets(previous, settings)
     with config_apply_lock("model"):
         store.save_settings(settings)
+    for base_url, model_id in sorted(stale_targets):
+        clear_model_text_only_override(base_url, model_id)
+    if stale_targets:
+        # Each worker keeps its own epoch, so the Go runner's cache key differs per
+        # worker. Clearing only the worker that served this save leaves the other
+        # workers refusing images for the rest of the process lifetime.
+        publish_reload(
+            "vision",
+            vision_targets=[
+                VisionResetTarget(base_url=base_url, model=model_id)
+                for base_url, model_id in sorted(stale_targets)
+            ],
+        )
     # The catalog cache keys on base_url and credential, not on the owner, so a
     # changed connection must drop this provider's snapshot explicitly.
     for provider in settings.providers:
@@ -1259,6 +1341,7 @@ def create_provider_config(
                 user_auth=_user_catalog_auth(auth),
                 config_id=config_id,
                 provider_id=provider_id,
+                keep_explicit_capabilities=store.owner != PLATFORM_USER_ID,
             )
             updated = replace(updated, model_overrides=(*updated.model_overrides, override))
     updated, catalog = _save_and_apply(
@@ -1516,6 +1599,7 @@ def create_model_config(
         user_auth=_user_catalog_auth(auth),
         config_id=config_id,
         provider_id=provider_id,
+        keep_explicit_capabilities=store.owner != PLATFORM_USER_ID,
     )
     updated = replace(
         current,
@@ -1572,6 +1656,7 @@ def update_model_config(
         user_auth=_user_catalog_auth(auth),
         config_id=existing.route_id,
         provider_id=existing.provider_id,
+        keep_explicit_capabilities=store.owner != PLATFORM_USER_ID,
     )
     had_override = current.get_override(model_id) is not None
     updated = replace(

@@ -208,3 +208,37 @@ def test_multimodal_policy_runtime_marker_beats_resolved_profile() -> None:
         assert policy.source == "runtime"
     finally:
         model_capabilities.clear_model_capability_overrides()
+
+
+def test_multimodal_policy_keeps_name_guard_for_unresolved_capabilities() -> None:
+    """未知能力的 DeepSeek V4 名字仍按纯文本处理，与 runner 的判定一致。"""
+    model_capabilities.clear_model_capability_overrides()
+    policy = build_multimodal_policy(
+        profile=LLMProfile(
+            model="deepseek-v4-pro",
+            api_base="http://model.test/v1",
+            supports_vision=True,
+            model_capabilities_resolved=False,
+        ),
+        llm_config=LLMRequestConfig(model="deepseek-v4-pro"),
+    )
+
+    assert policy.supports_image_input is False
+    assert policy.source == "known-text-only"
+
+
+def test_multimodal_policy_honors_resolved_capability_over_name_guard() -> None:
+    """用户或目录已给出结论时，名字猜测不得再把图片关掉（否则 Read 与输入框分叉）。"""
+    model_capabilities.clear_model_capability_overrides()
+    policy = build_multimodal_policy(
+        profile=LLMProfile(
+            model="deepseek-v4-pro",
+            api_base="http://model.test/v1",
+            supports_vision=True,
+            model_capabilities_resolved=True,
+        ),
+        llm_config=LLMRequestConfig(model="deepseek-v4-pro"),
+    )
+
+    assert policy.supports_image_input is True
+    assert policy.source == "profile"

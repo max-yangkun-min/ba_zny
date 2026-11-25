@@ -377,3 +377,269 @@ def test_adding_a_provider_does_not_persist_the_empty_placeholder(user_db: UserD
     names = [provider.name for provider in stored.providers]
     assert "none" not in names
     assert "alice-service" in names
+
+
+def test_user_model_save_keeps_a_mark_when_only_the_display_name_changed(
+    user_db: UserDB, monkeypatch, tmp_path
+) -> None:
+    """A rename must not discard a valid rejection observation."""
+    from blade_agent.host.llm import model_capabilities
+
+    monkeypatch.setattr(service_auth, "_load_or_create_key", lambda: b"s" * 32)
+    store = RuntimeModelSettingsStore(user_db)
+    client = _user_app(user_db=user_db, store=store, user_id="alice")
+    base_url = "https://provider.example/v1"
+    created = client.post(
+        f"{USER_MODEL_CONFIG_PREFIX}/providers",
+        json={
+            "name": "alice-service",
+            "headers": {},
+            "enabled": True,
+            "service": {
+                "base_url": base_url,
+                "api_key": "sk-personal",
+                "thinking_request_format": "auto",
+                "auth_mode": "fixed_key",
+            },
+            "models": [
+                {
+                    "id": "vision-chat",
+                    "display_name": "vision-chat",
+                    "enabled": True,
+                    "context_window": 32000,
+                    "supports_vision": True,
+                }
+            ],
+        },
+    )
+    assert created.status_code == 200
+    model = next(item for item in created.json()["items"] if item["model"]["id"] == "vision-chat")
+
+    model_capabilities.clear_model_capability_overrides()
+    try:
+        model_capabilities.mark_model_text_only(base_url, "vision-chat")
+        saved = client.put(
+            f"{USER_MODEL_CONFIG_PREFIX}/models/{model['id']}",
+            json={
+                "model": {
+                    "id": "vision-chat",
+                    "provider_id": model["provider_id"],
+                    "display_name": "renamed",
+                    "enabled": True,
+                    "context_window": 32000,
+                    "supports_vision": True,
+                }
+            },
+        )
+        assert saved.status_code == 200
+        assert model_capabilities.is_model_marked_text_only(base_url, "vision-chat")
+    finally:
+        model_capabilities.clear_model_capability_overrides()
+
+
+def test_user_model_save_clears_a_mark_when_the_image_policy_changed(
+    user_db: UserDB, monkeypatch
+) -> None:
+    """Changing the capability setting invalidates the old rejection."""
+    from blade_agent.host.llm import model_capabilities
+
+    monkeypatch.setattr(service_auth, "_load_or_create_key", lambda: b"s" * 32)
+    store = RuntimeModelSettingsStore(user_db)
+    client = _user_app(user_db=user_db, store=store, user_id="alice")
+    base_url = "https://provider.example/v1"
+    created = client.post(
+        f"{USER_MODEL_CONFIG_PREFIX}/providers",
+        json={
+            "name": "alice-service",
+            "headers": {},
+            "enabled": True,
+            "service": {
+                "base_url": base_url,
+                "api_key": "sk-personal",
+                "thinking_request_format": "auto",
+                "auth_mode": "fixed_key",
+            },
+            "models": [
+                {
+                    "id": "vision-chat",
+                    "display_name": "vision-chat",
+                    "enabled": True,
+                    "context_window": 32000,
+                    "supports_vision": True,
+                }
+            ],
+        },
+    )
+    assert created.status_code == 200
+    model = next(item for item in created.json()["items"] if item["model"]["id"] == "vision-chat")
+
+    model_capabilities.clear_model_capability_overrides()
+    try:
+        model_capabilities.mark_model_text_only(base_url, "vision-chat")
+        saved = client.put(
+            f"{USER_MODEL_CONFIG_PREFIX}/models/{model['id']}",
+            json={
+                "model": {
+                    "id": "vision-chat",
+                    "provider_id": model["provider_id"],
+                    "display_name": "vision-chat",
+                    "enabled": True,
+                    "context_window": 32000,
+                    "supports_vision": False,
+                }
+            },
+        )
+        assert saved.status_code == 200
+        assert not model_capabilities.is_model_marked_text_only(base_url, "vision-chat")
+    finally:
+        model_capabilities.clear_model_capability_overrides()
+
+
+def test_user_model_save_keeps_the_submitted_vision_capability() -> None:
+    """A user's explicit answer must survive even when it matches the catalogue.
+
+    Eliding it stored ``None``; the runtime then fell back to a service baseline
+    and lost the answer (the catalogue's text-only result included). User-owned
+    settings therefore persist the submitted value.
+    """
+    from types import SimpleNamespace
+
+    from blade_agent.server.routes.admin_model_config import (
+        ModelDetailsInput,
+        _model_override_from_body,
+    )
+    from blade_agent.server.runtime_model_config import (
+        RuntimeModelSettings,
+        RuntimeProviderSpec,
+    )
+
+    provider = RuntimeProviderSpec(
+        id="provider-1",
+        name="alice-service",
+        service_config=EngineConfig(base_url="https://provider.example/v1"),
+        auth_mode="fixed_key",
+    )
+    current = RuntimeModelSettings(
+        service_config=provider.service_config,
+        auth_mode="fixed_key",
+        active_provider_id="provider-1",
+        providers=(provider,),
+        allow_no_providers=True,
+    )
+
+    def build(supports_vision: bool, *, keep: bool, catalog_vision: bool):
+        item = SimpleNamespace(
+            chat_availability="available",
+            disabled_reason="",
+            supports_vision=catalog_vision,
+            context_window=32000,
+        )
+        catalog = SimpleNamespace(get=lambda *_args, **_kwargs: SimpleNamespace(get=lambda _id: item))
+        return _model_override_from_body(
+            ModelDetailsInput(
+                id="chat",
+                display_name="chat",
+                context_window=32000,
+                supports_vision=supports_vision,
+            ),
+            current=current,
+            catalog_service=catalog,
+            config_id="provider-1::chat",
+            provider_id="provider-1",
+            keep_explicit_capabilities=keep,
+        )
+
+    assert build(True, keep=True, catalog_vision=True).supports_vision is True
+    assert build(False, keep=True, catalog_vision=False).supports_vision is False
+    # The platform surface keeps following the catalogue when the value matches.
+    assert build(True, keep=False, catalog_vision=True).supports_vision is None
+
+
+def test_user_model_save_treats_an_omitted_capability_as_unstated() -> None:
+    """An omitted field is not an explicit "supports images" answer."""
+    from types import SimpleNamespace
+
+    from blade_agent.server.routes.admin_model_config import (
+        ModelDetailsInput,
+        _model_override_from_body,
+    )
+    from blade_agent.server.runtime_model_config import (
+        RuntimeModelSettings,
+        RuntimeProviderSpec,
+    )
+
+    provider = RuntimeProviderSpec(
+        id="provider-1",
+        name="alice-service",
+        service_config=EngineConfig(base_url="https://provider.example/v1"),
+        auth_mode="fixed_key",
+    )
+    current = RuntimeModelSettings(
+        service_config=provider.service_config,
+        auth_mode="fixed_key",
+        active_provider_id="provider-1",
+        providers=(provider,),
+        allow_no_providers=True,
+    )
+    item = SimpleNamespace(
+        chat_availability="available",
+        disabled_reason="",
+        supports_vision=False,
+        context_window=32000,
+    )
+    catalog = SimpleNamespace(get=lambda *_args, **_kwargs: SimpleNamespace(get=lambda _id: item))
+
+    override = _model_override_from_body(
+        ModelDetailsInput(id="chat", display_name="chat", context_window=32000),
+        current=current,
+        catalog_service=catalog,
+        config_id="provider-1::chat",
+        provider_id="provider-1",
+        keep_explicit_capabilities=True,
+    )
+
+    assert override.supports_vision is None
+
+
+def test_user_model_delete_clears_its_text_only_marker(user_db: UserDB, monkeypatch) -> None:
+    """删除再重建同名模型时不能继承旧模型的拒图结论。"""
+    from blade_agent.host.llm import model_capabilities
+
+    monkeypatch.setattr(service_auth, "_load_or_create_key", lambda: b"s" * 32)
+    store = RuntimeModelSettingsStore(user_db)
+    client = _user_app(user_db=user_db, store=store, user_id="alice")
+    base_url = "https://provider.example/v1"
+    created = client.post(
+        f"{USER_MODEL_CONFIG_PREFIX}/providers",
+        json={
+            "name": "alice-service",
+            "headers": {},
+            "enabled": True,
+            "service": {
+                "base_url": base_url,
+                "api_key": "sk-personal",
+                "thinking_request_format": "auto",
+                "auth_mode": "fixed_key",
+            },
+            "models": [
+                {
+                    "id": "vision-chat",
+                    "display_name": "vision-chat",
+                    "enabled": True,
+                    "context_window": 32000,
+                    "supports_vision": True,
+                }
+            ],
+        },
+    )
+    assert created.status_code == 200
+    model = next(item for item in created.json()["items"] if item["model"]["id"] == "vision-chat")
+
+    model_capabilities.clear_model_capability_overrides()
+    try:
+        model_capabilities.mark_model_text_only(base_url, "vision-chat")
+        deleted = client.delete(f"{USER_MODEL_CONFIG_PREFIX}/models/{model['id']}")
+        assert deleted.status_code == 200
+        assert not model_capabilities.is_model_marked_text_only(base_url, "vision-chat")
+    finally:
+        model_capabilities.clear_model_capability_overrides()

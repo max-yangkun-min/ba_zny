@@ -10,6 +10,7 @@ from blade_agent.core.runtime.types import LLMRequestConfig
 from ..llm.config import EngineConfig, LLMProfile
 from ..llm.model_capabilities import (
     fetch_model_capabilities,
+    is_known_text_only_model,
     is_model_marked_text_only,
 )
 
@@ -43,6 +44,11 @@ def build_multimodal_policy(
         return MultimodalPolicy(model=model, supports_image_input=False, source="config")
     if model and is_model_marked_text_only(api_base, model):
         return MultimodalPolicy(model=model, supports_image_input=False, source="runtime")
+    if not profile.model_capabilities_resolved and model and is_known_text_only_model(model):
+        # Same unresolved-only guard as _profile_supports_image_input_fast: the
+        # attachment decision and the runner's tool-result decision must agree,
+        # otherwise the composer accepts an image the Read tool then refuses.
+        return MultimodalPolicy(model=model, supports_image_input=False, source="known-text-only")
     if profile.model_capabilities_resolved:
         return MultimodalPolicy(
             model=model,

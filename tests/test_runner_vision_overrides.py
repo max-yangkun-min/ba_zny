@@ -104,8 +104,25 @@ print(json.dumps([[get_model_vision_override_epoch(*target) for target in target
 
 
 @pytest.mark.parametrize("model", ["deepseek-v4-pro", "DEEPSEEK/DeepSeekV4-flash"])
-def test_runner_provider_preserves_known_text_only_guard(model):
+def test_runner_provider_keeps_name_guard_for_unresolved_capabilities(model):
+    profile = LLMProfile(model=model, supports_vision=True, model_capabilities_resolved=False)
+    assert _runner_provider(profile)["supports_vision"] is False
+
+
+@pytest.mark.parametrize("model", ["deepseek-v4-pro", "DEEPSEEK/DeepSeekV4-flash"])
+def test_runner_provider_honors_resolved_capability_over_name_guard(model):
+    """A resolved answer (catalogue or user settings) wins over the name guess.
+
+    Otherwise a user-added vision model whose name happens to match a known
+    text-only family is silently downgraded: the picker and attachments treat it
+    as image-capable while Read refuses, with no visible reason.
+    """
     profile = LLMProfile(model=model, supports_vision=True, model_capabilities_resolved=True)
+    assert _runner_provider(profile)["supports_vision"] is True
+
+
+def test_runner_provider_still_refuses_resolved_text_only_model():
+    profile = LLMProfile(model="deepseek-v4-pro", supports_vision=False, model_capabilities_resolved=True)
     assert _runner_provider(profile)["supports_vision"] is False
 
 
