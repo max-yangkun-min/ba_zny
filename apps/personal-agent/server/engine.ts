@@ -12,7 +12,7 @@ import type { ActionOrigin, AgentSession, MessageContent, SendOptions, ContextAt
 import { queueUserInput } from './user-input.js';
 import { id } from './store.js';
 import { planPushes } from './push-delivery.js';
-import { providerTools } from './tools.js';
+import { configurationToolNames, providerTools } from './tools.js';
 import { BladeRuntime } from './blade.js';
 import type { Store, ConversationRow, CommandRow } from './store.js';
 import { describeActivity } from './activity.js';
@@ -142,7 +142,10 @@ export class Engine {
     });
     this.attention = new AttentionSettings(store);
     this.questions = new QuestionBridge(this);
-    this.blade = new BladeRuntime(store, config, (c, s) => this.observe(c, s), owner => providerTools(this, owner), (conversation, executionId) => {
+    this.blade = new BladeRuntime(store, config, (c, s) => this.observe(c, s), {
+      forOwner: owner => providerTools(this, owner),
+      namesForRole: role => configurationToolNames(this, role),
+    }, (conversation, executionId) => {
       if (!this.timer || this.closed) return;
       const settledWorker = conversation.role === 'worker' && conversation.task_id &&
         TERMINAL_TASK_STATUSES.includes(this.store.task(conversation.owner, conversation.task_id)?.status ?? '');

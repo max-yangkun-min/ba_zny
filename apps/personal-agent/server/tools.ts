@@ -32,11 +32,33 @@ const message = z.object({ content: z.string().max(64000).default(''), attachmen
 const messageItem = z.union([z.string().min(1).max(64000), attachment, message]);
 export const mimeFor = (name: string) => ({ html: 'text/html', htm: 'text/html', md: 'text/markdown', txt: 'text/plain', json: 'application/json', pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', csv: 'text/csv', tsv: 'text/tab-separated-values', svg: 'image/svg+xml', gif: 'image/gif', avif: 'image/avif', bmp: 'image/bmp', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', ogv: 'video/ogg', m4v: 'video/mp4', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac' }[name.split('.').pop()!.toLowerCase()] ?? 'application/octet-stream');
 const executions = new WeakMap<Engine, Map<string, Promise<Record<string, unknown>>>>();
+const roleCatalogs = new WeakMap<Engine, Map<ConversationRow['role'], Map<string, ProviderTool>>>();
+
+function roleCatalog(engine: Engine, role: ConversationRow['role']) {
+  let catalogs = roleCatalogs.get(engine);
+  if (!catalogs) {
+    catalogs = new Map();
+    roleCatalogs.set(engine, catalogs);
+  }
+  let catalog = catalogs.get(role);
+  if (!catalog) {
+    catalog = buildTools(engine, role);
+    catalogs.set(role, catalog);
+  }
+  return catalog;
+}
+
+export function configurationToolNames(engine: Engine, role: ConversationRow['role']): string[] {
+  const catalog = roleCatalog(engine, role);
+  // Preserve the include_tools order so existing configurations keep their version.
+  return allowedTools(role).filter(name => catalog.has(name));
+}
+
 export function providerTools(engine: Engine, owner: string): ProviderTool[] {
   const definitions = new Map<string, ProviderTool>();
   const route = toolRouter(engine);
   for (const role of ['main', 'worker', 'assistant'] as const) {
-    for (const tool of buildTools(engine, role).values()) {
+    for (const tool of roleCatalog(engine, role).values()) {
       if (!definitions.has(tool.name)) definitions.set(tool.name, tool);
     }
   }
@@ -57,7 +79,7 @@ function toolError(text: string): ProviderToolResult {
 
 export function conversationTools(engine: Engine, conversation: ConversationRow): ProviderTool[] {
   const route = toolRouter(engine);
-  return [...buildTools(engine, conversation.role).values()].map(({ handler: _handler, ...definition }) => ({
+  return [...roleCatalog(engine, conversation.role).values()].map(({ handler: _handler, ...definition }) => ({
     ...definition,
     async handler(input, context) {
       const current = engine.store.conversation(conversation.id);
@@ -81,11 +103,20 @@ function toolRouter(engine: Engine) {
   };
 }
 
+function allowedTools(role: ConversationRow['role']): readonly string[] {
+  switch (role) {
+    case 'main': return MAIN_TOOLS;
+    case 'worker': return WORKER_TOOLS;
+    case 'assistant': return ASSISTANT_TOOLS;
+    default: return [];
+  }
+}
+
 function buildTools(engine: Engine, role: ConversationRow['role'], currentConversation?: ConversationRow): Map<string, ProviderTool> {
   const tools = new Map<string, ProviderTool>();
   if (role === 'title' || role === 'display') return tools;
   const conversation = currentConversation!;
-  const allowed: readonly string[] = role === 'assistant' ? ASSISTANT_TOOLS : role === 'worker' ? WORKER_TOOLS : MAIN_TOOLS;
+  const allowed = allowedTools(role);
   let inFlight = executions.get(engine);
   if (!inFlight) { inFlight = new Map(); executions.set(engine, inFlight); }
   function registerTool<T extends z.ZodRawShape>(name: string, definition: { description: string; inputSchema: T; annotations?: ProviderTool['annotations'] }, handler: (input: z.output<z.ZodObject<T>>, signal: AbortSignal, current: ConversationRow, context: Parameters<ProviderTool['handler']>[1]) => Promise<ProviderToolResult>) {
@@ -512,9 +543,6 @@ function buildTools(engine: Engine, role: ConversationRow['role'], currentConver
       return { endpoint: { label: created.label, url: pushUrl(engine, created.token) } };
     }));
   }
-  // A tool registered but not named here exists, is never listed by BA, and
-  // therefore fails silently — exactly how the rule tools once shipped
-  // invisible. Fail loudly at request time instead of hiding the tool.
   return tools;
 }
 

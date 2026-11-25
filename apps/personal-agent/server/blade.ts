@@ -3,7 +3,15 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DISABLED_TOOLS, type Config } from './config.js';
 import { type Store, hash, type ConversationRow, type CommandRow } from './store.js';
-import { MAIN_TOOLS, WORKER_TOOLS, ASSISTANT_TOOLS } from './tools.js';
+
+interface ToolCatalog {
+  forOwner(owner: string): ProviderTool[];
+  namesForRole(role: ConversationRow['role']): string[];
+}
+
+function hasActiveExecution(status: string) {
+  return status === 'running' || status === 'waiting_for_input';
+}
 
 export class BladeRuntime {
   private application: BladeApplicationClient;
@@ -13,15 +21,15 @@ export class BladeRuntime {
   private statusWatches = new Map<string, () => void>();
   private sessions = new Map<string, Promise<AgentSession>>();
   private configured = new Set<string>();
-  private configurationFailures = new Map<string, string>();
-  configurationError(conversationId: string) { return this.configurationFailures.get(conversationId); }
+  private configurationFailures = new Map<string, { sessionId: string; version: string; message: string }>();
+  configurationError(conversationId: string) { return this.configurationFailures.get(conversationId)?.message; }
   retryConfiguration(conversationId: string) {
     this.configurationFailures.delete(conversationId);
   }
   private configurationSyncs = new Map<string, Promise<boolean>>();
   private baseSolutionFiles?: { path: string; content: string }[];
   private groups = new Map<string, Promise<string>>();
-  constructor(private store: Store, private config: Config, private observe: (conversation: ConversationRow, session: AgentSession) => void, private tools?: (owner: string) => ProviderTool[], private onStatus: (conversation: ConversationRow, executionId?: string) => void = () => {}, private context?: (conversation: ConversationRow, arguments_: Record<string, unknown>, context: Parameters<NonNullable<ToolProviderOptions['getContext']>>[1]) => Promise<import('@blade-hq/agent-client').ContextAttachment[]>) { this.application = new BladeApplicationClient({ baseUrl: config.baUrl }); }
+  constructor(private store: Store, private config: Config, private observe: (conversation: ConversationRow, session: AgentSession) => void, private tools: ToolCatalog, private onStatus: (conversation: ConversationRow, executionId?: string) => void = () => {}, private context?: (conversation: ConversationRow, arguments_: Record<string, unknown>, context: Parameters<NonNullable<ToolProviderOptions['getContext']>>[1]) => Promise<import('@blade-hq/agent-client').ContextAttachment[]>) { this.application = new BladeApplicationClient({ baseUrl: config.baUrl }); }
   client(owner: string) {
     let client = this.clients.get(owner);
     if (!client) {
@@ -60,7 +68,7 @@ export class BladeRuntime {
       this.statusWatches.delete(conversation.id);
       this.watchStatus(conversation);
     }
-    if (this.tools) void this.ensureProvider(owner).catch(() => {});
+    void this.ensureProvider(owner).catch(() => {});
   }
   private group(owner: string): Promise<string> {
     const saved = this.store.get<{ group_id: string }>('SELECT group_id FROM workspace_groups WHERE owner=?', owner);
@@ -88,8 +96,7 @@ export class BladeRuntime {
     await provider.ready();
   }
   private registerProvider(owner: string, route: { providerId: string; capability: string }, conversation?: ConversationRow) {
-    if (!this.tools) throw new Error('应用工具未注册');
-    const tools = this.tools(owner);
+    const tools = this.tools.forOwner(owner);
     const scopedTools = conversation ? tools.map(tool => ({
       ...tool,
       handler: async (args: Record<string, unknown>, context: Parameters<ProviderTool['handler']>[1]) => {
@@ -172,7 +179,7 @@ export class BladeRuntime {
     return files;
   }
   private settings(conversation: ConversationRow) {
-    const tools = conversation.role === 'assistant' ? [...ASSISTANT_TOOLS] : conversation.task_id ? [...WORKER_TOOLS] : [...MAIN_TOOLS];
+    const tools = this.tools.namesForRole(conversation.role);
     const disabledTools = ['main', 'assistant'].includes(conversation.role) ? [...DISABLED_TOOLS] : [...DISABLED_TOOLS, 'builtin:AskUserQuestion'];
     const route = tools.length ? this.store.providerRoute(conversation.owner) : undefined;
     return {
@@ -184,20 +191,39 @@ export class BladeRuntime {
       mcp_sources: route ? [{ id: 'personal-assistant', url: `blade-rpc://${route.providerId}`, bearer_token: route.capability,
         description: '个人助手的消息、任务、定时安排与长期目标管理',
         exposure: 'eager' as const, include_tools: tools,
-
       }] : [],
     };
   }
-  configurationVersion(conversation: ConversationRow) {
+  private desiredConfiguration(conversation: ConversationRow) {
     const settings = this.settings(conversation);
-    return `pa-20261013-rpc-1-${hash(JSON.stringify({ files: this.solutionFiles(conversation), ...settings })).slice(0, 32)}`;
+    const files = this.solutionFiles(conversation);
+    const version = `pa-20261013-rpc-1-${hash(JSON.stringify({ files, ...settings })).slice(0, 32)}`;
+    return { ...settings, version, session_solution_files: files };
+  }
+  configurationVersion(conversation: ConversationRow) {
+    return this.desiredConfiguration(conversation).version;
   }
   needsConfigurationSync(conversationId: string) {
-    return !this.configured.has(conversationId);
+    if (this.configured.has(conversationId)) return false;
+    if (!this.configurationFailures.has(conversationId)) return true;
+    const conversation = this.store.conversation(conversationId);
+    return !!conversation && !this.configurationPaused(conversation);
+  }
+  private configurationPaused(conversation: ConversationRow) {
+    const failure = this.configurationFailures.get(conversation.id);
+    return !!failure && failure.sessionId === conversation.ba_id && failure.version === this.configurationVersion(conversation);
   }
   ensureConfiguration(conversation: ConversationRow): Promise<boolean> {
-    if (this.configurationFailures.has(conversation.id)) return Promise.resolve(false);
-    if (!this.needsConfigurationSync(conversation.id)) return Promise.resolve(true);
+    if (this.configured.has(conversation.id)) return Promise.resolve(true);
+    if (this.configurationPaused(conversation)) {
+      // A rejection pauses the upgrade. A live run can still accept input under
+      // its admitted configuration. Confirm its status before allowing delivery.
+      if (conversation.ba_id && hasActiveExecution(this.peek(conversation)?.getState().status ?? '')) {
+        return this.client(conversation.owner).sessions.getSession(conversation.ba_id)
+          .then(session => hasActiveExecution(session.status), () => false);
+      }
+      return Promise.resolve(false);
+    }
     let pending = this.configurationSyncs.get(conversation.id);
     if (!pending) {
       const isCurrent = () => this.configurationSyncs.get(conversation.id) === pending;
@@ -215,7 +241,8 @@ export class BladeRuntime {
     let phase = 'version';
     let legacyRoute = false;
     try {
-      version = this.configurationVersion(conversation);
+      const desired = this.desiredConfiguration(conversation);
+      version = desired.version;
       phase = 'query';
       const current = await client.sessions.getSessionConfiguration(conversation.ba_id);
       if (!isCurrent()) return false;
@@ -226,12 +253,8 @@ export class BladeRuntime {
         if (!isCurrent()) return false;
         // A live execution keeps its admitted configuration. BA owns whether
         // this input supplements it or waits; retry the configuration upgrade later.
-        if (status === 'running') return true;
-        if (status === 'waiting_for_input') return true;
-        const request: UpdateSessionConfigurationRequest = {
-          ...this.settings(conversation), version, expected_revision: current.revision,
-          session_solution_files: this.solutionFiles(conversation),
-        };
+        if (hasActiveExecution(status)) return true;
+        const request: UpdateSessionConfigurationRequest = { ...desired, expected_revision: current.revision };
         phase = 'apply';
         const applied = await client.sessions.updateSessionConfiguration(conversation.ba_id, request);
         if (applied.version !== version) throw new Error('BA 未确认目标配置版本');
@@ -241,24 +264,31 @@ export class BladeRuntime {
       this.releaseLegacyProvider(conversation.id);
       this.configured.add(conversation.id);
       this.store.debug(conversation.owner, conversation.id, 'configuration_applied', { version }, `configuration:${version}`);
+      if (this.configurationFailures.delete(conversation.id)) this.store.event(conversation.owner);
       return true;
     } catch (error) {
       if (isCurrent() && this.store.conversation(conversation.id)) {
         const status = typeof error === 'object' && error !== null && 'status' in error ? Number(error.status) : null;
         const detail = error instanceof Error ? error.message : '';
-        if (status === 422 && /(?:Solution.*快照|运行技能不可用|运行技能副本|本地运行副本|运行副本含符号链接)/s.test(detail)) {
-          const reason = /冲突|符号链接/.test(detail) ? '助手文件存在冲突。' : '助手所需文件缺失或不完整。';
-          this.configurationFailures.set(conversation.id,
-            `助手无法接收新消息：${reason}消息已保留，自动重试已暂停；重复重试不会修复此问题。部署人员请核对 BA 用户对应的 Blade OS HOME、会话运行技能目录与冻结技能副本，保留已有文件并修复缺失或冲突。修复后重启 PA 服务，系统会重新检查配置并继续发送原消息。`);
+        let message = '会话配置同步尚未成功，待发送消息已保留；PA 将自动重新查询并重试。如持续失败，请管理员检查配置与服务状态。';
+        if ((phase === 'query' || phase === 'apply') && status === 422 && version && conversation.ba_id) {
+          let reason = 'BA 拒绝了本次会话配置。请管理员核对会话配置和 BA 日志。';
+          if (detail.includes('MCP 来源缺少已配置工具')) {
+            reason = '助手工具目录与会话配置不一致。请管理员核对 PA 工具注册和部署版本。';
+          } else if (/(?:Solution.*快照|运行技能不可用|运行技能副本|本地运行副本|运行副本含符号链接)/s.test(detail)) {
+            reason = '助手所需文件缺失或存在冲突。请管理员核对 Blade OS HOME、会话运行技能目录与冻结技能副本。';
+          }
+          message = `助手无法接收新消息。${reason}待发送消息已保留，此配置版本的自动重试已暂停。配置更新后会重新检查。若已修复原配置，可手动重试或重启 PA 服务。`;
+          this.configurationFailures.set(conversation.id, { sessionId: conversation.ba_id, version, message });
           this.store.event(conversation.owner);
         }
         this.store.debug(conversation.owner, conversation.id, 'configuration_error', {
-          version, phase, status, baSessionId: conversation.ba_id, message: this.configurationError(conversation.id) ?? '会话配置同步尚未成功，待发送消息已保留；PA 将自动重新查询并重试。如持续失败，请管理员检查配置与服务状态。',
+          version, phase, status, baSessionId: conversation.ba_id, message,
         }, `configuration-error:${version}:${phase}:${status}`);
       }
       return false;
     } finally {
-      if (legacyRoute && isCurrent() && this.tools && !this.legacyProviders.has(conversation.id)) {
+      if (legacyRoute && isCurrent() && !this.legacyProviders.has(conversation.id)) {
         const current = this.store.conversation(conversation.id);
         if (current && !current.archived && current.ba_id === conversation.ba_id) {
           this.legacyProviders.set(conversation.id, this.registerProvider(conversation.owner, {

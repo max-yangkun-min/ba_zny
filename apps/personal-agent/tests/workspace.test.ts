@@ -11,7 +11,9 @@ import { BladeRuntime } from '../server/blade.js';
 test('主助手、worker 与 display 新建时共用用户分组，并发创建不重复分组，其他用户隔离', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'pa-workspace-'));
   const store = new Store(directory, { baUrl: TEST_BA_URL });
-  const runtime = new BladeRuntime(store, testConfig({ dataDir: directory }), () => {});
+  const runtime = new BladeRuntime(store, testConfig({ dataDir: directory }), () => {}, {
+    forOwner: () => [], namesForRole: () => [],
+  });
   const groups: { id: string; name: string; role: string }[] = [];
   const created: { id: string; groupId: string }[] = [];
   runtime.ensureProvider = async () => {};
