@@ -73,18 +73,46 @@ func TestConfigurationUpdateOwnsWriterWithoutChangingHistory(t *testing.T) {
 }
 
 func TestConfigurationCallbackFailurePreservesStatus(t *testing.T) {
-	for _, status := range []int{403, 409, 422, 502} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, detail string
+		status             int
+	}{
+		{name: "forbidden", status: 403},
+		{name: "conflict", status: 409},
+		{name: "unrecognized validation detail", status: 422, body: `{"detail":{"code":"other","user_message":"/private/workspace"}}`},
+		{name: "missing MCP tools", status: 422,
+			body:   `{"detail":{"code":"mcp_configured_tools_missing","source_id":"pa","missing_tools":["report.fetch","send_file"],"missing_count":3,"user_message":"Bearer private-token"}}`,
+			detail: "MCP 来源「pa」缺少 3 个已配置工具（report.fetch、send_file），请核对工具名单后重新提交。"},
+		{name: "redacted MCP identifiers", status: 422,
+			body:   `{"detail":{"code":"mcp_configured_tools_missing","source_id":"[redacted]","missing_tools":[],"missing_count":1}}`,
+			detail: "MCP 来源缺少 1 个已配置工具，请核对工具名单后重新提交。"},
+		{name: "known code with only free text", status: 422,
+			body: `{"detail":{"code":"mcp_configured_tools_missing","user_message":"Bearer private-token"}}`},
+		{name: "MCP URL as tool name", status: 422,
+			body: `{"detail":{"code":"mcp_configured_tools_missing","source_id":"pa","missing_tools":["https://example.test/mcp?token=private-token"],"missing_count":1}}`},
+		{name: "MCP URL as source ID", status: 422,
+			body: `{"detail":{"code":"mcp_configured_tools_missing","source_id":"https://example.test/private-token","missing_tools":["report.fetch"],"missing_count":1}}`},
+		{name: "upstream discovery failed", status: 502},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			c, writes := finalizationFixture(t)
 			query := maintenanceQueryFunc(func(context.Context, any, any) error {
-				return &serverapi.StatusError{Code: status, Body: "configuration rejected"}
+				return &serverapi.StatusError{Code: tc.status, Body: tc.body}
 			})
 			mux := http.NewServeMux()
 			RegisterRunnerHistoryHandlers(mux, writes, c, query)
 			response := httptest.NewRecorder()
 			mux.ServeHTTP(response, httptest.NewRequest("POST", "/api/internal/runner/history/configuration", bytes.NewBufferString(`{"session_id":"s1"}`)))
-			if response.Code != status {
-				t.Fatalf("status=%d, expected=%d, body=%s", response.Code, status, response.Body.String())
+			if response.Code != tc.status {
+				t.Fatalf("status=%d, expected=%d, body=%s", response.Code, tc.status, response.Body.String())
+			}
+			body := decodeSessionHandlerJSON(t, response)
+			if tc.detail == "" {
+				if body["detail"] != nil || body["error"] != runnerHistoryErrorMessage(tc.status) {
+					t.Fatalf("unexpected fallback response: %v", body)
+				}
+			} else if body["detail"] != tc.detail {
+				t.Fatalf("detail=%q, expected=%q", body["detail"], tc.detail)
 			}
 		})
 	}

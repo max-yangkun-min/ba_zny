@@ -10,9 +10,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from fastapi import FastAPI
+import httpx
+import httpx2
 import pytest
 import uvicorn
 
+from blade_agent.host.tool_host import session_mcp
 from blade_agent.server import deps, runner_maintenance, service_auth
 from blade_agent.server.routes import session_configuration as config
 from blade_agent.server.runner_client import RunnerInternalClient
@@ -101,6 +104,26 @@ async def test_configuration_upgrade_through_sdk_and_go_owner(
         async with BladeAgentClient(transport["socket"], token="fixture") as sdk:
             initial = await sdk.get_session_configuration(sid)
             assert initial["version"] is None and initial["revision"] == 0
+            monkeypatch.setattr(
+                session_mcp.httpx2.AsyncClient,
+                "post",
+                AsyncMock(return_value=httpx2.Response(200, json={"tools": []})),
+            )
+            with pytest.raises(httpx.HTTPStatusError) as rejected:
+                await sdk.update_session_configuration(sid, {
+                    **payload["configuration"],
+                    "mcp_sources": [{
+                        "id": "reports",
+                        "url": "https://adapter.example/mcp/url-secret",
+                        "bearer_token": "bearer-secret",
+                        "exposure": "eager",
+                        "include_tools": ["fetch_report", "https://example.test/?secret=url-secret", "bearer-secret"],
+                    }],
+                })
+            assert rejected.value.response.status_code == 422
+            assert rejected.value.response.json() == {
+                "detail": "MCP 来源「reports」缺少 3 个已配置工具（fetch_report），请核对工具名单后重新提交。"
+            }
             applied = await sdk.update_session_configuration(
                 sid, payload["configuration"]
             )

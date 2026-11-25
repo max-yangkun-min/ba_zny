@@ -70,6 +70,11 @@ func TestDiscoverAndCallThroughGoConnector(t *testing.T) {
 	if err != nil || called == nil || len(called.Content) != 1 {
 		t.Fatalf("unexpected call: %v %+v", err, called)
 	}
+	server.RemoveTools("echo")
+	empty := request("/api/internal/session-mcp/discover", map[string]any{"source": source})
+	if empty.Tools == nil || len(empty.Tools) != 0 {
+		t.Fatalf("expected an explicit empty catalog, got %+v", empty.Tools)
+	}
 }
 
 func TestSlowSessionDeleteDoesNotDelayCompletedDiscovery(t *testing.T) {

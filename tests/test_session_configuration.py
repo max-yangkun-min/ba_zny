@@ -10,12 +10,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
+import httpx2
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from blade_agent.host import Engine, EngineConfig
 from blade_agent.host.solutions import BuiltinSolutionRef, SessionSolutionIdentity
+from blade_agent.host.tool_host import session_mcp
 from blade_agent.server import deps
 from blade_agent.server.routes import internal_runner
 from blade_agent.server.routes import session_configuration as config
@@ -318,9 +321,76 @@ async def test_failed_sql_commit_rolls_back_every_configuration_resource(
 
 
 @pytest.mark.asyncio
-async def test_invalid_mcp_and_user_skill_collision_leave_old_configuration(
-    session, tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    ("response", "status", "discovered_count"),
+    [
+        (httpx2.Response(200, json={"tools": [{"name": "available", "inputSchema": {"type": "object"}}]}), 422, 1),
+        (httpx2.Response(200, json={"tools": []}), 422, 0),
+        (httpx2.Response(502), 502, None),
+        (httpx2.ReadTimeout("discovery timed out"), 502, None),
+        (httpx2.Response(200, text="invalid JSON"), 502, None),
+        (httpx2.Response(200, json={"tools": [{"name": "requested", "inputSchema": {"type": "invalid"}}]}), 502, None),
+    ],
+    ids=["missing-tool", "empty-catalog", "upstream-error", "timeout", "invalid-json", "invalid-schema"],
+)
+async def test_mcp_discovery_errors_leave_old_configuration(
+    session, monkeypatch, caplog, response, status, discovered_count
 ):
+    engine, sid = session
+    old = config.read_configuration(engine, sid, "alice")
+    endpoint = "https://adapter.example/mcp/url-secret"
+    credential = "bearer-source-token-secret"
+    source_id = credential if discovered_count == 0 else "pa"
+    expected_names = [f"requested-{i:02d}" for i in range(10)]
+    include = ["requested-10", endpoint, credential, "bad\nprivate-data", "requested", *reversed(expected_names)]
+    payload = {
+        "session_id": sid,
+        "user_id": "alice",
+        "configuration": {
+            "version": "pa-v2",
+            "memory_enabled": False,
+            "mcp_sources": [
+                {
+                    "id": source_id,
+                    "url": endpoint,
+                    "bearer_token": credential,
+                    "exposure": "eager",
+                    "include_tools": include,
+                }
+            ],
+        },
+    }
+    post = AsyncMock(side_effect=response) if isinstance(response, Exception) else AsyncMock(return_value=response)
+    monkeypatch.setattr(session_mcp.httpx2.AsyncClient, "post", post)
+    with pytest.raises(HTTPException) as failed:
+        await config.upgrade_configuration_owned(engine, payload)
+    assert failed.value.status_code == status
+    events = [
+        record.getMessage().removeprefix("mcp_configured_tools_missing ")
+        for record in caplog.records
+        if record.name == config.__name__ and record.getMessage().startswith("mcp_configured_tools_missing ")
+    ]
+    if status == 422:
+        expected = {
+            "code": "mcp_configured_tools_missing",
+            "source_id": "[redacted]" if discovered_count == 0 else source_id,
+            "missing_tools": ["requested", *expected_names[:9]],
+            "missing_count": len(include),
+        }
+        assert failed.value.detail == expected
+        assert [json.loads(event) for event in events] == [
+            {**expected, "session_id": sid, "discovered_count": discovered_count}
+        ]
+    else:
+        assert not events
+    for secret in (credential, "url-secret", "private-data"):
+        assert secret not in caplog.text
+        assert secret not in str(failed.value.detail)
+    assert config.read_configuration(engine, sid, "alice") == old
+
+
+@pytest.mark.asyncio
+async def test_invalid_role_and_user_skill_collision_leave_old_configuration(session, tmp_path):
     engine, sid = session
     old = config.read_configuration(engine, sid, "alice")
     payload = _payload(
@@ -328,18 +398,7 @@ async def test_invalid_mcp_and_user_skill_collision_leave_old_configuration(
         sid,
         _package(tmp_path / "new", "2.0.0", "NEW_ROLE_RULE", ("audit",)),
         memory_enabled=False,
-        mcp_sources=[{"id": "bad", "url": "https://bad.example/mcp", "exposure": "eager"}],
     )
-    monkeypatch.setattr(
-        config,
-        "discover_session_mcp_catalog",
-        AsyncMock(side_effect=ValueError("unavailable")),
-    )
-    with pytest.raises(HTTPException) as failed:
-        await config.upgrade_configuration_owned(engine, payload)
-    assert failed.value.status_code == 502
-    assert config.read_configuration(engine, sid, "alice") == old
-    payload["configuration"].pop("mcp_sources")
     payload["configuration"]["biz_role_id"] = "missing"
     with pytest.raises(HTTPException) as invalid_role:
         await config.upgrade_configuration_owned(engine, payload)
@@ -456,6 +515,36 @@ def test_public_api_rejects_unauthorized_access_and_unknown_fields(
             == 422
         )
         assert client.get(f"/api/sessions/{sid}/configuration").status_code == 200
+
+
+def test_public_api_preserves_mcp_validation_message(session, monkeypatch):
+    _, sid = session
+    app = FastAPI()
+    app.include_router(config.router)
+    app.dependency_overrides[deps.get_current_auth] = lambda: SimpleNamespace(
+        user_id="alice", token=""
+    )
+    message = "MCP 来源「pa」缺少 2 个已配置工具（requested-00、requested-01），请核对工具名单后重新提交。"
+    upstream = httpx.Response(
+        422,
+        json={"detail": message},
+        request=httpx.Request("POST", "http://runner/api/internal/runner/history/configuration"),
+    )
+    monkeypatch.setattr(
+        deps, "get_runner_internal_client",
+        lambda: SimpleNamespace(
+            request=AsyncMock(
+                side_effect=httpx.HTTPStatusError(
+                    "MCP configuration rejected", request=upstream.request, response=upstream
+                )
+            )
+        ),
+    )
+    with TestClient(app) as client:
+        response = client.patch(f"/api/sessions/{sid}/configuration", json={"version": "v2"})
+    assert response.status_code == 422
+    assert response.json() == {"detail": message}
+
 
 @pytest.mark.asyncio
 async def test_upgrade_commit_does_not_block_event_loop(session, monkeypatch):

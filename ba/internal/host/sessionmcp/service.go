@@ -79,7 +79,10 @@ func DiscoveryHandler(connector Connector) http.Handler {
 			writeMcpError(w, err)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(response{Tools: tools})
+		if tools == nil {
+			tools = []*mcp.Tool{}
+		}
+		_ = json.NewEncoder(w).Encode(map[string][]*mcp.Tool{"tools": tools})
 	})
 }
 

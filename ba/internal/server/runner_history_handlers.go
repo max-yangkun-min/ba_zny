@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
@@ -251,7 +253,6 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 }
 
 func writeRunnerMaintenanceError(w http.ResponseWriter, sessionID string, err error) {
-	log.Printf("runner maintenance failed for session %q: %v", sessionID, err)
 	status := http.StatusInternalServerError
 	var upstream *serverapi.StatusError
 	if errors.As(err, &upstream) {
@@ -265,7 +266,57 @@ func writeRunnerMaintenanceError(w http.ResponseWriter, sessionID string, err er
 	} else if errors.Is(err, context.DeadlineExceeded) {
 		status = http.StatusGatewayTimeout
 	}
+	if status == http.StatusUnprocessableEntity && upstream != nil {
+		// The configuration callback logs safe fields. Avoid logging the raw error body.
+		if message := missingMCPToolsMessage(upstream.Body); message != "" {
+			writeHistoryJSON(w, status, map[string]any{"detail": message})
+			return
+		}
+		log.Printf("runner maintenance failed for session %q: HTTP %d", sessionID, status)
+	} else {
+		log.Printf("runner maintenance failed for session %q: %v", sessionID, err)
+	}
 	writeHistoryJSON(w, status, map[string]any{"error": runnerHistoryErrorMessage(status)})
+}
+
+var (
+	mcpDiagnosticSourceID = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,31}$`)
+	mcpDiagnosticToolName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+)
+
+func missingMCPToolsMessage(body string) string {
+	var response struct {
+		Detail struct {
+			Code         string   `json:"code"`
+			SourceID     string   `json:"source_id"`
+			MissingTools []string `json:"missing_tools"`
+			MissingCount int      `json:"missing_count"`
+		} `json:"detail"`
+	}
+	if json.Unmarshal([]byte(body), &response) != nil {
+		return ""
+	}
+	detail := response.Detail
+	if detail.Code != "mcp_configured_tools_missing" ||
+		detail.MissingCount < 1 || detail.MissingCount > 128 ||
+		len(detail.MissingTools) > 10 || len(detail.MissingTools) > detail.MissingCount ||
+		(detail.SourceID != "[redacted]" && !mcpDiagnosticSourceID.MatchString(detail.SourceID)) {
+		return ""
+	}
+	for _, name := range detail.MissingTools {
+		if !mcpDiagnosticToolName.MatchString(name) {
+			return ""
+		}
+	}
+	message := "MCP 来源"
+	if detail.SourceID != "[redacted]" {
+		message += "「" + detail.SourceID + "」"
+	}
+	message += fmt.Sprintf("缺少 %d 个已配置工具", detail.MissingCount)
+	if len(detail.MissingTools) > 0 {
+		message += "（" + strings.Join(detail.MissingTools, "、") + "）"
+	}
+	return message + "，请核对工具名单后重新提交。"
 }
 
 func decodeRunnerRequest(w http.ResponseWriter, r *http.Request, target any) bool {

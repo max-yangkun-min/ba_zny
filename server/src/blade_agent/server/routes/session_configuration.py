@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 from contextlib import ExitStack, contextmanager
 from typing import Any, Literal
 
@@ -15,7 +16,7 @@ from pydantic import BaseModel, Field, model_validator
 from blade_agent.host._async_io import run_sync_cancellation_safe
 from blade_agent.host.skills import SessionSkillFile
 from blade_agent.host.sessions.chat_groups import validate_group_session
-from blade_agent.host.sessions.mcp_sources import private_file_lock, write_private_json
+from blade_agent.host.sessions.mcp_sources import eager_mcp_sources, private_file_lock, write_private_json
 from blade_agent.host.session_skill_mutation import SessionSkillMutationCoordinator
 from blade_agent.host.session_asset_store import SessionAssetError
 from blade_agent.host.solutions import (
@@ -29,8 +30,11 @@ from blade_agent.host.solutions.remote_sync import (
     RemoteSolutionError,
     SolutionNotVisibleError,
 )
-from blade_agent.host.tool_host.session_mcp import discover_session_mcp_catalog
-from blade_agent.host.sessions.mcp_sources import eager_mcp_sources
+from blade_agent.host.tool_host.session_mcp import (
+    SessionMcpConfigurationError,
+    SessionMcpDiscoveryError,
+    discover_session_mcp_catalog,
+)
 from blade_agent.server import deps
 from blade_agent.server.auth import AuthenticatedUser
 from .sessions_helpers import ensure_session_user_home
@@ -49,6 +53,7 @@ from .sessions import (
 )
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
+logger = logging.getLogger(__name__)
 
 
 class UpdateSessionConfigurationRequest(BaseModel):
@@ -206,9 +211,16 @@ async def update_configuration(
             timeout=120,
         )
     except httpx.HTTPStatusError as exc:
-        raise HTTPException(
-            exc.response.status_code, "配置升级失败：" + exc.response.text
-        ) from exc
+        response = exc.response
+        if response.status_code == 422:
+            try:
+                error = await asyncio.to_thread(response.json)
+            except ValueError:
+                error = None
+            # Go only sets detail for explicitly approved configuration guidance.
+            if isinstance(error, dict) and isinstance(error.get("detail"), str):
+                raise HTTPException(422, error["detail"]) from exc
+        raise HTTPException(response.status_code, "配置升级失败：" + response.text) from exc
 
 
 async def upgrade_configuration_owned(
@@ -278,7 +290,19 @@ async def upgrade_configuration_owned(
         try:
             eager_sources = eager_mcp_sources(sources)
             catalog = await discover_session_mcp_catalog(eager_sources, user_id=user) if eager_sources else {}
-        except ValueError as exc:
+        except SessionMcpConfigurationError as exc:
+            detail = {
+                "code": "mcp_configured_tools_missing",
+                "source_id": exc.source_id,
+                "missing_tools": exc.missing_tools,
+                "missing_count": exc.missing_count,
+            }
+            logger.warning(
+                "mcp_configured_tools_missing %s",
+                json.dumps({**detail, "session_id": sid, "discovered_count": exc.discovered_count}),
+            )
+            raise HTTPException(422, detail) from exc
+        except SessionMcpDiscoveryError as exc:
             raise HTTPException(502, str(exc)) from exc
 
     solution = None
