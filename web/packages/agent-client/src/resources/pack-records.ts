@@ -23,12 +23,15 @@ export class PackRecordsResource {
     return this.client.jsonFromInit(`${this.path(pack, collection)}?${params}`, init)
   }
 
-  upsert(pack: string, collection: string, data: PackRecord["data"], id?: string): Promise<PackRecord> {
-    return this.client.json("POST", this.path(pack, collection), { id, data })
+  upsert(pack: string, collection: string, data: PackRecord["data"], id?: string, init?: RequestInit): Promise<PackRecord> {
+    const path = this.path(pack, collection)
+    return this.client.jsonFromInit(id === undefined ? path : `${path}/${encodeURIComponent(id)}`, {
+      ...init, method: id === undefined ? "POST" : "PUT", body: JSON.stringify({ data }),
+    })
   }
 
-  delete(pack: string, collection: string, id: string): Promise<{ deleted: boolean }> {
-    return this.client.json("DELETE", `${this.path(pack, collection)}/${encodeURIComponent(id)}`)
+  delete(pack: string, collection: string, id: string, init?: RequestInit): Promise<{ deleted: boolean }> {
+    return this.client.jsonFromInit(`${this.path(pack, collection)}/${encodeURIComponent(id)}`, { ...init, method: "DELETE" })
   }
 
   /** Events are invalidations. Refresh the list on reconnect as well. */

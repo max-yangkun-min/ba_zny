@@ -13,27 +13,29 @@ import (
 const hiddenMiniappsKey = "miniapp.hidden"
 
 type MiniappSummary struct {
-	Name       string `json:"name"`
-	Title      string `json:"title"`
-	Icon       string `json:"icon,omitempty"`
-	Nav        string `json:"nav,omitempty"`
-	Right      string `json:"right,omitempty"`
-	HiddenByMe bool   `json:"hidden_by_me"`
+	Name        string       `json:"name"`
+	Title       string       `json:"title"`
+	Icon        string       `json:"icon,omitempty"`
+	Nav         string       `json:"nav,omitempty"`
+	Right       string       `json:"right,omitempty"`
+	Permissions []Permission `json:"permissions"`
+	HiddenByMe  bool         `json:"hidden_by_me"`
 }
 
 type MiniappPreview struct {
 	MiniappSummary
-	Summary     string   `json:"summary,omitempty"`
-	Builtin     bool     `json:"builtin"`
-	Persona     string   `json:"persona,omitempty"`
-	Collections []string `json:"collections"`
-	Triggers    []string `json:"triggers"`
-	HasCommands bool     `json:"has_commands"`
-	Warnings    []string `json:"warnings"`
+	AddedPermissions []Permission `json:"added_permissions,omitempty"`
+	Summary          string       `json:"summary,omitempty"`
+	Builtin          bool         `json:"builtin"`
+	Persona          string       `json:"persona,omitempty"`
+	Collections      []string     `json:"collections"`
+	Triggers         []string     `json:"triggers"`
+	HasCommands      bool         `json:"has_commands"`
+	Warnings         []string     `json:"warnings"`
 }
 
 func (m Manifest) miniappSummary() MiniappSummary {
-	out := MiniappSummary{Name: m.Name, Title: m.Title, Icon: m.Icon}
+	out := MiniappSummary{Name: m.Name, Title: m.Title, Icon: m.Icon, Permissions: m.resolvedPermissions(nil)}
 	for _, c := range m.Components {
 		if slices.Contains(c.Regions, "nav") {
 			out.Nav = c.ID
@@ -79,7 +81,15 @@ func (s *Store) PreviewMiniapp(ctx context.Context, input PackageInput) (Miniapp
 	if err := s.checkPlatformNameAvailable(ctx, s.DB, "miniapp", m.Name); err != nil {
 		return MiniappPreview{}, err
 	}
-	return m.miniappPreview(false), nil
+	previous, err := s.miniapp(ctx, s.DB, m.Name)
+	if err != nil {
+		return MiniappPreview{}, err
+	}
+	out := m.miniappPreview(false)
+	if previous.Manifest.Name != "" {
+		out.AddedPermissions = m.resolvedPermissions(previous.Manifest.Permissions)
+	}
+	return out, nil
 }
 
 func (s *Store) validateMiniappReferences(settings []MiniappSetting, installed func(string) bool) error {
@@ -207,6 +217,41 @@ func (s *Store) MiniappActivation(ctx context.Context, q queryer, user, name str
 	return p, err == nil && !slices.Contains(hidden, name), err
 }
 
+// SessionPacks resolves ready, unambiguous routes for the member's page of sessions.
+func (s *Store) SessionPacks(ctx context.Context, user string, ids []string) (map[string]string, error) {
+	result := make(map[string]string)
+	if user == "" {
+		return result, nil
+	}
+	for batch := range slices.Chunk(ids, 500) {
+		args := []any{user, true}
+		binds := make([]string, 0, len(batch))
+		for _, id := range batch {
+			args = append(args, id)
+			binds = append(binds, s.bind(len(args)))
+		}
+		rows, err := s.DB.QueryContext(ctx, "SELECT session_id, MIN(pack) FROM pack_route WHERE user_id="+s.bind(1)+
+			" AND ready="+s.bind(2)+" AND session_id IN ("+strings.Join(binds, ",")+") GROUP BY session_id HAVING COUNT(DISTINCT pack)=1", args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id, name string
+			if err = rows.Scan(&id, &name); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			result[id] = name
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
 // SessionAgent caches positive ownership, which cannot change during the life
 // of a session. Availability is still checked at every preparation boundary,
 // so pause, removal and personal hide take effect across gateway replicas.
@@ -219,12 +264,13 @@ func (s *Store) SessionAgent(ctx context.Context, user, session string) (Agent, 
 	name := s.sessionApps[key]
 	s.mu.Unlock()
 	if name == "" {
-		err := s.DB.QueryRowContext(ctx, `SELECT MIN(pack) FROM pack_route WHERE user_id=`+s.bind(1)+` AND session_id=`+s.bind(2)+` AND ready=`+s.bind(3)+` HAVING COUNT(DISTINCT pack)=1`, user, session, true).Scan(&name)
-		if errors.Is(err, sql.ErrNoRows) {
-			return Agent{}, nil
-		}
+		apps, err := s.SessionPacks(ctx, user, []string{session})
 		if err != nil {
 			return Agent{}, err
+		}
+		name = apps[session]
+		if name == "" {
+			return Agent{}, nil
 		}
 		s.mu.Lock()
 		if len(s.sessionApps) >= 4096 {

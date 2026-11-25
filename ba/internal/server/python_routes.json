@@ -28523,9 +28523,16 @@
      "type": "array"
     },
     "model": {
-     "minLength": 1,
-     "title": "Model",
-     "type": "string"
+     "anyOf": [
+      {
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Model"
     },
     "stream": {
      "const": false,
@@ -28565,7 +28572,6 @@
     }
    },
    "required": [
-    "model",
     "messages"
    ],
    "title": "ChatCompletionRequest",

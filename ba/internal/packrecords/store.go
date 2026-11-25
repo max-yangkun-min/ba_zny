@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ const MaxRecordBytes = 128 << 10
 
 var ErrInvalid = errors.New("包数据无效")
 var ErrCollection = errors.New("此百变包未提供该数据表")
+var ErrWritePermission = errors.New("这个小程序没有使用该接口的权限（需要 records.write）")
 
 type Store struct{ packstate.Store }
 type Record struct {
@@ -39,15 +41,38 @@ func (s Store) collection(ctx context.Context, q packstate.SQL, user, name, coll
 	if err != nil {
 		return p, pack.Collection{}, err
 	}
-	if !Segment(collection) {
-		return p, pack.Collection{}, ErrCollection
-	}
-	for _, c := range p.Manifest.Collections {
+	c, err := declaredCollection(p.Manifest, collection)
+	return p, c, err
+}
+
+func declaredCollection(m pack.Manifest, collection string) (pack.Collection, error) {
+	for _, c := range m.Collections {
 		if c.Name == collection {
-			return p, c, nil
+			return c, nil
 		}
 	}
-	return p, pack.Collection{}, ErrCollection
+	return pack.Collection{}, ErrCollection
+}
+
+func (s Store) writableCollection(ctx context.Context, q packstate.SQL, user, name, collection string, page bool) (pack.Package, pack.Collection, error) {
+	if !page {
+		return s.collection(ctx, q, user, name, collection)
+	}
+	if s.Packs == nil || user == "" {
+		return pack.Package{}, pack.Collection{}, packstate.ErrUnavailable
+	}
+	p, active, err := s.Packs.MiniappActivation(ctx, q, user, name)
+	if err != nil {
+		return p, pack.Collection{}, err
+	}
+	if !active {
+		return p, pack.Collection{}, packstate.ErrMiniappInactive
+	}
+	if !slices.Contains(p.Manifest.Permissions, "records.write") {
+		return p, pack.Collection{}, ErrWritePermission
+	}
+	c, err := declaredCollection(p.Manifest, collection)
+	return p, c, err
 }
 
 func validate(c pack.Collection, raw json.RawMessage) (map[string]json.RawMessage, error) {
@@ -170,6 +195,14 @@ func (s Store) changeEvent(ctx context.Context, q packstate.SQL, user, name, ver
 }
 
 func (s Store) Upsert(ctx context.Context, user, name, collection, id string, data json.RawMessage) (Record, bool, error) {
+	return s.upsert(ctx, user, name, collection, id, data, false)
+}
+
+func (s Store) PageUpsert(ctx context.Context, user, name, collection, id string, data json.RawMessage) (Record, bool, error) {
+	return s.upsert(ctx, user, name, collection, id, data, true)
+}
+
+func (s Store) upsert(ctx context.Context, user, name, collection, id string, data json.RawMessage, page bool) (Record, bool, error) {
 	if id == "" {
 		id = uuid.NewString()
 	}
@@ -179,7 +212,7 @@ func (s Store) Upsert(ctx context.Context, user, name, collection, id string, da
 	var r Record
 	changed := false
 	err := s.Write(ctx, user, name, func(q packstate.SQL) error {
-		p, c, err := s.collection(ctx, q, user, name, collection)
+		p, c, err := s.writableCollection(ctx, q, user, name, collection, page)
 		if err != nil {
 			return err
 		}
@@ -213,12 +246,20 @@ func (s Store) Upsert(ctx context.Context, user, name, collection, id string, da
 }
 
 func (s Store) Delete(ctx context.Context, user, name, collection, id string) (bool, error) {
+	return s.delete(ctx, user, name, collection, id, false)
+}
+
+func (s Store) PageDelete(ctx context.Context, user, name, collection, id string) (bool, error) {
+	return s.delete(ctx, user, name, collection, id, true)
+}
+
+func (s Store) delete(ctx context.Context, user, name, collection, id string, page bool) (bool, error) {
 	if !Segment(id) {
 		return false, fmt.Errorf("%w：记录标识无效", ErrInvalid)
 	}
 	changed := false
 	err := s.Write(ctx, user, name, func(q packstate.SQL) error {
-		p, _, err := s.collection(ctx, q, user, name, collection)
+		p, _, err := s.writableCollection(ctx, q, user, name, collection, page)
 		if err != nil {
 			return err
 		}

@@ -828,9 +828,15 @@ def create_app(
     async def api_key_me_override(request: Request):
         from .auth import AuthenticatedUser, User as UserModel, resolve_admin, resolve_display_name
 
+        miniapp = request.query_params.get("miniapp") == "1"
         api_key_user: UserModel | None = getattr(request.state, "api_key_user", None)
         if api_key_user is not None:
             api_key_claims = getattr(request.state, "api_key_claims", None)
+            if miniapp:
+                return {
+                    "display_name": resolve_display_name(api_key_user, api_key_claims),
+                    "avatar_url": api_key_user.avatar_url,
+                }
             claims_map = api_key_claims if isinstance(api_key_claims, dict) else {}
             is_admin = await asyncio.to_thread(
                 resolve_admin,
@@ -855,7 +861,12 @@ def create_app(
         from .auth_setup import authenticate_request
 
         try:
-            auth_user = await authenticate_request(request, allow_query_token=True)
+            auth_user = await authenticate_request(request, allow_query_token=not miniapp)
+            if miniapp:
+                return {
+                    "display_name": resolve_display_name(auth_user, auth_user.claims),
+                    "avatar_url": auth_user.avatar_url,
+                }
             from .auth import resolve_admin
 
             claims_map = auth_user.claims if isinstance(auth_user.claims, dict) else {}

@@ -50,11 +50,12 @@ type DeliveryChanges struct {
 }
 
 type UnitImportPreview struct {
-	Entries  DeliveryChanges `json:"entries"`
-	Copy     DeliveryChanges `json:"copy"`
-	Styles   DeliveryChanges `json:"styles"`
-	Miniapps DeliveryChanges `json:"miniapps"`
-	Warnings []string        `json:"warnings"`
+	Entries            DeliveryChanges  `json:"entries"`
+	Copy               DeliveryChanges  `json:"copy"`
+	Styles             DeliveryChanges  `json:"styles"`
+	Miniapps           DeliveryChanges  `json:"miniapps"`
+	Warnings           []string         `json:"warnings"`
+	MiniappPermissions []MiniappPreview `json:"miniapp_permissions,omitempty"`
 }
 
 // All delivery reads and writes share the deployment lock so the manifest and
@@ -240,11 +241,13 @@ func (s *Store) ImportUnit(ctx context.Context, in UnitDelivery, previewOnly boo
 		preview.Entries = diffDelivery(entryValues(oldUnit), entryValues(submitted))
 		preview.Copy = diffDelivery(oldUnit.Strings, submitted.Strings)
 		oldApps := map[string]PackageInput{}
+		oldPermissions := map[string][]string{}
 		for _, item := range previous.Miniapps {
 			m, err := ReadStoredManifest(item.Manifest)
 			if err != nil {
 				return err
 			}
+			oldPermissions[m.Name] = m.Permissions
 			oldApps[m.Name], err = normalizedPackage(m, item.Files)
 			if err != nil {
 				return err
@@ -253,6 +256,22 @@ func (s *Store) ImportUnit(ctx context.Context, in UnitDelivery, previewOnly boo
 		preview.Miniapps = diffDelivery(miniappValues(oldUnit.Miniapps, oldApps), miniappValues(submitted.Miniapps, appContents))
 		preview.Styles = diffDelivery(styleValues(oldUnit, oldStyles), styleValues(submitted, incoming))
 		if previewOnly {
+			for _, name := range slices.Sorted(maps.Keys(appContents)) {
+				m, err := ReadStoredManifest(appContents[name].Manifest)
+				if err != nil {
+					return err
+				}
+				if _, exists := oldApps[name]; exists && len(m.resolvedPermissions(oldPermissions[name])) == 0 {
+					continue
+				}
+				if len(m.Permissions) > 0 {
+					app := m.miniappPreview(false)
+					if _, exists := oldApps[name]; exists {
+						app.AddedPermissions = m.resolvedPermissions(oldPermissions[name])
+					}
+					preview.MiniappPermissions = append(preview.MiniappPermissions, app)
+				}
+			}
 			return nil
 		}
 		for name := range oldStyles {

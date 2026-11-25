@@ -1,0 +1,21 @@
+{
+  "kind": "miniapp",
+  "name": "my-session-stats",
+  "version": "1.0.1",
+  "title": "我的会话统计",
+  "summary": "查看近 30 天的新建会话和最近活动。",
+  "components": [
+    {
+      "id": "my-session-stats.page",
+      "title": "我的会话统计",
+      "kind": "iframe",
+      "entry": "page.html",
+      "regions": [
+        "nav"
+      ]
+    }
+  ],
+  "permissions": [
+    "sessions.read"
+  ]
+}

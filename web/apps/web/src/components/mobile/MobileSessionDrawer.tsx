@@ -1,3 +1,4 @@
+import type { SessionInfo } from "@/agent"
 import { useCopy } from "@/agent/lib/pack-copy"
 import { sessionListQueryOptions } from "@/lib/session-list-query"
 import {
@@ -36,6 +37,8 @@ import {
   sortPersonalAgentSessions,
   withCurrentSession,
 } from "../session/session-list-utils"
+import { MiniappSessionSection, splitMiniappSessions } from "../session/miniapp-session-groups"
+import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
 import { useSettingsDialog } from "../settings/settings-dialog-store"
 import { CreateChatGroupDialog } from "../chat-groups/create-chat-group"
 import { createSessionInGroupAndEnter } from "../home/use-create-session"
@@ -128,15 +131,16 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
     }
   }, [inView, hasNextPage, isFetchingNextPage, fetchNextPage])
 
-  const groups = useMemo(() => {
+  const miniapps = usePackProfileStore((state) => state.profile?.miniapps)
+  const { groups, miniappGroups } = useMemo(() => {
     const items = withCurrentSession(
       data?.pages.flatMap((page) => page.items) ?? [],
       currentSession,
     )
-    return groupSessionsByTime(filterSessionsBySelectedSolution(items, null).filter((session) => showSdk || session.initiator !== "sdk"), {
-      includePinned: true,
-    })
-  }, [data?.pages, showSdk, currentSession])
+    const visible = filterSessionsBySelectedSolution(items, null).filter((session) => showSdk || session.initiator !== "sdk")
+    const { regular, miniappGroups } = splitMiniappSessions(visible, miniapps)
+    return { groups: groupSessionsByTime(regular, { includePinned: true }), miniappGroups }
+  }, [data?.pages, showSdk, currentSession, miniapps])
 
   const go = (path: string) => {
     onOpenChange(false)
@@ -174,6 +178,34 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
       return
     }
     go(tab.href)
+  }
+
+  const renderSession = (session: SessionInfo) => {
+    const topicName = chatGroups.find((topic) => topic.id === session.chat_group_id)?.name
+    return <div key={session.id} className="flex min-h-11 items-center gap-1 rounded-lg px-2 active:bg-accent">
+      <button type="button" onClick={() => go(getSessionRoute(session))} className="min-w-0 flex-1 truncate text-left text-[13px] text-foreground"><span className="block truncate">{getSessionTitleWithoutInternalId(session, "新会话")}</span>{topicName ? <span className="block truncate text-[11px] text-muted-foreground">{topicName}</span> : null}</button>
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          aria-label="移动对话"
+          disabled={movingSessionIds.has(session.id)}
+          className="inline-flex max-w-20 shrink-0 items-center gap-0.5 bg-transparent text-[11px] text-muted-foreground disabled:opacity-50"
+        >
+          <span className="truncate">移动</span>
+          <ChevronDown size={12} className="shrink-0" aria-hidden="true" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-auto max-w-[60vw]">
+          {chatGroups.map((group) => (
+            <DropdownMenuItem
+              key={group.id}
+              onSelect={() => void moveSessionToGroup(session.id, group.id)}
+              className="text-[13px]"
+            >
+              <span className="truncate">{group.name}</span>
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
   }
 
   return (
@@ -345,43 +377,18 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
                 </button>
               </div>
             )}
-            {!isPending && !isError && groups.length === 0 && (
+            {!isPending && !isError && groups.length === 0 && miniappGroups.length === 0 && (
               <p className="px-1 py-4 text-xs text-muted-foreground">
                 还没有对话记录
               </p>
             )}
+            {miniappGroups.map((group) => <MiniappSessionSection key={`${user?.id}:${group.app.name}`} group={group} userId={user?.id ?? ""} renderSession={renderSession} />)}
             {groups.map((group) => (
               <section key={group.key} className="mb-4">
                 <h2 className="px-1 pb-1 text-xs text-muted-foreground">
                   {group.label}
                 </h2>
-                {group.sessions.map((session) => {
-                  const topicName = chatGroups.find((topic) => topic.id === session.chat_group_id)?.name
-                  return <div key={session.id} className="flex min-h-11 items-center gap-1 rounded-lg px-2 active:bg-accent">
-                    <button type="button" onClick={() => go(getSessionRoute(session))} className="min-w-0 flex-1 truncate text-left text-[13px] text-foreground"><span className="block truncate">{getSessionTitleWithoutInternalId(session, "新会话")}</span>{topicName ? <span className="block truncate text-[11px] text-muted-foreground">{topicName}</span> : null}</button>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger
-                        aria-label="移动对话"
-                        disabled={movingSessionIds.has(session.id)}
-                        className="inline-flex max-w-20 shrink-0 items-center gap-0.5 bg-transparent text-[11px] text-muted-foreground disabled:opacity-50"
-                      >
-                        <span className="truncate">移动</span>
-                        <ChevronDown size={12} className="shrink-0" aria-hidden="true" />
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="w-auto max-w-[60vw]">
-                        {chatGroups.map((group) => (
-                          <DropdownMenuItem
-                            key={group.id}
-                            onSelect={() => void moveSessionToGroup(session.id, group.id)}
-                            className="text-[13px]"
-                          >
-                            <span className="truncate">{group.name}</span>
-                          </DropdownMenuItem>
-                        ))}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </div>
-                })}
+                {group.sessions.map(renderSession)}
               </section>
             ))}
             {hasNextPage && (
@@ -413,7 +420,7 @@ function MobileTopicSessions({ groupId, userId, showSdk, onNavigate }: { groupId
     enabled: Boolean(userId),
   })
   return <div className="ml-6 border-l border-border pl-2 text-xs">
-    {query.isPending ? <p className="py-2 text-muted-foreground">加载会话中…</p> : query.isError ? <button type="button" className="py-2" onClick={() => void query.refetch()}>加载失败，重试</button> : sortPersonalAgentSessions(query.data.pages.flatMap((page) => page.items).filter((session) => showSdk || session.initiator !== "sdk")).map((session) => <button key={session.id} type="button" className="block w-full truncate rounded px-2 py-2 text-left active:bg-accent" onClick={() => onNavigate(getSessionRoute(session))}>{getSessionTitleWithoutInternalId(session, "新会话")}</button>)}
+    {query.isPending ? <p className="py-2 text-muted-foreground">加载会话中…</p> : query.isError ? <button type="button" className="py-2" onClick={() => void query.refetch()}>加载失败，重试</button> : sortPersonalAgentSessions(query.data.pages.flatMap((page) => page.items).filter((session) => !session.pack && (showSdk || session.initiator !== "sdk"))).map((session) => <button key={session.id} type="button" className="block w-full truncate rounded px-2 py-2 text-left active:bg-accent" onClick={() => onNavigate(getSessionRoute(session))}>{getSessionTitleWithoutInternalId(session, "新会话")}</button>)}
     {query.data?.pages[0].total === 0 ? <p className="py-2 text-muted-foreground">暂无会话</p> : null}
     {query.hasNextPage ? <button type="button" className="py-2" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>{query.isFetchingNextPage ? "加载中…" : "加载更多"}</button> : null}
   </div>

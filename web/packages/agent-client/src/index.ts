@@ -149,8 +149,10 @@ export type { MiniappUploadPreview, AdminSkinSummary, DeliveryChanges, SkinHidde
 export { ProfileResource, PacksResource } from "./resources/profile"
 export { PackRecordsResource } from "./resources/pack-records"
 export type { PackRecord, PackRecordQuery } from "./resources/pack-records"
-export { attachPackPageBridge, postPackPageContext, type PackPageSessions } from "./pack-page-bridge"
-export type { MiniappSummary, PackEvent, PackSessionStatus, PackProfile, ProfileAdjustment, PersonalLayoutOperation, StyleSummary, StyleAppearance, ProfileComponent, PackAction, PackManifest, PackLayoutOperation, InstalledPack } from "./resources/profile"
+export type { PackPageMethods, PackPageRequest, PackPageResponse } from "./pack-page-types"
+export type { PackPageApiRequest, PackPageApiResponse, PackPageCompletionRequest } from "./pack-page-api"
+export { attachPackPageBridge, postPackPageContext, type PackPageSessions, type PackPageSessionEvents, type PackPageSessionFinished, type PackPageRecordUpsert, type PackPageRecordDelete } from "./pack-page-bridge"
+export type { MiniappSummary, PackPermission, PackEvent, PackSessionStatus, PackProfile, ProfileAdjustment, PersonalLayoutOperation, StyleSummary, StyleAppearance, ProfileComponent, PackAction, PackManifest, PackLayoutOperation, InstalledPack } from "./resources/profile"
 
 export { CapabilitiesResource } from "./resources/capabilities"
 export type { CapabilitySnapshot } from "./resources/capabilities"

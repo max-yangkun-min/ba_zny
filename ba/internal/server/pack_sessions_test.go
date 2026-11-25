@@ -44,6 +44,13 @@ func TestPackSessionCreateAndInteractiveRunner(t *testing.T) {
 				}
 				return os.MkdirAll(filepath.Join(writes.Workspace, sid, ".blade", "history"), 0700)
 			}
+			readySessions := map[string]int{}
+			svc.store.SessionReady = func(ctx context.Context, user, sid, name string) {
+				if _, err := svc.store.OwnedSession(ctx, user, name, sid); err != nil {
+					t.Fatal("ownership event preceded ready route", err)
+				}
+				readySessions[sid]++
+			}
 			creator := auth.RequireAuthenticated(svc.auth, http.HandlerFunc(svc.createSession))
 			status := auth.RequireAuthenticated(svc.auth, http.HandlerFunc(svc.sessionStatus))
 			create := func(body string, want int) string {
@@ -81,6 +88,9 @@ func TestPackSessionCreateAndInteractiveRunner(t *testing.T) {
 				t.Fatalf("untagged retry did not reuse its route: %s %s attempts=%d", keyed, again, attempts)
 			}
 
+			if len(readySessions) != 3 || readySessions[sid] != 1 || readySessions[keyed] != 1 {
+				t.Fatal("wrong ownership broadcasts", readySessions)
+			}
 			byTag := call(t, svc, http.MethodGet, "/api/packs/cases/sessions/by-tag?tag=case%3AABC", "", map[string]string{"name": "cases"})
 			if byTag.Code != 200 || !strings.Contains(byTag.Body.String(), sid) {
 				t.Fatal(byTag.Code, byTag.Body)

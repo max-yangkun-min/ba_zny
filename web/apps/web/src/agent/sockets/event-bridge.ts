@@ -139,6 +139,7 @@ function applySessionUpdated(event: SessionHubEvents["sessionUpdated"]) {
   const data = event.data as SessionUpdatedEvent
   const patch: Partial<SessionInfo> = {}
   if ("chat_group_id" in data) patch.chat_group_id = data.chat_group_id
+  if (typeof event.data.pack === "string") patch.pack = event.data.pack
   if (typeof data.intent === "string") patch.intent = data.intent
   if (data.status) patch.status = data.status as SessionStatus
   if ("model" in data) patch.model = data.model

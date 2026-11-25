@@ -360,9 +360,10 @@ export class BladeClient {
         credentials: init.credentials ?? "include",
         headers: this.buildHeaders(url, init.headers),
         signal: init.signal,
+        redirect: init.redirect,
       })
 
-      if (response.status === 401 && !isRetry && this.shouldRefreshFor401(url)) {
+      if (response.status === 401 && init.refreshOn401 !== false && !isRetry && this.shouldRefreshFor401(url)) {
         const refreshed = await this.tryRefreshUnlessAborted(init.signal)
         if (refreshed) {
           return this.fetch(method, path, init, true)

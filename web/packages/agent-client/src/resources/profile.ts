@@ -75,6 +75,7 @@ export interface PackManifest {
   components?: ProfileComponent[]
   persona?: string
   hooks?: Record<string, unknown[]>
+  permissions?: string[]
   collections?: { name: string; title?: string; fields: Record<string, string> }[]
   triggers?: { id: string; on: string; function: string; deliver: Record<string, unknown> }[]
   limits?: { daily_wakeups: number; consecutive_event_turns: number }
@@ -86,6 +87,14 @@ export interface InstalledPack {
   enabled: boolean
   digest: string
 }
+type PackResponseFields = { [name: string]: PackResponseFields | null }
+
+export interface PackPermission {
+  name: string
+  label: string
+  note?: string
+  routes: { method: string; pattern: string; query?: string[]; response?: PackResponseFields }[]
+}
 /** The server computes composition. Hosts only select available renderers. */
 export interface MiniappSummary {
   name: string
@@ -93,10 +102,12 @@ export interface MiniappSummary {
   icon?: string
   nav?: string
   right?: string
+  permissions?: PackPermission[]
   hidden_by_me: boolean
 }
 
 export interface PackProfile {
+  permission_catalog?: PackPermission[]
   miniapps?: MiniappSummary[]
   adjustments: ProfileAdjustment[]
   style: { name: string; title: string }

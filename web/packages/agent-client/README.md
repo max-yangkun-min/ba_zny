@@ -1146,7 +1146,7 @@ BA 默认提供内置定时任务。应用自行管理定时安排时，可在�
 
 `client.styles.list()` 返回成员可选的皮肤，包含当前状态、单位默认标记及来源。统一皮肤时只返回指定皮肤且 `locked` 为真，`select(name)` 返回 409。解除统一后恢复成员之前的选择。`client.styles.reset()` 回到单位默认皮肤并清除此皮肤的小改动。`client.packs.reset()` 只清除当前皮肤的小改动。`client.packs.applyLayout(ops)` 可隐藏或恢复 `profile.adjustments` 中的单位开放入口，包括皮肤收起的入口。单位关掉的入口不在列表中。首页固定进入对话页。
 
-管理员可通过 `client.admin.unit` 读取单位设置、保存部分表单、暂停与恢复，或导出和导入 `blade-unit/1` 文件。保存时将读取到的 `version` 传给 `patch(fields, version)`，遇到 409 后重新读取。调用 `previewImport(file)` 读取差异并由管理端确认后，再调用 `import(file)` 应用。单位文件包含底版与上传的皮肤，交付格式预留的 `miniapps` 数组当前为空。
+管理员可通过 `client.admin.unit` 读取单位设置、保存部分表单、暂停与恢复，或导出和导入 `blade-unit/1` 文件。保存时将读取到的 `version` 传给 `patch(fields, version)`，遇到 409 后重新读取。调用 `previewImport(file)` 读取差异并由管理端确认后，再调用 `import(file)` 应用。单位文件包含底版、上传的皮肤和小程序。
 
 单位底版的 `components` 可声明外链和快捷按钮，`layout` 的 `set` 可更改入口展示。外链只在新标签页打开。快捷按钮支持 `new_chat`（预填或发送）和 `open`，可放在导航或输入框。皮肤和小程序的同类声明只进入预览的忽略项。
 
@@ -1212,3 +1212,10 @@ return `warnings` from the style manifest.
 管理员可通过 `client.admin.miniapps.preview(file)` 查看小程序的新增入口、数据表、助手身份、自动触发和忽略项，随后用 `upload(file)` 安装或更新。开放状态和顺序通过 `client.admin.unit.patch({ miniapps }, version)` 保存。移除保留对话和业务数据。成员用 `client.packs.setMiniappHidden(name, true)` 关闭该入口和针对自己的自动触发，传 `false` 恢复。
 
 `UnitMiniappsResource` 的上传预览返回 `MiniappUploadPreview`，包含安装提示和忽略项。`PackProfile.miniapps` 使用 `MiniappSummary` 表达当前成员的可用入口和隐藏状态。
+
+
+### 小程序开放接口
+
+宿主把 profile 中的小程序 `permissions` 和 `permission_catalog` 传给 `attachPackPageBridge`。解析后的条目使用 `PackPermission`。适配器 `PackPageSessionEvents` 接入宿主会话终态。订阅时提供的 `hasSubmitted` 在当前页面发送被接受后返回 true，适配器可转发之后送达的实时或续传终态，并按执行 ID 去重。页面收到 `PackPageSessionFinished`。
+
+页面可用 `PackPageMethods`、`PackPageRequest` 和 `PackPageResponse` 为消息收发提供类型。独立类型包括 `PackPageApiRequest`、`PackPageApiResponse`、`PackPageCompletionRequest`、`PackPageRecordUpsert` 和 `PackPageRecordDelete`。接口清单、可复制的桥接脚本和样例见开发指南。 [小程序开发指南](../../../docs/guides/miniapp-development.md)

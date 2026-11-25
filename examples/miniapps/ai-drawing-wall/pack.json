@@ -1,0 +1,31 @@
+{
+  "kind": "miniapp",
+  "name": "ai-drawing-wall",
+  "version": "1.0.1",
+  "title": "AI 画图墙",
+  "summary": "用一句话委托助手画图，把结果留在自己的画墙。",
+  "components": [
+    {
+      "id": "ai-drawing-wall.page",
+      "title": "AI 画图墙",
+      "kind": "iframe",
+      "entry": "page.html",
+      "regions": [
+        "nav"
+      ]
+    }
+  ],
+  "persona": "persona.md",
+  "collections": [
+    {
+      "name": "drawings",
+      "title": "画作",
+      "fields": {
+        "request_id": "string",
+        "prompt": "string",
+        "image": "string",
+        "status": "string"
+      }
+    }
+  ]
+}

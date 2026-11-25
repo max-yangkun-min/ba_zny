@@ -21,6 +21,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/diag"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/pack"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
 	"github.com/blade-hq/blade-agent/ba/internal/sessioncap"
 	"gopkg.in/yaml.v3"
@@ -41,6 +42,7 @@ var errMetadataNotRegular = errors.New("session metadata is not a regular file")
 // parent router.  The optional workspace argument is the host workspace root
 // containing <session-id>/.blade metadata and history files.
 type SessionHandler struct {
+	packs                    *pack.Store
 	reader                   *sessions.Reader
 	historyProjection        *sessions.HistoryProjection
 	authClient               *auth.Client
@@ -456,6 +458,14 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 		writeReaderError(w, r, "", err)
 		return
 	}
+	var packNames map[string]string
+	if h.packs != nil {
+		packNames, err = h.packs.SessionPacks(ctx, userID, ids)
+		if err != nil {
+			writeReaderError(w, r, "", err)
+			return
+		}
+	}
 	var ports [][2]int
 	if len(items) > 0 {
 		ports, _ = h.reader.UserPorts(ctx, userID)
@@ -463,6 +473,9 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 	payload := make([]map[string]any, 0, len(items))
 	for index, item := range items {
 		itemPayload := h.sessionPayload(item, userID, false, workspaces[item.ID], ports)
+		if name := packNames[item.ID]; name != "" {
+			itemPayload["pack"] = name
+		}
 		if search != "" {
 			itemPayload["match"] = matches[index]
 		}
@@ -518,6 +531,16 @@ func (h *SessionHandler) serveDetail(w http.ResponseWriter, r *http.Request, id 
 	}
 	payload := h.sessionPayload(*session, userID, true, projectWorkspace, ports)
 	if session.UserID != nil && *session.UserID == userID {
+		if h.packs != nil {
+			packNames, err := h.packs.SessionPacks(ctx, userID, []string{id})
+			if err != nil {
+				writeReaderError(w, r, id, err)
+				return
+			}
+			if name := packNames[id]; name != "" {
+				payload["pack"] = name
+			}
+		}
 		tip, latest, readErr := h.historyProjection.ActivePlan(ctx, h.workspace, id)
 		if ctx.Err() != nil {
 			return

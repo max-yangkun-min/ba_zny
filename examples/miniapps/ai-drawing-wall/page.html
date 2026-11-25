@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI 画图墙</title>
+<!-- pack:styles -->
+<main>
+  <header><h1>AI 画图墙</h1></header>
+  <section class="card">
+    <label for="prompt">画点什么？</label>
+    <textarea id="prompt" rows="3" maxlength="500" placeholder="一只坐在月亮上的橘猫"></textarea>
+    <button class="action" type="button" id="draw" disabled>画</button>
+    <button class="action" type="button" id="check-progress" hidden>查看进度</button>
+    <p class="notice" id="drawing-status" role="status"></p>
+  </section>
+  <section>
+    <h2>我的画作</h2>
+    <p class="notice" id="wall-status" role="status">正在读取画作…</p>
+    <ul class="rows" id="wall" style="display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr))"></ul>
+  </section>
+</main>
+<!-- pack:bridge -->
+<script>
+const input = document.querySelector("#prompt")
+const draw = document.querySelector("#draw")
+const progress = document.querySelector("#check-progress")
+const statusLine = document.querySelector("#drawing-status")
+const list = document.querySelector("#wall")
+const wallStatus = document.querySelector("#wall-status")
+let activeDrawing
+let refreshVersion = 0
+function updateButton() { draw.disabled = !!activeDrawing || !input.value.trim() }
+function showStatus(text, error = false) {
+  statusLine.textContent = text
+  statusLine.toggleAttribute("data-error", error)
+}
+function finishDrawing(status) {
+  activeDrawing = undefined
+  progress.hidden = true
+  showStatus({
+    completed: "绘画任务已结束",
+    failed: "绘画失败，请稍后再试",
+    stopped: "绘画已停止",
+  }[status], status === "failed")
+  updateButton()
+}
+async function refreshWall() {
+  const version = ++refreshVersion
+  try {
+    const { items } = await pack.call("records.list", { collection: "drawings", limit: 20 })
+    if (version !== refreshVersion) return
+    const figures = items.filter(({ data }) => data.status === "completed" && typeof data.image === "string"
+      && /^data:image\/(png|jpeg|webp|svg\+xml);base64,/i.test(data.image))
+    list.replaceChildren(...figures.map(({ data }) => {
+      const item = document.createElement("li")
+      const image = document.createElement("img")
+      const label = document.createElement("p")
+      item.className = "card"
+      image.style.cssText = "display:block;width:100%;max-height:280px;object-fit:contain"
+      image.alt = data.prompt
+      image.src = data.image
+      label.textContent = data.prompt
+      item.append(image, label)
+      return item
+    }))
+    wallStatus.textContent = figures.length ? "" : "画墙还是空的"
+  } catch (error) {
+    if (version === refreshVersion) wallStatus.textContent = error.message
+  }
+}
+pack.on("blade:pack:records_changed", async ({ collection }) => {
+  if (collection !== "drawings") return
+  void refreshWall()
+  const drawing = activeDrawing
+  if (!drawing) return
+  try {
+    const { items } = await pack.call("records.list", { collection, filter: { request_id: drawing.requestId } })
+    if (activeDrawing !== drawing) return
+    const result = items.find(({ data }) => data.status === "failed" || data.status === "completed" || data.image)
+    if (result) finishDrawing(result.data.status === "failed" ? "failed" : "completed")
+  } catch (error) {
+    if (activeDrawing === drawing) showStatus(error.message, true)
+  }
+})
+pack.on("blade:pack:session_finished", ({ session_id, status }) => {
+  if (activeDrawing && session_id === activeDrawing.sessionId) finishDrawing(status)
+})
+progress.onclick = async () => {
+  const drawing = activeDrawing
+  if (progress.hidden || progress.disabled || !drawing) return
+  progress.disabled = true
+  try {
+    const { state } = await pack.call("session.status", { session_id: drawing.sessionId })
+    if (activeDrawing !== drawing) return
+    if (state === "idle") {
+      finishDrawing("completed")
+      void refreshWall()
+    } else {
+      showStatus(state === "waiting_input" ? "绘画任务正在等待你的回复" : "正在绘画…")
+    }
+  } catch (error) {
+    if (activeDrawing === drawing) showStatus(error.message, true)
+  } finally {
+    if (activeDrawing === drawing) progress.disabled = false
+  }
+}
+input.oninput = updateButton
+draw.onclick = async () => {
+  const prompt = input.value.trim()
+  if (!prompt || activeDrawing) return
+  const requestId = [...crypto.getRandomValues(new Uint32Array(4))].join("-")
+  const drawing = { requestId }
+  activeDrawing = drawing
+  updateButton()
+  showStatus("正在创建绘画任务…")
+  try {
+    const title = [...prompt].slice(0, 24).join("")
+    const { session_id } = await pack.call("session.create", { title: `画图：${title}`, request_id: requestId })
+    drawing.sessionId = session_id
+    await pack.call("session.send", { session_id, message: `画作请求编号：${requestId}\n\n${prompt}`, request_id: requestId })
+    if (activeDrawing !== drawing) return
+    progress.hidden = false
+    progress.disabled = false
+    showStatus("绘画任务已提交…")
+  } catch (error) {
+    if (activeDrawing !== drawing) return
+    activeDrawing = undefined
+    showStatus(error.message, true)
+    updateButton()
+  }
+}
+pack.call("records.subscribe", { collection: "drawings" }).catch((error) => { wallStatus.textContent = error.message })
+</script>
+</html>

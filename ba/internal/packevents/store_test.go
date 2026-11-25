@@ -91,7 +91,7 @@ func fixture(t *testing.T, postgres bool, daily, turns int) (Store, *pack.Store,
 	if _, err = ps.SaveFixture(context.Background(), "u", []byte(raw), files); err != nil {
 		t.Fatal(err)
 	}
-	return Store{packstate.Store{DB: db, Postgres: postgres, Packs: ps}}, ps, chatqueue.Store{DB: db, Postgres: postgres}
+	return Store{Store: packstate.Store{DB: db, Postgres: postgres, Packs: ps}}, ps, chatqueue.Store{DB: db, Postgres: postgres}
 }
 
 func admit(t *testing.T, s Store, key, caseNo string) Event {

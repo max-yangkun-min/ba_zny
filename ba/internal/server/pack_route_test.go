@@ -33,6 +33,7 @@ func TestPackPublicRoutesSelectSpecificHandler(t *testing.T) {
 		{"GET", "/api/packs/cases/events/one", packEventPath},
 		{"GET", "/api/packs/cases/records/cases", packRecordsPath},
 		{"POST", "/api/packs/cases/records/cases", packRecordsPath},
+		{"PUT", "/api/packs/cases/records/cases/one", packRecordPath},
 		{"DELETE", "/api/packs/cases/records/cases/one", packRecordPath},
 		{"GET", "/api/packs/cases/sessions/by-tag?tag=case:1", packSessionByTagPath},
 		{"GET", "/api/packs/cases/sessions/example/membership", packSessionMembershipPath},

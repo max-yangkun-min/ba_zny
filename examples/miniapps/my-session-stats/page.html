@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>我的会话统计</title>
+<!-- pack:styles -->
+<main>
+  <header><h1>我的会话统计</h1></header>
+  <p role="status" class="notice" id="status">正在读取你的会话…</p>
+  <div id="stats" hidden>
+    <section class="card">
+      <h2>近 30 天新建会话</h2>
+      <canvas id="chart" width="640" height="180" style="display:block;width:100%;height:auto"></canvas>
+      <p class="muted" id="range"></p>
+    </section>
+    <section class="card"><h2>最常用的小程序</h2><p id="favorite"></p></section>
+    <section class="card"><h2>最近活跃的对话</h2><ul class="rows" id="recent"></ul></section>
+  </div>
+</main>
+<!-- pack:bridge -->
+<script>
+const dateText = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric" })
+const localDay = (date) => [date.getFullYear(), date.getMonth() + 1, date.getDate()].join("-")
+const label = (session) => session.intent || "未命名对话"
+const activity = (session) => Date.parse(session.updated_at || session.created_at) || 0
+const statusLine = document.querySelector("#status")
+const appTitles = new Map()
+let favorite
+function showFavorite() {
+  document.querySelector("#favorite").textContent = favorite
+    ? `${appTitles.get(favorite[0]) || "名称暂不可用"} · ${favorite[1]} 个会话`
+    : "暂无小程序会话"
+}
+pack.on("blade:pack:ready", ({ session_app_titles }) => {
+  for (const { name, title } of session_app_titles ?? []) appTitles.set(name, title)
+  showFavorite()
+})
+function drawChart(days, values) {
+  const canvas = document.querySelector("#chart")
+  const ctx = canvas.getContext("2d")
+  const bottom = 155
+  const max = Math.max(1, ...values)
+  const x = (i) => 35 + i * 590 / (values.length - 1)
+  const y = (value) => bottom - value * 125 / max
+  canvas.setAttribute("aria-label", days.map((day, i) => `${dateText.format(day)}：${values[i]} 个`).join("，"))
+  canvas.setAttribute("role", "img")
+  ctx.strokeStyle = "#9cabc2"
+  ctx.fillStyle = "#73849b"
+  ctx.font = "12px system-ui"
+  for (const value of [...new Set([0, Math.floor(max / 2), max])]) {
+    ctx.beginPath(); ctx.moveTo(x(0), y(value)); ctx.lineTo(x(29), y(value)); ctx.stroke()
+    ctx.fillText(String(value), 4, y(value) + 4)
+  }
+  ctx.beginPath()
+  values.forEach((value, i) => i === 0 ? ctx.moveTo(x(i), y(value)) : ctx.lineTo(x(i), y(value)))
+  ctx.lineWidth = 3
+  ctx.strokeStyle = "#4c78dc"
+  ctx.stroke()
+}
+async function load() {
+  try {
+    const sessions = new Map()
+    const pageSize = 100
+    let offset = 0
+    let total
+    do {
+      if (offset >= 15 * pageSize) await new Promise((resolve) => setTimeout(resolve, 205))
+      const page = await pack.get("/api/sessions", { limit: pageSize, offset })
+      for (const item of page.items) sessions.set(item.id, item)
+      offset += page.items.length
+      total = page.items.length ? page.total : offset
+    } while (offset < total)
+    const now = new Date()
+    const days = Array.from({ length: 30 }, (_, i) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29 + i))
+    const counts = new Map(days.map((day) => [localDay(day), 0]))
+    const apps = new Map()
+    for (const session of sessions.values()) {
+      const day = localDay(new Date(session.created_at))
+      if (counts.has(day)) counts.set(day, counts.get(day) + 1)
+      if (session.pack) apps.set(session.pack, (apps.get(session.pack) || 0) + 1)
+    }
+    const values = [...counts.values()]
+    drawChart(days, values)
+    document.querySelector("#range").textContent = `${dateText.format(days[0])} 至 ${dateText.format(now)} · 共 ${values.reduce((sum, value) => sum + value, 0)} 个新会话`
+    favorite = [...apps].sort((left, right) => right[1] - left[1])[0]
+    showFavorite()
+    const recent = document.querySelector("#recent")
+    for (const session of [...sessions.values()].sort((left, right) => activity(right) - activity(left)).slice(0, 10)) {
+      const row = document.createElement("li")
+      const title = document.createElement("span")
+      const time = document.createElement("time")
+      row.className = "row"
+      title.textContent = label(session)
+      time.textContent = activity(session) ? dateText.format(new Date(activity(session))) : ""
+      row.append(title, time)
+      recent.append(row)
+    }
+    if (!recent.children.length) recent.textContent = "还没有会话"
+    document.querySelector("#stats").hidden = false
+    statusLine.textContent = ""
+  } catch (error) {
+    statusLine.textContent = error.message
+    statusLine.dataset.error = ""
+  }
+}
+void load()
+</script>
+</html>

@@ -143,6 +143,7 @@ type Manifest struct {
 	Regions         map[string][]string   `json:"regions,omitempty"`
 	Persona         string                `json:"persona,omitempty"`
 	Hooks           map[string][]HookRule `json:"hooks,omitempty"`
+	Permissions     []string              `json:"permissions,omitempty"`
 	Collections     []Collection          `json:"collections,omitempty"`
 	Triggers        []Trigger             `json:"triggers,omitempty"`
 	Limits          *Limits               `json:"limits,omitempty"`
@@ -181,18 +182,19 @@ type Adjustment struct {
 	Region  string `json:"region"`
 }
 type Profile struct {
-	Miniapps    []MiniappSummary       `json:"miniapps,omitempty"`
-	StyleLocked bool                   `json:"style_locked,omitempty"`
-	Strings     map[string]string      `json:"strings,omitempty"`
-	Adjustments []Adjustment           `json:"adjustments"`
-	Style       Style                  `json:"style"`
-	Appearance  Appearance             `json:"appearance"`
-	Version     string                 `json:"version"`
-	Regions     map[string][]Component `json:"regions"`
-	Hidden      []string               `json:"hidden"`
-	Packs       []Summary              `json:"packs"`
-	Agent       Agent                  `json:"agent"`
-	Warnings    []string               `json:"warnings"`
+	PermissionCatalog []Permission           `json:"permission_catalog,omitempty"`
+	Miniapps          []MiniappSummary       `json:"miniapps,omitempty"`
+	StyleLocked       bool                   `json:"style_locked,omitempty"`
+	Strings           map[string]string      `json:"strings,omitempty"`
+	Adjustments       []Adjustment           `json:"adjustments"`
+	Style             Style                  `json:"style"`
+	Appearance        Appearance             `json:"appearance"`
+	Version           string                 `json:"version"`
+	Regions           map[string][]Component `json:"regions"`
+	Hidden            []string               `json:"hidden"`
+	Packs             []Summary              `json:"packs"`
+	Agent             Agent                  `json:"agent"`
+	Warnings          []string               `json:"warnings"`
 }
 
 func validName(name string) bool {
@@ -231,7 +233,7 @@ func decodeManifest(raw []byte, builtin bool) (Manifest, map[string]json.RawMess
 	_ = json.Unmarshal(raw, &fields)
 	for key := range fields {
 		switch key {
-		case "icon", "ignored", "styles", "miniapps", "default_style", "locks", "strings", "kind", "summary", "preview", "appearance", "landing", "brand", "name", "version", "title", "layout", "components", "regions", "persona", "hooks", "collections", "triggers", "limits":
+		case "icon", "ignored", "styles", "miniapps", "default_style", "locks", "strings", "kind", "summary", "preview", "appearance", "landing", "brand", "name", "version", "title", "layout", "components", "regions", "persona", "hooks", "collections", "triggers", "limits", "permissions":
 		default:
 			m.Warnings = append(m.Warnings, "未知字段已忽略: "+key)
 		}
@@ -295,6 +297,9 @@ func Parse(raw []byte, files map[string]string, trust Trust) (Manifest, error) {
 	}
 	if trust == TrustPlatform && (m.Kind == "" || m.Name == "my-layout" || strings.HasPrefix(m.Name, "my-layout.")) {
 		return m, fmt.Errorf("单位层只能安装单位底版、皮肤或小程序")
+	}
+	if err := m.validatePermissions(fields); err != nil {
+		return m, err
 	}
 	if m.DefaultStyle != "" && !namePattern.MatchString(m.DefaultStyle) {
 		return m, fmt.Errorf("默认皮肤名称无效")
@@ -469,7 +474,7 @@ func ignoredManifestFields(kind string, fields map[string]json.RawMessage) []str
 	case "unit":
 		allowed = append(allowed, "components", "strings", "default_style", "locks", "styles", "miniapps")
 	case "miniapp":
-		allowed = append(allowed, "components", "summary", "icon", "persona", "hooks", "collections", "triggers", "limits")
+		allowed = append(allowed, "components", "summary", "icon", "persona", "hooks", "collections", "triggers", "limits", "permissions")
 	default:
 		allowed = append(allowed, "appearance", "preview", "summary")
 	}
@@ -691,6 +696,9 @@ func resolve(original Manifest, packages []Package) Profile {
 	}
 	for _, pkg := range packages {
 		if pkg.Source == "miniapp" {
+			if p.PermissionCatalog == nil {
+				p.PermissionCatalog = Permissions()
+			}
 			app := pkg.Manifest.miniappSummary()
 			app.HiddenByMe = !pkg.Enabled
 			p.Miniapps = append(p.Miniapps, app)

@@ -227,6 +227,7 @@ function ImportChanges({ preview }: { preview: UnitImportPreview }) {
   ]).filter(Boolean)
   return <span className="block space-y-1">
     {rows.length === 0 && <span className="block">此文件没有界面设置变更。</span>}
+    {preview.miniapp_permissions?.map((app) => <MiniappPermissions key={app.name} app={app} />)}
     {[...rows, ...preview.warnings].map((row, i) => <span key={i} className="block break-words">{row}</span>)}
   </span>
 }
@@ -438,6 +439,17 @@ function miniappTriggerLabel(trigger: string) {
   }
 }
 
+function MiniappPermissions({ app }: { app: MiniappUploadPreview }) {
+  if (!app.permissions?.length) return null
+  const added = new Set(app.added_permissions?.map(({ name }) => name))
+  return <span className="block space-y-1 text-xs">
+    <span className="block font-medium">「{app.title}」可以</span>
+    {app.permissions.map(({ name, label, note }) => <span key={name} className="block">
+      {label}{note && `（${note}）`}{added.has(name) && <strong className="ml-2 text-swf-warning">新增</strong>}
+    </span>)}
+  </span>
+}
+
 function MiniappDetails({ app }: { app: MiniappUploadPreview }) {
   const fields = [
     ["入口", [app.nav && "左侧导航", app.right && "右侧页签"].filter(Boolean).join("、")],
@@ -453,6 +465,7 @@ function MiniappDetails({ app }: { app: MiniappUploadPreview }) {
         <span className="line-clamp-2 wrap-anywhere min-[900px]:truncate" title={value}>{value}</span>
       </span>)}
     </span>
+    <MiniappPermissions app={app} />
     {app.has_commands && <span className="block text-xs text-foreground/80">包含会在成员沙盒中执行的命令，仅用于小程序发起的对话。</span>}
     {app.warnings.length > 0 && <span className="block space-y-1 rounded-md bg-swf-warning-soft px-3 py-2 text-xs text-swf-warning">
       {app.warnings.map((warning) => <span key={warning} className="flex min-w-0 items-start gap-2">

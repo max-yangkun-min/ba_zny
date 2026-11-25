@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 251 个公开声明。
+共 262 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -251,7 +251,7 @@ getContext: () => Record<string, unknown> | Promise<Record<string, unknown>>
 ## `attachPackPageBridge` (function)
 
 ```ts
-attachPackPageBridge: (options: { client: BladeClient; frame: Window; pack: string; collections: readonly string[]; openSession: (sessionId: string) => void; sessions?: PackPageSessions; openPage?: (target: string) => boolean; host?: Window; }) => () => void
+attachPackPageBridge: (options: { client: BladeClient; frame: Window; pack: string; collections: readonly string[]; permissions?: readonly PackPermission[]; permissionCatalog?: readonly PackPermission[]; openSession: (sessionId: string) => void; sessions?: PackPageSessions; sessionEvents?: PackPageSessionEvents; openPage?: (target: string) => boolean; host?: Window; }) => () => void
 ```
 
 ## `AuthResource` (class)
@@ -1458,6 +1458,7 @@ hidden_by_me: boolean
 icon: string | undefined
 name: string
 nav: string | undefined
+permissions: PackPermission[] | undefined
 right: string | undefined
 title: string
 ```
@@ -1465,6 +1466,7 @@ title: string
 ## `MiniappUploadPreview` (interface)
 
 ```ts
+added_permissions: PackPermission[] | undefined
 builtin: boolean
 collections: string[]
 has_commands: boolean
@@ -1472,6 +1474,7 @@ hidden_by_me: boolean
 icon: string | undefined
 name: string
 nav: string | undefined
+permissions: PackPermission[] | undefined
 persona: string | undefined
 right: string | undefined
 summary: string | undefined
@@ -1603,6 +1606,7 @@ limits: { daily_wakeups: number; consecutive_event_turns: number; } | undefined
 locks: UnitLocks | undefined
 miniapps: { name: string; open: boolean; }[] | undefined
 name: string
+permissions: string[] | undefined
 persona: string | undefined
 preview: string | undefined
 strings: Record<string, string> | undefined
@@ -1613,11 +1617,120 @@ triggers: { id: string; on: string; function: string; deliver: Record<string, un
 version: string
 ```
 
+## `PackPageApiRequest` (interface)
+
+```ts
+body: unknown
+method: "GET" | "POST"
+path: string
+query: Record<string, string | number | boolean> | undefined
+```
+
+## `PackPageApiResponse` (interface)
+
+```ts
+data: unknown
+status: number
+```
+
+## `PackPageCompletionRequest` (interface)
+
+```ts
+max_tokens: number | undefined
+messages: { [key: string]: unknown; role: string; content?: unknown; }[]
+model: string | undefined
+temperature: number | undefined
+```
+
+## `PackPageMethods` (interface)
+
+```ts
+api.request: Method<PackPageApiRequest, PackPageApiResponse>
+clipboard.copy: Method<{ text: string; }, { copied: true; }>
+events.emit: Method<{ type: string; payload: unknown; dedupe_key: string; }, PackEvent>
+events.get: Method<{ id: string; }, PackEvent>
+hook.get: Method<EmptyParams, HookResult>
+hook.rotate: Method<EmptyParams, HookResult>
+llm.complete: Method<PackPageCompletionRequest, ChatCompletion>
+nav.open: Method<{ target: string; }, { opened: true; }>
+records.clearSimulated: Method<Collection, { deleted: number; }>
+records.delete: Method<PackPageRecordDelete, { deleted: boolean; }>
+records.list: Method<Collection & PackRecordQuery, { items: PackRecord[]; }>
+records.subscribe: Method<Collection, { subscribed: true; }>
+records.unsubscribe: Method<Collection, { subscribed: false; }>
+records.upsert: Method<PackPageRecordUpsert, PackRecord>
+session.create: Method<{ tag?: string; title?: string; message?: string; request_id?: string; }, SessionId>
+session.open: Method<SessionId, SessionId>
+session.openByTag: Method<{ tag: string; }, SessionId>
+session.send: Method<SessionId & { message: string; request_id?: string; }, { accepted: true; }>
+session.status: Method<SessionId, PackSessionStatus>
+```
+
+## `PackPageRecordDelete` (interface)
+
+```ts
+collection: string
+id: string
+```
+
+## `PackPageRecordUpsert` (interface)
+
+```ts
+collection: string
+data: Record<string, string | number | boolean>
+id: string | undefined
+```
+
+## `PackPageRequest` (type)
+
+```ts
+export type PackPageRequest<M extends keyof PackPageMethods = keyof PackPageMethods> = {
+  [K in M]: {
+    type: "blade:pack:request"
+    id: string
+    method: K
+    params: PackPageMethods[K]["params"]
+  }
+}[M]
+```
+
+## `PackPageResponse` (type)
+
+```ts
+export type PackPageResponse<M extends keyof PackPageMethods = keyof PackPageMethods> = {
+  type: "blade:pack:response"
+  id: string
+} & ({ result: PackPageMethods[M]["result"]; error?: never } | { error: string; result?: never })
+```
+
+## `PackPageSessionEvents` (interface)
+
+```ts
+subscribe: (sessionId: string, listener: (status: PackPageSessionFinished["status"]) => void, hasSubmitted: () => boolean) => () => void
+```
+
+## `PackPageSessionFinished` (interface)
+
+```ts
+session_id: string
+status: "completed" | "failed" | "stopped"
+type: "blade:pack:session_finished"
+```
+
 ## `PackPageSessions` (interface)
 
 ```ts
 create: (input: { tag?: string; title?: string; request_id?: string; }, signal: AbortSignal) => Promise<{ session_id: string; }>
 send: (sessionId: string, message: string, signal: AbortSignal, requestId?: string) => Promise<boolean>
+```
+
+## `PackPermission` (interface)
+
+```ts
+label: string
+name: string
+note: string | undefined
+routes: { method: string; pattern: string; query?: string[]; response?: PackResponseFields; }[]
 ```
 
 ## `PackProfile` (interface)
@@ -1629,6 +1742,7 @@ appearance: StyleAppearance
 hidden: string[]
 miniapps: MiniappSummary[] | undefined
 packs: { name: string; version: string; title: string; }[]
+permission_catalog: PackPermission[] | undefined
 regions: Record<string, ProfileComponent[]>
 strings: Record<string, string> | undefined
 style: { name: string; title: string; }
@@ -1657,10 +1771,10 @@ offset: number | undefined
 ## `PackRecordsResource` (class)
 
 ```ts
-delete: (pack: string, collection: string, id: string) => Promise<{ deleted: boolean; }>
+delete: (pack: string, collection: string, id: string, init?: RequestInit) => Promise<{ deleted: boolean; }>
 list: (pack: string, collection: string, query?: PackRecordQuery, init?: RequestInit) => Promise<{ items: PackRecord[]; }>
 onChanged: (pack: string, collection: string, listener: () => void) => () => void
-upsert: (pack: string, collection: string, data: PackRecord["data"], id?: string) => Promise<PackRecord>
+upsert: (pack: string, collection: string, data: PackRecord["data"], id?: string, init?: RequestInit) => Promise<PackRecord>
 ```
 
 ## `PackSessionStatus` (interface)
@@ -2187,6 +2301,7 @@ is_pinned: boolean | undefined
 match: SessionSearchMatch | null | undefined
 memory_enabled: boolean | undefined
 model: string | null | undefined
+pack: string | undefined
 parent_session_id: string | null | undefined
 pinned_at: string | null | undefined
 plan_summary: string | null | undefined
@@ -2243,6 +2358,7 @@ SessionInfo = type({
   "workspace_path?": "string | null",
   "ba_version?": "string | null",
   "sandbox_version?": "string | null",
+  "pack?": "string",
   "chat_group_id?": "string | null",
   "match?": "unknown",
 })
@@ -2626,6 +2742,7 @@ unit: Omit<PackManifest, "version"> & { version?: string; }
 ```ts
 copy: DeliveryChanges
 entries: DeliveryChanges
+miniapp_permissions: MiniappUploadPreview[] | undefined
 miniapps: DeliveryChanges
 styles: DeliveryChanges
 warnings: string[]

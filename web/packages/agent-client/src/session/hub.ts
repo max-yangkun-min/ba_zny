@@ -17,7 +17,7 @@ import type { ConnectionStatus } from "./state"
 export interface SessionHubEvents {
   /** 一轮运行开始（chat:start）。 */
   runStarted: { sessionId: string; chatRunId?: string }
-  /** 一轮运行结束（chat:end）。`replayed` 为 true 表示订阅时服务端重发的旧终态，不是新完成。 */
+  /** 一轮运行结束（chat:end）。`replayed` 为 true 表示订阅时服务端补发的终态，可能来自首次历史加载或断线续传。 */
   runEnded: {
     sessionId: string
     /** 服务端给的终态原文；缺省时按 completed 处理会话状态，但不要当作「新完成」。 */

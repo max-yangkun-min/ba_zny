@@ -57,7 +57,10 @@ type Delivery struct {
 	Source  Source `json:"source"`
 }
 
-type Store struct{ packstate.Store }
+type Store struct {
+	packstate.Store
+	SessionReady func(context.Context, string, string, string)
+}
 
 func stableID(prefix string, values ...string) string {
 	raw, _ := json.Marshal(values)
@@ -569,6 +572,9 @@ func (s Store) Deliver(ctx context.Context, e Event, queue chatqueue.Store, crea
 			_, err = s.DB.ExecContext(ctx, s.Bind(`UPDATE pack_route SET ready=? WHERE user_id=? AND pack=? AND tag=? AND session_id=?`), true, e.User, e.Pack, d.Source.Tag, d.Session)
 			if err != nil {
 				return err
+			}
+			if s.SessionReady != nil {
+				s.SessionReady(ctx, e.User, d.Session, e.Pack)
 			}
 		}
 		if receipt.Status == "not_found" {

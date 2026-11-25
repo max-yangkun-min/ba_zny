@@ -281,6 +281,9 @@ async def test_pat_me_and_sdk_serializer_use_display_name(tmp_path, monkeypatch,
         headers = {"Cookie": f"{auth_harness.config.cookie.name}=test-jwt"}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get("/api/auth/me", headers=headers)
+        miniapp = await client.get("/api/auth/me?miniapp=1", headers=headers)
+    assert miniapp.status_code == 200
+    assert miniapp.json() == {"display_name": expected, "avatar_url": user.avatar_url}
     assert response.status_code == 200
     assert response.json()["display_name"] == expected
     assert response.json()["username"] == username

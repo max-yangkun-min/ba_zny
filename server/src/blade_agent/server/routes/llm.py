@@ -11,6 +11,7 @@ from openai.types.chat import ChatCompletion
 from pydantic import BaseModel, ConfigDict, Field
 
 from blade_agent.host.llm.config import get_ssl_verify
+from blade_agent.host.llm.errors import normalize_provider_error
 from blade_agent.host.llm.personal_transport import async_transport, endpoint
 from blade_agent.server import deps
 from blade_agent.server.auth import AuthenticatedUser
@@ -21,19 +22,25 @@ router = APIRouter(prefix="/api/llm", tags=["llm"])
 
 class ChatCompletionRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
-    model: str = Field(min_length=1)
+    model: str | None = Field(default=None, min_length=1)
     messages: list[dict[str, Any]] = Field(min_length=1)
     stream: Literal[False] = False
     tools: list[dict[str, Any]] | None = None
     tool_choice: str | dict[str, Any] | None = None
 
 
-def resolve_profile(model: str, user_id: str):
+def resolve_profile(model: str | None, user_id: str):
+    engine = deps.get_engine()
+    if model is None:
+        selected = engine.resolve_default_model(user_id)
+        if not selected:
+            raise HTTPException(422, "当前没有可用模型，请先配置模型")
+        return resolve_user_model_profile(engine, selected, user_id)
     try:
         selected = deps.validate_model_selection(model, user_id)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
-    return resolve_user_model_profile(deps.get_engine(), selected, user_id)
+    return resolve_user_model_profile(engine, selected, user_id)
 
 
 @router.post("/chat/completions", response_model=ChatCompletion)
@@ -72,6 +79,8 @@ async def create_chat_completion(
                 target = str(endpoint(profile.api_base, "/chat/completions")) if personal else "/chat/completions"
                 return await client.post(target, cast_to=ChatCompletion, body=payload)
             except APIStatusError as error:
-                raise HTTPException(502, f"模型服务返回错误（HTTP {error.status_code}）") from error
+                guidance = normalize_provider_error(error, auth_mode=profile.model_auth_mode)
+                detail = guidance.user_message if guidance else f"模型服务返回错误（HTTP {error.status_code}）"
+                raise HTTPException(502, detail) from error
             except APIConnectionError as error:
                 raise HTTPException(502, "无法连接模型服务") from error

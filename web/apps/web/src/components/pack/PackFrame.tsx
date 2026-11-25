@@ -1,8 +1,9 @@
-import { attachPackPageBridge, postPackPageContext, type ProfileComponent } from "@blade-hq/agent-client"
+import { attachPackPageBridge, postPackPageContext, type PackPermission, type ProfileComponent } from "@blade-hq/agent-client"
 import { skipToken, useQuery } from "@tanstack/react-query"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useLocation } from "wouter"
 import { getClient } from "@/agent/api/client"
+import { packPageSessionEvents } from "./pack-page-session-events"
 import { sendPackSessionMessage } from "./pack-page-send"
 import { openPackPageTarget } from "./pack-page-navigation"
 import { useAuthStore } from "@/agent/stores/auth-store"
@@ -24,6 +25,10 @@ export function PackFrame({ component, sessionId, onReady }: {
   const collectionsKey = usePackProfileStore((state) => JSON.stringify(
     state.profile?.agent.collections.filter((collection) => collection.pack === name).map((collection) => collection.name) ?? [],
   ))
+  const permissionsKey = usePackProfileStore((state) => JSON.stringify(
+    state.profile?.miniapps?.find((pack) => pack.name === name)?.permissions ?? [],
+  ))
+  const catalogKey = usePackProfileStore((state) => JSON.stringify(state.profile?.permission_catalog ?? []))
   const key = JSON.stringify([userId, name, packageVersion, component.id, entry])
   const html = useQuery({
     queryKey: ["pack-page-html", userId, name, packageVersion, entry],
@@ -55,14 +60,17 @@ export function PackFrame({ component, sessionId, onReady }: {
       frame: target,
       pack: name,
       collections: JSON.parse(collectionsKey) as string[],
+      permissions: JSON.parse(permissionsKey) as PackPermission[],
+      permissionCatalog: JSON.parse(catalogKey) as PackPermission[],
       openSession: (sid) => navigate(`/chat/${encodeURIComponent(sid)}`),
       openPage: (target) => openPackPageTarget(name, target, navigate),
+      sessionEvents: packPageSessionEvents(client),
       sessions: {
         create: (input, signal) => client.packs.createSession(name, input, { signal }),
         send: (sid, message, signal, requestId) => sendPackSessionMessage(userId, name, sid, message, signal, requestId),
       },
     })
-  }, [userId, name, key, contentReady, collectionsKey, navigate])
+  }, [userId, name, key, contentReady, collectionsKey, permissionsKey, catalogKey, navigate])
 
   useEffect(() => {
     const target = frame.current?.contentWindow
@@ -79,7 +87,15 @@ export function PackFrame({ component, sessionId, onReady }: {
   if (failed) return <p role="alert" className="p-6">页面暂时无法打开，请稍后再试。</p>
   if (!contentReady) return <p className="p-6 text-muted-foreground">正在加载页面...</p>
   return <iframe ref={frame} key={key} onLoad={() => {
-    frame.current?.contentWindow?.postMessage({ type: "blade:pack:ready" }, "*")
+    const profile = usePackProfileStore.getState().profile
+    const current = profile?.miniapps?.find((app) => app.name === name)
+    const sessionAppTitles = current?.permissions?.some(({ name }) => name === "sessions.read")
+      ? profile?.miniapps?.map(({ name, title }) => ({ name, title }))
+      : undefined
+    frame.current?.contentWindow?.postMessage({
+      type: "blade:pack:ready",
+      ...(sessionAppTitles ? { session_app_titles: sessionAppTitles } : {}),
+    }, "*")
     postAppearance()
     setLoadedKey(key)
   }} title={component.title} className="h-full w-full border-0" srcDoc={`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'">${html.data}`} sandbox="allow-scripts" referrerPolicy="no-referrer" />

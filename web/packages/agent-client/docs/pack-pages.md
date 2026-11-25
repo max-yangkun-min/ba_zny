@@ -15,9 +15,10 @@ returned cleanup function when leaving the page.
 ## Sandboxed iframe protocol
 
 Hosts can use `attachPackPageBridge` with the current frame Window, account-bound
-BladeClient, enabled pack name, declared collection names, and navigation callback.
+BladeClient, enabled pack name, declared collection names, resolved permissions,
+and navigation callback.
 Dispose the bridge when the account, pack profile, or frame changes. The built-in
-Web does this in PackPage. The iframe keeps `sandbox="allow-scripts"` without
+Web does this in `PackFrame`. The iframe keeps `sandbox="allow-scripts"` without
 same-origin access or direct network access.
 
 The page listens for `{type: "blade:pack:ready"}` from its parent. Hosts send this
@@ -49,11 +50,12 @@ Replies are `{type: "blade:pack:response", id, result}` or `{type:
 - `clipboard.copy`: `{text}` (at most 20000 characters). Copies through the host's
   clipboard; if the browser denies it, the page can select its example for manual copy.
 - `session.openByTag`: `{tag}`. Opens an existing owned route for this pack; it
-  does not create a session. If a tag has several routes, it opens the first
+  opens an existing session. If a tag has several routes, it opens the first
   session in stable ID order.
 
 The bridge accepts messages only from the bound frame Window. Opaque iframe
 origins require `"*"` for replies; the Window check supplies the frame boundary.
-Pack/account claims in page payloads never select authority. Pages cannot upsert arbitrary records through this bridge;
-they can explicitly clear simulated records. The assistant's tools and authorized SDK consumers
-use the same authenticated record API.
+Pack/account claims in page payloads never select authority. With `records.write`,
+pages can upsert and delete records in their declared collections. Page writes and
+assistant tools share validation and storage. For the full message catalog,
+permissions, and samples, see the [miniapp development guide](../../../../docs/guides/miniapp-development.md).

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Skill 排行榜</title>
+<!-- pack:styles -->
+<main>
+  <header><h1>Skill 排行榜</h1><p class="muted">按安装量展示前 10 个技能。</p></header>
+  <p role="status" class="notice" id="status">正在读取技能市场…</p>
+  <section class="card" id="ranking" hidden><ol class="rows" id="skills"></ol></section>
+  <section class="card" id="detail" hidden aria-labelledby="skill-title">
+    <button class="link" id="back" type="button">返回排行榜</button>
+    <h2 id="skill-title" tabindex="-1"></h2>
+    <p class="muted" id="skill-meta"></p>
+    <p id="skill-description"></p>
+  </section>
+</main>
+<!-- pack:bridge -->
+<script>
+const statusLine = document.querySelector("#status")
+const ranking = document.querySelector("#ranking")
+const detail = document.querySelector("#detail")
+let lastButton
+document.querySelector("#back").onclick = () => {
+  detail.hidden = true
+  ranking.hidden = false
+  lastButton?.focus()
+}
+function showSkill(skill, label, button) {
+  lastButton = button
+  document.querySelector("#skill-title").textContent = label
+  document.querySelector("#skill-meta").textContent = [skill.org_display_name, `${skill.install_count} 次安装`, skill.is_installed === true ? "已安装" : ""].filter(Boolean).join(" · ")
+  document.querySelector("#skill-description").textContent = skill.description || "暂无技能说明"
+  ranking.hidden = true
+  detail.hidden = false
+  document.querySelector("#skill-title").focus()
+}
+async function load() {
+  try {
+    const data = await pack.get("/api/skill-store/catalog", { limit: 1000 })
+    if (!data?.ok) throw new Error("技能市场暂时无法连接")
+    const skills = data.skills.filter((skill) => Number.isFinite(skill.install_count))
+      .sort((left, right) => right.install_count - left.install_count).slice(0, 10)
+    const list = document.querySelector("#skills")
+    for (const skill of skills) {
+      const label = skill.display_name || skill.name || skill.id
+      const row = document.createElement("li")
+      const button = document.createElement("button")
+      const badge = document.createElement("span")
+      row.className = "row"
+      button.className = "link"
+      button.textContent = label
+      button.onclick = () => showSkill(skill, label, button)
+      badge.className = "badge"
+      badge.textContent = `${skill.install_count} 次安装${skill.is_installed === true ? " · 已安装" : ""}`
+      row.append(button, badge)
+      list.append(row)
+    }
+    ranking.hidden = skills.length === 0
+    statusLine.textContent = data.total > data.skills.length ? "排行榜基于当前返回的技能。" : skills.length ? "" : "暂无带安装量的技能"
+  } catch (error) {
+    statusLine.textContent = error.message
+    statusLine.dataset.error = ""
+  }
+}
+void load()
+</script>
+</html>

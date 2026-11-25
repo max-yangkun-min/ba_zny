@@ -80,6 +80,9 @@ func (s Store) CreateSession(ctx context.Context, user, name, tag, title, reques
 		}
 		return err
 	})
+	if err == nil && s.SessionReady != nil {
+		s.SessionReady(ctx, user, sid, name)
+	}
 	return sid, err
 }
 

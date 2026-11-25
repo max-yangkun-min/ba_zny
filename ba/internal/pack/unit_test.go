@@ -288,7 +288,7 @@ func TestMiniappDelivery(t *testing.T) {
 		t.Run(fmt.Sprint(pg), func(t *testing.T) {
 			ctx := context.Background()
 			source, target := styleStore(t, pg), styleStore(t, pg)
-			item := PackageInput{Manifest: json.RawMessage(`{"name":"todo","kind":"miniapp","version":"1","title":"待办","layout":[{"op":"hide","target":"right.files"}],"components":[{"id":"todo.panel","title":"待办","kind":"iframe","entry":"todo.html","regions":["right"]}]}`), Files: map[string]string{"todo.html": "<h1>待办</h1>"}}
+			item := PackageInput{Manifest: json.RawMessage(`{"name":"todo","kind":"miniapp","version":"1","title":"待办","permissions":["sessions.read"],"layout":[{"op":"hide","target":"right.files"}],"components":[{"id":"todo.panel","title":"待办","kind":"iframe","entry":"todo.html","regions":["right"]}]}`), Files: map[string]string{"todo.html": "<h1>待办</h1>"}}
 			preview, err := source.PreviewMiniapp(ctx, item)
 			if err != nil || len(preview.Warnings) != 1 || preview.Right != "todo.panel" {
 				t.Fatal(preview, err)
@@ -318,7 +318,7 @@ func TestMiniappDelivery(t *testing.T) {
 				t.Fatal(content, err)
 			}
 			p, err := target.Profile(ctx, "u")
-			if err != nil || len(p.Miniapps) != 2 || p.Miniapps[0].Name != "todo" || p.Miniapps[1].Name != "roundtable" {
+			if err != nil || len(p.Miniapps) != 2 || len(p.Miniapps[0].Permissions) != 1 || p.Miniapps[0].Permissions[0].Name != "sessions.read" || p.Miniapps[0].Name != "todo" || p.Miniapps[1].Name != "roundtable" {
 				t.Fatal(p.Miniapps, err)
 			}
 			if err := target.RemoveMiniapp(ctx, "todo"); err != nil {

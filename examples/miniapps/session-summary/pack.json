@@ -1,0 +1,22 @@
+{
+  "kind": "miniapp",
+  "name": "session-summary",
+  "version": "1.0.0",
+  "title": "会话一键总结",
+  "summary": "选择几个会话，由模型汇总其标题、时间与状态。",
+  "components": [
+    {
+      "id": "session-summary.page",
+      "title": "会话一键总结",
+      "kind": "iframe",
+      "entry": "page.html",
+      "regions": [
+        "nav"
+      ]
+    }
+  ],
+  "permissions": [
+    "sessions.read",
+    "llm"
+  ]
+}

@@ -104,6 +104,7 @@ export const SessionInfo = type({
   "workspace_path?": "string | null",
   "ba_version?": "string | null",
   "sandbox_version?": "string | null",
+  "pack?": "string",
   "chat_group_id?": "string | null",
   "match?": "unknown",
 })

@@ -38,6 +38,7 @@ export interface SkinUploadPreview {
 }
 
 export interface MiniappUploadPreview extends MiniappSummary {
+  added_permissions?: NonNullable<MiniappSummary["permissions"]>
   summary?: string
   builtin: boolean
   persona?: string
@@ -75,6 +76,7 @@ export interface UnitImportPreview {
   copy: DeliveryChanges
   styles: DeliveryChanges
   miniapps: DeliveryChanges
+  miniapp_permissions?: MiniappUploadPreview[]
   warnings: string[]
 }
 

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/platformtools"
 )
+
+type runnerPlatformRequestKey struct{}
 
 func newRunnerPlatformRouter(table []route, pythonBase string, sharingDisabled bool) (http.Handler, error) {
 	target, err := url.Parse(pythonBase)
@@ -46,7 +49,7 @@ func platformAPIHandler(next http.Handler, identity consoleIdentity, owner func(
 			return
 		}
 		response := &platformResponseWriter{header: http.Header{}}
-		next.ServeHTTP(response, request)
+		next.ServeHTTP(response, request.WithContext(context.WithValue(request.Context(), runnerPlatformRequestKey{}, true)))
 		writePlatformResult(w, response)
 	})
 }

@@ -321,3 +321,61 @@ func TestClearSimulatedPreservesFormalRecordsAndOtherOwners(t *testing.T) {
 		})
 	}
 }
+
+func TestPageRecordsWritePermissionAndIsolation(t *testing.T) {
+	for _, pg := range []bool{false, true} {
+		t.Run(map[bool]string{false: "sqlite", true: "postgres"}[pg], func(t *testing.T) {
+			s, ps := fixture(t, pg)
+			ctx := t.Context()
+			files := map[string]string{"index.html": "<h1>记录</h1>"}
+			for _, name := range []string{"notes", "other-notes"} {
+				declaration := ""
+				if name == "notes" {
+					declaration = `,"permissions":["records.write"]`
+				}
+				raw := fmt.Sprintf(`{"name":%q,"kind":"miniapp","version":"1","title":"记录"%s,"components":[{"id":%q,"kind":"iframe","title":"记录","entry":"index.html","regions":["nav"]}],"collections":[{"name":%q,"title":"记录","fields":{"title":"string"}}]}`, name, declaration, name+".page", name)
+				if err := ps.SavePlatform(ctx, "miniapp", []byte(raw), files); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write := func(user, name, collection string, data json.RawMessage, want error) {
+				t.Helper()
+				if _, _, err := s.PageUpsert(ctx, user, name, collection, "one", data); !errors.Is(err, want) {
+					t.Fatalf("upsert %s/%s/%s: got %v, want %v", user, name, collection, err, want)
+				}
+			}
+			data := json.RawMessage(`{"title":"hello"}`)
+			write("u", "notes", "notes", data, packstate.ErrMiniappInactive)
+			if err := ps.PatchUnit(ctx, "0", map[string]json.RawMessage{"miniapps": json.RawMessage(`[{"name":"notes","open":true},{"name":"other-notes","open":true}]`)}); err != nil {
+				t.Fatal(err)
+			}
+			write("u", "other-notes", "other-notes", data, ErrWritePermission)
+			write("u", "notes", "other-notes", data, ErrCollection)
+			write("u", "notes", "notes", json.RawMessage(`{"title":12}`), ErrInvalid)
+			write("u", "notes", "notes", data, nil)
+			if rows, err := s.Query(ctx, "v", "notes", "notes", nil, 20, 0); err != nil || len(rows) != 0 {
+				t.Fatalf("cross-member read: %v %v", rows, err)
+			}
+			if deleted, err := s.PageDelete(ctx, "v", "notes", "notes", "one"); err != nil || deleted {
+				t.Fatalf("cross-member delete: %v %v", deleted, err)
+			}
+			if _, err := ps.SetMiniappHidden(ctx, "u", "notes", true); err != nil {
+				t.Fatal(err)
+			}
+			write("u", "notes", "notes", data, packstate.ErrMiniappInactive)
+			if _, err := ps.SetMiniappHidden(ctx, "u", "notes", false); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ps.SetUnitPaused(ctx, true); err != nil {
+				t.Fatal(err)
+			}
+			write("u", "notes", "notes", data, packstate.ErrMiniappInactive)
+			if _, err := ps.SetUnitPaused(ctx, false); err != nil {
+				t.Fatal(err)
+			}
+			if deleted, err := s.PageDelete(ctx, "u", "notes", "notes", "one"); err != nil || !deleted {
+				t.Fatalf("owner delete: %v %v", deleted, err)
+			}
+		})
+	}
+}

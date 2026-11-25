@@ -1,9 +1,42 @@
 import type { BladeClient } from "./blade-client"
-import type { PackRecordQuery } from "./resources/pack-records"
+import { createPackPageApi, packPermissionError } from "./pack-page-api"
+import type { PackPermission } from "./resources/profile"
+import type { PackRecord, PackRecordQuery } from "./resources/pack-records"
 
 export interface PackPageSessions {
   create(input: { tag?: string; title?: string; request_id?: string }, signal: AbortSignal): Promise<{ session_id: string }>
   send(sessionId: string, message: string, signal: AbortSignal, requestId?: string): Promise<boolean>
+}
+
+export interface PackPageSessionFinished {
+  type: "blade:pack:session_finished"
+  session_id: string
+  status: "completed" | "failed" | "stopped"
+}
+
+export interface PackPageSessionEvents {
+  subscribe(
+    sessionId: string,
+    listener: (status: PackPageSessionFinished["status"]) => void,
+    hasSubmitted: () => boolean,
+  ): () => void
+}
+
+export interface PackPageRecordUpsert {
+  collection: string
+  id?: string
+  data: PackRecord["data"]
+}
+export interface PackPageRecordDelete {
+  collection: string
+  id: string
+}
+
+function recordId(value: unknown): string {
+  if (typeof value !== "string" || !value || value.length > 256 || /[/%?#\\\0]/.test(value) || value === "." || value === "..") {
+    throw new Error("记录标识无效")
+  }
+  return value
 }
 
 function readRequestId(value: unknown): string | undefined {
@@ -21,23 +54,42 @@ export function attachPackPageBridge(options: {
   frame: Window
   pack: string
   collections: readonly string[]
+  permissions?: readonly PackPermission[]
+  permissionCatalog?: readonly PackPermission[]
   openSession: (sessionId: string) => void
   sessions?: PackPageSessions
+  sessionEvents?: PackPageSessionEvents
   openPage?: (target: string) => boolean
   host?: Window
 }): () => void {
   const { client, frame, pack, collections, openSession, sessions, openPage } = options
+  const { sessionEvents } = options
   const host = options.host ?? window
   const controller = new AbortController()
   const subscriptions = new Map<string, () => void>()
+  const watchedSessions = new Map<string, () => void>()
+  const submittedSessions = new Set<string>()
   const send = (value: unknown) => { if (!controller.signal.aborted) frame.postMessage(value, "*") }
   const signal = controller.signal
+  const permissions = options.permissions ?? []
+  const api = createPackPageApi(client, permissions, options.permissionCatalog ?? permissions, signal)
+  const watchOwnedSession = (sessionId: string) => {
+    if (signal.aborted || !sessionEvents || watchedSessions.has(sessionId)) return
+    const hasSubmitted = () => submittedSessions.has(sessionId)
+    watchedSessions.set(sessionId, sessionEvents.subscribe(sessionId, (status) => {
+      if (!hasSubmitted()) return
+      const event: PackPageSessionFinished = { type: "blade:pack:session_finished", session_id: sessionId, status }
+      send(event)
+    }, hasSubmitted))
+  }
   const sendMessage = async (sessionId: string, message: string, requestId?: string) => {
     signal.throwIfAborted()
+    watchOwnedSession(sessionId)
     const accepted = sessions && (requestId === undefined
       ? await sessions.send(sessionId, message, signal)
       : await sessions.send(sessionId, message, signal, requestId))
     if (!accepted) throw new Error("消息暂时无法发送")
+    if (!signal.aborted) submittedSessions.add(sessionId)
   }
   const changed = (collection: string) => send({ type: "blade:pack:records_changed", collection })
   const receive = async (event: MessageEvent) => {
@@ -50,6 +102,10 @@ export function attachPackPageBridge(options: {
     try {
       if (!params || typeof params !== "object" || Array.isArray(params)) throw new Error("请求内容无效")
       const input = params as Record<string, unknown>
+      if (method === "api.request" || method === "llm.complete") {
+        reply(await (method === "api.request" ? api.request(input) : api.complete(input)))
+        return
+      }
       if (method === "session.openByTag") {
         if (typeof input.tag !== "string" || !input.tag || input.tag.length > 256) throw new Error("案件标记无效")
         const result = await client.packs.sessionByTag(pack, input.tag, { signal: controller.signal })
@@ -74,7 +130,8 @@ export function attachPackPageBridge(options: {
         const sessionId = input.session_id
         if (typeof sessionId !== "string" || !sessionId || sessionId.length > 128) throw new Error("对话不存在")
         if (method === "session.status") {
-          reply(await client.packs.sessionStatus(pack, sessionId, { signal }))
+          const status = await client.packs.sessionStatus(pack, sessionId, { signal })
+          reply(status)
           return
         }
         await client.packs.sessionMembership(pack, sessionId, { signal })
@@ -116,7 +173,20 @@ export function attachPackPageBridge(options: {
       }
       if (typeof input.collection !== "string" || !collections.includes(input.collection)) throw new Error("此页面无法访问该数据表")
       const collection = input.collection
+      if ((method === "records.upsert" || method === "records.delete") && !permissions.some(({ name }) => name === "records.write")) {
+        throw packPermissionError("records.write")
+      }
       switch (method) {
+        case "records.upsert": {
+          const { data } = input
+          if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("记录内容无效")
+          const record = input.id === undefined ? undefined : recordId(input.id)
+          reply(await client.packs.records.upsert(pack, collection, data as PackRecord["data"], record, { signal }))
+          return
+        }
+        case "records.delete":
+          reply(await client.packs.records.delete(pack, collection, recordId(input.id), { signal }))
+          return
         case "records.clearSimulated":
           reply(await client.packs.clearSimulated(pack, collection, { signal: controller.signal }))
           changed(collection)
@@ -161,6 +231,9 @@ export function attachPackPageBridge(options: {
     host.removeEventListener("message", receive)
     for (const off of subscriptions.values()) off()
     subscriptions.clear()
+    for (const off of watchedSessions.values()) off()
+    watchedSessions.clear()
+    submittedSessions.clear()
   }
 }
 

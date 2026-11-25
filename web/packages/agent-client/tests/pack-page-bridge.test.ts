@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest"
 import { BladeClient } from "../src/blade-client"
 import { attachPackPageBridge } from "../src/pack-page-bridge"
+import type { PackPermission } from "../src/resources/profile"
 
-function fixture(fetchImpl?: typeof fetch, extra: Pick<Parameters<typeof attachPackPageBridge>[0], "sessions" | "openPage"> = {}) {
+function fixture(fetchImpl?: typeof fetch, extra: Pick<Parameters<typeof attachPackPageBridge>[0], "sessions" | "openPage" | "sessionEvents" | "permissions" | "permissionCatalog"> = {}) {
   const client = new BladeClient({ baseUrl: "https://blade.example", token: "owner-token", fetchImpl: fetchImpl ?? vi.fn(async () => Response.json({ items: [] })) })
   const postMessage = vi.fn()
   const frame = { postMessage } as unknown as Window
@@ -166,4 +167,214 @@ it("passes a caller's retry key through send and through untagged create across 
     ["owned", "第一条", expect.any(AbortSignal), "create-key"],
     ["owned", "第二条", expect.any(AbortSignal), "send-key"],
   ])
+})
+
+const catalog: PackPermission[] = [
+  { name: "sessions.read", label: "对话", routes: [{ method: "GET", pattern: "/api/sessions", query: ["limit", "offset", "chat_group_id"], response: { items: { id: null, intent: null, pack: null, updated_at: null }, total: null, limit: null, offset: null } }] },
+  { name: "me.read", label: "成员", routes: [{ method: "GET", pattern: "/api/auth/me", response: { display_name: null, avatar_url: null } }] },
+  { name: "llm", label: "模型", routes: [{ method: "POST", pattern: "/api/llm/chat/completions", response: { choices: { message: { content: null } } } }] },
+  { name: "market.read", label: "技能", routes: [{ method: "GET", pattern: "/api/skills/installed", response: { id: null, install_count: null } }] },
+  { name: "records.write", label: "记录", routes: [] },
+]
+
+it("denies undeclared routes and invalid paths, and exposes only the member projection", async () => {
+  const fetcher = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+    expect(new URL(String(url)).search).toBe("?miniapp=1")
+    expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer owner-token")
+    return Response.json({ display_name: "成员", avatar_url: null, token: "owner-token" })
+  })
+  const f = fixture(fetcher, { permissions: [catalog[1]], permissionCatalog: catalog })
+  await f.request("api.request", { method: "GET", path: "/api/sessions" })
+  expect(f.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ error: expect.stringContaining("sessions.read") }), "*")
+  for (const path of ["https://blade.example/api/auth/me", "/api//auth/me", "/api/auth/me?x=1", "/api/auth/me#x",
+    "/api/../auth/me", "/api/auth\\me", "/api/auth%2Fme", "/api/auth%5cme", "/api/auth/me\u0001", "/api/auth/me "]) {
+    await f.request("api.request", { method: "GET", path })
+    expect(f.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ error: "接口路径无效" }), "*")
+  }
+  await f.request("api.request", { method: "POST", path: "/api/auth/me" })
+  expect(fetcher).not.toHaveBeenCalled()
+  await f.request("api.request", { method: "GET", path: "/api/auth/me", query: { token: "payload" } })
+  expect(f.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ error: expect.stringContaining("token") }), "*")
+  expect(fetcher).not.toHaveBeenCalled()
+  await f.request("api.request", { method: "GET", path: "/api/auth/me" })
+  expect(f.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+    result: { status: 200, data: { display_name: "成员", avatar_url: null } },
+  }), "*")
+  f.off()
+})
+
+it("rejects session content search before making a network request", async () => {
+  const fetcher = vi.fn(async () => Response.json({ items: [] }))
+  const f = fixture(fetcher, { permissions: catalog })
+  const request = { method: "GET", path: "/api/sessions" }
+  await f.request("api.request", { ...request, query: { q: "会议" } })
+  expect(f.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ error: expect.stringContaining("q") }), "*")
+  expect(fetcher).not.toHaveBeenCalled()
+  await f.request("api.request", { ...request, query: { limit: 10, offset: 0 } })
+  expect(fetcher).toHaveBeenCalledOnce()
+  f.off()
+})
+
+it("projects a plain session list without history fields or newly added fields", async () => {
+  const item = { id: "session", intent: "标题", pack: "cases", updated_at: "2026-11-25" }
+  const f = fixture(async () => Response.json({
+    items: [{ ...item, plan_summary: "计划正文", future: "新增字段" }],
+    total: 1, limit: 20, offset: 0, future: "新增字段",
+  }), { permissions: catalog })
+  await f.request("api.request", { method: "GET", path: "/api/sessions" })
+  expect(f.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+    result: { status: 200, data: { items: [item], total: 1, limit: 20, offset: 0 } },
+  }), "*")
+  f.off()
+})
+
+it("projects top-level skill arrays and nested model choices on success", async () => {
+  const f = fixture(async (url) => Response.json(String(url).includes("/skills/installed")
+    ? [{ id: "skill", install_count: 12, new_field: true }]
+    : { choices: [{ message: { content: "hello", new_field: true }, new_field: true }], new_field: true }),
+  { permissions: catalog })
+  await f.request("api.request", { method: "GET", path: "/api/skills/installed" })
+  expect(f.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+    result: { status: 200, data: [{ id: "skill", install_count: 12 }] },
+  }), "*")
+  await f.request("llm.complete", { messages: [{ role: "user", content: "hello" }] })
+  expect(f.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+    result: { choices: [{ message: { content: "hello" } }] },
+  }), "*")
+  f.off()
+})
+
+it.each([401, 403, 404])("returns HTTP %i with backend detail without refreshing or retrying", async (status) => {
+  const fetcher = vi.fn(async () => Response.json({ detail: "说明" }, { status }))
+  const f = fixture(fetcher, { permissions: catalog })
+  const refresh = vi.spyOn(f.client, "tryRefresh" as never)
+  await f.request("api.request", { method: "GET", path: "/api/sessions" })
+  expect(f.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ result: { status, data: { detail: "说明" } } }), "*")
+  expect(fetcher).toHaveBeenCalledTimes(1)
+  expect(refresh).not.toHaveBeenCalled()
+  f.off()
+})
+
+it("coalesces and caches ordered GET queries for five seconds within the page budget", async () => {
+  vi.useFakeTimers()
+  try {
+    const fetcher = vi.fn(async (url: RequestInfo | URL) => {
+      expect(new URL(String(url)).search).toBe("?chat_group_id=a%26b&limit=10")
+      return Response.json({ items: [] })
+    })
+    const f = fixture(fetcher, { permissions: catalog })
+    const get = (query: object) => f.request("api.request", { method: "GET", path: "/api/sessions", query })
+    await Promise.all([get({ limit: 10, chat_group_id: "a&b" }), get({ chat_group_id: "a&b", limit: 10 })])
+    for (let i = 0; i < 18; i++) await get({ limit: 10, chat_group_id: "a&b" })
+    await get({ limit: 10, chat_group_id: "a&b" })
+    expect(f.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ error: "调用太频繁，请稍后再试" }), "*")
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(5000)
+    await get({ limit: 10, chat_group_id: "a&b" })
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    f.off()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it("shares the model budget across both methods and forces non-streaming", async () => {
+  let resolve!: (response: Response) => void
+  const fetcher = vi.fn((_url: RequestInfo | URL, init?: RequestInit) => {
+    expect(JSON.parse(String(init?.body))).toEqual({ messages: [{ role: "user", content: "hi" }], stream: false })
+    return new Promise<Response>((done) => { resolve = done })
+  })
+  const f = fixture(fetcher, { permissions: catalog })
+  const body = { messages: [{ role: "user", content: "hi" }], stream: true }
+  for (let i = 0; i < 10; i++) {
+    const pending = f.request("llm.complete", body)
+    await f.request("api.request", { method: "POST", path: "/api/llm/chat/completions", body })
+    expect(f.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ error: "调用太频繁，请稍后再试" }), "*")
+    resolve(Response.json({ detail: "当前没有可用模型" }, { status: 422 }))
+    await pending
+    expect(f.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ error: "当前没有可用模型" }), "*")
+  }
+  await f.request("llm.complete", body)
+  expect(f.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ error: "调用太频繁，请稍后再试" }), "*")
+  expect(fetcher).toHaveBeenCalledTimes(10)
+  f.off()
+})
+
+it("limits response bytes and aborts pending work on disposal", async () => {
+  const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+    if (new URL(String(_url)).search) {
+      return new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)))
+    }
+    return Response.json("x".repeat(2 * 1024 * 1024))
+  })
+  const f = fixture(fetcher, { permissions: catalog })
+  await f.request("api.request", { method: "GET", path: "/api/sessions" })
+  expect(f.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ error: "返回内容过大" }), "*")
+  const pending = f.request("api.request", { method: "GET", path: "/api/sessions", query: { limit: 1 } })
+  const count = f.postMessage.mock.calls.length
+  f.off()
+  await pending
+  expect(fetcher.mock.calls[1][1]?.signal?.aborted).toBe(true)
+  expect(f.postMessage).toHaveBeenCalledTimes(count)
+})
+
+it("writes only the declared collection and updates both subscribed frames", async () => {
+  const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+    return Response.json(init?.method === "DELETE" ? { deleted: true } : { id: "one" })
+  })
+  const a = fixture(fetcher, { permissions: catalog })
+  const b = fixture(fetcher, { permissions: catalog })
+  for (const frame of [a, b]) await frame.request("records.subscribe", { collection: "cases" })
+  await a.request("records.upsert", { collection: "other", data: {} })
+  expect(fetcher).not.toHaveBeenCalled()
+  await a.request("records.upsert", { collection: "cases", data: { title: "hello" }, user_id: "other" })
+  await a.request("records.upsert", { collection: "cases", id: "one", data: { title: "update" } })
+  await a.request("records.delete", { collection: "cases", id: "one" })
+  expect(fetcher.mock.calls.map(([url, init]) => [new URL(String(url)).pathname, init?.method, init?.body])).toEqual([
+    ["/api/packs/cases/records/cases", "POST", JSON.stringify({ data: { title: "hello" } })],
+    ["/api/packs/cases/records/cases/one", "PUT", JSON.stringify({ data: { title: "update" } })],
+    ["/api/packs/cases/records/cases/one", "DELETE", undefined],
+  ])
+  for (const frame of [a, b]) {
+    frame.client.socket().listeners("pack:records_changed")[0]({ collection: "cases", pack: "cases" })
+    expect(frame.postMessage).toHaveBeenLastCalledWith({ type: "blade:pack:records_changed", collection: "cases" }, "*")
+    frame.off()
+  }
+})
+
+it("notifies only for accepted submissions in this page and removes watches on disposal", async () => {
+  const callbacks = new Map<string, (status: "completed" | "failed" | "stopped") => void>()
+  const unsubscribe = vi.fn()
+  const f = fixture(async (url) => String(url).includes("/foreign/")
+    ? Response.json({ detail: "对话不存在" }, { status: 404 })
+    : Response.json({ state: "idle" }), {
+    sessions: { create: async () => ({ session_id: "created" }), send: async (_sid, message) => message !== "rejected" },
+    sessionEvents: { subscribe(sid, listener) { callbacks.set(sid, listener); return unsubscribe } },
+  })
+  await f.request("session.status", { session_id: "foreign" })
+  expect(callbacks.size).toBe(0)
+  await f.request("session.create", {})
+  await f.request("session.status", { session_id: "owned" })
+  await f.request("session.open", { session_id: "owned" })
+  expect(callbacks.size).toBe(0)
+  await f.request("session.send", { session_id: "owned", message: "rejected" })
+  const afterRejection = f.postMessage.mock.calls.length
+  callbacks.get("owned")?.("completed")
+  expect(f.postMessage).toHaveBeenCalledTimes(afterRejection)
+  await f.request("session.send", { session_id: "owned", message: "accepted" })
+  await f.request("session.create", { message: "accepted" })
+  expect([...callbacks.keys()]).toEqual(["owned", "created"])
+  callbacks.get("created")?.("completed")
+  expect(f.postMessage).toHaveBeenLastCalledWith({
+    type: "blade:pack:session_finished", session_id: "created", status: "completed",
+  }, "*")
+  for (const status of ["completed", "failed", "stopped"] as const) {
+    callbacks.get("owned")?.(status)
+    expect(f.postMessage).toHaveBeenLastCalledWith({ type: "blade:pack:session_finished", session_id: "owned", status }, "*")
+  }
+  f.off()
+  expect(unsubscribe).toHaveBeenCalledTimes(2)
+  const count = f.postMessage.mock.calls.length
+  callbacks.get("created")?.("completed")
+  expect(f.postMessage).toHaveBeenCalledTimes(count)
 })

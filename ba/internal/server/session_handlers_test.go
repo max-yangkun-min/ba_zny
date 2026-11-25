@@ -15,6 +15,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/authtest"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/pack"
 	_ "modernc.org/sqlite"
 )
 
@@ -558,5 +559,39 @@ func TestSessionHandlerLegacyTemplatePrefixAndResponse(t *testing.T) {
 				t.Fatalf("legacy response=%v", payload)
 			}
 		}
+	}
+}
+
+func TestSessionHandlerPackGroupingOwnership(t *testing.T) {
+	db := sessionHandlerDB(t)
+	if _, err := db.Exec(`CREATE TABLE pack_route(user_id TEXT,pack TEXT,session_id TEXT,ready BOOLEAN);
+		INSERT INTO pack_route VALUES ('u1','cases','owned',true),('u1','cases','owned',true),
+		('u1','pending','owned',false),('u2','foreign','owned',true),('u2','foreign','shared',true)`); err != nil {
+		t.Fatal(err)
+	}
+	h := NewSessionHandler(db, sessionHandlerAuth(t, "u1"), t.TempDir())
+	h.packs = &pack.Store{DB: db}
+	for _, path := range []string{"/api/sessions", "/api/sessions?q=owned", "/api/sessions/owned", "/api/sessions/shared"} {
+		t.Run(path, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			h.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+			if response.Code != http.StatusOK {
+				t.Fatal(response.Code, response.Body)
+			}
+			value := decodeSessionHandlerJSON(t, response)
+			if items, ok := value["items"].([]any); ok {
+				if len(items) != 1 {
+					t.Fatal(items)
+				}
+				value = items[0].(map[string]any)
+			}
+			want := any("cases")
+			if path == "/api/sessions/shared" {
+				want = nil
+			}
+			if value["pack"] != want {
+				t.Fatalf("pack = %v, want %v", value["pack"], want)
+			}
+		})
 	}
 }

@@ -1,0 +1,21 @@
+{
+  "kind": "miniapp",
+  "name": "skill-ranking",
+  "version": "1.0.0",
+  "title": "Skill 排行榜",
+  "summary": "按安装量查看技能，识别你已经安装的项目。",
+  "components": [
+    {
+      "id": "skill-ranking.page",
+      "title": "Skill 排行榜",
+      "kind": "iframe",
+      "entry": "page.html",
+      "regions": [
+        "nav"
+      ]
+    }
+  ],
+  "permissions": [
+    "market.read"
+  ]
+}

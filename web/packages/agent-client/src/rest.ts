@@ -61,6 +61,8 @@ export interface BladeFetchInit {
   body?: BodyInit | null
   credentials?: RequestCredentials
   expectOk?: boolean
+  refreshOn401?: boolean
+  redirect?: RequestRedirect
   headers?: HeadersInit
   signal?: AbortSignal | null
 }

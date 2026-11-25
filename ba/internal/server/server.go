@@ -122,7 +122,7 @@ var routes = append(cloneRoutes(unitRoutes), []route{
 	{path: packEventsPath, methods: []string{http.MethodPost}},
 	{path: packEventPath, methods: []string{http.MethodGet}},
 	{path: packRecordsPath, methods: []string{http.MethodGet, http.MethodPost}},
-	{path: packRecordPath, methods: []string{http.MethodDelete}},
+	{path: packRecordPath, methods: []string{http.MethodPut, http.MethodDelete}},
 	{path: packSessionByTagPath, methods: []string{http.MethodGet}},
 	{path: memberMiniappPath, methods: []string{http.MethodPut}},
 	{path: packSessionMembershipPath, methods: []string{http.MethodGet}},
@@ -973,6 +973,7 @@ func Run(args []string) error {
 	if err != nil {
 		return err
 	}
+	sessionHandler.packs = packStore
 	packHTTP := &packHandler{store: packStore, auth: authClient}
 	unitHTTP := &unitHandler{store: packStore, auth: authClient, admin: consoleHandler, brandSettingsURL: brandSettingsURL(oauthConfig.OAuth.PublicEndpoint)}
 	// Pack event planning starts compilation on the first function call.
@@ -1530,6 +1531,9 @@ func Run(args []string) error {
 	packHTTP.notify = socketGateway.EmitRoom
 	unitHTTP.broadcast = socketGateway.EmitAll
 	packRecordHTTP.notify = socketGateway.EmitRoom
+	packEventHTTP.store.SessionReady = func(ctx context.Context, user, sid, name string) {
+		_ = socketGateway.EmitRoom(ctx, "session:updated", "user:"+user, map[string]string{"session_id": sid, "pack": name})
+	}
 	consoleService, consoleErr := sessionconsole.New(database, configuration.Workspace, nodeID, consoleSampler, runnerQueue)
 	if consoleErr == nil {
 		consoleCtx, cancelConsole := context.WithCancel(ctx)
