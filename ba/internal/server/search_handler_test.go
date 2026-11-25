@@ -5,14 +5,53 @@ import (
 	"database/sql"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/authtest"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	_ "modernc.org/sqlite"
 )
+
+func TestSearchHandlerQueryLength(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE sessions (
+id, intent, status, created_at, updated_at, plan_summary, user_id, solution_id,
+solution_identity_json, biz_role_id, model, shared, replay_state, is_pinned,
+pinned_at, is_example, memory_enabled, is_persistent, is_headless, session_env,
+compaction_ratio, workspace_id, workspace_path, disable_tools_json, ba_version,
+sandbox_version, chat_group_id, initiator, parent_session_id, subagent_name,
+subagent_create_request_id, subagent_isolation, subagent_readonly
+)`); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewSearchHandler(db, nil, t.TempDir())
+	for _, tc := range []struct {
+		query string
+		want  int
+	}{
+		{"黄", http.StatusOK},
+		{"a", http.StatusOK},
+		{strings.Repeat("黄", 200), http.StatusOK},
+		{strings.Repeat("黄", 201), http.StatusUnprocessableEntity},
+		{" ", http.StatusUnprocessableEntity},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/search?q="+url.QueryEscape(tc.query), nil)
+		req = req.WithContext(auth.WithUserIdentityForTest(req.Context(), "u1", ""))
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != tc.want {
+			t.Errorf("search %q: status=%d body=%s, want %d", tc.query, res.Code, res.Body, tc.want)
+		}
+	}
+}
 
 func TestSearchHandlerPreservesAuthenticationFailureDetail(t *testing.T) {
 	const detail = "license invalid"

@@ -31,7 +31,7 @@ const (
 	SearchMaxBodyRunes        = 2_000_000
 )
 
-var ErrInvalidSearchQuery = errors.New("search query must contain 2 to 200 characters")
+var ErrInvalidSearchQuery = errors.New("search query must contain 1 to 200 characters")
 
 type SearchMatch string
 
@@ -59,7 +59,7 @@ type SearchResult struct {
 func NormalizeSearchQuery(query string) (string, error) {
 	value := strings.TrimSpace(query)
 	n := utf8.RuneCountInString(value)
-	if n < 2 || n > MaxSearchQueryLength {
+	if n < 1 || n > MaxSearchQueryLength {
 		return "", ErrInvalidSearchQuery
 	}
 	return value, nil

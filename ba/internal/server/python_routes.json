@@ -16821,7 +16821,7 @@
       "required": true,
       "schema": {
        "maxLength": 200,
-       "minLength": 2,
+       "minLength": 1,
        "title": "Q",
        "type": "string"
       }

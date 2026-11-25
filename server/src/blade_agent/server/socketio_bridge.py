@@ -11,6 +11,7 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from starlette.requests import ClientDisconnect
 
 from .internal_http import internal_async_client
 from .service_auth import require_service_auth, _load_or_create_key
@@ -413,7 +414,10 @@ class BusinessSocket:
 
         @router.post("/heartbeat")
         async def heartbeat(request: Request):
-            sids = (await request.json())["sids"]
+            try:
+                sids = (await request.json())["sids"]
+            except ClientDisconnect:
+                raise HTTPException(499, "Heartbeat caller disconnected") from None
             return {
                 "generation": self.generation,
                 "missing": [sid for sid in sids if sid not in self.sessions],

@@ -6,7 +6,7 @@ import type {
 } from "@blade-hq/agent-client/internal"
 import { useQuery } from "@tanstack/react-query"
 import { FileText, Loader2, MessageSquarePlus, MessagesSquare, Search, X } from "lucide-react"
-import { type ReactNode, useDeferredValue, useEffect, useRef, useState } from "react"
+import { type ReactNode, useEffect, useRef, useState } from "react"
 import { useLocation } from "wouter"
 import { HighlightedText } from "../home/HighlightedText"
 import { getSessionFileRoute, getSessionRoute } from "./session-list-utils"
@@ -24,20 +24,24 @@ export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps)
   const user = useAuthStore((state) => state.user)
   const [, navigate] = useLocation()
   const [query, setQuery] = useState("")
-  const deferredQuery = useDeferredValue(query)
-  const trimmedQuery = deferredQuery.trim()
+  const [committedQuery, setCommittedQuery] = useState("")
+  const isComposingRef = useRef(false)
+  const trimmedQuery = committedQuery.trim()
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    if (!open) return
     setQuery("")
-    inputRef.current?.focus()
+    setCommittedQuery("")
+    isComposingRef.current = false
+    if (open) inputRef.current?.focus()
   }, [open])
 
-  const { data, isPending, isError } = useQuery({
+  const { data, isPending, isFetching, isError } = useQuery({
     queryKey: ["global-search", user?.id ?? "anonymous", trimmedQuery],
     queryFn: () => sessionsApi.searchOwnedContent({ q: trimmedQuery, limit: SEARCH_PAGE_SIZE }),
     enabled: open && Boolean(user) && Boolean(trimmedQuery),
+    // Session and workspace changes can invalidate results while the dialog is closed.
+    staleTime: 0,
   })
 
   const items = data?.items ?? []
@@ -66,6 +70,7 @@ export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps)
       }}
     >
       <DialogContent
+        aria-describedby={undefined}
         showCloseButton={false}
         className="top-[12vh] flex max-h-[68vh] w-full max-w-[620px] translate-y-0 flex-col gap-0 overflow-hidden rounded-2xl bg-popover p-0 shadow-[0_24px_60px_-24px_rgba(20,30,60,0.4)]"
       >
@@ -76,7 +81,24 @@ export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps)
             ref={inputRef}
             type="search"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              const nextValue = event.target.value
+              const nativeComposing =
+                "isComposing" in event.nativeEvent && Boolean(event.nativeEvent.isComposing)
+              setQuery(nextValue)
+              if (!isComposingRef.current && !nativeComposing) {
+                setCommittedQuery(nextValue)
+              }
+            }}
+            onCompositionStart={() => {
+              isComposingRef.current = true
+            }}
+            onCompositionEnd={(event) => {
+              isComposingRef.current = false
+              const nextValue = event.currentTarget.value
+              setQuery(nextValue)
+              setCommittedQuery(nextValue)
+            }}
             placeholder="搜索对话和文件"
             aria-label="搜索对话和文件"
             autoComplete="off"
@@ -107,7 +129,7 @@ export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps)
             <div className="px-3 py-6 text-center text-[13px] text-muted-foreground">
               输入关键词，搜索历史对话和工作区文件
             </div>
-          ) : isPending ? (
+          ) : isPending || isFetching ? (
             <div className="flex items-center justify-center gap-2 py-8 text-[13px] text-muted-foreground">
               <Loader2 size={16} className="animate-spin" aria-hidden="true" />
               搜索中…

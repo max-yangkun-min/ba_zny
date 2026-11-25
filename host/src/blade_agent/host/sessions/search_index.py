@@ -77,8 +77,8 @@ class SearchResult:
 
 def normalize_search_query(query: str) -> str:
     value = query.strip()
-    if not 2 <= len(value) <= MAX_QUERY_LENGTH:
-        raise ValueError("搜索关键词长度必须在 2 到 200 个字符之间")
+    if not 1 <= len(value) <= MAX_QUERY_LENGTH:
+        raise ValueError("搜索关键词长度必须在 1 到 200 个字符之间")
     return value
 
 

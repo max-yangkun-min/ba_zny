@@ -13,6 +13,37 @@ from blade_agent.server.socketio_bridge import BusinessSocket, decode, encode, P
 
 
 @pytest.mark.asyncio
+async def test_heartbeat_reports_caller_disconnect():
+    bridge = BusinessSocket()
+    app = FastAPI()
+    app.include_router(bridge.router())
+    app.dependency_overrides[require_service_auth] = lambda: None
+    sent = []
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+
+    try:
+        await app(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/api/internal/socket/heartbeat",
+                "headers": [],
+                "query_string": b"",
+            },
+            receive,
+            send,
+        )
+        assert sent[0]["status"] == 499
+    finally:
+        await bridge.client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_ordered_begin_keeps_stop_and_binary_ack_available(monkeypatch):
     redis = AsyncMock()
     monkeypatch.setattr(deps, "get_runner_redis", lambda: redis)

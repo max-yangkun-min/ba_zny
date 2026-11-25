@@ -16,17 +16,19 @@ func TestSearchSQLiteIsolatesUserAndEscapesLike(t *testing.T) {
 	if _, err := db.Exec(`CREATE TABLE session_search_documents (session_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,body TEXT NOT NULL,history_signature TEXT NOT NULL,indexed_at TEXT NOT NULL); CREATE TABLE session_search_files (session_id TEXT NOT NULL,path TEXT NOT NULL,user_id TEXT NOT NULL,name TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(session_id,path))`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO session_search_documents VALUES ('s1','u1','budget forecast','missing','2026-01-01T00:00:00Z'),('s2','u2','secret budget','missing','2026-01-01T00:00:00Z'); INSERT INTO session_search_files VALUES ('s1','docs/budget.txt','u1','budget.txt','2026-01-01T00:00:00Z')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO session_search_documents VALUES ('s1','u1','黄河 budget forecast','missing','2026-01-01T00:00:00Z'),('s2','u2','黄河 secret budget','missing','2026-01-01T00:00:00Z'); INSERT INTO session_search_files VALUES ('s1','docs/黄河-budget.txt','u1','黄河-budget.txt','2026-01-01T00:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
-	result, err := NewReader(db, SQLite).Search(context.Background(), t.TempDir(), "u1", "budget", 100)
-	if err != nil {
-		t.Fatal(err)
+	reader, workspace := NewReader(db, SQLite), t.TempDir()
+	for _, query := range []string{"budget", " 黄 ", "b"} {
+		result, err := reader.Search(t.Context(), workspace, "u1", query, 100)
+		if err != nil || len(result.Items) != 2 ||
+			result.Items[0].Session.ID != "s1" || result.Items[0].Type != "file" ||
+			result.Items[1].Session.ID != "s1" || result.Items[1].Type != "conversation" {
+			t.Fatalf("search %q: %+v, %v", query, result, err)
+		}
 	}
-	if len(result.Items) != 2 || result.Items[0].Session.ID != "s1" || result.Items[1].Session.ID != "s1" || (result.Items[0].Type != "file" && result.Items[1].Type != "file") {
-		t.Fatalf("unexpected search result: %+v", result)
-	}
-	if result, err = NewReader(db, SQLite).Search(context.Background(), t.TempDir(), "u1", "bud_", 100); err != nil || len(result.Items) != 0 {
+	if result, err := reader.Search(t.Context(), workspace, "u1", "bud_", 100); err != nil || len(result.Items) != 0 {
 		t.Fatalf("LIKE escaping failed: %+v err=%v", result.Items, err)
 	}
 }

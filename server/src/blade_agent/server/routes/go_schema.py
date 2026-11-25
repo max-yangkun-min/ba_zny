@@ -436,7 +436,7 @@ async def get_turn_commands(session_id: str, user_id: str = Depends(get_current_
 
 @search_router.get("/api/search", response_model=GlobalSearchResult)
 async def search_sessions(
-    q: str = Query(min_length=2, max_length=200),
+    q: str = Query(min_length=1, max_length=200),
     limit: int = Query(default=50, ge=1, le=100),
     user_id: str = Depends(get_current_user_id),
 ):

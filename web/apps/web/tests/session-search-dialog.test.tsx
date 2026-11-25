@@ -113,6 +113,89 @@ describe("SessionSearchDialog", () => {
     expect(document.body.querySelector("input")?.getAttribute("placeholder")).toBe("搜索对话和文件")
   })
 
+  it("searches only after IME commits a single character", async () => {
+    mocks.searchOwnedContent.mockResolvedValue({
+      items: [{ type: "conversation", session: normalSession, snippet: "黄河笔记", matched: "content" }],
+      truncated: false,
+      indexing: false,
+    })
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <SessionSearchDialog open onClose={mocks.onClose} />
+        </QueryClientProvider>,
+      )
+    })
+    const input = document.body.querySelector("input") as HTMLInputElement
+    await act(async () => {
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }))
+      setInputValue(input, "h")
+    })
+    await act(async () => setInputValue(input, "hl"))
+    expect(input.value).toBe("hl")
+    expect(mocks.searchOwnedContent).not.toHaveBeenCalled()
+
+    await act(async () => {
+      setInputValue(input, "黄")
+      input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "黄" }))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(mocks.searchOwnedContent).toHaveBeenCalledExactlyOnceWith({ q: "黄", limit: 50 })
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain(normalSession.intent)
+    })
+
+    // Starting another IME composition keeps the committed results visible without querying mid-composition.
+    await act(async () => {
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }))
+      setInputValue(input, "黄h")
+    })
+    expect(mocks.searchOwnedContent).toHaveBeenCalledTimes(1)
+    expect(document.body.textContent).toContain(normalSession.intent)
+    expect(document.body.textContent).not.toContain("输入关键词，搜索历史对话和工作区文件")
+
+    await act(async () => {
+      setInputValue(input, "黄河")
+      input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "河" }))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(mocks.searchOwnedContent).toHaveBeenLastCalledWith({ q: "黄河", limit: 50 })
+  })
+
+  it("refreshes cached results before showing them after a session is deleted", async () => {
+    queryClient.setDefaultOptions({ queries: { retry: false, staleTime: 30_000 } })
+    queryClient.setQueryData(["global-search", "user-1", "报告"], {
+      items: [{ type: "conversation", session: normalSession, matched: "title" }],
+      truncated: false,
+      indexing: false,
+    })
+    let finishSearch!: (result: unknown) => void
+    const pendingSearch = new Promise((resolve) => {
+      finishSearch = resolve
+    })
+    mocks.searchOwnedContent.mockReturnValue(pendingSearch)
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <SessionSearchDialog open onClose={mocks.onClose} />
+        </QueryClientProvider>,
+      )
+    })
+    const input = document.body.querySelector("input") as HTMLInputElement
+    await act(async () => setInputValue(input, "报告"))
+    expect(mocks.searchOwnedContent).toHaveBeenCalledExactlyOnceWith({ q: "报告", limit: 50 })
+    expect(document.body.textContent).not.toContain(normalSession.intent)
+
+    await act(async () => {
+      finishSearch({ items: [], truncated: false, indexing: false })
+      await pendingSearch
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("没有匹配的对话或文件")
+    })
+  })
+
   it("keeps the indexing notice when no results are ready yet", async () => {
     mocks.searchOwnedContent.mockResolvedValue({
       items: [],

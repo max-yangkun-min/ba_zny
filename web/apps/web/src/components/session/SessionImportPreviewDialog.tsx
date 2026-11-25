@@ -2,7 +2,7 @@ import type { sessionsApi } from "@/agent"
 import type { ReplayMode } from "@blade-hq/agent-client"
 import { Button } from "@blade-hq/ui/composites/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@blade-hq/ui/composites/tabs"
-import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import { FileText, Loader2, Wrench } from "lucide-react"
 import { useState } from "react"
 
@@ -38,9 +38,9 @@ export function ImportPreviewDialog({
           <DialogTitle className="text-base font-semibold text-foreground">
             导入会话预览
           </DialogTitle>
-          <p className="mt-1 text-xs text-muted-foreground">
+          <DialogDescription className="mt-1 text-xs text-muted-foreground">
             {fileName} · {preview.turn_count} 轮对话
-          </p>
+          </DialogDescription>
         </div>
 
         <Tabs defaultValue={"messages" satisfies TabKey}>

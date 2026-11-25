@@ -3,6 +3,7 @@ package sessions
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,70 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/db"
 )
+
+func TestHistoryProjectionReadsWhileJournalKeepsGrowing(t *testing.T) {
+	workspace := t.TempDir()
+	database := openProjectionTestDB(t, filepath.Join(workspace, "projection.db"))
+	initProjectionTestDB(t, database)
+	p := NewHistoryProjection(database)
+	history := filepath.Join(workspace, "s", ".blade", "history")
+	for _, dir := range []string{history, filepath.Join(workspace, "s", "workspace")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(history, "session.jsonl")
+	const journal = `{"kind":"session_header","id":"s"}` + "\n" +
+		`{"kind":"message","id":"u","input_run_id":"r","message":{"role":"user","content":"hello"}}` + "\n" +
+		`{"kind":"run_end","run_id":"r","status":"completed"}` + "\n"
+	if err := os.WriteFile(path, []byte(journal), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Append during each projected read. A bounded direct read still sees the
+	// same input even when the file grows before it finishes.
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	appendLine, appended := make(chan struct{}), make(chan error)
+	defer close(appendLine)
+	go func() {
+		for range appendLine {
+			_, err := f.WriteString(`{"kind":"run_start","run_id":"later"}` + "\n")
+			appended <- err
+		}
+	}()
+	var reads int
+	got, err := p.ReadMessages(t.Context(), workspace, "s", MessageHistoryQuery{Inputs: true}, true, func(e Entry, _ bool) ([]byte, error) {
+		reads++
+		appendLine <- struct{}{}
+		return []byte(e.ID), <-appended
+	})
+	if err != nil || !reflect.DeepEqual(got, [][]byte{[]byte("u")}) || reads != 4 {
+		t.Fatalf("messages after %d reads: %q, %v", reads, got, err)
+	}
+
+	// A projected run reference can also be invalidated midway through a
+	// lookup. Leave it invalid across all retries and verify the durable answer.
+	if _, err := p.ReadRunResult(t.Context(), workspace, "s", "r"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec("UPDATE session_history_query_refs SET byte_offset=0 WHERE ref_kind='run_end'"); err != nil {
+		t.Fatal(err)
+	}
+	entry, err := p.ReadRunResult(t.Context(), workspace, "s", "r")
+	if err != nil || entry == nil || string(entry.Extra["status"]) != `"completed"` {
+		t.Fatalf("run result: %+v, %v", entry, err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := p.ReadRunResult(ctx, workspace, "s", "r"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled run read: %v", err)
+	}
+}
 
 func openProjectionTestDB(t *testing.T, file string) *sql.DB {
 	t.Helper()

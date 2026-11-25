@@ -188,6 +188,9 @@ func (p *HistoryProjection) withSnapshot(ctx context.Context, workspace, id stri
 			}
 			return readErr
 		})
+		if ctxErr := ctx.Err(); ctxErr != nil && (errors.Is(err, ErrPathChanged) || errors.Is(err, errProjectionUnavailable)) {
+			return ctxErr
+		}
 		if err == nil && attempt > 0 && !opened {
 			// A retry must not return data filled by an invalidated snapshot.
 			return errProjectionUnavailable
@@ -196,7 +199,9 @@ func (p *HistoryProjection) withSnapshot(ctx context.Context, workspace, id stri
 			return err
 		}
 	}
-	return ErrPathChanged
+	// A live writer can invalidate every projection attempt. The direct readers
+	// can read a journal prefix without requiring its end to stay fixed.
+	return errProjectionUnavailable
 }
 
 func projectionDBError(id string, err error) error {

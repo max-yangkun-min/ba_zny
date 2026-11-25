@@ -581,7 +581,7 @@ def test_title_is_searchable_before_conversation_projection_exists(
     _workspace, session_index, search_index = _search_index(tmp_path)
     session_index.create("s1", "季度经营复盘", user_id="u1")
 
-    result = search_index.search(user_id="u1", q="经营复盘")
+    result = search_index.search(user_id="u1", q=" 营 ")
 
     assert [(item.session.id, item.matched) for item in result.items] == [
         ("s1", "title")

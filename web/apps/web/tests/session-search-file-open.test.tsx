@@ -82,6 +82,24 @@ describe("global search file route", () => {
     expect(window.location.search).toBe("")
   })
 
+  it("opens a result when only the active session's query changes", async () => {
+    mocks.openSessionFileInPreview.mockResolvedValue(true)
+    window.history.replaceState(null, "", "/chat/session-1?view=files#work")
+    await act(async () => root.render(<Harness />))
+    expect(mocks.openSessionFileInPreview).not.toHaveBeenCalled()
+
+    for (const expectedCalls of [1, 2]) {
+      await act(async () => {
+        window.history.pushState(null, "", "/chat/session-1?view=files&file=output%2F%E9%BB%84%E6%B2%B3.txt#work")
+      })
+      expect(mocks.openSessionFileInPreview).toHaveBeenCalledTimes(expectedCalls)
+      expect(mocks.openSessionFileInPreview).toHaveBeenLastCalledWith(
+        "session-1", "output/黄河.txt", "黄河.txt", mocks.pushArtifact,
+      )
+      expect(window.location.search + window.location.hash).toBe("?view=files#work")
+    }
+  })
+
   it("shows an explicit toast when the existing preview loader cannot open the file", async () => {
     mocks.openSessionFileInPreview.mockResolvedValue(false)
 
