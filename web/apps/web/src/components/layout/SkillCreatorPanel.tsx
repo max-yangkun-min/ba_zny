@@ -286,9 +286,8 @@ function PlanPanel({ sessionId }: { sessionId: string }) {
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const allSkillNames: SkillCatalogItem[] = []
   const onAnswer = useCallback(
-    (message: string, toolCallId: string, answerData: AskUserAnswerData) => {
-      void sendSessionMessage(sessionId, message, mode, { tool_call_id: toolCallId, ...answerData })
-    },
+    (message: string, toolCallId: string, answerData: AskUserAnswerData, signal?: AbortSignal) =>
+      sendSessionMessage(sessionId, message, mode, { tool_call_id: toolCallId, ...answerData }, { signal }),
     [mode, sessionId],
   )
 

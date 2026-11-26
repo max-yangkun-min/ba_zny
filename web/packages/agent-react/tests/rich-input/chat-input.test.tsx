@@ -100,6 +100,12 @@ function renderRunning(
 
 describe("富输入运行中提交", () => {
 
+  it("空闲会话有草稿时也不显示排队提示", () => {
+    render(<ChatInput onSend={() => true} onStop={() => {}} isStreaming={false}
+      queueWhileRunning initialDraft="普通消息" inputLabel="输入消息" />)
+    expect(container.textContent).not.toContain("排队消息")
+  })
+
   it("没有队列面板的宿主：运行中不给排队入口，草稿保留", async () => {
     const onSend = vi.fn(() => true)
     renderRunning(onSend, { queueWhileRunning: false })

@@ -1,3 +1,4 @@
+import type { AskUserAnswerHandler } from "./AskUserQuestionBlock"
 import { isReadOnlySession, namedSubagent } from "@blade-hq/agent-client/internal"
 import { NamedSubagentCard } from "./RelatedWork"
 import { useReadOnlyChat } from "./runtime/session-source"
@@ -94,11 +95,12 @@ function isLivePreviewTool(toolName: string): boolean {
 
 interface Props {
   toolCall: ToolCallInfo
-  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  onAnswer?: AskUserAnswerHandler
   answered?: boolean
   answerData?: AskUserAnswerData
   sessionId?: string
   sessionStatus?: string
+  /** @deprecated 可答状态由 toolCall.status 提供。 */
   isActiveQuestion?: boolean
   level?: 1 | 2
   turnBlocks?: ContentBlock[]
@@ -155,38 +157,20 @@ export function ToolPreviewAction({
   )
 }
 
-/**
- * 只认工具状态。改这里必须同步 packages/agent-react/src/components/ToolCallBlock.tsx
- * 的同名函数，否则同一份会话在内置页面能点、在 SDK 里点不动。
- *
- * 不要再拿 sessionStatus 兜底。历史投影算错时用 waiting_for_input 补救，
- * 会同时把已经回答过的旧提问重新变成可作答（历史加载不会带回 answerData），
- * 而且会盖住投影层的错误——PR #1597 的 bug 就是这么藏住的。
- */
 export function resolveAskQuestionState({
   toolStatus,
   hasAnswerData,
   fallbackAnswered,
-  fallbackAwaiting,
 }: {
   toolStatus: ToolCallInfo["status"]
   hasAnswerData: boolean
   fallbackAnswered?: boolean
+  /** @deprecated 可答状态由 toolStatus 提供。 */
   fallbackAwaiting?: boolean
 }) {
-  const awaitingAnswer = !hasAnswerData && (
-    toolStatus === "awaiting_answer" ||
-    (toolStatus === "pending" && fallbackAwaiting === true)
-  )
   return {
-    awaitingAnswer,
-    answered:
-      hasAnswerData ||
-      (!awaitingAnswer &&
-        (Boolean(fallbackAnswered) ||
-          toolStatus === "done" ||
-          toolStatus === "cancelled" ||
-          toolStatus === "error")),
+    awaitingAnswer: !hasAnswerData && toolStatus === "awaiting_answer",
+    answered: hasAnswerData || (toolStatus !== "awaiting_answer" && Boolean(fallbackAnswered)),
   }
 }
 
@@ -197,7 +181,6 @@ export function ToolCallBlock({
   answerData,
   sessionId: providedSessionId,
   sessionStatus,
-  isActiveQuestion,
   level = 1,
   turnBlocks,
   reasoning,
@@ -217,12 +200,11 @@ export function ToolCallBlock({
   const answerCallback = useMemo(
     () =>
       session && !readOnly
-        ? (answer: string, toolCallId: string, data: AskUserAnswerData) => {
-            void sendToSession(session, answer, session.getState().mode ?? undefined, {
+        ? (answer: string, toolCallId: string, data: AskUserAnswerData, signal?: AbortSignal) =>
+            sendToSession(session, answer, session.getState().mode ?? undefined, {
               tool_call_id: toolCallId,
               ...data,
-            })
-          }
+            }, { signal })
         : undefined,
     [readOnly, session],
   )
@@ -234,10 +216,6 @@ export function ToolCallBlock({
 
   const resolvedSessionStatus = sessionStatus ?? liveSessionStatus ?? undefined
   const resolvedAnswerData = answerData ?? storedAnswerData
-  const resolvedAnswered =
-    toolCall.status === "awaiting_answer"
-      ? false
-      : (answered ?? (!!resolvedAnswerData && resolvedSessionStatus !== "waiting_for_input"))
   const resolvedOnAnswer = readOnly ? undefined : onAnswer ?? answerCallback
   if (isWorkflowRunToolName(toolCall.name)) {
     return null
@@ -249,10 +227,7 @@ export function ToolCallBlock({
     const questionState = resolveAskQuestionState({
       toolStatus: toolCall.status,
       hasAnswerData: Boolean(resolvedAnswerData),
-      fallbackAnswered: resolvedAnswered,
-      fallbackAwaiting:
-        isActiveQuestion === true &&
-        (resolvedSessionStatus === "paused" || resolvedSessionStatus === "waiting_for_input"),
+      fallbackAnswered: answered,
     })
     const canAnswer = questionState.awaitingAnswer && Boolean(resolvedOnAnswer)
     const customQuestion = askData

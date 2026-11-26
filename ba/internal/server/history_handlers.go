@@ -593,6 +593,7 @@ func snapshotHistoryInput(snapshot HistorySnapshot, includeContext bool) (projec
 	}
 	return projections.HistoryInput{
 		Entries: cloneEntryMaps(primary), AllEntries: all, Annotations: annotations, BranchSelected: branchSelected,
+		ActiveQuestions: sessions.ActiveQuestions(history),
 	}, nil
 }
 

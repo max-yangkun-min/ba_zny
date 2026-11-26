@@ -6,8 +6,12 @@ import "encoding/json"
 // runs before a branch selection must contribute to the selected answer branch;
 // runs started after that selection also count when they produce no messages.
 func ActiveBusinessRun(history History) *Entry {
+	return activeBusinessRun(history, AnswerBranchEntries(history))
+}
+
+func activeBusinessRun(history History, entries []Entry) *Entry {
 	boundary := ImportBoundaryLogSeq(history)
-	latest := LatestBusinessRun(AnswerBranchEntries(history))
+	latest := LatestBusinessRun(entries)
 	if latest != nil && latest.LogSeq <= boundary {
 		latest = nil
 	}

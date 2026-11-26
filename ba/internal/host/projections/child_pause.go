@@ -540,10 +540,10 @@ func pauseJSONKeys(value map[string]any) []string {
 }
 
 // interruptQuestionWait clears native wait state without recording a user answer.
-func interruptQuestionWait(turn *TurnProjection) bool {
+func interruptQuestionWait(turn *TurnProjection, toolCallID string) bool {
 	changed := false
 	for i := range turn.ToolCalls {
-		if turn.ToolCalls[i].Status == ToolAwaitingAnswer {
+		if turn.ToolCalls[i].Status == ToolAwaitingAnswer && (toolCallID == "" || turn.ToolCalls[i].ID == toolCallID) {
 			turn.ToolCalls[i].Status = ToolCancelled
 			turn.ToolCalls[i].PendingQuestionRef = nil
 			changed = true

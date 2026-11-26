@@ -73,9 +73,5 @@ export function toolCallAnswered(
   if (formatToolName(toolCall.name) !== "AskUserQuestion") {
     return sessionStatus !== "waiting_for_input"
   }
-  if (answerData) return true
-  return !(
-    toolCall.status === "awaiting_answer" ||
-    (toolCall.status === "done" && sessionStatus === "waiting_for_input")
-  )
+  return Boolean(answerData)
 }

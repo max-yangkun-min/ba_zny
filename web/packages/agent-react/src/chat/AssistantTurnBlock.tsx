@@ -1,3 +1,4 @@
+import type { AskUserAnswerHandler } from "./AskUserQuestionBlock"
 import { lastChatRun, terminalChatLabel, formatExecutionDuration } from "./chat-run"
 import { KeepToolStepsOpenContext } from "../components/ExecutionProcessContext"
 import { useOptionalBladeClient } from "../context"
@@ -64,7 +65,7 @@ interface Props {
   isReasoningRevealing?: boolean
   isLastTurn?: boolean
   askAnswers?: Record<string, AskUserAnswerData>
-  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  onAnswer?: AskUserAnswerHandler
   sessionStatus?: string
   level?: 1 | 2
   forceExpanded?: boolean
@@ -796,21 +797,18 @@ function PersistentAskUserQuestions({
   questions: ReturnType<typeof getPersistentAskUserQuestions>
   sessionId: string
   askAnswers?: Record<string, AskUserAnswerData>
-  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  onAnswer?: AskUserAnswerHandler
   sessionStatus?: string
   level: 1 | 2
   customization?: ChatViewCustomization
 }) {
-  const activeQuestionId = questions
-    .filter(({ toolCall }) => toolCall.status === "pending")
-    .at(-1)?.toolCall.id
   return questions.map(({ toolCall, turnBlocks }) =>
     customization?.components?.ToolCall ? (
       <customization.components.ToolCall
         key={toolCall.id}
         toolCall={toolCall}
         answerData={askAnswers?.[toolCall.id]}
-        onAnswer={onAnswer}
+        onAnswer={toolCall.status === "awaiting_answer" ? onAnswer : undefined}
         answered={toolCallAnswered(toolCall, sessionStatus, askAnswers?.[toolCall.id])}
         sessionId={sessionId}
         sessionStatus={sessionStatus}
@@ -827,7 +825,6 @@ function PersistentAskUserQuestions({
         answered={toolCallAnswered(toolCall, sessionStatus, askAnswers?.[toolCall.id])}
         sessionId={sessionId}
         sessionStatus={sessionStatus}
-        isActiveQuestion={toolCall.id === activeQuestionId}
         level={level}
         turnBlocks={turnBlocks}
         customization={customization}
@@ -851,7 +848,7 @@ function DetailedToolCallList({
   sessionId: string
   sessionStatus?: string
   askAnswers?: Record<string, AskUserAnswerData>
-  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  onAnswer?: AskUserAnswerHandler
   level: 1 | 2
   customization?: ChatViewCustomization
 }) {
@@ -929,7 +926,7 @@ function AssistantMessages({
   isReasoningRevealing?: boolean
   sessionId: string
   askAnswers?: Record<string, AskUserAnswerData>
-  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  onAnswer?: AskUserAnswerHandler
   sessionStatus?: string
   level: 1 | 2
   showToolDetails: boolean
@@ -1083,7 +1080,7 @@ function CompactToolGroupBlock({
   sessionId: string
   sessionStatus?: string
   askAnswers?: Record<string, AskUserAnswerData>
-  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  onAnswer?: AskUserAnswerHandler
   turnBlocks?: NonNullable<ChatMessage["blocks"]>
   level: 1 | 2
   customization?: ChatViewCustomization

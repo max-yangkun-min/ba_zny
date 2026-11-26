@@ -312,9 +312,44 @@ ORDER BY r.line_seq`, id, lower, upper)
 			}
 			history.Entries = append(history.Entries, entry)
 		}
+		// A page can omit the run or branch controls that decide whether a
+		// question is still live. Locally closed questions need no full load.
+		if hasUnresolvedDisplayWait(history.Entries) {
+			return errProjectionUnavailable
+		}
 		return materializeExternalEntriesWithContext(ctx, open, history.Entries)
 	})
 	return history, found, err
+}
+
+func hasUnresolvedDisplayWait(entries []Entry) bool {
+	answered, interrupted := map[string]bool{}, map[string]bool{}
+	for i := len(entries) - 1; i >= 0; i-- {
+		entry := entries[i]
+		switch entry.Kind {
+		case "ask_user_answer":
+			var answer struct {
+				ToolCallID string `json:"tool_call_id"`
+			}
+			_ = json.Unmarshal(entry.Extra["data"], &answer)
+			answered[answer.ToolCallID] = true
+		case "run_end":
+			run := string(entry.Extra["run_id"])
+			switch BusinessRunStatus(entry) {
+			case "interrupted":
+				interrupted[run] = true
+			case "waiting_for_input":
+				var pause struct {
+					ToolCallID string `json:"tool_call_id"`
+				}
+				_ = json.Unmarshal(entry.Extra["pause_tool_data"], &pause)
+				if pause.ToolCallID != "" && !answered[pause.ToolCallID] && !interrupted[run] {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (p *HistoryProjection) checkDisplayPage(ctx context.Context, id string, lower, upper int) error {

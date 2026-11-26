@@ -1,9 +1,6 @@
 import { captureClientInputTime, type AgentSession, type InputKind, type MessageContent, type SendOptions, type SessionState } from "@blade-hq/agent-client/internal"
 
-/**
- * 等待回答时直接在输入框里打字：把这段文字当作最近一个子回路 AskUserQuestion 的自由作答，
- * 服务端据此恢复运行，而不是另起一轮。
- */
+/** @deprecated 请通过卡片发送显式回答。 */
 export function buildPendingAskUserAnswer(
   state: SessionState,
   message: MessageContent,
@@ -66,13 +63,11 @@ export function sendToSession(
 ): Promise<boolean> {
   extras.signal?.throwIfAborted()
   const captured = captureClientInputTime()
-  const answer = askUserAnswer ?? buildPendingAskUserAnswer(session.getState(), message)
-  if (extras.modeOverride && answer && !askUserAnswer) return Promise.resolve(false)
   return session.send(message, {
     signal: extras.signal,
     mode,
     modeOverride: extras.modeOverride,
-    askUserAnswer: answer,
+    askUserAnswer,
     model: extras.model,
     thinkingOverride: extras.thinkingOverride,
     reasoningLevel: extras.reasoningLevel,
@@ -82,7 +77,7 @@ export function sendToSession(
     whatif: extras.whatif,
     replayDecision: extras.replayDecision,
     queueWhenRunning: extras.queueWhenRunning,
-    releaseNativeWait: extras.releaseNativeWait ?? (!answer && !extras.queueWhenRunning),
+    releaseNativeWait: extras.releaseNativeWait ?? (!askUserAnswer && !extras.queueWhenRunning),
     inputKind: extras.inputKind,
     receivedAt: extras.receivedAt ?? captured.receivedAt,
     timeZone: extras.timeZone ?? captured.timeZone,

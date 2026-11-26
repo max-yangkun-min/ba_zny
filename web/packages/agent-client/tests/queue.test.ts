@@ -457,6 +457,27 @@ it.each(["rejected", "conflict"])("send stops at an explicit BA %s", async statu
   expect(emitWithAck).toHaveBeenCalledTimes(1)
 })
 
+it.each(["no_pending_question", "old_child_question"])("closes only the rejected question and preserves the %s receipt", async code => {
+  const emitWithAck = vi.fn(async () => ({ status: "rejected", code, message: "该确认已结束" }))
+  const fetchSessionInfo = vi.fn(async () => ({ status: "completed" as const }))
+  const session = new AgentSession("s1", makeRuntime({ emitWithAck, fetchSessionInfo }), "connected")
+  session._handleTurnEnd({
+    id: "assistant", turn_id: "assistant", sequence: 1, loop_id: "root", role: "assistant",
+    status: "completed", blocks: [], model: null, usage: null, duration_ms: null,
+    tool_calls: ["stale", "other"].map(id => ({
+      id, tool_name: "AskUserQuestion", arguments: "{}", display_name: "提问", status: "awaiting_answer",
+    })),
+  })
+  const requestId = crypto.randomUUID()
+  expect(await session.send("答案", { requestId, waitForSubscription: false, askUserAnswer: { tool_call_id: "stale" } })).toEqual({
+    status: "rejected", requestId, code, message: "该确认已结束",
+  })
+  expect(session.getState().turns[0]?.tool_calls.map(call => call.status)).toEqual(["done", "awaiting_answer"])
+  expect(fetchSessionInfo).toHaveBeenCalledExactlyOnceWith("s1", { fresh: true })
+  expect(session.getState().status).toBe("completed")
+  expect(emitWithAck).toHaveBeenCalledTimes(1)
+})
+
 it("send retries temporary error ACKs and malformed responses", async () => {
   vi.useFakeTimers()
   try {

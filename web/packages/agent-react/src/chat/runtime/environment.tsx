@@ -1,3 +1,4 @@
+import type { AskUserAnswerHandler } from "../AskUserQuestionBlock"
 /**
  * 聊天环境（第一方内部）：内置 Web 需要、`<blade-chat>` 不需要的能力。每一项都可选，
  * 缺省时走轻量实现——重依赖（虚拟列表、代码高亮、mermaid、streamdown、富输入）因此只在
@@ -14,7 +15,6 @@ import type {
   TurnProjection,
 } from "@blade-hq/agent-client/internal"
 import type { PlanAgentActions } from "../plan/presentation"
-import type { AskUserAnswerData } from "../AskUserQuestionBlock"
 import type { ComposerProps } from "../customization"
 import { type ComponentPropsWithoutRef, type ComponentType, createContext, type ReactNode, useContext, useMemo } from "react"
 import { useSessionHandle } from "./session-source"
@@ -61,7 +61,7 @@ export interface DeveloperMessageListProps {
   postChatFollowup?: PostChatFollowup | null
   resultFeedbackByEntry?: ReadonlyMap<string, ResultFeedback>
   onResultFeedbackSaved?: (feedback: ResultFeedback) => void
-  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  onAnswer?: AskUserAnswerHandler
   onLoadOlder?: (beforeCommit?: () => void) => Promise<boolean>
   isLoadingOlder?: boolean
   historyLoadRevision?: number

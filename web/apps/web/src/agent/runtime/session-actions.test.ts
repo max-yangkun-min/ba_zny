@@ -4,7 +4,7 @@ import { buildPendingAskUserAnswer, sendSessionMessage } from "./session-actions
 import { sessionRegistry } from "./session-registry"
 
 function registerFakeSession(sessionId: string, state = createInitialSessionState(sessionId)) {
-  const send = vi.fn(async (_content: unknown, _options?: Record<string, unknown>) => true)
+  const send = vi.fn(async (_content: unknown, _options?: Record<string, unknown>) => ({ status: "accepted", requestId: "fake" }))
   sessionRegistry.registerStatic(sessionId, { sessionId, send, getState: () => state } as unknown as AgentSession)
   return send
 }
@@ -35,7 +35,7 @@ describe("发送的排队声明", () => {
 })
 
 describe("等待回答时的自由输入", () => {
-  it("只在等待回答时把文字当作最近一个子回路提问的自由作答", () => {
+  it("保留旧助手函数，输入框普通发送和排队均不绑定卡片", async () => {
     const base = createInitialSessionState("ask")
     const turns: TurnProjection[] = [
       {
@@ -60,5 +60,18 @@ describe("等待回答时的自由输入", () => {
       selections: {},
       custom: { "0": "你好" },
     })
+    const send = registerFakeSession("session-opt-in", { ...base, turns, status: "waiting_for_input" })
+    expect(await sendSessionMessage("session-opt-in", "你好")).toBe(true)
+    expect(send).toHaveBeenLastCalledWith("你好", expect.objectContaining({
+      askUserAnswer: undefined,
+      releaseNativeWait: true,
+    }))
+    await sendSessionMessage("session-opt-in", "下一条", undefined, undefined, { queueWhenRunning: true })
+    expect(send).toHaveBeenLastCalledWith("下一条", expect.objectContaining({
+      askUserAnswer: undefined,
+      queueWhenRunning: true,
+      releaseNativeWait: false,
+    }))
+
   })
 })

@@ -254,3 +254,20 @@ func TestPlanUpdateKeepsLogGraphAndAdaptsRawSnapshot(t *testing.T) {
 		t.Fatalf("log did not retain the graph: %s", graph)
 	}
 }
+
+func TestRawQuestionSnapshotClosesTheSameTurn(t *testing.T) {
+	for _, status := range []string{"awaiting_answer", "done", "cancelled"} {
+		turn := map[string]any{
+			"turn_id": "original-question", "sequence": 1,
+			"tool_calls": []any{map[string]any{"id": "q", "tool_name": "AskUserQuestion", "status": status}},
+		}
+		record := legacyRecord(map[string]any{"type": "turn:snapshot", "payload": map[string]any{"turn": turn}})
+		for _, replayed := range []bool{false, true} {
+			packets := runnerPackets("s", []map[string]any{record}, replayed, runnerOutput{resume: replayed})
+			if len(packets) != 1 || packets[0].event != "turn:end" ||
+				packets[0].data["turn_id"] != turn["turn_id"] || !reflect.DeepEqual(packets[0].data["tool_calls"], turn["tool_calls"]) {
+				t.Fatalf("raw question snapshot (replayed=%t, status=%q): %+v", replayed, status, packets)
+			}
+		}
+	}
+}

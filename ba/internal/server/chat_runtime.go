@@ -349,7 +349,7 @@ func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid
 	}
 	if prepared.Answer == nil && !(prepared.Input.ModeOverride == "executing" && sessions.LegacyPlanningPause(history)) {
 		for _, question := range sessions.PendingQuestions(history) {
-			if question.Answered {
+			if question.Answered || question.Legacy {
 				continue
 			}
 			text := sessions.ExchangeInputText(prepared.Input.Message)

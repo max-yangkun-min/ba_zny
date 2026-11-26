@@ -1,3 +1,4 @@
+import type { AskUserAnswerHandler } from "./AskUserQuestionBlock"
 import { createContext, createElement, type ComponentType, type ReactNode, useContext } from "react"
 import type { ChatMessage, MessageContent, ToolCallInfo } from "@blade-hq/agent-client/internal"
 import type { ContentBlock } from "@blade-hq/agent-client/internal"
@@ -120,7 +121,7 @@ export interface AskUserQuestionRendererProps {
   toolCallId: string
   sessionStatus: string
   answerData?: AskUserAnswerData
-  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  onAnswer?: AskUserAnswerHandler
 }
 
 /** 计划面板渲染器：`plan` 是最近一次成功的 update_plan 解析结果。 */
@@ -163,7 +164,7 @@ export interface AssistantTurnComponentProps {
   isReasoningRevealing?: boolean
   isLastTurn?: boolean
   askAnswers?: Record<string, AskUserAnswerData>
-  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  onAnswer?: AskUserAnswerHandler
   sessionStatus?: string
   level?: 1 | 2
   forceExpanded?: boolean
@@ -172,7 +173,7 @@ export interface AssistantTurnComponentProps {
 
 export interface ToolCallComponentProps {
   toolCall: ToolCallInfo
-  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  onAnswer?: AskUserAnswerHandler
   answered?: boolean
   answerData?: AskUserAnswerData
   sessionId?: string

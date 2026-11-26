@@ -118,6 +118,7 @@ describe("AskUserQuestionBlock", () => {
       "关于需要确认的问题，用户的回答如下：\n- 请列出原因 -> 第一项\n  - 第二项\n- 是否继续 -> 继续",
       "ask-2",
       { selections: { 1: [0] }, custom: { 0: "第一项\n- 第二项" } },
+      expect.any(AbortSignal),
     )
   })
 
@@ -150,6 +151,7 @@ describe("AskUserQuestionBlock", () => {
       "关于需要确认的问题，用户的回答如下：\n- 是否继续 -> 继续\n补充说明：预算再压一点\n  - 下周内完成",
       "ask-3",
       { selections: { 0: [0] }, custom: {}, note: "预算再压一点\n- 下周内完成" },
+      expect.any(AbortSignal),
     )
   })
 
@@ -180,6 +182,7 @@ describe("AskUserQuestionBlock", () => {
       "关于需要确认的问题，用户的回答如下：\n- 是否继续 -> 继续",
       "ask-4",
       { selections: { 0: [0] }, custom: {} },
+      expect.any(AbortSignal),
     )
   })
 

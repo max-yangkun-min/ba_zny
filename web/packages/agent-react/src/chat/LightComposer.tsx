@@ -7,7 +7,7 @@ import { getPluginSuggestionItems, pluginRefsForSend } from "../rich-input/lib/p
 import type { PluginSuggestionItem, PluginSuggestionError } from "../rich-input/extensions/plugin-mention"
 import { ChatInput } from "../components/ChatInput"
 import type { ComposerProps } from "./customization"
-import { useSessionHandle } from "./runtime/session-source"
+import { useSessionHandle, useSessionState } from "./runtime/session-source"
 
 type ComposerFile = {
   id: number
@@ -42,6 +42,7 @@ export function LightComposer({
   initialDraftKey,
 }: ComposerProps) {
   const session = useSessionHandle(sessionId)
+  const isWaitingForInput = useSessionState(sessionId, (state) => state.status === "waiting_for_input")
   const client = useBladeClient()
   const [refs, setRefs] = useState<PluginRef[]>([])
   const [items, setItems] = useState<Array<PluginSuggestionItem | PluginSuggestionError>>([])
@@ -216,6 +217,7 @@ export function LightComposer({
         }}
         onStop={() => void onStop()}
         isStreaming={isStreaming}
+        isWaitingForInput={isWaitingForInput}
         isStopping={isStopping}
         queueWhileRunning={queueWhileRunning}
         mergesWithPanelAbove={mergesWithPanelAbove}

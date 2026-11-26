@@ -572,6 +572,38 @@ func (h *SessionHandler) serveDetail(w http.ResponseWriter, r *http.Request, id 
 	writeSessionJSON(w, http.StatusOK, payload)
 }
 
+func (h *SessionHandler) sessionStatus(session sessions.Session) string {
+	if session.Status != "waiting_for_input" || h.workspace == "" {
+		return session.Status
+	}
+	history, err := sessions.ReadRootMetadataAt(h.workspace, session.ID)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return session.Status
+	}
+	return publicWaitingStatus(history, session.ReplayState)
+}
+
+// A persisted wait can outlive its question, particularly in pre-Go history.
+func publicWaitingStatus(history sessions.History, replay json.RawMessage) string {
+	control := sessions.ActiveBusinessRun(history)
+	var runID, status string
+	var seq uint64
+	if control != nil {
+		_ = json.Unmarshal(control.Extra["run_id"], &runID)
+		status, seq = sessions.BusinessRunStatus(*control), control.LogSeq
+	}
+	if replayOwnsState(history, "waiting_for_input", sql.NullString{String: string(replay), Valid: len(replay) != 0}, runID, status, seq) ||
+		status == "waiting_for_input" && len(sessions.ActiveQuestions(history)) > 0 {
+		return "waiting_for_input"
+	}
+	switch status {
+	case "running", "interrupted", "failed":
+		return status
+	default:
+		return "completed"
+	}
+}
+
 func (h *SessionHandler) sessionPayload(session sessions.Session, viewerID string, includeEnv bool, projectWorkspace string, ports [][2]int) map[string]any {
 	isOwner := session.UserID != nil && *session.UserID == viewerID
 	solutionID, solutionRef := sessionIdentity(session)
@@ -589,7 +621,7 @@ func (h *SessionHandler) sessionPayload(session sessions.Session, viewerID strin
 	payload := map[string]any{
 		"id":               session.ID,
 		"intent":           session.Intent,
-		"status":           session.Status,
+		"status":           h.sessionStatus(session),
 		"created_at":       formatAPITime(session.CreatedAt),
 		"updated_at":       formatAPITime(session.UpdatedAt),
 		"plan_summary":     stringPtrAny(session.PlanSummary),

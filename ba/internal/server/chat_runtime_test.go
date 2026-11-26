@@ -505,3 +505,37 @@ func TestGoAnswerRejectionIsDefiniteAndDoesNotLogInput(t *testing.T) {
 		t.Fatal("rejected answer submitted a run")
 	}
 }
+
+func TestLegacyChatSendSkipsExpiredChildQuestion(t *testing.T) {
+	c, d := chatRuntimeFixture(t)
+	ctx := t.Context()
+	appendSubagentFixtureHistory(t, ctx, c.business.workspace, "s1",
+		sessions.Entry{Kind: "session_header", ID: "s1"},
+		sessions.Entry{Kind: "run_start", Extra: map[string]json.RawMessage{"run_id": json.RawMessage(`"old-run"`)}},
+		sessions.Entry{Kind: "message", ID: "request", LoopName: "root", Message: json.RawMessage(`{"role":"user","content":"original"}`)},
+		sessions.Entry{Kind: "message", ID: "fork", ParentID: "request", LoopName: "root", Message: json.RawMessage(`{"role":"assistant","tool_calls":[{"id":"fork-call","function":{"name":"Agent","arguments":"{}"}}]}`)},
+		sessions.Entry{Kind: "child_pause", ID: "old-question", ParentID: "fork", LoopName: "root", Extra: map[string]json.RawMessage{"data": json.RawMessage(`{"child_loop_name":"agent:old","child_pause_tool_call_id":"q","parent_fork_tool_call_id":"fork-call","pause_tool_data":{"name":"AskUserQuestion","tool_call_id":"q","source_loop":{"name":"agent:old"}}}`)}},
+		sessions.Entry{Kind: "run_end", Extra: map[string]json.RawMessage{"run_id": json.RawMessage(`"old-run"`), "status": json.RawMessage(`"waiting_for_input"`)}},
+	)
+	history, err := sessions.ReadRootMetadataAt(c.business.workspace, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := sessions.PendingQuestions(history)
+	if len(pending) != 1 || !pending[0].Legacy || len(sessions.ActiveQuestions(history)) != 0 {
+		t.Fatalf("did not exercise an expired child question: %+v", pending)
+	}
+	value, err := c.handlers()["chat:send"](ctx, socketiogateway.Identity{UserID: "u"}, []any{map[string]any{
+		"session_id": "s1", "message": "new request", "client_request_id": "fresh-input",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err = value.(socketiogateway.PendingBusiness).Wait()
+	if err != nil || value.(map[string]any)["status"] != "accepted" {
+		t.Fatalf("legacy send: %+v %v", value, err)
+	}
+	if runs := pendingQueueRuns(t, d.queue); len(runs) != 1 || string(runs[0].Input.Message) != `"new request"` {
+		t.Fatalf("plain input did not start its own run: %+v", runs)
+	}
+}

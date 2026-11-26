@@ -2,8 +2,7 @@ import { BookOpen, GitBranch, Search } from "lucide-react"
 import { useMemo, useRef, useState } from "react"
 import { cn } from "@/lib/utils"
 import type { ChatMessage } from "../../schemas/message"
-import { AskUserQuestionBlock, type AskUserAnswerData } from "@blade-hq/agent-react/internal"
-import { parsePlanMessages } from "@blade-hq/agent-react/internal"
+import { AskUserQuestionBlock, parsePlanMessages, type AskUserAnswerHandler } from "@blade-hq/agent-react/internal"
 import { PlanTree } from "./phases/PlanTree"
 import { SkillAnalysis } from "./phases/SkillAnalysis"
 import { SkillDiscovery } from "./phases/SkillDiscovery"
@@ -12,7 +11,7 @@ import type { Phase, PlanData, SkillCatalogItem } from "@blade-hq/agent-react/in
 interface Props {
   messages: ChatMessage[]
   allSkillNames?: SkillCatalogItem[]
-  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  onAnswer?: AskUserAnswerHandler
   sessionStatus?: string
   isStreaming?: boolean
 }
@@ -41,7 +40,6 @@ export function PlanVisualization({
   const allSkillNames = Array.isArray(rawAllSkillNames) ? rawAllSkillNames : []
   const data = useMemo(() => parsePlanMessages(messages), [messages])
   const latestIdx = getLatestPhaseIndex(data)
-  const isWaitingForInput = sessionStatus === "waiting_for_input"
   const hasError = sessionStatus === "failed"
   const isInterrupted = sessionStatus === "interrupted"
   const isSessionActive =
@@ -50,14 +48,13 @@ export function PlanVisualization({
     sessionStatus === "running" ||
     sessionStatus === "waiting_for_input"
   const activeStatusIdx = latestIdx >= 0 ? latestIdx : 0
-  const latestAskQuestion = data.askQuestions[data.askQuestions.length - 1]
+  const latestAskQuestion = data.askQuestions.findLast(({ toolCallId }) =>
+    messages.some(message => message.tool_calls?.some(call =>
+      call.id === toolCallId && call.status === "awaiting_answer",
+    )),
+  )
   const hasPhaseData = latestIdx >= 0
-
-  const showAskQuestion =
-    latestAskQuestion &&
-    isWaitingForInput &&
-    data.lastPauseTool === "AskUserQuestion" &&
-    onAnswer
+  const showAskQuestion = latestAskQuestion && onAnswer
 
   const [selectedTab, setSelectedTab] = useState<number | null>(null)
   const prevLatestRef = useRef(latestIdx)

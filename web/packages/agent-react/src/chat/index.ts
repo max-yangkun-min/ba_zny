@@ -1,6 +1,6 @@
 export { AgentLoopBlock } from "./AgentLoopBlock"
 export { AskUserQuestionBlock, parseAskUserQuestion, parseAskUserQuestionError } from "./AskUserQuestionBlock"
-export type { AskUserQuestionData, AskUserQuestionError, AskUserAnswerData } from "./AskUserQuestionBlock"
+export type { AskUserAnswerHandler, AskUserQuestionData, AskUserQuestionError, AskUserAnswerData } from "./AskUserQuestionBlock"
 export { defaultTurnDisplayMode, resolveTurnDisplayMode, formatExecutionDuration, getExecutionDurationMs, AssistantTurnBlock, collectMemoryRefs, MemoryRefsHint } from "./AssistantTurnBlock"
 export type { TurnDisplayMode } from "./AssistantTurnBlock"
 export { AttachmentPreviewDialog } from "./AttachmentPreviewDialog"

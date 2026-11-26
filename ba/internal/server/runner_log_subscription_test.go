@@ -759,3 +759,76 @@ func TestRunnerDiscardOnlyUnpersistedStep(t *testing.T) {
 		t.Fatalf("discarded %v", removed)
 	}
 }
+
+func TestNativeQuestionClosureUpdatesOriginalTurnLiveAndOnOlderPage(t *testing.T) {
+	const paused = `{"kind":"run_start","log_seq":1,"run_id":"r1","run_spec":{}}
+{"kind":"message","id":"u1","log_seq":2,"input_run_id":"r1","message":{"role":"user","content":"start"}}
+{"kind":"message","id":"question","parent_id":"u1","log_seq":3,"message":{"role":"assistant","tool_calls":[{"id":"q","function":{"name":"AskUserQuestion","arguments":"{}"}}]}}
+{"kind":"message","id":"later","parent_id":"question","log_seq":4,"message":{"role":"assistant","content":"one more thing"}}
+{"kind":"run_end","log_seq":5,"run_id":"r1","status":"waiting_for_input","pause_tool_data":{"name":"AskUserQuestion","tool_call_id":"q","arguments":{"questions":[{"question":"Continue?"}]}}}
+`
+	closures := []struct {
+		name, record string
+		want         projections.ToolCallStatus
+	}{
+		{"answer", `{"kind":"ask_user_answer","id":"answer","parent_id":"later","log_seq":6,"data":{"tool_call_id":"q","answer":"yes"}}`, projections.ToolDone},
+		{"stop", `{"kind":"run_end","log_seq":6,"run_id":"r1","status":"interrupted"}`, projections.ToolCancelled},
+		{"completed", `{"kind":"run_end","log_seq":6,"run_id":"r1","status":"completed"}`, projections.ToolDone},
+		{"failed", `{"kind":"run_end","log_seq":6,"run_id":"r1","status":"failed"}`, projections.ToolDone},
+		{"new-input", `{"kind":"run_start","log_seq":6,"run_id":"r2","run_spec":{"branch_tip":"later"}}
+{"kind":"message","log_seq":7,"id":"u2","parent_id":"later","input_run_id":"r2","message":{"role":"user","content":"new input"}}
+{"kind":"message","log_seq":8,"id":"a2","parent_id":"u2","message":{"role":"assistant","content":"new reply"}}`, projections.ToolDone},
+	}
+	for _, tc := range closures {
+		t.Run(tc.name, func(t *testing.T) {
+			root, path := replayFile(t, paused)
+			reader := &RunnerLogReader{Workspace: root, SessionID: "s1"}
+			assertQuestion := func(turns []projections.TurnProjection, want projections.ToolCallStatus) {
+				t.Helper()
+				for _, turn := range turns {
+					if turn.TurnID == "question" && len(turn.ToolCalls) == 1 && turn.ToolCalls[0].Status == want {
+						return
+					}
+				}
+				t.Fatalf("original question missing status %q: %v", want, turns)
+			}
+			read := func(r *RunnerLogReader, after uint64, want projections.ToolCallStatus) {
+				t.Helper()
+				records, err := r.Read(t.Context(), after)
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertQuestion(replayTurns(records), want)
+			}
+			read(reader, 0, projections.ToolAwaitingAnswer)
+			f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.WriteString(tc.record + "\n")
+			if closeErr := f.Close(); err != nil || closeErr != nil {
+				t.Fatalf("append=%v close=%v", err, closeErr)
+			}
+			read(reader, 5, tc.want)
+			read(&RunnerLogReader{Workspace: root, SessionID: "s1"}, 5, tc.want)
+
+			fast, full, gateway := streamTurnsFixture(t, root)
+			loader := NewFileHistoryLoader(root)
+			loader.Projection = sessions.NewHistoryProjection(displayProjectionDB(t, "sqlite"))
+			fast.loader = loader
+			full.useStreamTurns(gateway)
+			query := "?limit=10"
+			if tc.name == "new-input" {
+				query += "&before=u2"
+			}
+			for _, h := range []*HistoryHandler{fast, full} {
+				response := readTurnsForTest(h, query, true)
+				var page SessionTurnsPage
+				if err := json.Unmarshal(response.Body.Bytes(), &page); response.Code != 200 || err != nil {
+					t.Fatalf("page %d: %s (%v)", response.Code, response.Body, err)
+				}
+				assertQuestion(page.Turns, tc.want)
+			}
+		})
+	}
+}

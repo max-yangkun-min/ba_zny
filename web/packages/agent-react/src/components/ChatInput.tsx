@@ -9,6 +9,7 @@ interface Props {
   onSend: (text: string, queueWhenRunning?: boolean) => boolean | Promise<boolean>
   onStop: () => void
   isStreaming: boolean
+  isWaitingForInput?: boolean
   isStopping?: boolean
   queueWhileRunning?: boolean
   mergesWithPanelAbove?: boolean
@@ -53,6 +54,7 @@ export function ChatInput({
   onSend,
   onStop,
   isStreaming,
+  isWaitingForInput = false,
   isStopping = false,
   queueWhileRunning = false,
   mergesWithPanelAbove = false,
@@ -172,7 +174,7 @@ export function ChatInput({
           )}
         </div>
       </div>
-      {trimmed && canSend && !hasAttachments && <div className="mx-auto mt-1 max-w-[var(--blade-chat-width,780px)] text-right text-[11px] text-[hsl(var(--muted-foreground))]">{queueShortcutLabel()} · 排队消息</div>}
+      {(isStreaming || isWaitingForInput) && queueWhileRunning && !isStopping && trimmed && canSend && !hasAttachments && <div className="mx-auto mt-1 max-w-[var(--blade-chat-width,780px)] text-right text-[11px] text-[hsl(var(--muted-foreground))]">{queueShortcutLabel()} · 排队消息</div>}
     </div>
   )
 }

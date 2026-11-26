@@ -237,15 +237,15 @@ func TestBuilderHistoryRoutesSpecialEntries(t *testing.T) {
 	if err != nil || len(turns) != 3 {
 		t.Fatalf("turns=%#v err=%v", turns, err)
 	}
-	if turns[0].ToolCalls[0].Status != ToolAwaitingAnswer || turns[1].ToolCalls[0].Status != ToolAwaitingAnswer || turns[2].Kind != KindCompaction {
+	if turns[0].ToolCalls[0].Status != ToolDone || turns[1].ToolCalls[0].Status != ToolDone || turns[2].Kind != KindCompaction {
 		t.Fatalf("special history turns=%#v", turns)
 	}
-	if call := turns[1].ToolCalls[0]; call.ToolName != "AskUserQuestion" || call.Arguments != `{"questions": [{"question": "Q"}]}` {
+	if call := turns[1].ToolCalls[0]; call.ToolName != "AskUserQuestion" || call.Arguments != `{"questions":[{"question":"Q"}]}` {
 		t.Fatalf("paused child call=%+v", call)
 	}
 }
 
-func TestBuilderHistoryReappliesChildPauseAfterSeparateSubagentLog(t *testing.T) {
+func TestBuilderHistoryRetainsReadOnlyChildQuestionFromSeparateSubagentLog(t *testing.T) {
 	history := sessions.History{
 		Entries: []sessions.Entry{
 			sessionEntry(t, `{"id":"root","kind":"message","loop_name":"root","message":{"role":"assistant","tool_calls":[{"id":"fork-1","function":{"name":"Agent","arguments":"{}"}}]}}`),
@@ -273,8 +273,8 @@ func TestBuilderHistoryReappliesChildPauseAfterSeparateSubagentLog(t *testing.T)
 	if root == nil || child == nil || len(root.ToolCalls) != 1 || len(child.ToolCalls) != 1 {
 		t.Fatalf("separate child history turns=%#v", turns)
 	}
-	if root.ToolCalls[0].Status != ToolAwaitingAnswer || child.ToolCalls[0].Status != ToolAwaitingAnswer {
-		t.Fatalf("pause was not reapplied: root=%#v child=%#v", root.ToolCalls, child.ToolCalls)
+	if root.ToolCalls[0].Status != ToolDone || child.ToolCalls[0].Status != ToolDone {
+		t.Fatalf("legacy pause remained answerable: root=%#v child=%#v", root.ToolCalls, child.ToolCalls)
 	}
 	if result, ok := child.ToolCalls[0].Result.(string); !ok || !strings.Contains(result, "确认？") {
 		t.Fatalf("child question result=%#v", child.ToolCalls[0].Result)
@@ -467,7 +467,7 @@ func TestBuilderHistoryRestoresRepairedAskUserQuestions(t *testing.T) {
 		t.Fatalf("turns=%#v", turns)
 	}
 	call := turns[0].ToolCalls[0]
-	if call.Status != ToolAwaitingAnswer {
+	if call.Status != ToolDone {
 		t.Fatalf("status=%q", call.Status)
 	}
 	result, ok := call.Result.(string)

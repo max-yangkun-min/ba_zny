@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 )
 
 // BuilderOptions configures a ProjectionBuilder.  All callbacks are optional;
@@ -256,6 +258,7 @@ type HistoryInput struct {
 	RunControls                      []map[string]any
 	BranchSelected                   bool
 	SequenceOffset                   int
+	ActiveQuestions                  []sessions.PendingQuestion
 }
 
 func (b *ProjectionBuilder) ProjectHistory(input HistoryInput) ([]TurnProjection, error) {
@@ -305,6 +308,7 @@ func (b *ProjectionBuilder) NewHistoryReducer(input HistoryInput) (*HistoryReduc
 	if err := reducer.appendEntries(input.SelectedEntries(), annotations, len(controls) == 0); err != nil {
 		return nil, err
 	}
+	reducer.ReconcileQuestions(input.ActiveQuestions)
 	return reducer, nil
 }
 

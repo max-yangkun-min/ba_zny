@@ -26,14 +26,14 @@ describe("resolveAskQuestionState", () => {
     ).toEqual({ awaitingAnswer: true, answered: false })
   })
 
-  it("暂停会话中的 pending 提问可作答", () => {
+  it("暂停会话中的 pending 提问保持只读", () => {
     expect(
       resolveAskQuestionState({
         toolStatus: "pending",
         hasAnswerData: false,
         fallbackAwaiting: true,
       }),
-    ).toEqual({ awaitingAnswer: true, answered: false })
+    ).toEqual({ awaitingAnswer: false, answered: false })
   })
 
   it("普通 pending 工具不会被误判为待回答", () => {
@@ -63,7 +63,7 @@ describe("resolveAskQuestionState", () => {
         hasAnswerData: false,
         fallbackAnswered: false,
       }),
-    ).toEqual({ awaitingAnswer: false, answered: true })
+    ).toEqual({ awaitingAnswer: false, answered: false })
   })
 
   it("已有回答数据时不再把问题视为待回答", () => {
@@ -83,6 +83,6 @@ describe("resolveAskQuestionState", () => {
         hasAnswerData: false,
         fallbackAnswered: false,
       }),
-    ).toEqual({ awaitingAnswer: false, answered: true })
+    ).toEqual({ awaitingAnswer: false, answered: false })
   })
 })

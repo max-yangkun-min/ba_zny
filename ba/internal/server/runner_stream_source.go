@@ -168,6 +168,8 @@ func (s *runnerStreamSource) State(ctx context.Context) (map[string]any, error) 
 	source := "runner"
 	if replayOwnsState(history, status, raw, runID, runStatus, seq) {
 		source = "replay"
+	} else if status == "waiting_for_input" {
+		status = publicWaitingStatus(history, json.RawMessage(raw.String))
 	}
 	return map[string]any{"source": source, "status": status,
 		"active_plan": plan.ActivePlanFromRecords(history.ActiveBranchEntries()), "active_branch_tip": history.ActiveBranch}, nil

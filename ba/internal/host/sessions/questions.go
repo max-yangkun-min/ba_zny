@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 )
 
@@ -93,8 +94,24 @@ func IsCompactionAnnotation(entry Entry) bool {
 // loop_started record is a pre-switch question whose state cannot be resumed.
 func PendingQuestions(history History) []PendingQuestion {
 	entries := AnswerBranchEntries(history)
+	return pendingQuestions(history, entries, LatestBusinessRun(entries))
+}
+
+// ActiveQuestions is the answerable subset for display and input admission.
+// The runner also uses PendingQuestions on a frozen branch to resume children.
+func ActiveQuestions(history History) []PendingQuestion {
+	entries := AnswerBranchEntries(history)
+	waiting := activeBusinessRun(history, entries)
+	if waiting == nil || BusinessRunStatus(*waiting) != "waiting_for_input" {
+		return nil
+	}
+	return slices.DeleteFunc(pendingQuestions(history, entries, waiting), func(q PendingQuestion) bool {
+		return q.Legacy || q.Answered
+	})
+}
+
+func pendingQuestions(history History, entries []Entry, waiting *Entry) []PendingQuestion {
 	boundary := ImportBoundaryLogSeq(history)
-	waiting := LatestBusinessRun(entries)
 	if waiting == nil || waiting.LogSeq <= boundary || BusinessRunStatus(*waiting) != "waiting_for_input" {
 		return nil
 	}

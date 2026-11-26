@@ -3,8 +3,8 @@ package projections
 import (
 	"math"
 	"sort"
-	"strings"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/pycompat"
 )
 
@@ -17,6 +17,9 @@ type historyChildPause struct {
 // the same rules; callers rebuild it when branch selection or files change.
 // Turns returned to consumers are cloned so later appends cannot mutate them.
 type HistoryReducer struct {
+	activeQuestionCalls   map[string]bool
+	rootWaitCall          string
+	rootWaitRun           string
 	chatRuns              map[string]*RunTiming
 	activeChatTurns       map[string][]int
 	builder               *ProjectionBuilder
@@ -71,7 +74,7 @@ func (r *HistoryReducer) appendEntries(entries, annotations []map[string]any, re
 	r.RecordsProcessed += uint64(len(entries) + len(annotations))
 	reconcileChildren := firstNew == 0
 	for _, entry := range entries {
-		if asString(entry["kind"]) == "child_pause" || asString(entry["kind"]) == "ask_user_answer" || stringOrDefault(entry["loop_name"], "root") != "root" {
+		if asString(entry["kind"]) == "child_pause" || asString(entry["kind"]) == "ask_user_answer" || asString(entry["status"]) == "waiting_for_input" || stringOrDefault(entry["loop_name"], "root") != "root" {
 			reconcileChildren = true
 		}
 	}
@@ -126,28 +129,27 @@ func (r *HistoryReducer) appendEntries(entries, annotations []map[string]any, re
 		}
 		if kind == "run_end" && asString(entry["status"]) == "interrupted" {
 			loop := stringOrDefault(entry["loop_name"], "root")
-			loops := map[string]bool{loop: true}
 			if loop == "root" {
+				if index, ok := r.toolTurns[r.rootWaitCall]; ok && r.rootWaitRun == asString(entry["run_id"]) {
+					interruptQuestionWait(r.touch(index), r.rootWaitCall)
+				}
 				for id, pause := range r.pendingChild {
-					loops[pause["child_loop_name"]], loops[pause["parent_loop_name"]] = true, true
 					r.interruptedQuestions[id], r.interruptedQuestions[pause["parent_tool_call_id"]] = true, true
 				}
 				clear(r.pendingChild)
 				r.deferredChildPauses = nil
-			}
-			for loop := range loops {
-				if index, ok := r.lastAssistant[loop]; ok && interruptQuestionWait(&r.projections[index]) {
-					r.dirty[index] = true
-				}
+			} else if index, ok := r.lastAssistant[loop]; ok && interruptQuestionWait(&r.projections[index], "") {
+				r.dirty[index] = true
 			}
 			continue
 		}
 		if kind == "run_end" && asString(entry["status"]) == "waiting_for_input" {
 			pause := mapValue(EventsFromRecord(entry)[0].Payload["pause_tool_data"])
-			if pause != nil && mapValue(pause["source_loop"]) == nil && lastComponent(asString(pause["name"]), ":") == "AskUserQuestion" {
-				if index, ok := r.lastAssistant["root"]; ok && index >= 0 && index < len(r.projections) {
-					ApplyAskUserPauseToTurn(r.touch(index), pause, asString(pause["tool_call_id"]), "", "", b.displayNameResolver)
-				}
+			id := asString(pause["tool_call_id"])
+			if index, ok := r.toolTurns[id]; ok && !r.answeredChild[id] && mapValue(pause["source_loop"]) == nil &&
+				lastComponent(asString(pause["name"]), ":") == "AskUserQuestion" {
+				r.rootWaitCall, r.rootWaitRun = id, asString(entry["run_id"])
+				ApplyAskUserPauseToTurn(r.touch(index), pause, id, "", "", b.displayNameResolver)
 			}
 			continue
 		}
@@ -257,10 +259,10 @@ func (r *HistoryReducer) appendEntries(entries, annotations []map[string]any, re
 				b.LoopDescriptions[childLoop] = description
 			}
 			var parentTurn, childTurn *TurnProjection
-			if index, exists := r.lastAssistant[parentLoop]; exists && index >= 0 && index < len(r.projections) {
+			if index, exists := r.toolTurns[parentTool]; exists {
 				parentTurn = r.touch(index)
 			}
-			if index, exists := r.lastAssistant[childLoop]; exists && index >= 0 && index < len(r.projections) {
+			if index, exists := r.toolTurns[childTool]; exists {
 				childTurn = r.touch(index)
 			}
 			ApplyChildPause(parentTurn, childTurn, parentLoop, parentTool, pausePayload, b.displayNameResolver, r.pendingChild)
@@ -274,22 +276,14 @@ func (r *HistoryReducer) appendEntries(entries, annotations []map[string]any, re
 			if toolID != "" {
 				r.answeredChild[toolID] = true
 			}
-			ClearChildPause(toolID, r.pendingChild,
-				func(loop string) *TurnProjection {
-					if index, ok := r.lastAssistant[loop]; ok && index >= 0 && index < len(r.projections) {
-						return r.touch(index)
-					}
-					return nil
-				},
-				func(loop string) *TurnProjection {
-					if index, ok := r.lastAssistant[loop]; ok && index >= 0 && index < len(r.projections) {
-						return r.touch(index)
-					}
-					return nil
-				},
-			)
+			if pending, ok := r.pendingChild[toolID]; ok {
+				if index, exists := r.toolTurns[pending["parent_tool_call_id"]]; exists {
+					ClearAskUserPause(r.touch(index), pending["parent_tool_call_id"])
+				}
+				delete(r.pendingChild, toolID)
+			}
 			loopID := stringOrDefault(entry["loop_name"], "root")
-			if index, ok := r.lastAssistant[loopID]; ok && index >= 0 && index < len(r.projections) {
+			if index, ok := r.toolTurns[toolID]; ok {
 				ClearAskUserPause(r.touch(index), toolID)
 			}
 			markerID := asString(answerEvent.Payload["entry_id"])
@@ -518,10 +512,10 @@ func (r *HistoryReducer) appendEntries(entries, annotations []map[string]any, re
 				continue
 			}
 			var parentTurn, childTurn *TurnProjection
-			if index, exists := r.lastAssistant[deferred.parentLoop]; exists && index >= 0 && index < len(r.projections) {
+			if index, exists := r.toolTurns[deferred.parentTool]; exists {
 				parentTurn = r.touch(index)
 			}
-			if index, exists := r.lastAssistant[childLoop]; exists && index >= 0 && index < len(r.projections) {
+			if index, exists := r.toolTurns[childTool]; exists {
 				childTurn = r.touch(index)
 			}
 			ApplyChildPause(parentTurn, childTurn, deferred.parentLoop, deferred.parentTool, deferred.payload, b.displayNameResolver, r.pendingChild)
@@ -624,35 +618,38 @@ func (r *HistoryReducer) appendEntries(entries, annotations []map[string]any, re
 			latest.PostChatFollowup = NormalizePostChatFollowup(data, latest.TurnID)
 		}
 	}
-	if index, ok := r.lastAssistant["root"]; ok && r.dirty[index] && index >= 0 && index < len(r.projections) {
-		root := r.touch(index)
-		for _, call := range append([]ToolCallProjection(nil), root.ToolCalls...) {
-			if r.answeredChild[call.ID] || call.Status == ToolError || call.Status == ToolCancelled || call.ToolName == "" {
-				continue
-			}
-			name := call.ToolName
-			if strings.LastIndex(name, ":") >= 0 {
-				name = name[strings.LastIndex(name, ":")+1:]
-			}
-			if name != "AskUserQuestion" {
-				continue
-			}
-			arguments := map[string]any{}
-			if call.Arguments != "" {
-				_ = decodeUseNumber([]byte(call.Arguments), &arguments)
-			}
-			if resultText, ok := call.Result.(string); ok && resultText != "" {
-				var resultArguments map[string]any
-				if decodeUseNumber([]byte(resultText), &resultArguments) == nil {
-					if questions, exists := resultArguments["questions"]; exists && anySlice(questions) != nil {
-						arguments["questions"] = questions
-					}
-				}
-			}
-			ApplyAskUserPauseToTurn(root, map[string]any{"name": call.ToolName, "tool_call_id": call.ID, "arguments": arguments}, call.ID, "", "", b.displayNameResolver)
+
+	return nil
+}
+
+// ReconcileQuestions publishes only waits that the runner can still answer.
+// A closing control may have no message of its own or belong to a later turn.
+func (r *HistoryReducer) ReconcileQuestions(questions []sessions.PendingQuestion) {
+	active := make(map[string]bool, len(questions))
+	for _, question := range questions {
+		active[question.ToolCallID] = true
+		if parent := r.pendingChild[question.ToolCallID]["parent_tool_call_id"]; parent != "" {
+			active[parent] = true
 		}
 	}
-	return nil
+	for id := range r.activeQuestionCalls {
+		if !active[id] {
+			if index, ok := r.toolTurns[id]; ok {
+				r.dirty[index] = true
+			}
+		}
+	}
+	for index := range r.dirty {
+		turn := &r.projections[index]
+		for _, call := range turn.ToolCalls {
+			if !active[call.ID] && (call.Status == ToolAwaitingAnswer ||
+				call.Status == ToolPending && lastComponent(call.ToolName, ":") == "AskUserQuestion") {
+				restoreAnsweredAskUserJSON(turn, call.ID)
+				pauseSetToolCallStatus(turn, call.ID, ToolDone, call.Result, nil)
+			}
+		}
+	}
+	r.activeQuestionCalls = active
 }
 
 func cloneHistoryTurn(turn TurnProjection) TurnProjection {

@@ -1,3 +1,4 @@
+import type { AskUserAnswerHandler } from "./AskUserQuestionBlock"
 import { CompletionNoticeRow } from "./RelatedWork"
 import { ChatLoadingIndicator, isPreparingReply } from "./ChatLoadingIndicator"
 import { completionNotice, isBackgroundWakeMessage, readPlanDocument } from "@blade-hq/agent-client/internal"
@@ -162,7 +163,7 @@ function findEntryAnchor(root: HTMLElement, entryId: string) {
 export interface MessageListProps {
   sessionId: string
   messages: ChatMessage[]
-  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  onAnswer?: AskUserAnswerHandler
   sessionStatus?: string
   onConfirmPlan?: (action: "execute" | "revise", text?: string) => void
   customization?: ChatViewCustomization
@@ -1518,7 +1519,7 @@ function MessageListContent({
   lastTurnId: string | null
   layoutSignature: string
   messages: ChatMessage[]
-  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  onAnswer?: AskUserAnswerHandler
   onConfirmPlan?: (action: "execute" | "revise", text?: string) => void
   renderBlocks: RenderBlock[]
   sessionId: string

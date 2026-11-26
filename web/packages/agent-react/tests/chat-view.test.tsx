@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest"
 import { AgentSession, type ResultFeedbackReason } from "@blade-hq/agent-client/internal"
 import { ChatView } from "../src/components/ChatView"
 import { BladeProvider } from "../src/context"
-import { resolveAskQuestionState, ToolCallBlock } from "../src/chat/ToolCallBlock"
+import { ToolCallBlock } from "../src/chat/ToolCallBlock"
 import { makeFakeClient, makeTurn, renderWithClient } from "./helpers"
 
 function realSessionWithWindow(turns: ReturnType<typeof makeTurn>[]): AgentSession {
@@ -515,27 +515,16 @@ describe("ChatView", () => {
   })
 })
 
+function questionTool(status: "done" | "awaiting_answer") {
+  return {
+    id: "q",
+    name: "AskUserQuestion",
+    arguments: JSON.stringify({ questions: [{ question: "继续吗？", options: [{ label: "继续" }] }] }),
+    status,
+  }
+}
+
 describe("AskUserQuestion", () => {
-  it("暂停会话中的 pending 提问可作答", () => {
-    expect(
-      resolveAskQuestionState({
-        toolStatus: "pending",
-        hasAnswerData: false,
-        fallbackAwaiting: true,
-      }),
-    ).toEqual({ awaitingAnswer: true, answered: false })
-  })
-
-  it("非当前 pending 提问不会因会话等待输入而可作答", () => {
-    expect(
-      resolveAskQuestionState({
-        toolStatus: "pending",
-        hasAnswerData: false,
-        fallbackAwaiting: false,
-      }),
-    ).toEqual({ awaitingAnswer: false, answered: false })
-  })
-
   it("工具仍在等待回答时不受陈旧会话状态影响", () => {
     const onAnswer = vi.fn()
     render(
@@ -569,6 +558,7 @@ describe("AskUserQuestion", () => {
       expect.stringContaining("继续"),
       "ask-1",
       { selections: { 0: [0] }, custom: {} },
+      expect.any(AbortSignal),
     )
   })
 
@@ -602,39 +592,43 @@ describe("AskUserQuestion", () => {
     )
 
     expect(screen.queryByRole("button", { name: "确认" })).toBeNull()
+    expect(screen.getByText("已结束")).toBeTruthy()
     expect(onAnswer).not.toHaveBeenCalled()
   })
 
-  it("会话已结束的提问保持只读", () => {
+  it("回显选项和补充说明，已有回答时保持只读", () => {
     const onAnswer = vi.fn()
-    render(
-      <ToolCallBlock
-        toolCall={{
-          id: "ask-3",
-          name: "AskUserQuestion",
-          arguments: JSON.stringify({
-            questions: [
-              {
-                question: "要继续吗？",
-                options: [
-                  { label: "继续", description: "保持当前方式" },
-                  { label: "换一种", description: "切换方式" },
-                ],
-              },
-            ],
-          }),
-          status: "done",
-        }}
-        sessionStatus="completed"
-        onAnswer={onAnswer}
-      />,
-    )
-
-    fireEvent.click(screen.getByRole("button", { name: /继续\s+保持当前方式/ }))
-
+    render(<ToolCallBlock toolCall={questionTool("done")} onAnswer={onAnswer}
+      answerData={{ selections: { 0: [0] }, custom: {}, note: "请保留原配置" }} />)
+    const option = screen.getByRole("button", { name: "继续" }) as HTMLButtonElement
+    expect(option.disabled).toBe(true)
+    expect(screen.getByText("请保留原配置")).toBeTruthy()
+    expect(screen.queryByText("已结束")).toBeNull()
     expect(screen.queryByRole("button", { name: "确认" })).toBeNull()
-    expect(onAnswer).not.toHaveBeenCalled()
   })
+
+  it.each(["reject", "throw", "timeout"] as const)("提交 %s 后解锁并支持切换卡片", async (outcome) => {
+    vi.useFakeTimers()
+    try {
+      const onAnswer = vi.fn(() => {
+        if (outcome === "throw") throw new Error("提交失败")
+        return outcome === "reject" ? Promise.resolve(false) : new Promise<boolean>(() => {})
+      })
+      const { rerender } = render(<ToolCallBlock toolCall={questionTool("awaiting_answer")} onAnswer={onAnswer} />)
+      fireEvent.click(screen.getByRole("button", { name: "继续" }))
+      fireEvent.click(screen.getByRole("button", { name: "确认" }))
+      await act(async () => {
+        if (outcome === "timeout") await vi.advanceTimersByTimeAsync(30_000)
+      })
+      expect(screen.queryByText("确认中")).toBeNull()
+      expect((screen.getByRole("button", { name: "确认" }) as HTMLButtonElement).disabled).toBe(false)
+      rerender(<ToolCallBlock toolCall={{ ...questionTool("awaiting_answer"), id: "another" }} onAnswer={onAnswer} />)
+      expect((screen.getByRole("button", { name: "请先选择一个选项" }) as HTMLButtonElement).disabled).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
 })
 
 describe("ChatView 页面协作（React）", () => {

@@ -42,6 +42,20 @@ function useAutoResizeTextarea(value: string) {
   return textareaRef
 }
 
+export type AskUserAnswerHandler =
+  | ((
+      answer: string,
+      toolCallId: string,
+      answerData: AskUserAnswerData,
+      signal?: AbortSignal,
+    ) => boolean | undefined | Promise<boolean | undefined>)
+  | ((
+      answer: string,
+      toolCallId: string,
+      answerData: AskUserAnswerData,
+      signal?: AbortSignal,
+    ) => void)
+
 interface Props {
   data: AskUserQuestionData
   answered: boolean
@@ -49,15 +63,18 @@ interface Props {
   toolCallId: string
   sessionStatus: string
   answerData?: AskUserAnswerData | undefined
-  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  onAnswer?: AskUserAnswerHandler
 }
 
-export function AskUserQuestionBlock({
+export function AskUserQuestionBlock(props: Props) {
+  return <AskUserQuestionCard key={props.toolCallId} {...props} />
+}
+
+function AskUserQuestionCard({
   data,
   answered,
   readOnly = false,
   toolCallId,
-  sessionStatus,
   answerData,
   onAnswer,
 }: Props) {
@@ -66,16 +83,11 @@ export function AskUserQuestionBlock({
   const [usingCustom, setUsingCustom] = useState<Set<number>>(new Set())
   const [note, setNote] = useState("")
   const [submitted, setSubmitted] = useState(false)
-  const locked = answered || readOnly
-
-  useEffect(() => {
-    if (sessionStatus === "failed" || sessionStatus === "interrupted") {
-      setSubmitted(false)
-    }
-  }, [sessionStatus])
+  const hasAnswer = answered || Boolean(answerData)
+  const locked = hasAnswer || readOnly || !onAnswer
 
   const displayAnswerState = useMemo(() => {
-    if (!(answered && answerData)) {
+    if (!answerData) {
       return {
         selections,
         customTexts,
@@ -104,7 +116,7 @@ export function AskUserQuestionBlock({
       usingCustom: nextUsingCustom,
       note: answerData.note ?? "",
     }
-  }, [answerData, answered, customTexts, note, selections, usingCustom])
+  }, [answerData, customTexts, note, selections, usingCustom])
 
   const displaySelections = displayAnswerState.selections
   const displayCustomTexts = displayAnswerState.customTexts
@@ -164,7 +176,7 @@ export function AskUserQuestionBlock({
 
   const allAnswered = data.questions.every((_, i) => getAnswer(i) !== null)
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (locked || submitted || !allAnswered || !onAnswer) return
 
     const trimmedNote = note.trim()
@@ -185,7 +197,22 @@ export function AskUserQuestionBlock({
 
     const text = formatAskUserAnswer(data, nextAnswerData)
     setSubmitted(true)
-    onAnswer(text, toolCallId, nextAnswerData)
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const timeout = new Promise<false>((resolve) => {
+        timer = setTimeout(() => {
+          controller.abort()
+          resolve(false)
+        }, 30_000)
+      })
+      const accepted = await Promise.race([onAnswer(text, toolCallId, nextAnswerData, controller.signal), timeout])
+      if (accepted === false) setSubmitted(false)
+    } catch {
+      setSubmitted(false)
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   return (
@@ -200,7 +227,7 @@ export function AskUserQuestionBlock({
     >
       {data.source_loop?.description && (
         <div className="rounded-lg bg-[hsl(var(--muted)/0.35)] px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
-          子智能体「{data.source_loop.description}」{readOnly ? "曾发起提问" : "在等待你的回答"}
+          子智能体「{data.source_loop.description}」{locked ? "曾发起提问" : "在等待你的回答"}
         </div>
       )}
       {data.questions.map((q, qIdx) => (
@@ -225,7 +252,9 @@ export function AskUserQuestionBlock({
         onChange={setNote}
       />
 
-      {!locked && !submitted && onAnswer && (
+      {!readOnly && locked && !hasAnswer && <div className="text-xs">已结束</div>}
+
+      {!locked && !submitted && (
         <button
           type="button"
           onClick={handleSubmit}

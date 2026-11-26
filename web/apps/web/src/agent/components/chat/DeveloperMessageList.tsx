@@ -22,8 +22,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useTypewriterReveal } from "@blade-hq/agent-react/internal"
 import { AgentTaskCard, type AgentTaskStatus } from "./AgentTaskCard"
 import { contextProjectionData, getContextDisplayState, getContextGroupDisplayState, groupAdjacentContextRuns, isHiddenInternalMessage, type ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client/internal"
-import type { AskUserAnswerData } from "@blade-hq/agent-react/internal"
-import { AskUserQuestionBlock, parseAskUserQuestion } from "@blade-hq/agent-react/internal"
+import { AskUserQuestionBlock, parseAskUserQuestion, resolveAskQuestionState, type AskUserAnswerData, type AskUserAnswerHandler } from "@blade-hq/agent-react/internal"
 import { MarkdownContent } from "@/agent/chat-host/markdown-environment"
 import { UserMessageBubble } from "@blade-hq/agent-react/internal"
 import type { ToolCallInfo } from "../../schemas/message"
@@ -529,9 +528,9 @@ export function developerCitationsByTurn(
   return result
 }
 
-function isPendingQuestion(tool: ToolCallInfo, turn: TurnProjection, answers?: Record<string, AskUserAnswerData>): boolean {
-  return formatToolName(tool.name) === "AskUserQuestion" && !answers?.[tool.id] &&
-    (tool.status === "awaiting_answer" || (tool.status === "pending" && turn.status === "paused"))
+function isPendingQuestion(tool: ToolCallInfo, answers?: Record<string, AskUserAnswerData>): boolean {
+  return formatToolName(tool.name) === "AskUserQuestion" &&
+    resolveAskQuestionState({ toolStatus: tool.status, hasAnswerData: Boolean(answers?.[tool.id]) }).awaitingAnswer
 }
 
 function TurnTimeline({
@@ -551,7 +550,7 @@ function TurnTimeline({
   isViewer: boolean
   sessionStatus?: string
   askAnswers?: Record<string, AskUserAnswerData>
-  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  onAnswer?: AskUserAnswerHandler
   childTurnsByToolCallId: ReadonlyMap<string, TurnProjection[]>
   citationsByTurn: ReadonlyMap<string, Record<number, CitationEntry>>
   revealingTurnId?: string | null
@@ -621,7 +620,6 @@ function TurnTimeline({
             turnBlocks={turn.blocks}
             isViewer={isViewer}
             sessionStatus={sessionStatus}
-            turnStatus={turn.status}
             answerData={askAnswers?.[toolCall.id]}
             onAnswer={onAnswer}
           />,
@@ -657,7 +655,6 @@ function TurnTimeline({
         turnBlocks={turn.blocks}
         isViewer={isViewer}
         sessionStatus={sessionStatus}
-        turnStatus={turn.status}
         answerData={askAnswers?.[toolCall.id]}
         onAnswer={onAnswer}
       />,
@@ -685,13 +682,13 @@ function DeveloperAgentEvent({
   isViewer: boolean
   sessionStatus?: string
   askAnswers?: Record<string, AskUserAnswerData>
-  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  onAnswer?: AskUserAnswerHandler
   childTurnsByToolCallId: ReadonlyMap<string, TurnProjection[]>
   citationsByTurn: ReadonlyMap<string, Record<number, CitationEntry>>
 }) {
   const description = getToolDescription(toolCall) || "子智能体"
   const pendingQuestion = childTurns.flatMap((turn) => [...toolsForTurn(turn).values()]
-    .filter((tool) => isPendingQuestion(tool, turn, askAnswers)))[0]
+    .filter((tool) => isPendingQuestion(tool, askAnswers)))[0]
   const pendingQuestionData = pendingQuestion
     ? parseAskUserQuestion(typeof pendingQuestion.result === "string" ? pendingQuestion.result : null) ?? parseAskUserQuestion(pendingQuestion.arguments)
     : null
@@ -772,7 +769,6 @@ function ToolEventWithAnswer({
   turnBlocks,
   isViewer,
   sessionStatus,
-  turnStatus,
   answerData,
   onAnswer,
 }: {
@@ -782,9 +778,8 @@ function ToolEventWithAnswer({
   turnBlocks: ContentBlock[]
   isViewer: boolean
   sessionStatus?: string
-  turnStatus: TurnProjection["status"]
   answerData?: AskUserAnswerData
-  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  onAnswer?: AskUserAnswerHandler
 }) {
   const Icon = iconForTool(toolCall.name)
   const questionData = formatToolName(toolCall.name) === "AskUserQuestion" && toolCall.status !== "error"
@@ -795,17 +790,18 @@ function ToolEventWithAnswer({
   const filePathSummary = filePaths.length > 3
     ? `${filePaths.slice(0, 3).join("、")} 等 ${filePaths.length} 个文件`
     : filePaths.join("、")
-  const isAwaitingAnswer = Boolean(questionData) && !answerData && (
-    toolCall.status === "awaiting_answer" ||
-    (toolCall.status === "pending" && turnStatus === "paused")
-  )
+  const { awaitingAnswer: isAwaitingAnswer, answered } = resolveAskQuestionState({
+    toolStatus: toolCall.status,
+    hasAnswerData: Boolean(answerData),
+  })
   const summary = questionData
-    ? `提问 · ${answerData ? "已回答" : isAwaitingAnswer ? "等待回答" : "已完成"}`
+    ? `提问 · ${answered ? "已回答" : isAwaitingAnswer ? "等待回答" : "已结束"}`
     : developerToolLabel(toolCall)
-  const [open, setOpen] = useState(isAwaitingAnswer)
+  const showPendingCard = Boolean(questionData) && isAwaitingAnswer
+  const [open, setOpen] = useState(showPendingCard)
   useEffect(() => {
-    setOpen(isAwaitingAnswer)
-  }, [isAwaitingAnswer])
+    setOpen(showPendingCard)
+  }, [showPendingCard])
   return (
     <details id={`tool-${toolCall.id}`} data-list-record-id={toolRecordId(turnId, toolCall.id)} open={open} onToggle={(event) => setOpen(event.currentTarget.open)} className="group py-1.5 scroll-mt-4">
       <summary className="flex cursor-pointer list-none items-center gap-2 text-sm leading-6 [&::-webkit-details-marker]:hidden">
@@ -818,11 +814,11 @@ function ToolEventWithAnswer({
         {questionData ? (
           <AskUserQuestionBlock
             data={questionData}
-            answered={Boolean(answerData) || !isAwaitingAnswer}
+            answered={answered}
             toolCallId={toolCall.id}
             sessionStatus={sessionStatus ?? ""}
             answerData={answerData}
-            onAnswer={isViewer ? undefined : onAnswer}
+            onAnswer={!isViewer && isAwaitingAnswer ? onAnswer : undefined}
           />
         ) : (
           <ToolEvent toolCall={toolCall} sessionId={sessionId} turnBlocks={turnBlocks} />
@@ -873,7 +869,7 @@ export function DeveloperMessageList({
   postChatFollowup?: PostChatFollowup | null
   resultFeedbackByEntry?: ReadonlyMap<string, SavedResultFeedback>
   onResultFeedbackSaved?: (feedback: SavedResultFeedback) => void
-  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  onAnswer?: AskUserAnswerHandler
   onLoadOlder?: (beforeCommit?: () => void) => Promise<boolean>
   isLoadingOlder?: boolean
   historyLoadRevision?: number
@@ -1229,9 +1225,8 @@ export function DeveloperMessageList({
                     isViewer={isViewer}
                     sessionStatus={sessionStatus}
                     askAnswers={askAnswers}
-                    onAnswer={(answer, toolCallId, answerData) => {
-                      if (!askAnswers?.[toolCallId]) onAnswer?.(answer, toolCallId, answerData)
-                    }}
+                    onAnswer={onAnswer && ((answer, toolCallId, answerData, signal) =>
+                      askAnswers?.[toolCallId] ? false : onAnswer(answer, toolCallId, answerData, signal))}
                     childTurnsByToolCallId={childTurnsByToolCallId}
                     citationsByTurn={citationsByTurn}
                     revealingTurnId={latestAssistantTurn?.turn_id ?? null}

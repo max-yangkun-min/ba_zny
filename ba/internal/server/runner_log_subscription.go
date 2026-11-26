@@ -112,6 +112,7 @@ func (r *RunnerLogReader) Refresh() (bool, error) {
 type readerScope struct{ context, status bool }
 type durableProjection struct {
 	reducer                     *projections.HistoryReducer
+	activeQuestions             []sessions.PendingQuestion
 	records                     []durableRecord
 	processed                   int
 	manualRuns, manualTerminals map[string]bool
@@ -287,6 +288,7 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 		if err != nil {
 			return err
 		}
+		p.activeQuestions = store.ActiveQuestions
 		p.reducer, err = projections.NewBuilder(projections.BuilderOptions{DisplayNameResolver: projections.DefaultToolDisplayName}).NewHistoryReducer(store)
 		if err != nil {
 			return err
@@ -316,6 +318,8 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 	boundary := sessions.ImportBoundaryLogSeq(sessions.History{Entries: r.entries})
 	// A poll can contain the last tool result and run_end together. Publish
 	// content changes before the terminal clock so each cursor owns its data.
+	processed := p.processed
+	questionsChanged := false
 	flushLive := func() error {
 		if len(nodes)+len(annotations) == 0 {
 			return nil
@@ -323,6 +327,11 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 		if err := p.reducer.Append(nodes, annotations); err != nil {
 			return err
 		}
+		if questionsChanged {
+			p.activeQuestions = sessions.ActiveQuestions(sessions.HistoryFromEntries(r.entries[:processed]))
+			questionsChanged = false
+		}
+		p.reducer.ReconcileQuestions(p.activeQuestions)
 		nodes, annotations = nil, nil
 		last := &records[len(records)-1]
 		var snapshots []map[string]any
@@ -332,7 +341,7 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 		last.events = append(snapshots, last.events...)
 		return nil
 	}
-	for _, entry := range entries {
+	for i, entry := range entries {
 		if entry.LogSeq < boundary {
 			switch entry.Kind {
 			case "run_start", "run_end", "run_preparation", "run_rejected":
@@ -345,6 +354,10 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 				return err
 			}
 		}
+		processed = p.processed + i + 1
+		status := sessions.BusinessRunStatus(entry)
+		questionsChanged = questionsChanged || status == "waiting_for_input" || len(p.activeQuestions) > 0 &&
+			(status != "" || entry.Kind == "ask_user_answer" || entry.Kind == "loop_ended")
 		var runID string
 		_ = json.Unmarshal(entry.Extra["run_id"], &runID)
 		legacyManualEnd := entry.Kind == "run_end" && p.manualRuns[runID]

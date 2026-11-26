@@ -213,14 +213,14 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 						}
 						call, _ := options.Answer["tool_call_id"].(string)
 						found := false
-						for _, question := range sessions.PendingQuestions(history) {
-							if question.ToolCallID == call && !question.Answered && !question.Legacy {
+						for _, question := range sessions.ActiveQuestions(history) {
+							if question.ToolCallID == call {
 								found = true
 								break
 							}
 						}
 						if !found {
-							return map[string]any{"status": "rejected", "code": "no_pending_question", "message": "等待确认的问题已结束，请刷新后继续"}, nil
+							return map[string]any{"status": "rejected", "code": "no_pending_question", "message": "该确认已结束，可直接发送新消息继续"}, nil
 						}
 					}
 				}

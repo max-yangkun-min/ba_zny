@@ -373,6 +373,6 @@ func projectRunnerHistory(t *testing.T, history sessions.History) ([]projections
 		return nil, err
 	}
 	return projections.NewBuilder(projections.BuilderOptions{}).ProjectHistory(projections.HistoryInput{
-		Entries: primary, AllEntries: all,
+		Entries: primary, AllEntries: all, ActiveQuestions: sessions.ActiveQuestions(history),
 	})
 }

@@ -849,7 +849,25 @@ export class AgentSession {
           const message = result.message ?? "输入未被接收"
           // Admission failure belongs to this input, not the active execution.
           // Shared chat hosts render errorMessage without marking that run failed.
-          this.update(state => ({ ...state, errorMessage: message }))
+          const toolCallId = intent.askUserAnswer?.tool_call_id
+          if (typeof toolCallId === "string" && (result.code === "no_pending_question" || result.code === "old_child_question")) {
+            this.update(state => {
+              const turns = state.turns.map(turn => {
+                if (!turn.tool_calls.some(call => call.id === toolCallId && call.status === "awaiting_answer")) return turn
+                this.markTurnFresh(turn.turn_id)
+                return {
+                  ...turn,
+                  tool_calls: turn.tool_calls.map(call => call.id === toolCallId && call.status === "awaiting_answer"
+                    ? { ...call, status: "done" as const }
+                    : call),
+                }
+              })
+              return { ...withTurns(state, turns), errorMessage: message }
+            })
+            void this.syncSessionFromDetail({ fresh: true })
+          } else {
+            this.update(state => ({ ...state, errorMessage: message }))
+          }
           return { requestId, status: "rejected", message, ...(result.code ? { code: result.code } : {}) }
         }
         const delivery = response?.delivery

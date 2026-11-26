@@ -595,3 +595,44 @@ func TestSessionHandlerPackGroupingOwnership(t *testing.T) {
 		})
 	}
 }
+
+func TestOldPythonQuestionIsReadOnlyAndDoesNotLeaveSessionWaiting(t *testing.T) {
+	root, _ := replayFile(t, `{"kind":"session_header","id":"s1"}
+{"kind":"message","id":"u1","loop_name":"root","message":{"role":"user","content":"请继续"}}
+{"kind":"message","id":"a1","parent_id":"u1","loop_name":"root","message":{"role":"assistant","tool_calls":[{"id":"q","function":{"name":"AskUserQuestion","arguments":"{}"}}]}}
+{"kind":"message","id":"tool","parent_id":"a1","loop_name":"root","message":{"role":"tool","tool_call_id":"q","content":"{\"questions\":[{\"question\":\"是否继续？\"}]}"}}
+{"kind":"run_timing","loop_name":"root","data":{"scope":"chat","status":"paused","duration_ms":33861}}
+`)
+	history, err := sessions.ReadRootMetadataAt(root, "s1")
+	if err != nil || len(sessions.PendingQuestions(history)) != 0 {
+		t.Fatalf("legacy question became pending: %v", err)
+	}
+	reader := &RunnerLogReader{Workspace: root, SessionID: "s1"}
+	records, err := reader.Read(t.Context(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turns := replayTurns(records)
+	if len(turns) != 2 || len(turns[1].ToolCalls) != 1 || turns[1].ToolCalls[0].Status != "done" {
+		t.Fatalf("legacy question projection=%v", turns)
+	}
+	db := sessionHandlerDB(t)
+	if _, err := db.Exec(`UPDATE sessions SET id='s1', status='waiting_for_input' WHERE id='owned'`); err != nil {
+		t.Fatal(err)
+	}
+	h := NewSessionHandler(db, sessionHandlerAuth(t, "u1"), root)
+	for _, path := range []string{"/api/sessions/s1", "/api/sessions"} {
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", path, response.Code, response.Body)
+		}
+		item := decodeSessionHandlerJSON(t, response)
+		if items, ok := item["items"].([]any); ok {
+			item = items[0].(map[string]any)
+		}
+		if item["status"] != "completed" {
+			t.Fatalf("%s kept a stale wait: %s", path, response.Body)
+		}
+	}
+}

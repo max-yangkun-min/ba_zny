@@ -2090,8 +2090,9 @@ export function ChatInput({
                 ) : null)
   const customPlacement = hasCustomComposerPlacement(controlPlacement)
 
-  const showQueueShortcut = Boolean(input.trim()) && !isSendDisabled && !isStopping && !isRecording &&
-    (!isStreaming || (queueWhileRunning && !hasRunningSendBlockers()))
+  const isWaitingForInput = useSessionState(activeSessionId ?? "", (state) => state.status === "waiting_for_input")
+  const showQueueShortcut = (isStreaming || isWaitingForInput) && queueWhileRunning &&
+    Boolean(input.trim()) && !isSendDisabled && !isStopping && !isRecording && !hasRunningSendBlockers()
 
   return (
     <>

@@ -319,13 +319,9 @@ export function ChatPanel({
     [mode, sendUserMessage],
   )
   const answerQuestion = useCallback(
-    (msg: string, toolCallId: string, answerData: AskUserAnswerData) => {
-      void sendUserMessage(msg, mode, {
-        tool_call_id: toolCallId,
-        ...answerData,
-      })
-    },
-    [mode, sendUserMessage],
+    (msg: string, toolCallId: string, answerData: AskUserAnswerData, signal?: AbortSignal) =>
+      send(msg, mode, { tool_call_id: toolCallId, ...answerData }, { signal }),
+    [mode, send],
   )
   const moveQueuedMessage = useCallback(
     (item: QueuedMessage, delta: -1 | 1) => {
@@ -467,8 +463,7 @@ export function ChatPanel({
                   postChatFollowup={postChatFollowup}
                   resultFeedbackByEntry={resultFeedbackByEntry}
                   onResultFeedbackSaved={handleResultFeedbackSaved}
-                  onAnswer={isViewer ? undefined : (msg, toolCallId, answerData) =>
-                    void send(msg, mode, { tool_call_id: toolCallId, ...answerData })}
+                  onAnswer={isViewer ? undefined : answerQuestion}
                   isStopping={isStopping}
                   onRevealingChange={setIsRevealing}
                   isReplay={isReplay}
