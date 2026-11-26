@@ -1,4 +1,4 @@
-import type { ToolEvidence, ContentBlock, PendingQuestionRef, ToolBridgeContent } from "./projection"
+import type { RunTiming, ToolEvidence, ContentBlock, PendingQuestionRef, ToolBridgeContent } from "./projection"
 import type { ContextProjectionData } from "./context"
 
 export interface TextContentPart {
@@ -98,6 +98,7 @@ export interface ArchivedToolCallInfo {
 }
 
 export interface ChatMessage {
+  chat_run?: RunTiming
   role: "user" | "assistant" | "tool" | "error"
   content: MessageContent
   reasoning?: string

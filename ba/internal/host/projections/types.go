@@ -263,6 +263,7 @@ func (p PostChatFollowup) MarshalJSON() ([]byte, error) {
 }
 
 type TurnProjection struct {
+	ChatRun              *RunTiming           `json:"chat_run,omitempty"`
 	ID                   string               `json:"id"`
 	Sequence             int                  `json:"sequence"`
 	TurnID               string               `json:"turn_id"`

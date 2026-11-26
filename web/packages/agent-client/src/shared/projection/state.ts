@@ -7,6 +7,7 @@ import type {
 } from "../../schemas/projection"
 
 export interface TurnState {
+  chatRun?: TurnProjection["chat_run"]
   turnId: string
   loopId: string
   role: "user" | "assistant" | "system"
@@ -66,6 +67,7 @@ export function snapshot(
 ): TurnProjection {
   return {
     id: state.turnId,
+    ...(state.chatRun ? { chat_run: state.chatRun } : {}),
     sequence,
     turn_id: state.turnId,
     loop_id: state.loopId,

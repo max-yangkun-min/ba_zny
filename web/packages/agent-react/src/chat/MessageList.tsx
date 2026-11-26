@@ -35,6 +35,7 @@ import { getPlanUpdateDisplayState, isPlanUpdateTool, PlanUpdateBlock } from "..
 import { PlanSummaryCard } from "./plan/PlanSummaryCard"
 import { extractPlanMessagesForTurn } from "./plan/extract-plan-messages"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
+import { lastChatRun } from "./chat-run"
 import { AssistantTurnBlock } from "./AssistantTurnBlock"
 import { ContextGroupCard } from "../components/ContextCard"
 import { PostChatFollowupBlock } from "./PostChatFollowupBlock"
@@ -313,8 +314,9 @@ function MessageListBody({
     () =>
       renderBlocks.some(
         (block) =>
-          block.type === "assistant_turn" &&
-          block.messages.some((message) => message.status === "interrupted"),
+          (block.type === "message" && block.unansweredLabel && block.message.chat_run?.status === "cancelled") ||
+          (block.type === "assistant_turn" && (lastChatRun(block.messages)?.status === "cancelled" ||
+            block.messages.some(message => message.status === "interrupted"))),
       ),
     [renderBlocks],
   )
@@ -357,12 +359,16 @@ function MessageListBody({
     }
     return null
   }, [renderBlocks])
+  const preparingRun = latestUserBlock?.message.chat_run ??
+    (isPreparing && latestUserBlock?.message.entry_id?.startsWith("local-user-")
+      ? lastChatRun(messages) : undefined)
+  const preparingStart = preparingRun?.status === "incomplete" ? preparingRun.started_at : undefined
   const latestUserStartedAtMs = useMemo(() => {
-    const ts = latestUserBlock?.message.timestamp
+    const ts = preparingStart ?? latestUserBlock?.message.timestamp
     if (!ts) return null
     const parsed = Date.parse(ts)
     return Number.isFinite(parsed) ? parsed : null
-  }, [latestUserBlock])
+  }, [latestUserBlock, preparingStart])
   const latestUserAnchorId = latestUserBlock?.anchorId ?? null
   const latestUserStableId = latestUserBlock?.message.render_id ?? latestUserAnchorId
   const latestUserIsOptimistic = latestUserBlock?.message.entry_id?.startsWith("local-user-") ?? false
@@ -1452,7 +1458,7 @@ function MessageListBody({
           />
           {isPreparing ? (
             <div className="mx-auto mt-3 max-w-[var(--blade-chat-width,780px)] px-4">
-              <ChatLoadingIndicator preparing startedAtMs={latestUserStartedAtMs} />
+              <ChatLoadingIndicator preparing startedAtMs={latestUserStartedAtMs} useRunClock={Boolean(preparingStart)} />
             </div>
           ) : null}
           <div ref={newTurnSpacerRef} aria-hidden="true" className="pointer-events-none w-full" />
@@ -1607,6 +1613,7 @@ function MessageListContent({
               />
             )
           ) : null}
+          {block.unansweredLabel && <div className="mt-2 text-xs text-muted-foreground">{block.unansweredLabel}</div>}
         </div>
       )
     }

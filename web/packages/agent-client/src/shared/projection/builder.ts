@@ -280,6 +280,20 @@ export class ClientProjectionBuilder {
     }
   }
 
+  /** A closed step without a persisted message has no historical turn. */
+  discardTurn(id: string): void {
+    for (const [loop, state] of this.activeTurns) {
+      if (state.turnId === id) this.activeTurns.delete(loop)
+    }
+    this.turnsById.delete(id)
+    for (const [loop, latest] of this.latestTurns) {
+      if (latest.turn_id === id) {
+        this.latestTurns.delete(loop)
+        this.lastTurnIds.delete(loop)
+      }
+    }
+  }
+
   seedSequence(maxSeq: number): void {
     if (maxSeq > this.seq) {
       this.seq = maxSeq
@@ -324,6 +338,9 @@ export class ClientProjectionBuilder {
       contextWindow,
     })
 
+    if (loopId === "root" && typeof payload.chat_run_id === "string" && typeof payload.run_started_at === "string") {
+      state.chatRun = { run_id: payload.chat_run_id, scope: "chat", loop_id: loopId, started_at: payload.run_started_at, status: "incomplete" }
+    }
     this.activeTurns.set(loopId, state)
     this.lastTurnIds.set(loopId, turnId)
 

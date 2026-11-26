@@ -253,6 +253,7 @@ func (b *ProjectionBuilder) nextTurnID(prefix string) string {
 // HistoryInput contains a preselected branch and its complete source history.
 type HistoryInput struct {
 	Entries, AllEntries, Annotations []map[string]any
+	RunControls                      []map[string]any
 	BranchSelected                   bool
 	SequenceOffset                   int
 }
@@ -293,7 +294,15 @@ func (b *ProjectionBuilder) NewHistoryReducer(input HistoryInput) (*HistoryReduc
 		annotations = detachedAnnotations(all)
 	}
 	reducer := NewHistoryReducer(b)
-	if err := reducer.Append(input.SelectedEntries(), annotations); err != nil {
+	// A selected page can start after run_start or end before run_end.
+	controls := input.RunControls
+	if controls == nil {
+		controls = input.AllEntries
+	}
+	for _, entry := range controls {
+		reducer.readChatRun(entry)
+	}
+	if err := reducer.appendEntries(input.SelectedEntries(), annotations, len(controls) == 0); err != nil {
 		return nil, err
 	}
 	return reducer, nil

@@ -110,6 +110,7 @@ export interface PostChatFollowup {
 }
 
 export interface TurnProjection {
+  chat_run?: RunTiming
   id: string
   sequence: number
   turn_id: string

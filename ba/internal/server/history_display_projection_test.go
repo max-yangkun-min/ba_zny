@@ -41,24 +41,27 @@ func TestColdDisplayProjectionGolden(t *testing.T) {
 	longText, _ := json.Marshal(payload)
 	appendExchange := func(i int) {
 		user, assistant, tool := fmt.Sprintf("u%d", i), fmt.Sprintf("a%d", i), fmt.Sprintf("tool%d", i)
-		appendRecord("run_start", "", fmt.Sprintf(`,"run_id":"r%d","run_spec":{"system_prompt":%s}`, i, longText))
+		appendRecord("run_start", "", fmt.Sprintf(`,"timestamp":"2026-11-26T01:00:00Z","run_id":"r%d","run_spec":{"system_prompt":%s}`, i, longText))
 		appendRecord("message", user, fmt.Sprintf(`,"message":{"role":"user","content":"request %d"}`, i))
 		appendRecord("context", fmt.Sprintf("c%d", i), fmt.Sprintf(`,"source":{"kind":"skill","key":"private"},"data":{"contribution_name":"skill:test","revision":"1","order":1,"action":"published"},"message":{"role":"user","content":%s}`, longText))
 		name, toolFile := "Read", "large.txt"
 		if i == 2 {
 			toolFile = "early.txt"
 		}
-		if i == 35 {
+		if i == 34 || i == 35 {
 			name = "AskUserQuestion"
 		}
-		appendRecord("message", assistant, fmt.Sprintf(`,"message":{"role":"assistant","content":%s,"_error":%t,"tool_calls":[{"id":%q,"function":{"name":%q,"arguments":"{}"}}]}`, longText, i == 38, tool, name))
+		appendRecord("message", assistant, fmt.Sprintf(`,"input_run_id":"r%d","message":{"role":"assistant","content":%s,"_error":%t,"tool_calls":[{"id":%q,"function":{"name":%q,"arguments":"{}"}}]}`, i, longText, i == 38, tool, name))
 		appendRecord("message", fmt.Sprintf("t%d", i), fmt.Sprintf(`,"message":{"role":"tool","tool_call_id":%q,"content":%q,"_evidence":[{"source":"report"}]}`, tool, "__FILE__:"+toolFile))
 		appendRecord("step_end", "", "")
-		if i == 35 {
+		if i == 34 {
+			appendRecord("run_end", "", `,"run_id":"r34","status":"waiting_for_input","duration_ms":3200,"pause_tool_data":{"tool_call_id":"tool34","name":"AskUserQuestion","arguments":{"questions":[]}}`)
+			appendRecord("run_end", "", `,"run_id":"r34","status":"interrupted","duration_ms":3200`)
+		} else if i == 35 {
 			appendRecord("run_end", "", `,"run_id":"r35","status":"waiting_for_input","pause_tool_data":{"tool_call_id":"tool35","name":"AskUserQuestion","arguments":{"questions":[]}}`)
 			appendRecord("ask_user_answer", "answer35", `,"data":{"tool_call_id":"tool35","answer":"continue"}`)
 		} else {
-			appendRecord("run_end", "", fmt.Sprintf(`,"run_id":"r%d","status":"completed"`, i))
+			appendRecord("run_end", "", fmt.Sprintf(`,"run_id":"r%d","status":"completed","duration_ms":7900`, i))
 		}
 	}
 	for i := 1; i <= 40; i++ {
@@ -165,6 +168,7 @@ func TestColdDisplayProjectionGolden(t *testing.T) {
 
 				var before *string
 				pageCount := 0
+				sawStoppedQuestion := false
 				for {
 					query := "?limit=12&plan_format=graph"
 					if before != nil {
@@ -186,6 +190,14 @@ func TestColdDisplayProjectionGolden(t *testing.T) {
 					if err := json.Unmarshal(got.Body.Bytes(), &page); err != nil {
 						t.Fatal(err)
 					}
+					for _, turn := range page.Turns {
+						if turn.TurnID == "a34" {
+							sawStoppedQuestion = true
+							if turn.ChatRun == nil || turn.ChatRun.Status != "cancelled" || turn.ChatRun.DurationMS == nil || *turn.ChatRun.DurationMS != 3200 {
+								t.Fatalf("paged stopped question: %+v", turn.ChatRun)
+							}
+						}
+					}
 					if page.CurrentMode != "planning" || page.LogCursor == nil {
 						t.Fatalf("%s lost session metadata: %s, %+v", query, page.CurrentMode, page.LogCursor)
 					}
@@ -197,6 +209,9 @@ func TestColdDisplayProjectionGolden(t *testing.T) {
 						t.Fatal("pagination did not reach the beginning")
 					}
 					before = page.NextBefore
+				}
+				if !sawStoppedQuestion {
+					t.Fatal("missing stopped question in paged history")
 				}
 				if pageCount < 4 {
 					t.Fatalf("only exercised %d pages", pageCount)

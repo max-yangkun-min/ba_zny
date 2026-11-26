@@ -250,7 +250,8 @@ func TestRunnerLogReplayDistributesSnapshots(t *testing.T) {
 }
 
 func TestRunnerTemporaryProgressAndPersistedAssistantFence(t *testing.T) {
-	root, path := replayFile(t, `{"kind":"step_start","log_seq":1,"run_id":"r1","turn_id":"turn1","step_index":0}
+	root, path := replayFile(t, `{"kind":"run_start","log_seq":1,"run_id":"r1","timestamp":"2026-11-26T10:00:00Z","run_spec":{}}
+{"kind":"step_start","log_seq":2,"run_id":"r1","turn_id":"turn1","step_index":0}
 `)
 	reader := RunnerLogReader{Workspace: root, SessionID: "s1"}
 	if _, err := reader.Read(context.Background(), 0); err != nil {
@@ -262,20 +263,24 @@ func TestRunnerTemporaryProgressAndPersistedAssistantFence(t *testing.T) {
 			t.Fatalf("kind=%s events=%v err=%v", kind, events, err)
 		}
 	}
-	delta := map[string]any{"session_id": "s1", "kind": "llm_delta", "step_log_seq": float64(1), "start_step": true, "payload": map[string]any{"content": "partial"}}
+	delta := map[string]any{"session_id": "s1", "kind": "llm_delta", "step_log_seq": float64(2), "start_step": true, "payload": map[string]any{"content": "partial"}}
 	live, err := reader.ProjectTemporary(delta)
 	if err != nil || len(live) != 2 {
 		t.Fatalf("events=%v err=%v", live, err)
 	}
-	liveTurnID := live[0]["payload"].(map[string]any)["turn_id"]
+	payload := live[0]["payload"].(map[string]any)
+	if payload["chat_run_id"] != "r1" || payload["run_started_at"] != "2026-11-26T10:00:00Z" {
+		t.Fatalf("root timing missing from first overlay: %v", payload)
+	}
+	liveTurnID := payload["turn_id"]
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = file.WriteString(`{"kind":"message","log_seq":2,"id":"turn1","loop_name":"root","message":{"role":"assistant","content":"complete"}}
+	_, _ = file.WriteString(`{"kind":"message","log_seq":3,"input_run_id":"r1","id":"turn1","loop_name":"root","message":{"role":"assistant","content":"complete"}}
 `)
 	_ = file.Close()
-	durable, err := reader.Read(context.Background(), 1)
+	durable, err := reader.Read(context.Background(), 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -664,5 +669,93 @@ func TestRunnerProjectionKeepsRunControlsWithoutFrozenSpec(t *testing.T) {
 				t.Fatal("turn projection changed")
 			}
 		}
+	}
+}
+
+func TestRunnerTerminalTimingDoesNotReplayRoundBodies(t *testing.T) {
+	root, path := replayFile(t, `{"kind":"run_start","run_id":"r1","log_seq":1,"timestamp":"2026-11-26T01:00:00Z","run_spec":{}}
+`)
+	reader := RunnerLogReader{Workspace: root, SessionID: "s1"}
+	cursor := uint64(1)
+	if _, err := reader.Read(t.Context(), 0); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	parent := ""
+	for i := 0; i < 9; i++ {
+		id := fmt.Sprintf("a%d", i)
+		tool := fmt.Sprintf("tool%d", i)
+		result := fmt.Sprintf("result%d", i)
+		_, err = fmt.Fprintf(file, `{"kind":"message","id":%q,"parent_id":%q,"input_run_id":"r1","log_seq":%d,"message":{"role":"assistant","content":"call","tool_calls":[{"id":%q,"function":{"name":"Read","arguments":"{}"}}]}}`+"\n", id, parent, cursor+1, tool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = fmt.Fprintf(file, `{"kind":"message","id":%q,"parent_id":%q,"log_seq":%d,"message":{"role":"tool","tool_call_id":%q,"content":%q}}`+"\n", result, id, cursor+2, tool, strings.Repeat("x", 1<<20))
+		if err != nil {
+			t.Fatal(err)
+		}
+		records, err := reader.Read(t.Context(), cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(records)
+		if err != nil || len(data) < 1<<20 || len(data) > 8<<20 {
+			t.Fatalf("step %d: %d bytes, %v", i, len(data), err)
+		}
+		cursor += 2
+		parent = result
+	}
+	// The final reply and terminal record can be read in the same poll.
+	_, err = fmt.Fprintf(file, `{"kind":"message","id":"final","parent_id":%q,"input_run_id":"r1","log_seq":%d,"message":{"role":"assistant","content":"final result"}}`+"\n", parent, cursor+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cursor++
+	_, err = fmt.Fprintf(file, `{"kind":"run_end","log_seq":%d,"run_id":"r1","status":"completed","timestamp":"2026-11-26T01:00:08Z"}`+"\n", cursor+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []*RunnerLogReader{&reader, {Workspace: root, SessionID: "s1"}} {
+		records, err := source.Read(t.Context(), cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(records)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("terminal record after %d: %d bytes", cursor, len(data))
+		if len(records) != 1 || len(data) > 2048 || len(replayTurns(records)) != 0 || !strings.Contains(string(data), `"duration_ms":8000`) {
+			t.Errorf("terminal record after %d: %d bytes, %d snapshots", cursor, len(data), len(replayTurns(records)))
+		}
+	}
+}
+
+func TestRunnerDiscardOnlyUnpersistedStep(t *testing.T) {
+	root, _ := replayFile(t, `{"kind":"step_start","log_seq":1,"turn_id":"steered","run_id":"r"}
+{"kind":"step_end","log_seq":2,"turn_id":"steered","run_id":"r"}
+{"kind":"step_start","log_seq":3,"turn_id":"kept","run_id":"r"}
+{"kind":"message","log_seq":4,"id":"kept","message":{"role":"assistant","content":"done"}}
+{"kind":"step_end","log_seq":5,"turn_id":"kept","run_id":"r"}
+`)
+	r := RunnerLogReader{Workspace: root, SessionID: "s1"}
+	records, err := r.Read(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var removed []string
+	for _, record := range records {
+		for _, event := range record["events"].([]map[string]any) {
+			if event["type"] == "turn:discard" {
+				removed = append(removed, event["payload"].(map[string]any)["turn_id"].(string))
+			}
+		}
+	}
+	if !reflect.DeepEqual(removed, []string{"steered"}) {
+		t.Fatalf("discarded %v", removed)
 	}
 }

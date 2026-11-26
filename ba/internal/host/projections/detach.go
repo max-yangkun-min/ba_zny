@@ -30,6 +30,7 @@ func clonePtr[T any](p *T) *T {
 
 func (t TurnProjection) Clone() TurnProjection {
 	out := t
+	out.ChatRun = cloneChatRun(t.ChatRun)
 	out.ErrorMessage = clonePtr(t.ErrorMessage)
 	out.Blocks = cloneSliceWith(t.Blocks, ContentBlock.Clone)
 	out.ToolCalls = cloneSliceWith(t.ToolCalls, ToolCallProjection.Clone)
@@ -102,6 +103,14 @@ func (t ToolCallProjection) Clone() ToolCallProjection {
 	}
 	out.WorkflowSteps = cloneSliceWith(t.WorkflowSteps, WorkflowStepProjection.Clone)
 	return out
+}
+
+func cloneChatRun(run *RunTiming) *RunTiming {
+	if run == nil {
+		return nil
+	}
+	copy := run.Clone()
+	return &copy
 }
 
 func (r RunTiming) Clone() RunTiming {

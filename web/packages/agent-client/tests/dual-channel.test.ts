@@ -624,3 +624,20 @@ describe("压缩降级为截断时的失败状态", () => {
     expect(update.turn.failure_reason).toBeFalsy()
   })
 })
+
+it("临时根消息从本轮持久开始计时，重连快照以同一执行的终态替换", () => {
+  const builder = new ClientProjectionBuilder()
+  const started = "2026-11-26T10:00:00Z"
+  const first = makeTurn({ turn_id: "first", chat_run: { run_id: "r1", loop_id: "root", scope: "chat", status: "completed", duration_ms: 1204 } })
+  builder._seedTurns([first])
+  const updates = builder.processBatch([
+    { type: "loop:turn", payload: { turn_id: "second", chat_run_id: "r2", run_started_at: started } },
+    { type: "llm:content:delta", payload: { content: "答" } },
+  ])
+  const latest = updates.at(-1)
+  if (latest?.kind !== "upsert") throw new Error("missing streamed turn")
+  const streaming = withTurns(createInitialSessionState("s"), [first, latest.turn])
+  expect(streaming.messages.at(-1)?.chat_run).toMatchObject({ run_id: "r2", started_at: started, status: "incomplete" })
+  const settled = makeTurn({ turn_id: "second", chat_run: { run_id: "r2", scope: "chat", loop_id: "root", status: "completed", duration_ms: 7926, started_at: started } })
+  expect(withTurns(streaming, [first, settled]).messages.map(m => m.chat_run?.duration_ms)).toEqual([1204, 7926])
+})

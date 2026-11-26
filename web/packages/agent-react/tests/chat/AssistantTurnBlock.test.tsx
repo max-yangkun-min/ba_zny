@@ -2097,3 +2097,40 @@ describe("AssistantTurnBlock 渲染器分派", () => {
     expect(screen.getByTestId("failed-tool-renderer")).toBeTruthy()
   })
 })
+
+describe("按同一根执行显示整轮耗时", () => {
+  const startedAt = "2026-11-26T10:00:00Z"
+  const active = { run_id: "slow", scope: "chat", loop_id: "root", started_at: startedAt, status: "incomplete" } as const
+  const model: ChatMessage = { role: "assistant", content: "完成", reasoning: "思考", duration_ms: 1600, chat_run: active }
+
+  it("模型和工具之间的等待计入该轮，追加输入拆开的回复块采用同一终态", () => {
+    expect(getExecutionDurationMs({ messages: [model], isStreaming: true, now: Date.parse(startedAt) + 6900 })).toBe(6900)
+    expect(renderChatStatic(<AssistantTurnBlock sessionId="" turnKey="before-supplement" messages={[model]} />)).toContain("本轮仍在执行")
+    const slow: ChatMessage = { ...model, chat_run: { ...active, status: "completed", duration_ms: 7926 } }
+    const fast: ChatMessage = { ...model, chat_run: { ...active, run_id: "fast", status: "completed", duration_ms: 1204 } }
+    for (const messages of [[slow], [slow, slow], [fast]]) {
+      expect(getExecutionDurationMs({ messages, isStreaming: false })).toBe(messages[0].chat_run?.duration_ms)
+    }
+    expect(renderChatStatic(<AssistantTurnBlock sessionId="" turnKey="slow" messages={[slow]} />)).toContain("执行完成 8秒")
+  })
+
+  it("中断后显示本次停止时的持久耗时", () => {
+    const stopped: ChatMessage = { ...model, chat_run: { ...active, status: "cancelled", duration_ms: 5798 } }
+    expect(renderChatStatic(<AssistantTurnBlock sessionId="" turnKey="stop" messages={[stopped]} />)).toContain("执行已中断 6秒")
+  })
+})
+
+it.each([
+  ["cancelled", "执行已中断 12秒"],
+  ["failed", "执行失败 12秒"],
+] as const)("系统提示保留根执行的 %s 状态和耗时", (status, label) => {
+  const messages: ChatMessage[] = [
+    { role: "assistant", content: "调用工具", reasoning: "思考", chat_run: {
+      run_id: "r", scope: "chat", loop_id: "root", status, duration_ms: 12000,
+    } },
+    { role: "assistant", content: "运行进程已退出" },
+  ]
+  const html = renderChatStatic(<AssistantTurnBlock sessionId="" turnKey="r" messages={messages} />)
+  expect(html).toContain(label)
+  expect(html).toContain("运行进程已退出")
+})

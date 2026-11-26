@@ -1,3 +1,4 @@
+import { lastChatRun, terminalChatLabel, formatExecutionDuration } from "./chat-run"
 import { KeepToolStepsOpenContext } from "../components/ExecutionProcessContext"
 import { useOptionalBladeClient } from "../context"
 import { getServerTime } from "@blade-hq/agent-client/internal"
@@ -105,13 +106,7 @@ export function resolveTurnDisplayMode({
   return displayMode
 }
 
-// 与 packages/agent-react 的同名同签名函数保持一致，避免两套聊天界面显示不同耗时。
-export function formatExecutionDuration(durationMs: number) {
-  const totalSeconds = Math.max(0, Math.round(durationMs / 1000))
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  return minutes > 0 ? `${minutes}分${seconds}秒` : `${seconds}秒`
-}
+export { formatExecutionDuration } from "./chat-run"
 
 export function getExecutionDurationMs({
   messages,
@@ -122,6 +117,12 @@ export function getExecutionDurationMs({
   isStreaming: boolean
   now?: number | null
 }) {
+  const run = lastChatRun(messages)
+  if (run?.duration_ms != null) return run.duration_ms
+  if (run?.started_at && isStreaming && now !== null) {
+    const start = Date.parse(run.started_at)
+    if (Number.isFinite(start)) return Math.max(0, now - start)
+  }
   const knownDuration = messages.reduce(
     (total, message) => {
       if (typeof message.duration_ms === "number" && message.duration_ms > 0) {
@@ -180,6 +181,11 @@ function executionSummaryLabel({
   sessionStatus?: string
   askAnswers?: Record<string, AskUserAnswerData>
 }) {
+  const run = lastChatRun(messages)
+  const runStatus = run?.status
+  if (runStatus === "incomplete" && !isStreaming) return "本轮仍在执行"
+  const terminal = terminalChatLabel(run)
+  if (terminal) return terminal
   if (isStreaming) {
     return durationMs > 0
       ? `正在执行 ${formatExecutionDuration(durationMs)}`
@@ -503,6 +509,7 @@ function AssistantTurnBlockBase({
       finalMessage ? getTextContent(normalizeMessageContent(finalMessage.content)).trim() : "",
     [finalMessage],
   )
+  const terminalLabel = terminalChatLabel(lastChatRun(messages))
   const hasInterruptedState = messages.some((message) => message.status === "interrupted")
   const hasFailedWithoutContent = messages.some(
     (message) => message.status === "failed" && !hasRenderableMessageContent(message),
@@ -552,12 +559,13 @@ function AssistantTurnBlockBase({
       {memoryRefs.length > 0 && (
         <MemoryRefsHint refs={memoryRefs} />
       )}
-      {hasInterruptedState && (
+      {!hasExecutionProcess && terminalLabel && <div className="text-xs text-muted-foreground">{terminalLabel}</div>}
+      {hasInterruptedState && !terminalLabel && (
         <div className="w-fit rounded-full border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-2.5 py-1 text-[10px] font-medium text-[hsl(var(--swf-warning))]">
           已中断
         </div>
       )}
-      {hasFailedWithoutContent && (
+      {hasFailedWithoutContent && !terminalLabel && (
         <div className="w-fit rounded-full border border-[hsl(var(--destructive)/0.3)] bg-[hsl(var(--destructive)/0.1)] px-2.5 py-1 text-[10px] font-medium text-[hsl(var(--destructive))]">
           生成失败
         </div>

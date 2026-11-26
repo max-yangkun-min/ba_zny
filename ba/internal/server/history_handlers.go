@@ -520,7 +520,15 @@ func snapshotHistoryInput(snapshot HistorySnapshot, includeContext bool) (projec
 		}
 		redactEntryMaps(entryMaps, includeContext)
 		redactEntryMaps(annotations, includeContext)
-		return projections.HistoryInput{Entries: entryMaps, Annotations: annotations, BranchSelected: true, SequenceOffset: display.SequenceOffset}, nil
+		controls := make([]map[string]any, 0, len(display.RunControls))
+		for _, control := range display.RunControls {
+			record, err := entryMap(displayHistoryEntry(control))
+			if err != nil {
+				return projections.HistoryInput{}, err
+			}
+			controls = append(controls, record)
+		}
+		return projections.HistoryInput{Entries: entryMaps, RunControls: controls, Annotations: annotations, BranchSelected: true, SequenceOffset: display.SequenceOffset}, nil
 	}
 	snapshot = cloneHistorySnapshot(snapshot)
 	for i, entry := range snapshot.Entries {

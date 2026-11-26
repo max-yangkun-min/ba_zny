@@ -1,3 +1,5 @@
+import { getServerTime } from "@blade-hq/agent-client/internal"
+import { useOptionalBladeClient } from "../context"
 import { Sparkles } from "lucide-react"
 import { useEffect, useState } from "react"
 import { Shimmer } from "./ai-elements/shimmer"
@@ -47,27 +49,31 @@ export function ChatLoadingIndicator({
   preparing = false,
   startedAtMs,
   activeToolLabel,
+  useRunClock = false,
 }: {
+  useRunClock?: boolean
   preparing?: boolean
   startedAtMs?: number | null
   activeToolLabel?: string | null
 }) {
+  const client = useOptionalBladeClient()
   const [mountTime] = useState(() => Date.now())
   const originMs =
     typeof startedAtMs === "number" && Number.isFinite(startedAtMs) && startedAtMs > 0
       ? startedAtMs
       : mountTime
-  const [nowMs, setNowMs] = useState(() => Date.now())
+  const [tick, setTick] = useState(() => ({ wall: Date.now(), monotonic: performance.now() }))
+  const nowMs = (useRunClock ? getServerTime(client, tick.monotonic) : null) ?? tick.wall
 
   useEffect(() => {
     const elapsed = Math.max(0, nowMs - originMs)
-    if (elapsed >= MAX_LIVE_CLOCK_MS) return
+    if (!useRunClock && elapsed >= MAX_LIVE_CLOCK_MS) return
     const delayMs = elapsed < 10_000 ? 100 : 1_000
     const timer = window.setTimeout(() => {
-      setNowMs(Date.now())
+      setTick({ wall: Date.now(), monotonic: performance.now() })
     }, delayMs)
     return () => window.clearTimeout(timer)
-  }, [originMs, nowMs])
+  }, [originMs, nowMs, useRunClock])
 
   const elapsedMs = Math.max(0, nowMs - originMs)
   const label = resolveLoadingStageLabel({ preparing, elapsedMs, activeToolLabel })

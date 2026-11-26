@@ -17,6 +17,8 @@ type historyChildPause struct {
 // the same rules; callers rebuild it when branch selection or files change.
 // Turns returned to consumers are cloned so later appends cannot mutate them.
 type HistoryReducer struct {
+	chatRuns              map[string]*RunTiming
+	activeChatTurns       map[string][]int
 	builder               *ProjectionBuilder
 	projections           []TurnProjection
 	lastAssistant         map[string]int
@@ -37,7 +39,7 @@ type HistoryReducer struct {
 }
 
 func NewHistoryReducer(b *ProjectionBuilder) *HistoryReducer {
-	return &HistoryReducer{builder: b, projections: []TurnProjection{}, lastAssistant: map[string]int{}, pendingMemory: map[string]MemoryInjectPending{},
+	return &HistoryReducer{builder: b, chatRuns: map[string]*RunTiming{}, activeChatTurns: map[string][]int{}, projections: []TurnProjection{}, lastAssistant: map[string]int{}, pendingMemory: map[string]MemoryInjectPending{},
 		pendingChild: make(PendingChildPauseMap), interruptedQuestions: map[string]bool{}, answeredChild: map[string]bool{}, childPauseSourceLoops: map[string]map[string]string{},
 		aliases: map[string]int{}, latestRootMessage: -1,
 		toolTurns: map[string]int{}, workflowCalls: map[string]string{}, compactionTurns: map[string]int{}, savedAnnotations: map[int][]map[string]any{}}
@@ -59,6 +61,10 @@ func (r *HistoryReducer) Changed() []TurnProjection {
 	return turns
 }
 func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
+	return r.appendEntries(entries, annotations, true)
+}
+
+func (r *HistoryReducer) appendEntries(entries, annotations []map[string]any, readClocks bool) error {
 	b := r.builder
 	r.dirty = map[int]bool{}
 	firstNew := len(r.projections)
@@ -87,6 +93,9 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 	}
 	for _, entry := range entries {
 		kind := stringOrDefault(entry["kind"], "message")
+		if readClocks && (kind == "run_start" || kind == "run_end") {
+			r.readChatRun(entry)
+		}
 		if kind == "loop_started" || kind == "loop_ended" {
 			for _, event := range EventsFromRecord(entry) {
 				loop := stringOrDefault(event.Payload["loop_name"], "root")
@@ -127,8 +136,8 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 				r.deferredChildPauses = nil
 			}
 			for loop := range loops {
-				if index, ok := r.lastAssistant[loop]; ok {
-					interruptQuestionWait(r.touch(index))
+				if index, ok := r.lastAssistant[loop]; ok && interruptQuestionWait(&r.projections[index]) {
+					r.dirty[index] = true
 				}
 			}
 			continue
@@ -443,6 +452,7 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 			if source := mapValue(message["_pack_event"]); source != nil && asString(source["pack"]) != "" && asString(source["event_id"]) != "" {
 				turn.Blocks = append(turn.Blocks, BuildSystemNotificationBlock("pack:event", "received", "来自『"+asString(source["title"])+"』的事件", nil, source))
 			}
+			r.attachChatRun(&turn, entry)
 			r.projections = append(r.projections, turn)
 			r.aliases[entryID] = len(r.projections) - 1
 			if loopID == "root" {
@@ -474,6 +484,7 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 		}
 		turn := ProjectionFromAssistantMessage(ProjectionFromAssistantMessageOptions{EntryID: entryID, LoopID: loopID, Message: message, Sequence: b.nextSequence(), StartedAt: started, DisplayName: b.displayNameResolver})
 		turn.MemoryRefs = refs
+		r.attachChatRun(&turn, entry)
 		r.projections = append(r.projections, turn)
 		r.lastAssistant[loopID] = len(r.projections) - 1
 		for _, call := range turn.ToolCalls {
@@ -646,6 +657,7 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 
 func cloneHistoryTurn(turn TurnProjection) TurnProjection {
 	copy := turn
+	copy.ChatRun = cloneChatRun(turn.ChatRun)
 	copy.Blocks = append([]ContentBlock{}, turn.Blocks...)
 	for i := range copy.Blocks {
 		copy.Blocks[i].Content = cloneAny(copy.Blocks[i].Content)

@@ -1,3 +1,4 @@
+import { lastChatRun, terminalChatLabel } from "./chat-run"
 import { completionNotice } from "@blade-hq/agent-client/internal"
 import { groupAdjacentContextRuns, isBackgroundWakeMessage } from "@blade-hq/agent-client/internal"
 import { contentPreview, isHiddenInternalMessage } from "@blade-hq/agent-client/internal"
@@ -28,6 +29,7 @@ export type RenderBlock =
   | (RenderBlockBase & {
       type: "message"
       message: ChatMessage
+      unansweredLabel?: string
       anchorId: string | null
     })
   | AssistantTurnRenderBlock
@@ -76,7 +78,7 @@ export function shouldAppendPendingAssistantTurn(
   sessionIsStreaming: boolean,
   lastMessage: ChatMessage | undefined,
 ) {
-  return sessionIsStreaming && lastMessage?.role === "user"
+  return sessionIsStreaming && lastMessage?.role === "user" && (!lastMessage.chat_run || lastMessage.chat_run.status === "incomplete")
 }
 
 function hasAssistantReply(block: RenderBlock | undefined) {
@@ -111,7 +113,10 @@ export function buildMessageListBlocks({
 
   const blocks: RenderBlock[] = []
   let contextBuffer: ChatMessage[] = []
+  // Keep only the last input for an interrupted/failed run with no reply.
+  const unanswered = new Map<string, Extract<RenderBlock, { type: "message" }> | null>()
   let assistantBuffer: ChatMessage[] = []
+  let bufferRunId: string | undefined
   let assistantTurnCount = 0
   let lastUserPreview = ""
   let pendingUserEntryId: string | null = null
@@ -136,6 +141,7 @@ export function buildMessageListBlocks({
     })
     pendingUserEntryId = null
     assistantBuffer = []
+    bufferRunId = undefined
   }
 
   // 一批上下文注入折叠成一行。会话首轮会一次注入十几个原子，逐条一行会把
@@ -224,6 +230,9 @@ export function buildMessageListBlocks({
     }
 
     if (message.role === "assistant" && !notice) {
+      if (message.chat_run && bufferRunId && bufferRunId !== message.chat_run.run_id) flushAssistant()
+      if (message.chat_run) bufferRunId = message.chat_run.run_id
+      if (message.chat_run && terminalChatLabel(message.chat_run)) unanswered.set(message.chat_run.run_id, null)
       assistantBuffer.push(message)
       continue
     }
@@ -234,14 +243,18 @@ export function buildMessageListBlocks({
       lastUserPreview = getMessagePreview(message)
       pendingUserEntryId = persistentId
     }
-    blocks.push({
+    const block: Extract<RenderBlock, { type: "message" }> = {
       type: "message",
       message,
       key: message.render_id ?? persistentId ?? `${message.role}-${blocks.length}`,
       persistentId,
       anchorId: persistentId ? `chat-entry-${persistentId}` : null,
       isStreaming: message.status === "streaming",
-    })
+    }
+    blocks.push(block)
+    if (message.role === "user" && message.chat_run && terminalChatLabel(message.chat_run) && unanswered.get(message.chat_run.run_id) !== null) {
+      unanswered.set(message.chat_run.run_id, block)
+    }
   }
 
   flushAssistant()
@@ -250,7 +263,8 @@ export function buildMessageListBlocks({
   if (sessionIsStreaming && completionNotice(visible.at(-1)?.blocks)?.source.source_kind !== "subagent") {
     const last = blocks[blocks.length - 1]
     if (last?.type === "assistant_turn") {
-      last.isStreaming = true
+      const run = lastChatRun(last.messages)
+      last.isStreaming = !run || run.status === "incomplete"
     } else if (
       shouldAppendPendingAssistantTurn(
         sessionIsStreaming,
@@ -266,6 +280,8 @@ export function buildMessageListBlocks({
             role: "assistant",
             content: "",
             entry_id: pendingKey,
+            ...(last.type === "message" && last.message.chat_run?.status === "incomplete"
+              ? { chat_run: last.message.chat_run } : {}),
             status: "streaming",
             loop_name: "root",
           },
@@ -280,6 +296,9 @@ export function buildMessageListBlocks({
     }
   }
 
+  for (const block of unanswered.values()) {
+    if (block) block.unansweredLabel = terminalChatLabel(block.message.chat_run) ?? undefined
+  }
   return blocks
 }
 

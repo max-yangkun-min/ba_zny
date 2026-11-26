@@ -9,7 +9,7 @@ import {
 } from "../shared/projection"
 import type { MessageContent, ToolBridgeContent, ToolCallInfo } from "../schemas/message"
 import { type ApprovePlanInput, type PlanDocument, readPlanDocument } from "../schemas/plan"
-import type { ContentBlock, TurnProjection } from "../schemas/projection"
+import type { ContentBlock, RunTiming, TurnProjection } from "../schemas/projection"
 import type { ReplaySettings, ReplaySpeed, ReplayState, ReplayToolAction, SessionStatus } from "../schemas/session"
 import { CommandRegistry, type CommandHandler } from "../commands/registry"
 import { Emitter, type AgentSessionEvents } from "./events"
@@ -1336,7 +1336,6 @@ export class AgentSession {
         }
       }
       if (event.type === "chat:end") this.recordRunResult(event.payload)
-      if (event.type === "workspace:changed") this.emitter.emit("workspaceChanged", {})
       const playbackId = typeof event.payload.playback_id === "string" ? event.payload.playback_id : null
       if (event.type === "chat:start") this.activeReplayPlaybackId = null
       if (event.type === "replay:start" && playbackId) {
@@ -1356,44 +1355,9 @@ export class AgentSession {
           event.payload.status === "failed" ? "failed" : "completed"
         this._handleChatEnd({ status })
       }
-      if (event.type === "log:notification") {
-        const notification = event.payload.event as RawEvent
-        if (notification.type === "artifact:created" || notification.type === "artifact:updated") {
-          this._handleArtifact(notification.payload, notification.type === "artifact:created" ? "created" : "updated", replayed)
-        } else if (notification.type === "workspace:changed") {
-          const change = notification.payload.workspace_change as { to?: unknown } | undefined
-          const paths = Array.isArray(notification.payload.paths)
-            ? notification.payload.paths.filter((path): path is string => typeof path === "string")
-            : []
-          this.emitter.emit("workspaceChanged", {
-            ...(paths.length ? { paths } : {}),
-            ...(typeof change?.to === "string" && change.to ? { workspacePath: change.to } : {}),
-          })
-        } else if (notification.type === "task:updated" && Array.isArray(notification.payload.tasks)) {
-          this._handleTaskUpdated(notification.payload.tasks)
-        } else if (notification.type === "bg:tasks_completed" && Array.isArray(notification.payload.tasks)) {
-          for (const task of notification.payload.tasks as BackgroundTaskEvent[]) {
-            const completed = completedBackgroundTask(task)
-            if (completed) this._handleBackgroundTask(completed)
-          }
-        } else {
-          this.applyWorkflowEvents([notification])
-        }
-      }
-      if (event.type === "turn:snapshot") {
-        const turn = event.payload.turn as unknown as TurnProjection
-        this.projectionBuilder.acceptDurableTurn(turn)
-        this.applyTurn(turn,
-          replayed ? (this.subscriptionReplaySource ?? "bootstrap_replay") : "live")
-      }
+
     }
     events = events.flatMap(event => {
-      if (event.type === "turn:snapshot") {
-        // A child resumes inside the same run, so its durable answer replaces chat:start.
-        const turn = event.payload.turn as unknown as TurnProjection
-        return turn.loop_id !== "root" && turn.blocks.some((block) => block.type === "ask_user_answer")
-          ? [event] : []
-      }
       if (event.type === "log:retract" || event.type.startsWith("replay:")) return []
       if (event.type !== "log:notification") {
         if (event.type === "compaction:start") activeCompactionIds.add(String(event.payload.compaction_id))
@@ -1401,7 +1365,7 @@ export class AgentSession {
       }
       const notification = event.payload.event as RawEvent
       return isCompactionFinished(notification.type) && activeCompactionIds.has(String(notification.payload.compaction_id))
-        ? [notification] : []
+        ? [event, notification] : [event]
     })
     // Capture the history boundary at each run end, before any post-run compaction start.
     let start = 0
@@ -1428,32 +1392,25 @@ export class AgentSession {
     }
   }
 
-  private processRawEventSlice(events: RawEvent[], replayed: boolean, skipRefresh = false): void {
-    if (!events.length) return
-    for (const event of events) {
+  private processRawEventSlice(incoming: RawEvent[], replayed: boolean, skipRefresh = false): void {
+    if (!incoming.length) return
+    for (const event of incoming) {
       if (event.type !== "bg:tasks_completed" || event.payload.durable !== true || !Array.isArray(event.payload.tasks)) continue
       for (const task of event.payload.tasks as BackgroundTaskEvent[]) {
         const completed = completedBackgroundTask(task)
         if (completed) this._handleBackgroundTask(completed)
       }
     }
-    this.dispatchRawCommands(events)
-    const terminalChatEndStatus = extractTerminalChatEndStatus(events)
-    this.projectionBuilder._seedTurns(this.state.turns)
-    const updates = this.projectionBuilder.processBatch(events)
-    for (const update of updates) {
-      if (update.kind === "upsert") {
-        this.applyTurn(
-          update.turn,
-          replayed ? (this.subscriptionReplaySource ?? "bootstrap_replay") : "live",
-        )
-      } else if (update.kind === "workspace_changed") {
-        this.emitter.emit("workspaceChanged", {
-          ...(update.paths ? { paths: update.paths } : {}),
-          ...(update.workspacePath ? { workspacePath: update.workspacePath } : {}),
-        })
-      }
-    }
+    this.dispatchRawCommands(incoming)
+    const terminalChatEndStatus = extractTerminalChatEndStatus(incoming)
+    this.applyProjectionEvents(incoming, replayed)
+    // Only a durable child answer resumes a waiting child without chat:start.
+    const events = incoming.filter(event => {
+      if (event.type === "log:notification" || event.type === "turn:discard") return false
+      if (event.type !== "turn:snapshot") return true
+      const turn = event.payload.turn as TurnProjection
+      return turn.loop_id !== "root" && turn.blocks.some(block => block.type === "ask_user_answer")
+    })
     this.applyWorkflowEvents(events)
     if (terminalChatEndStatus) {
       this.completeChat(terminalChatEndStatus, replayed, skipRefresh)
@@ -1479,6 +1436,93 @@ export class AgentSession {
         this.markRunningIfIdle()
       }
     }
+  }
+
+  private handleLogNotification(notification: RawEvent, replayed: boolean): void {
+    if (notification.type === "artifact:created" || notification.type === "artifact:updated") {
+      this._handleArtifact(notification.payload, notification.type === "artifact:created" ? "created" : "updated", replayed)
+    } else if (notification.type === "workspace:changed") {
+      const change = notification.payload.workspace_change as { to?: unknown } | undefined
+      const paths = Array.isArray(notification.payload.paths)
+        ? notification.payload.paths.filter((path): path is string => typeof path === "string")
+        : []
+      this.emitter.emit("workspaceChanged", {
+        ...(paths.length ? { paths } : {}),
+        ...(typeof change?.to === "string" && change.to ? { workspacePath: change.to } : {}),
+      })
+    } else if (notification.type === "task:updated" && Array.isArray(notification.payload.tasks)) {
+      this._handleTaskUpdated(notification.payload.tasks)
+    } else if (notification.type === "bg:tasks_completed" && Array.isArray(notification.payload.tasks)) {
+      for (const task of notification.payload.tasks as BackgroundTaskEvent[]) {
+        const completed = completedBackgroundTask(task)
+        if (completed) this._handleBackgroundTask(completed)
+      }
+    } else {
+      this.applyWorkflowEvents([notification])
+    }
+  }
+
+  private applyProjectionEvents(events: RawEvent[], replayed: boolean): void {
+    const source = replayed ? (this.subscriptionReplaySource ?? "bootstrap_replay") : "live"
+    let pending: RawEvent[] = []
+    const flush = () => {
+      if (!pending.length) return
+      this.projectionBuilder._seedTurns(this.state.turns)
+      for (const update of this.projectionBuilder.processBatch(pending)) {
+        if (update.kind === "upsert") this.applyTurn(update.turn, source)
+        else if (update.kind === "workspace_changed") this.emitter.emit("workspaceChanged", {
+          ...(update.paths ? { paths: update.paths } : {}),
+          ...(update.workspacePath ? { workspacePath: update.workspacePath } : {}),
+        })
+      }
+      pending = []
+    }
+    for (const event of events) {
+      if (event.type === "log:notification") {
+        flush()
+        this.handleLogNotification(event.payload.event as RawEvent, replayed)
+      } else if (event.type === "turn:snapshot") {
+        flush()
+        const turn = event.payload.turn as TurnProjection
+        this.projectionBuilder.acceptDurableTurn(turn)
+        this.applyTurn(turn, source)
+      } else if (event.type === "turn:discard") {
+        flush()
+        const id = event.payload.turn_id
+        if (typeof id === "string") {
+          this.projectionBuilder.discardTurn(id)
+          if (this.state.turns.some(turn => turn.turn_id === id)) {
+            this.update(state => withTurns(state, state.turns.filter(turn => turn.turn_id !== id)))
+          }
+        }
+      } else {
+        if (event.type === "workspace:changed") {
+          flush()
+          this.emitter.emit("workspaceChanged", {})
+        }
+        pending.push(event)
+        if (event.type !== "chat:end" || !event.payload.chat_run) continue
+        flush()
+        const run = event.payload.chat_run as RunTiming
+        if (run.run_id !== event.payload.chat_run_id) continue
+        const updated: TurnProjection[] = []
+        this.update(state => {
+          const turns = state.turns.map(turn => {
+            if (turn.chat_run?.run_id !== run.run_id) return turn
+            const next = { ...turn, chat_run: run }
+            updated.push(next)
+            this.markTurnFresh(turn.turn_id)
+            return next
+          })
+          if (!updated.length) return state
+          const messages = state.messages.map(message =>
+            message.chat_run?.run_id === run.run_id ? { ...message, chat_run: run } : message)
+          return { ...state, turns, messages }
+        })
+        for (const turn of updated) this.emitter.emit("turnUpdated", { turn, source })
+      }
+    }
+    flush()
   }
 
   _handleChatStart(): void {

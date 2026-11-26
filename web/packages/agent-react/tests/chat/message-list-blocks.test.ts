@@ -525,3 +525,18 @@ it("后台唤醒保留卡片位置，但不充当助手回复的用户回溯锚�
     expect(blocks[1].railTitle).not.toContain("system-notification")
   }
 })
+
+it("相邻的独立根执行分开显示，新执行开始时保留上一轮终态", () => {
+  const first: ChatMessage = {
+    role: "assistant", content: "第一轮",
+    chat_run: { scope: "chat", loop_id: "root", run_id: "r1", status: "completed", duration_ms: 1204 },
+  }
+  const next: ChatMessage = {
+    role: "assistant", content: "第二轮",
+    chat_run: { scope: "chat", loop_id: "root", run_id: "r2", status: "incomplete", started_at: "2026-11-26T10:00:00Z" },
+  }
+  expect(blocks([first], true)[0].isStreaming).toBe(false)
+  expect(blocks([first, next], true).map(b => b.isStreaming)).toEqual([false, true])
+  const pending = blocks([first, { ...next, role: "user" }], true).at(-1)
+  expect(pending).toMatchObject({ type: "assistant_turn", isStreaming: true, messages: [{ chat_run: next.chat_run }] })
+})

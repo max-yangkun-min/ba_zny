@@ -14,6 +14,7 @@ import type { ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ChatMessage } from "@blade-hq/agent-client/internal"
+import * as sdkClock from "@blade-hq/agent-client/internal"
 import type { ResultFeedback } from "@blade-hq/agent-client/internal"
 import type { ChatViewCustomization } from "../../src/chat/customization"
 
@@ -1739,4 +1740,20 @@ describe("MessageList 刻度轨跨页定位", () => {
     expect(locateHistoryWindow).toHaveBeenCalledTimes(1)
     expect(locateHistoryWindow).toHaveBeenCalledWith("message-list-test", "user-9")
   })
+})
+
+it("追加输入后的准备秒数沿用根执行，空回复被停止后保留一次终态耗时", () => {
+  const now = Date.now()
+  vi.spyOn(sdkClock, "getServerTime").mockReturnValue(now + 60_000)
+  const run = { scope: "chat", loop_id: "root", run_id: "r", status: "incomplete", started_at: new Date(now - 30500).toISOString() } as const
+  const first = { ...message("user", "first"), chat_run: run }
+  const next = { ...message("user", "append"), timestamp: new Date(now - 500).toISOString(), chat_run: run }
+  act(() => setStreaming("message-list-test", true))
+  const view = renderMessageList([first, { ...message("assistant", "tool"), chat_run: run }, next])
+  mountedRoots.push(view)
+  expect(view.container.querySelector('[data-testid="chat-loading-elapsed"]')?.textContent).toBe("1m30s")
+  act(() => setStreaming("message-list-test", false))
+  const stopped = { ...run, status: "cancelled", duration_ms: 5300 } as const
+  view.render([first, next].map(item => ({ ...item, chat_run: stopped })), { sessionStatus: "interrupted" })
+  expect(view.container.textContent?.match(/执行已中断 5秒/g)).toHaveLength(1)
 })

@@ -1230,3 +1230,41 @@ describe("AgentSession projected paging", () => {
 function projectedPage(turns: TurnProjection[], options: { nextBefore?: string | null } = {}) {
   return { turns, nextBefore: options.nextBefore ?? null, currentMode: "executing" as const }
 }
+
+it("removes a steered temporary reply and settles all messages on the same durable clock", async () => {
+  const started = "2026-11-26T01:00:00Z"
+  const run = { scope: "chat", loop_id: "root", run_id: "r", status: "incomplete", started_at: started } as const
+  const user = { ...turn("input", 1), role: "user", chat_run: run } as const
+  const followup = { ...user, turn_id: "followup", sequence: 2 }
+  const answer = { ...turn("answer", 3), chat_run: run }
+  const terminal = { ...run, status: "completed", duration_ms: 8000 } as const
+  const historical = [user, followup, answer].map(turn => ({ ...turn, chat_run: terminal }))
+  const live = new AgentSession("s", runtime(async () => projectedPage([])), "connected")
+  const cold = new AgentSession("s", runtime(async () => projectedPage(historical)), "connected")
+  await live._bootstrap()
+  await cold._bootstrap()
+  const record = (log_seq: number, kind: string, events: RawEvent[]): RawEvent => ({
+    type: "log:record", log_seq, payload: { kind, events },
+  })
+  const snapshot = (turn: TurnProjection) => ({ type: "turn:snapshot", payload: { turn } })
+  live._handleTurnEvents([record(1, "message", [snapshot(user)])])
+  live._handleTurnEvents([
+    { type: "loop:turn", payload: { turn_id: "replaced", chat_run_id: "r", run_started_at: started } },
+    { type: "llm:thinking:delta", payload: { content: "旧思路" } },
+  ])
+  expect(live.getState().messages.at(-1)?.reasoning).toBe("旧思路")
+  live._handleTurnEvents([
+    { type: "llm:stream:reset", payload: {} },
+    record(2, "step_end", [{ type: "turn:discard", payload: { turn_id: "replaced" } }]),
+    record(3, "message", [snapshot(followup)]),
+    { type: "loop:turn", payload: { turn_id: "answer", chat_run_id: "r", run_started_at: started } },
+    { type: "llm:content:delta", payload: { content: "新答复" } },
+    record(4, "message", [snapshot(answer)]),
+    record(5, "run_end", [{ type: "chat:end", payload: { status: "completed", chat_run_id: "r", chat_run: terminal } }]),
+  ])
+  expect(live.getState().status).toBe("completed")
+  expect(live.getState().turns).toEqual(cold.getState().turns)
+  expect(live.getState().messages).toEqual(cold.getState().messages)
+  live.dispose()
+  cold.dispose()
+})

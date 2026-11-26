@@ -13,12 +13,12 @@ import (
 // DisplayHistory contains reducer input and the session-wide metadata needed
 // to produce a page without projecting the omitted prefix.
 type DisplayHistory struct {
-	Entries, Annotations      []Entry
-	ActiveBranch, CurrentMode string
-	SequenceOffset            int
-	HasPrefix                 bool
-	ClosedLogSeq              uint64
-	JournalBytes              int64 // Offset reads, excluding index catch-up.
+	Entries, Annotations, RunControls []Entry
+	ActiveBranch, CurrentMode         string
+	SequenceOffset                    int
+	HasPrefix                         bool
+	ClosedLogSeq                      uint64
+	JournalBytes                      int64 // Offset reads, excluding index catch-up.
 }
 
 type displayRef struct {
@@ -264,9 +264,12 @@ FROM session_history_query_refs WHERE session_id=$1 AND ref_kind='turn_cursor'`,
 		}
 
 		const refsTable = "session_history_query_refs"
-		refs, err := p.displayRefs(ctx, id, `SELECT r.line_seq, r.byte_offset, r.byte_len, r.ref_kind, r.ref_key, r.run_id
+		refs, err := p.displayRefs(ctx, id, `SELECT r.line_seq, r.byte_offset, r.byte_len, CASE WHEN r.ref_kind='run_end' THEN 'chat_run_end' ELSE r.ref_kind END, r.ref_key, r.run_id
 FROM `+refsTable+` r WHERE r.session_id=$1 AND (
 (r.ref_kind='turn_page_node' AND r.line_seq BETWEEN $2 AND $3)
+OR (r.ref_kind IN ('turn_run_start','run_end') AND r.ref_key IN (
+SELECT ref_key FROM session_history_query_refs WHERE session_id=$1 AND ref_kind='run'
+AND response_group=0 AND line_seq BETWEEN $2 AND $3 AND ref_key=input_run_id))
 OR (r.ref_kind='turn_annotation' AND EXISTS (
 SELECT 1 FROM `+refsTable+` a WHERE a.session_id=r.session_id AND a.ref_key=r.ref_key
 AND a.ref_kind=(CASE WHEN r.run_id='run_timing' THEN 'turn_tool_call' ELSE 'turn_page_node' END)
@@ -289,13 +292,19 @@ ORDER BY r.line_seq`, id, lower, upper)
 			}
 			expectedKind := ref.data
 			switch ref.kind {
-			case "turn_wait_end":
+			case "turn_run_start":
+				expectedKind = "run_start"
+			case "turn_wait_end", "chat_run_end":
 				expectedKind = "run_end"
 			case "compaction", "tool_result_archive", "run_start", "run_end":
 				expectedKind = ref.kind
 			}
 			if entry.Kind != expectedKind {
 				return ErrPathChanged
+			}
+			if ref.kind == "turn_run_start" || ref.kind == "chat_run_end" {
+				history.RunControls = append(history.RunControls, entry)
+				continue
 			}
 			if ref.kind == "turn_annotation" {
 				history.Annotations = append(history.Annotations, entry)

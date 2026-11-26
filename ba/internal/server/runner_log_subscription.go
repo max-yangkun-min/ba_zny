@@ -25,7 +25,7 @@ type RunnerLogReader struct {
 	steps            map[uint64]sessions.Entry
 	messages         map[string]bool
 	closed           uint64
-	businessStart    uint64
+	businessStart    sessions.Entry
 	branchTip        string
 	trailingChildren bool
 }
@@ -54,7 +54,7 @@ func (r *RunnerLogReader) Refresh() (bool, error) {
 		r.steps = nil
 		r.messages = nil
 		r.closed = 0
-		r.businessStart = 0
+		r.businessStart = sessions.Entry{}
 		r.branchTip = ""
 	}
 	if r.steps == nil {
@@ -72,7 +72,7 @@ func (r *RunnerLogReader) Refresh() (bool, error) {
 			r.messages[entry.ID] = true
 		}
 		if entry.LogSeq > boundary && entry.Kind == "run_start" && sessions.BusinessRunStatus(entry) == "running" {
-			r.businessStart = entry.LogSeq
+			r.businessStart = entry
 		}
 		switch entry.Kind {
 		case "rewind_marker", "truncate", "tool_result_archive":
@@ -140,6 +140,7 @@ func (r *RunnerLogReader) ReadCached(ctx context.Context, after uint64) ([]map[s
 	pending := make([]map[string]any, 0, len(p.records)-first)
 	snapshots := map[string]projections.TurnProjection{}
 	snapshotRecord := map[string]int{}
+	timedRuns := map[string]bool{}
 	for _, record := range p.records[first:] {
 		copy := map[string]any{"kind": record.kind, "log_seq": record.logSeq}
 		if record.kind == "truncate" {
@@ -153,6 +154,11 @@ func (r *RunnerLogReader) ReadCached(ctx context.Context, after uint64) ([]map[s
 				snapshotRecord[turn.TurnID] = len(pending)
 			} else {
 				events = append(events, event)
+				if event["type"] == "chat:end" {
+					if run, ok := event["payload"].(map[string]any)["chat_run"].(*projections.RunTiming); ok {
+						timedRuns[run.RunID] = true
+					}
+				}
 			}
 		}
 		copy["events"] = events
@@ -180,7 +186,12 @@ func (r *RunnerLogReader) ReadCached(ctx context.Context, after uint64) ([]map[s
 			if !collected {
 				current = turn
 			}
-			if previous, ok := at[turn.TurnID]; ok && reflect.DeepEqual(previous, current) {
+			previous, exists := at[turn.TurnID]
+			if exists && current.ChatRun != nil && previous.ChatRun != nil &&
+				current.ChatRun.RunID == previous.ChatRun.RunID && timedRuns[current.ChatRun.RunID] {
+				previous.ChatRun = current.ChatRun
+			}
+			if exists && reflect.DeepEqual(previous, current) {
 				delete(snapshots, turn.TurnID)
 				continue
 			}
@@ -303,12 +314,35 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 		}
 	}
 	boundary := sessions.ImportBoundaryLogSeq(sessions.History{Entries: r.entries})
+	// A poll can contain the last tool result and run_end together. Publish
+	// content changes before the terminal clock so each cursor owns its data.
+	flushLive := func() error {
+		if len(nodes)+len(annotations) == 0 {
+			return nil
+		}
+		if err := p.reducer.Append(nodes, annotations); err != nil {
+			return err
+		}
+		nodes, annotations = nil, nil
+		last := &records[len(records)-1]
+		var snapshots []map[string]any
+		for _, turn := range p.reducer.Changed() {
+			snapshots = append(snapshots, map[string]any{"type": "turn:snapshot", "payload": map[string]any{"turn": turn}})
+		}
+		last.events = append(snapshots, last.events...)
+		return nil
+	}
 	for _, entry := range entries {
 		if entry.LogSeq < boundary {
 			switch entry.Kind {
 			case "run_start", "run_end", "run_preparation", "run_rejected":
 				records = append(records, durableRecord{kind: entry.Kind, logSeq: entry.LogSeq})
 				continue
+			}
+		}
+		if entry.Kind == "run_end" {
+			if err := flushLive(); err != nil {
+				return err
 			}
 		}
 		var runID string
@@ -418,9 +452,19 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 				payload["error"] = message
 			}
 			control = map[string]any{"type": name, "payload": payload}
+			if !r.StatusOnly && entry.Kind == "run_end" {
+				if timing := p.reducer.ChatRunAtEnd(record); timing != nil {
+					payload["chat_run"] = timing
+				}
+			}
 		}
 
 		events := []map[string]any{}
+		if !r.StatusOnly && entry.Kind == "step_end" {
+			if turn, ok := record["turn_id"].(string); ok && turn != "" && !r.messages[turn] {
+				events = append(events, map[string]any{"type": "turn:discard", "payload": map[string]any{"turn_id": turn}})
+			}
+		}
 		if entry.Kind == "run_start" || entry.Kind == "run_end" || entry.Kind == "run_rejected" {
 			events = append(events, map[string]any{"type": "chat:preparation", "payload": map[string]any{"run_id": runID, "preparation_error": nil}})
 		}
@@ -481,47 +525,38 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 		} else {
 			nodes = append(nodes, reducerRecord)
 		}
-	}
-	if !initial && !r.StatusOnly {
-		if err := p.reducer.Append(nodes, annotations); err != nil {
-			return err
+		if entry.Kind == "run_end" {
+			if err := flushLive(); err != nil {
+				return err
+			}
 		}
 	}
-	if !r.StatusOnly && len(records) > 0 {
-		events := []map[string]any{}
+	if err := flushLive(); err != nil {
+		return err
+	}
+	if initial && !r.StatusOnly && len(records) > 0 {
+		// The first projection is one big batch. Spread snapshots over
+		// the records that created the turns so a full replay does not
+		// turn one record into the whole session's payload. A client
+		// starts from log_seq 0 and receives every record, so no record
+		// is skipped on the way.
+		byID := make(map[string]int, len(records))
+		for i, entry := range entries {
+			if id := entry.ID; id != "" {
+				byID[id] = i
+			}
+		}
+		attached := map[int][]map[string]any{}
 		for _, turn := range p.reducer.Changed() {
-			events = append(events, map[string]any{"type": "turn:snapshot", "payload": map[string]any{"turn": turn}})
+			event := map[string]any{"type": "turn:snapshot", "payload": map[string]any{"turn": turn}}
+			index, ok := byID[turn.TurnID]
+			if !ok {
+				index = len(records) - 1
+			}
+			attached[index] = append(attached[index], event)
 		}
-		if initial {
-			// The first projection is one big batch. Spread snapshots over
-			// the records that created the turns so a full replay does not
-			// turn one record into the whole session's payload. A client
-			// starts from log_seq 0 and receives every record, so no record
-			// is skipped on the way.
-			byID := make(map[string]int, len(records))
-			for i, entry := range entries {
-				if id := entry.ID; id != "" {
-					byID[id] = i
-				}
-			}
-			attached := map[int][]map[string]any{}
-			for _, event := range events {
-				turn := event["payload"].(map[string]any)["turn"].(projections.TurnProjection)
-				index, ok := byID[turn.TurnID]
-				if !ok {
-					index = len(records) - 1
-				}
-				attached[index] = append(attached[index], event)
-			}
-			for index, events := range attached {
-				records[index].events = append(events, records[index].events...)
-			}
-		} else {
-			// A live batch may hold both a turn and the tool result that
-			// changes it. Ride on the last record so a client resuming
-			// anywhere inside the batch still receives the final state.
-			last := &records[len(records)-1]
-			last.events = append(events, last.events...)
+		for index, events := range attached {
+			records[index].events = append(events, records[index].events...)
 		}
 	}
 	p.records = append(p.records, records...)
@@ -584,6 +619,12 @@ func (r *RunnerLogReader) ProjectTemporary(event map[string]any) ([]map[string]a
 				return nil, fmt.Errorf("step_start has no turn_id")
 			}
 			turn := map[string]any{}
+			var stepRun, activeRun string
+			_ = json.Unmarshal(boundary.Extra["run_id"], &stepRun)
+			_ = json.Unmarshal(r.businessStart.Extra["run_id"], &activeRun)
+			if loop == "root" && stepRun != "" && stepRun == activeRun && r.businessStart.Timestamp != "" {
+				turn["chat_run_id"], turn["run_started_at"] = stepRun, r.businessStart.Timestamp
+			}
 			if model, ok := payload["model"].(string); ok && model != "" {
 				turn["model"] = model
 			}
@@ -641,7 +682,7 @@ func (r *RunnerLogReader) projectReplayPlayback(event map[string]any) ([]map[str
 		return nil, fmt.Errorf("invalid replay control boundary")
 	}
 	turnID, _ := payload["turn_id"].(string)
-	if r.businessStart > uint64(boundary) {
+	if r.businessStart.LogSeq > uint64(boundary) {
 		return events, nil
 	}
 	persisted := r.messages[turnID]

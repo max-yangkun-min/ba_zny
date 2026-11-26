@@ -503,6 +503,7 @@ updated_at: string
 
 ```ts
 blocks: ContentBlock[] | undefined
+chat_run: RunTiming | undefined
 client_request_id: string | undefined
 compaction: CompactionInfo | undefined
 content: MessageContent
