@@ -168,6 +168,12 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
             add_header Cache-Control "no-store" always;
         }
 
+        location /fonts/documents/ {
+            try_files $uri =404;
+            add_header X-Request-ID $request_id always;
+            add_header Cache-Control "public, max-age=3600";
+        }
+
         location /assets/ {
             try_files $uri =404;
             add_header X-Request-ID $request_id always;

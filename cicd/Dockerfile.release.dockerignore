@@ -48,6 +48,7 @@ browserd/dist/**
 !web/apps/web/dist/**
 !web/apps/web/dist-legacy/
 !web/apps/web/dist-legacy/**
+web/apps/web/dist-legacy/fonts/documents/
 
 !configs/
 !configs/oauth_config.mock.yaml

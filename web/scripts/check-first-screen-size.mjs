@@ -45,6 +45,7 @@ const HEAVY_LIBRARIES = [
   { name: "monaco-editor", match: /(^|\/)node_modules\/monaco-editor\// },
   { name: "@monaco-editor/react", match: /(^|\/)node_modules\/@monaco-editor\/react\// },
   { name: "@monaco-editor/loader", match: /(^|\/)node_modules\/@monaco-editor\/loader\// },
+  { name: "Word 预览字体声明", match: /\/document-fonts\.css(?:\?|$)/ },
   { name: "docx-preview", match: /(^|\/)node_modules\/docx-preview\// },
   { name: "xlsx-js-style", match: /(^|\/)node_modules\/xlsx-js-style\// },
   { name: "@xterm/xterm", match: /(^|\/)node_modules\/@xterm\// },

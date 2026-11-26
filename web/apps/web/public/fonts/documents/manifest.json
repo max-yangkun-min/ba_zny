@@ -1,0 +1,477 @@
+[
+  {
+    "file": "xiaobiaosong.woff2",
+    "weight": 400,
+    "aliases": [
+      "方正小标宋简体",
+      "FZXiaoBiaoSong-B05S",
+      "小标宋体",
+      "小标宋",
+      "方正小标宋"
+    ],
+    "source": "https://github.com/zispace/hanzi-fonts/blob/63f851f38e1f088976225e81f786670ce562a56d/方正/方正小标宋/方正小标宋简体.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "da8112c147eb8839666fdbec9522d282eff972cf5ac6a03f14fffe0454bb0b4e",
+    "codepoints": 8104,
+    "copyright": "Copyright(c) Beijing Founder Electronics Co.,Ltd.2015",
+    "license": null,
+    "embeddingFlags": 8
+  },
+  {
+    "file": "fangsong-gb2312.woff2",
+    "weight": 400,
+    "aliases": [
+      "仿宋_GB2312",
+      "FangSong_GB2312"
+    ],
+    "source": "https://github.com/zispace/hanzi-fonts/blob/63f851f38e1f088976225e81f786670ce562a56d/长城/仿宋_GB2312.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "fef7cf991b458cabd184b73378918d9d15429010e1d6c804f08d394395c3c3b4",
+    "codepoints": 7541,
+    "copyright": "(C) Copyright GreatWall Computer Co. 1994",
+    "license": null,
+    "embeddingFlags": 0
+  },
+  {
+    "file": "kaiti-gb2312.woff2",
+    "weight": 400,
+    "aliases": [
+      "楷体_GB2312",
+      "KaiTi_GB2312"
+    ],
+    "source": "https://github.com/zispace/hanzi-fonts/blob/63f851f38e1f088976225e81f786670ce562a56d/长城/楷体_GB2312.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "99092cbb0df301625f46509e85854db8685556551742097ab3fbbc2e2ca0778b",
+    "codepoints": 7541,
+    "copyright": "(C) Copyright GreatWall Computer Co. 1994",
+    "license": null,
+    "embeddingFlags": 0
+  },
+  {
+    "file": "simhei.woff2",
+    "weight": 400,
+    "aliases": [
+      "黑体",
+      "SimHei"
+    ],
+    "source": "https://github.com/zispace/hanzi-fonts/blob/63f851f38e1f088976225e81f786670ce562a56d/中易/黑体 simhei.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "356495b9b8fbe3b8818d8ea8602e9e28bf94ac4134d7c6c2cc3c33639ed36718",
+    "codepoints": 28522,
+    "copyright": "© Beijing ZhongYi Electronics Co., 1995-2005, All rights reserved",
+    "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+    "embeddingFlags": 8
+  },
+  {
+    "file": "simsun.woff2",
+    "weight": 400,
+    "aliases": [
+      "宋体",
+      "SimSun"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/simsun.ttc",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "2e3cc9dbd787c827f73496f01633bba430e15c5db4d4f6ed9938386ea01f0171",
+    "codepoints": 28737,
+    "copyright": "© Copyright ZHONGYI Electronic Co. 2001",
+    "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+    "embeddingFlags": 8
+  },
+  {
+    "file": "nsimsun.woff2",
+    "weight": 400,
+    "aliases": [
+      "新宋体",
+      "NSimSun"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/simsun.ttc",
+    "sourceFaceIndex": 1,
+    "sourceSHA256": "2e3cc9dbd787c827f73496f01633bba430e15c5db4d4f6ed9938386ea01f0171",
+    "codepoints": 28737,
+    "copyright": "© Copyright ZHONGYI Electronic Co. 2001",
+    "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+    "embeddingFlags": 8
+  },
+  {
+    "file": "fangsong.woff2",
+    "weight": 400,
+    "aliases": [
+      "仿宋",
+      "仿宋体",
+      "FangSong"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/simfang.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "3e2d44b01c9a248a61bedae4f15c8aae501328b1f7adfe6e111a5da5aa5c5104",
+    "codepoints": 28522,
+    "copyright": "© Beijing ZhongYi Electronics Co., 1995-2005, All rights reserved",
+    "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+    "embeddingFlags": 8
+  },
+  {
+    "file": "kaiti.woff2",
+    "weight": 400,
+    "aliases": [
+      "楷体",
+      "KaiTi"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/simkai.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "9dd76f7ab430edd091db24c3f18e71410325c1414141aad5fe67947873ffba06",
+    "codepoints": 28522,
+    "copyright": "© Beijing ZhongYi Electronics Co., 1995-2005, All rights reserved",
+    "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+    "embeddingFlags": 8
+  },
+  {
+    "file": "lisu.woff2",
+    "weight": 400,
+    "aliases": [
+      "隶书",
+      "LiSu"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/SIMLI.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "e5a3a1e2e2cb6fee66d1e7f821b5c04f3ad7792f1e5b3cac545c2e52173e908d",
+    "codepoints": 21983,
+    "copyright": "(C) Copyright Stone Co., 1996",
+    "license": null,
+    "embeddingFlags": 0
+  },
+  {
+    "file": "youyuan.woff2",
+    "weight": 400,
+    "aliases": [
+      "幼圆",
+      "YouYuan"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/SIMYOU.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "e4440e07e02fa6b5a8f497da52fcab0aa711b399d43ff28a2ba246c603363930",
+    "codepoints": 21982,
+    "copyright": "(C) Copyright Stone Co., 1996",
+    "license": null,
+    "embeddingFlags": 0
+  },
+  {
+    "file": "fzshuti.woff2",
+    "weight": 400,
+    "aliases": [
+      "方正舒体",
+      "FZShuTi"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/FZSTK.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "0b5a903376fe4d97306c943b690b04a5080889b4f87f8d704962939d3ceef1c4",
+    "codepoints": 10790,
+    "copyright": "Copyright(c) Founder Corporation.1998",
+    "license": null,
+    "embeddingFlags": 8
+  },
+  {
+    "file": "fzyaoti.woff2",
+    "weight": 400,
+    "aliases": [
+      "方正姚体",
+      "FZYaoTi"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/FZYTK.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "4065a23df6823c8e2b69a0e76d02f02a6470b8774a5e91086609701ad95cc33f",
+    "codepoints": 10926,
+    "copyright": "Copyright(c) Founder Corporation.1998",
+    "license": null,
+    "embeddingFlags": 8
+  },
+  {
+    "file": "stsong.woff2",
+    "weight": 400,
+    "aliases": [
+      "华文宋体",
+      "STSong"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/STSONG.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "c5cc2ed5e2c0e6385013fe82d950eee6960d805bd602b86c53ff454783f382c4",
+    "codepoints": 24367,
+    "copyright": "Copyright (c) 1991-1998, Changzhou SinoType Technology Co., Ltd.  All rights reserved.",
+    "license": null,
+    "embeddingFlags": 8
+  },
+  {
+    "file": "stzhongsong.woff2",
+    "weight": 400,
+    "aliases": [
+      "华文中宋",
+      "STZhongsong"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/STZHONGS.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "e822a3f2859a6cc982f04c6ad1eabc18371ce26d6874b710188a30c35dced0f1",
+    "codepoints": 24367,
+    "copyright": "Copyright (c) 1991-1998, Changzhou SinoType Technology Co., Ltd.  All rights reserved.",
+    "license": null,
+    "embeddingFlags": 8
+  },
+  {
+    "file": "stfangsong.woff2",
+    "weight": 400,
+    "aliases": [
+      "华文仿宋",
+      "STFangsong"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/STFANGSO.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "e6326459e8e60e436c7d60e34d273bda3ba4eea2d2a5b309ff8f1b73200f2e38",
+    "codepoints": 24367,
+    "copyright": "Copyright (c) 1991-1998, Changzhou SinoType Technology Co., Ltd.  All rights reserved.",
+    "license": null,
+    "embeddingFlags": 8
+  },
+  {
+    "file": "stkaiti.woff2",
+    "weight": 400,
+    "aliases": [
+      "华文楷体",
+      "STKaiti"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/STKAITI.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "a29c99c161fc43ce6aba2d7c152065359c2cb3019be4ae6248171178cb7d04d5",
+    "codepoints": 24367,
+    "copyright": "Copyright (c) 1991-1998, Changzhou SinoType Technology Co., Ltd.  All rights reserved.",
+    "license": null,
+    "embeddingFlags": 8
+  },
+  {
+    "file": "stxihei.woff2",
+    "weight": 400,
+    "aliases": [
+      "华文细黑",
+      "STXihei"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/STXIHEI.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "f4ccbf1caf92f38ee8f8d63edf7cf78856fdf964982d719632ef3f6960ab9fea",
+    "codepoints": 24367,
+    "copyright": "Copyright (c) 1991-1998, Changzhou SinoType Technology Co., Ltd.  All rights reserved.",
+    "license": null,
+    "embeddingFlags": 8
+  },
+  {
+    "file": "stliti.woff2",
+    "weight": 400,
+    "aliases": [
+      "华文隶书",
+      "STLiti"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/STLITI.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "cf135c073d731ef7e7ae86e715b7efccad41fe915d620bff393a07d70a190865",
+    "codepoints": 7819,
+    "copyright": "Copyright (c) 1991-1998, Changzhou SinoType Technology Co., Ltd.  All rights reserved.",
+    "license": null,
+    "embeddingFlags": 8
+  },
+  {
+    "file": "stxingkai.woff2",
+    "weight": 400,
+    "aliases": [
+      "华文行楷",
+      "STXingkai"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/STXINGKA.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "7f901dfb0526d542740264fb5ba8dfe483293ad060270d273593e2f04a69d080",
+    "codepoints": 7819,
+    "copyright": "Copyright (c) 1991-1998, Changzhou SinoType Technology Co., Ltd.  All rights reserved.",
+    "license": null,
+    "embeddingFlags": 8
+  },
+  {
+    "file": "stxinwei.woff2",
+    "weight": 400,
+    "aliases": [
+      "华文新魏",
+      "STXinwei"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/STXINWEI.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "7f2fb3442bec38afecc78e1548a9d154cc225d4cfd9cbc0f8c469311ab43e36a",
+    "codepoints": 7819,
+    "copyright": "Copyright (c) 1991-1998, Changzhou SinoType Technology Co., Ltd.  All rights reserved.",
+    "license": null,
+    "embeddingFlags": 8
+  },
+  {
+    "file": "stcaiyun.woff2",
+    "weight": 400,
+    "aliases": [
+      "华文彩云",
+      "STCaiyun"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/STCAIYUN.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "13b3f397619a1bd2a3dc56b09007114645a3103a171949e36c0f4603c7c44136",
+    "codepoints": 7819,
+    "copyright": "Copyright (c) 1991-1998, Changzhou SinoType Technology Co., Ltd.  All rights reserved.",
+    "license": null,
+    "embeddingFlags": 8
+  },
+  {
+    "file": "sthupo.woff2",
+    "weight": 400,
+    "aliases": [
+      "华文琥珀",
+      "STHupo"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/STHUPO.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "7426907130588efde1b8c5037f1e245c2a23ee30f9a2d60f863c4264d5a06890",
+    "codepoints": 7819,
+    "copyright": "Copyright (c) 1991-1998, Changzhou SinoType Technology Co., Ltd.  All rights reserved.",
+    "license": null,
+    "embeddingFlags": 8
+  },
+  {
+    "file": "yahei.woff2",
+    "weight": 400,
+    "aliases": [
+      "微软雅黑",
+      "Microsoft YaHei"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/msyh.ttc",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "e4b3b9d058750fb80899c24f68e35beda606ca92694eff0e9f7f91eec7a846aa",
+    "codepoints": 29829,
+    "copyright": "© 2017  Microsoft Corporation. All Rights Reserved. Portions © 2017 Beijing Founder Electronics Co. Ltd. All Rights Reserved.",
+    "license": "Microsoft supplied font. You may use this font to create, display and print content as permitted by the license terms, or terms of use, of the Microsoft product, service or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+    "embeddingFlags": 8
+  },
+  {
+    "file": "yahei-ui.woff2",
+    "weight": 400,
+    "aliases": [
+      "微软雅黑 UI",
+      "Microsoft YaHei UI"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/msyh.ttc",
+    "sourceFaceIndex": 1,
+    "sourceSHA256": "e4b3b9d058750fb80899c24f68e35beda606ca92694eff0e9f7f91eec7a846aa",
+    "codepoints": 29829,
+    "copyright": "© 2017  Microsoft Corporation. All Rights Reserved. Portions © 2017 Beijing Founder Electronics Co. Ltd. All Rights Reserved.",
+    "license": "Microsoft supplied font. You may use this font to create, display and print content as permitted by the license terms, or terms of use, of the Microsoft product, service or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+    "embeddingFlags": 8
+  },
+  {
+    "file": "yahei-bold.woff2",
+    "weight": 700,
+    "aliases": [
+      "微软雅黑",
+      "Microsoft YaHei"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/msyhbd.ttc",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "06e1a30f687ab7d39f533447b21e84d51e0cecdaa6bfa060c87136b168811bdc",
+    "codepoints": 29812,
+    "copyright": "© 2017  Microsoft Corporation. All Rights Reserved. Portions © 2017 Beijing Founder Electronics Co. Ltd. All Rights Reserved.",
+    "license": "Microsoft supplied font. You may use this font to create, display and print content as permitted by the license terms, or terms of use, of the Microsoft product, service or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+    "embeddingFlags": 8
+  },
+  {
+    "file": "yahei-ui-bold.woff2",
+    "weight": 700,
+    "aliases": [
+      "微软雅黑 UI",
+      "Microsoft YaHei UI"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/msyhbd.ttc",
+    "sourceFaceIndex": 1,
+    "sourceSHA256": "06e1a30f687ab7d39f533447b21e84d51e0cecdaa6bfa060c87136b168811bdc",
+    "codepoints": 29812,
+    "copyright": "© 2017  Microsoft Corporation. All Rights Reserved. Portions © 2017 Beijing Founder Electronics Co. Ltd. All Rights Reserved.",
+    "license": "Microsoft supplied font. You may use this font to create, display and print content as permitted by the license terms, or terms of use, of the Microsoft product, service or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+    "embeddingFlags": 8
+  },
+  {
+    "file": "yahei-light.woff2",
+    "weight": 290,
+    "aliases": [
+      "微软雅黑",
+      "Microsoft YaHei",
+      "微软雅黑 Light",
+      "Microsoft YaHei Light"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/msyhl.ttc",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "2db3f3100589c5795f7917ebc25779d23b69dd19047a963190d9357a5e0dc34c",
+    "codepoints": 29332,
+    "copyright": "© 2017  Microsoft Corporation. All Rights Reserved. Portions © 2017 Beijing Founder Electronics Co. Ltd. All Rights Reserved.",
+    "license": "Microsoft supplied font. You may use this font to create, display and print content as permitted by the license terms, or terms of use, of the Microsoft product, service or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+    "embeddingFlags": 8
+  },
+  {
+    "file": "yahei-ui-light.woff2",
+    "weight": 290,
+    "aliases": [
+      "微软雅黑 UI",
+      "Microsoft YaHei UI",
+      "微软雅黑 UI Light",
+      "Microsoft YaHei UI Light"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/msyhl.ttc",
+    "sourceFaceIndex": 1,
+    "sourceSHA256": "2db3f3100589c5795f7917ebc25779d23b69dd19047a963190d9357a5e0dc34c",
+    "codepoints": 29332,
+    "copyright": "© 2017  Microsoft Corporation. All Rights Reserved. Portions © 2017 Beijing Founder Electronics Co. Ltd. All Rights Reserved.",
+    "license": "Microsoft supplied font. You may use this font to create, display and print content as permitted by the license terms, or terms of use, of the Microsoft product, service or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+    "embeddingFlags": 8
+  },
+  {
+    "file": "dengxian.woff2",
+    "weight": 400,
+    "aliases": [
+      "等线",
+      "DengXian"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/Deng.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "765be9ce80a602fca63934de9d12847743e0de6401c9306ae4416e2eabdaff06",
+    "codepoints": 28807,
+    "copyright": "Copyright(c) Beijing Founder Electronics Co.,Ltd.2012",
+    "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+    "embeddingFlags": 8
+  },
+  {
+    "file": "dengxian-bold.woff2",
+    "weight": 700,
+    "aliases": [
+      "等线",
+      "DengXian"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/Dengb.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "068c30d238a6f8426083cf77f4f4319a4dd53aff1ec53992fb428e8cef087ccd",
+    "codepoints": 28807,
+    "copyright": "Copyright(c) Beijing Founder Electronics Co.,Ltd.2012",
+    "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+    "embeddingFlags": 8
+  },
+  {
+    "file": "dengxian-light.woff2",
+    "weight": 300,
+    "aliases": [
+      "等线",
+      "DengXian",
+      "等线 Light",
+      "DengXian Light"
+    ],
+    "source": "https://github.com/xoofee/chinese_fonts/blob/5f6db40c7cc93fb54e4cf16641ba54cf84889f62/Dengl.ttf",
+    "sourceFaceIndex": 0,
+    "sourceSHA256": "7b47625d0127a2772203c753be965101e75582a51b9d306982a7a72bc66ec0ad",
+    "codepoints": 28807,
+    "copyright": "Copyright(c) Beijing Founder Electronics Co.,Ltd.2012",
+    "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+    "embeddingFlags": 8
+  }
+]
