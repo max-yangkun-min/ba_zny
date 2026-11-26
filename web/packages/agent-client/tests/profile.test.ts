@@ -27,10 +27,11 @@ describe("account pack profile", () => {
   it("refreshes on changes/reconnect, rebinds a replaced socket, and cleans up", () => {
     const client = new BladeClient({ baseUrl: "https://blade.example", token: "test" })
     const old = client.socket()
+    const initialConnectListeners = old.listeners("connect").length
     const refresh = vi.fn()
     const off = client.profile.onChanged(refresh)
     old.listeners("profile:changed")[0]({ version: "first" })
-    old.listeners("connect")[0]()
+    for (const listener of old.listeners("connect")) listener()
     expect(refresh).toHaveBeenCalledTimes(2)
     client.setBaseUrl("https://other.example")
     const next = client.socket()
@@ -40,7 +41,9 @@ describe("account pack profile", () => {
     expect(refresh).toHaveBeenCalledTimes(4)
     off()
     expect(next.listeners("profile:changed")).toHaveLength(0)
-    expect(next.listeners("connect")).toHaveLength(0)
+    expect(next.listeners("connect")).toHaveLength(initialConnectListeners)
+    for (const listener of next.listeners("connect")) listener()
+    expect(refresh).toHaveBeenCalledTimes(4)
   })
 })
 

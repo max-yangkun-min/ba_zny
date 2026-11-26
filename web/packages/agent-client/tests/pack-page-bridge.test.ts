@@ -46,7 +46,7 @@ describe("pack page bridge", () => {
     changed({ pack: "cases", collection: "other" })
     expect(f.postMessage).toHaveBeenCalledTimes(count)
     changed({ pack: "cases", collection: "cases" })
-    socket.listeners("connect")[0]()
+    for (const listener of socket.listeners("connect")) listener()
     expect(f.postMessage).toHaveBeenCalledTimes(count + 2)
     f.client.setBaseUrl("https://next.example")
     expect(socket.listeners("pack:records_changed")).toHaveLength(0)
