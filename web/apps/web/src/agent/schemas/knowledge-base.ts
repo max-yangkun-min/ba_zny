@@ -98,6 +98,9 @@ export interface KnowledgeBaseDocument {
   error?: string | null
   size?: number | null
   chunk_count?: number | null
+  index_stage?: string | null
+  processed_pages?: number | null
+  total_pages?: number | null
   updated_at?: string | null
   reindexable?: boolean
   // upload=手动上传，bos=网盘导入。决定"重建索引"走 reindex 还是网盘 refresh。

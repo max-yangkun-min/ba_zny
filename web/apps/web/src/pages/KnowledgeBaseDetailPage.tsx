@@ -30,6 +30,7 @@ import {
 } from "@blade-hq/ui/composites/dropdown-menu"
 import { cn } from "@/lib/utils"
 import { queryKeys } from "@/lib/query-keys"
+import { KbIndexProgress } from "../components/knowledge/KbIndexProgress"
 import { KbSettingsDialog } from "../components/knowledge/KbSettingsDialog"
 import { NetdiskFilePicker } from "../components/knowledge/NetdiskFilePicker"
 
@@ -594,6 +595,7 @@ export function KnowledgeBaseDetailContent() {
                       <span className={cn("rounded-full px-2 py-0.5 text-[11px] ring-1", status.className)}>
                         {status.label}
                       </span>
+                      {!external && <KbIndexProgress doc={doc} />}
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 text-muted-foreground">
                       {formatSize(doc.size)}
