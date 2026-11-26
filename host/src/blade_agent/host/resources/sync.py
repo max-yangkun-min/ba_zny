@@ -172,7 +172,7 @@ class AccountSync:
 
         plugins: dict[str, InstalledItem] = {}
         for item in expected:
-            if item.kind == "plugins" and len(plugins) < LIMITS.account_resources_per_kind:
+            if item.kind == "plugins":
                 plugins[item.name] = item
         if self._on_snapshot is not None:
             try:

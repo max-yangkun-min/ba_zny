@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,9 +34,8 @@ type ConfigProvider interface {
 }
 type packageKey struct{ Root, Digest, Plugin string }
 type Store struct {
-	FallbackEmail          *pluginconfig.EmailService
-	BuiltinKnowledgeRoot   string
-	BuiltinKnowledgeDigest string
+	FallbackEmail   *pluginconfig.EmailService
+	BuiltinPackages BuiltinPackages
 
 	ManagedConnectors map[string]ManagedConnector
 	packageMu         sync.Mutex
@@ -98,7 +98,14 @@ func (s *Store) owner(ctx context.Context, id Identity) (string, []string, error
 				selected = append(selected, item.Name)
 			}
 		}
-		return org.String, s.withBuiltinKnowledge(selected), nil
+		// Account discovery includes bundled packages. Drafts above and persisted
+		// conversations below still use their own explicit selection.
+		for name := range s.BuiltinPackages {
+			if !slices.Contains(selected, name) {
+				selected = append(selected, name)
+			}
+		}
+		return org.String, selected, nil
 	}
 	var owner, org sql.NullString
 	var selection sql.NullString
@@ -316,15 +323,15 @@ func oldAppAlias(session, plugin, server string) string {
 }
 
 func (s *Store) pluginSources(ctx context.Context, id Identity, plugin, org string, purpose Purpose) ([]Admission, error) {
-	if plugin == "knowledge-library" && s.BuiltinKnowledgeRoot != "" {
-		pkg, err := s.loadPackage(s.BuiltinKnowledgeRoot, s.BuiltinKnowledgeDigest, plugin)
+	if builtin, ok := s.BuiltinPackages[plugin]; plugin == "knowledge-library" && ok {
+		pkg, err := s.loadPackage(builtin.Root, builtin.Digest, plugin)
 		if err != nil {
 			return nil, err
 		}
 		return []Admission{{ID: "plugin:knowledge-library/library", Plugin: plugin, Server: "library",
 			Description: pkg.Description, DisplayName: pkg.DisplayName, Status: "可用",
-			Digest: s.BuiltinKnowledgeDigest, Revision: s.BuiltinKnowledgeDigest,
-			Transport: "builtin", PackageRoot: s.BuiltinKnowledgeRoot,
+			Digest: builtin.Digest, Revision: builtin.Digest,
+			Transport: "builtin", PackageRoot: builtin.Root,
 			Mentions: pkg.Mentions, Context: pkg.Context, Evidence: pkg.Evidence}}, nil
 	}
 
@@ -464,6 +471,11 @@ func (s *Store) pluginSourcesFromPackage(ctx context.Context, id Identity, plugi
 // PackageFor keeps sandbox/builtin connectors independent of Hub installation
 // snapshots while ordinary plugins retain their existing acquisition rules.
 func (s *Store) PackageFor(ctx context.Context, user, org, name string) (string, string, *Package, error) {
+	if builtin, ok := s.BuiltinPackages[name]; ok {
+		pkg, err := s.loadPackage(builtin.Root, builtin.Digest, name)
+		return builtin.Root, builtin.Digest, pkg, err
+	}
+
 	if IsLocalConnector(name) {
 		if s.Local == nil {
 			return "", "", nil, domainError("连接器目录暂时不可用")
@@ -723,7 +735,7 @@ func (s *Store) loadPackage(root, digest, plugin string) (*Package, error) {
 }
 
 func (s *Store) withBuiltinKnowledge(selected []string) []string {
-	if s.BuiltinKnowledgeRoot == "" {
+	if s.BuiltinPackages["knowledge-library"].Root == "" {
 		return selected
 	}
 	for _, name := range selected {

@@ -10,13 +10,14 @@ import { AudioPreview } from "./AudioPreview"
 import { CapturePreview } from "./CapturePreview"
 import { CardPreview } from "./CardPreview"
 import { DownloadPreview } from "./DownloadPreview"
+import { FileOpenerSurface } from "./FileOpenerSurface"
 import { FilePreview } from "./FilePreview"
 import { HtmlPreview } from "./HtmlPreview"
 import { IframePreview } from "./IframePreview"
 import { ImagePreview } from "./ImagePreview"
 import { PdfPreview } from "./PdfPreview"
 import { PreviewLoading } from "./PreviewLoading"
-import { LazyCsvPreview, LazyDiffPreview, LazyDocxPreview, LazyExcelPreview, LazyPptPreview, LazyFileOpenerPreview } from "./preview-loaders"
+import { LazyCsvPreview, LazyDiffPreview, LazyDocxPreview, LazyExcelPreview, LazyPptPreview } from "./preview-loaders"
 import { ResourceHtmlPreview } from "./ResourceHtmlPreview"
 import { ResourceUriPreview } from "./ResourceUriPreview"
 import { isHtmlFilePreview, ManualHtmlPreview } from "./ManualHtmlPreview"
@@ -253,8 +254,10 @@ export function PreviewPanel({ sessionId, artifacts, activeIndex, modeControlled
   const [headerToolsHost, setHeaderToolsHost] = useState<HTMLDivElement | null>(null)
 
   const client = useBladeClient()
+  const subscribeCatalog = useCallback((listener: () => void) => client.plugins.subscribeCatalog(listener), [client])
+  const catalogScope = useSyncExternalStore(subscribeCatalog, () => client.plugins.getCatalogScope())
   const catalog = useSyncExternalStore(
-    useCallback((listener) => client.plugins.subscribeCatalog(listener), [client]),
+    subscribeCatalog,
     useCallback(() => client.plugins.getCatalogSnapshot(), [client]),
   )
   const active = artifacts[activeIndex]
@@ -262,10 +265,11 @@ export function PreviewPanel({ sessionId, artifacts, activeIndex, modeControlled
   const fileSessionId = sessionFile?.sessionId
   const filePath = sessionFile?.path
   useEffect(() => {
-    if (fileSessionId && filePath && !catalog) {
+    if (fileSessionId && filePath && !catalog && catalogScope === client.plugins.getCatalogScope()) {
       void client.plugins.ensureCatalog().catch(() => {})
     }
-  }, [client, catalog, fileSessionId, filePath])
+  }, [client, catalog, catalogScope, fileSessionId, filePath])
+  const unavailablePackages = useMemo(() => catalog?.filter(item => item.file_openers_known === false).map(item => item.name), [catalog])
   const openingOptions = useMemo(() => fileSessionId && filePath
     ? matchingFileOpeners(catalog, fileExtension(filePath) ? filePath : active?.title ?? filePath) : [], [catalog, fileSessionId, filePath, active?.title])
   const activeArtifactId = active ? getArtifactId(active) : null
@@ -418,11 +422,11 @@ export function PreviewPanel({ sessionId, artifacts, activeIndex, modeControlled
           <div className="h-full overflow-auto">
             {active ? (
               <ChunkErrorBoundary label="预览">
-                <Suspense fallback={preview}>
-                  {sessionFile && openingOptions.length ? (
-                    <LazyFileOpenerPreview key={`${sessionFile.sessionId}:${sessionFile.path}`} file={sessionFile} options={openingOptions}>
+                <Suspense fallback={<PreviewLoading />}>
+                  {sessionFile ? (
+                    <FileOpenerSurface key={`${catalogScope}:${sessionFile.sessionId}:${sessionFile.path}`} partial={client.plugins.isCatalogPartial()} unavailablePackages={unavailablePackages} file={sessionFile} options={openingOptions}>
                       {preview}
-                    </LazyFileOpenerPreview>
+                    </FileOpenerSurface>
                   ) : preview}
                 </Suspense>
               </ChunkErrorBoundary>

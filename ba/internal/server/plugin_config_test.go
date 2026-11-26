@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 	"github.com/blade-hq/blade-agent/ba/internal/pluginhost"
 	bladeauth "github.com/blade-hq/blade-oauth/sdk/go"
 )
@@ -190,5 +191,25 @@ func TestPluginCatalogBindsFreshAccountPackagesToOrganization(t *testing.T) {
 	var org, root string
 	if err := db.QueryRow(`SELECT org_id,package_root FROM plugin_installation WHERE owner_id='alice'`).Scan(&org, &root); err != nil || org != "org" || root != "/prepared" {
 		t.Fatal("fresh Host package was not published to the verified organization", org, root, err)
+	}
+}
+
+func TestBundledCatalogNeedsNoAccountStore(t *testing.T) {
+	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"complete": false, "plugins": []map[string]any{{"name": "official-doc-proofread"}}})
+	}))
+	defer python.Close()
+	h := &pluginConfigHandler{python: python.URL,
+		builtinPackages: sessionmcp.BuiltinPackages{"official-doc-proofread": {}},
+		identity:        func(context.Context, *http.Request) (string, *bladeauth.Claims, error) { return "alice", nil, nil },
+		organization: func(context.Context, *http.Request) (string, error) {
+			t.Fatal("local-only catalog contacted the organization service")
+			return "", nil
+		},
+	}
+	w := httptest.NewRecorder()
+	h.catalog(w, httptest.NewRequest("GET", "/api/plugins/catalog", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"auth_status":"ready"`) || !strings.Contains(w.Body.String(), `"complete":false`) {
+		t.Fatal(w.Code, w.Body)
 	}
 }

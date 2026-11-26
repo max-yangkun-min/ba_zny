@@ -149,6 +149,7 @@ def test_catalog_route_returns_plugins_with_exactly_the_locked_shape(monkeypatch
     response = client.get("/api/plugins/catalog")
 
     assert response.status_code == 200
+    assert response.json()["complete"] is True
     plugins = response.json()["plugins"]
     assert [entry["name"] for entry in plugins] == sorted(entry["name"] for entry in plugins)
     entry = next(item for item in plugins if item["name"] == "crm-a")
@@ -162,10 +163,10 @@ def test_catalog_route_returns_plugins_with_exactly_the_locked_shape(monkeypatch
         "file_openers": [],
         "default_enabled": False,
     }
-    assert {item["name"] for item in plugins} == {"crm-a"}
+    assert {item["name"] for item in plugins} == {"crm-a", "official-doc-proofread"}
 
 
-def test_catalog_route_maps_a_hub_outage_to_503(monkeypatch, tmp_path):
+def test_catalog_route_serves_bundled_plugins_during_outage(monkeypatch, tmp_path):
     hub = Hub({}, fail_installed=True)
     engine = _Engine({}, SimpleNamespace(plugin_catalog=catalog_for(tmp_path, hub)))
     _token(monkeypatch, "pat")
@@ -173,11 +174,12 @@ def test_catalog_route_maps_a_hub_outage_to_503(monkeypatch, tmp_path):
 
     response = client.get("/api/plugins/catalog")
 
-    assert response.status_code == 503
-    assert response.json()["detail"] == "插件商店暂不可用，请重试"
+    assert response.status_code == 200
+    assert response.json()["complete"] is False
+    assert [item["name"] for item in response.json()["plugins"]] == ["official-doc-proofread"]
 
 
-def test_catalog_route_without_a_registry_token_returns_an_empty_list(monkeypatch, tmp_path):
+def test_catalog_route_without_a_registry_token_offers_bundled_plugin(monkeypatch, tmp_path):
     def explode(token: str) -> Hub:
         raise AssertionError("没有 registry token 时不得联系 Hub")
 
@@ -192,7 +194,8 @@ def test_catalog_route_without_a_registry_token_returns_an_empty_list(monkeypatc
     response = client.get("/api/plugins/catalog")
 
     assert response.status_code == 200
-    assert response.json()["plugins"] == []
+    assert response.json()["complete"] is False
+    assert [item["name"] for item in response.json()["plugins"]] == ["official-doc-proofread"]
 
 
 def test_icon_route_serves_bytes_and_hides_missing_icons(monkeypatch, tmp_path):
@@ -232,3 +235,17 @@ def test_package_route_authorizes_installation_and_prepares_cache(monkeypatch, t
     assert response.status_code == 200
     assert Path(response.json()["package"]).joinpath("plugin.json").is_file()
     assert client.get("/api/internal/plugin-config/package?name=ghost").status_code == 503
+
+
+def test_catalog_returns_local_openers_before_gateway_times_out(monkeypatch, tmp_path):
+    async def stalled_token(auth):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(resources, "_registry_token", stalled_token)
+    monkeypatch.setattr(resources, "_CATALOG_STORE_BUDGET", 0.01)
+    catalog = catalog_for(tmp_path, Hub({}))
+    engine = _Engine({}, SimpleNamespace(plugin_catalog=catalog))
+    response = _client(engine, monkeypatch, user_id="member").get("/api/plugins/catalog")
+    assert response.status_code == 200
+    assert response.json()["complete"] is False
+    assert [item["name"] for item in response.json()["plugins"]] == ["official-doc-proofread"]

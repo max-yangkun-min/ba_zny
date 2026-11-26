@@ -15,6 +15,8 @@ vi.hoisted(() => {
 })
 const state = vi.hoisted(() => ({
   catalog: undefined as unknown[] | undefined,
+  partial: false,
+  scope: 0,
   listeners: new Set<() => void>(),
   ensureCatalog: vi.fn(),
   pushArtifact: vi.fn(),
@@ -22,6 +24,8 @@ const state = vi.hoisted(() => ({
 }))
 vi.mock("@/agent", () => {
   const client = { sessions: state.sessions, plugins: {
+    getCatalogScope: () => state.scope,
+    isCatalogPartial: () => state.partial,
     getCatalogSnapshot: () => state.catalog,
     subscribeCatalog: (listener: () => void) => { state.listeners.add(listener); return () => state.listeners.delete(listener) },
     ensureCatalog: state.ensureCatalog,
@@ -53,9 +57,11 @@ vi.mock("@blade-hq/ui/composites/select", () => ({
 let root: Root
 let node: HTMLDivElement
 beforeEach(() => {
+  state.partial = false
+  state.scope = 0
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   localStorage.clear()
-  state.sessions.listSessionPlugins.mockResolvedValue({ plugins: [{ name: "demo", active: true }] })
+  state.sessions.listSessionPlugins.mockResolvedValue({ plugins: [{ name: "demo", active: true, status: "valid" }] })
   state.sessions.openFileOpener.mockResolvedValue({ html: "app", file: { path: "目录/通知.docx", revision: "first" } })
   state.sessions.openFileOpener.mockClear()
   state.catalog = undefined
@@ -152,4 +158,45 @@ it.each(["card", "tree"])("opens the package default from the %s entry without s
   await act(async () => { root.render(<PreviewPanel sessionId="s1" activeIndex={0} artifacts={[target!]} />) })
   expect(node.textContent).toContain("应用内容")
   expect(state.sessions.openFileOpener).toHaveBeenCalledWith("s1", { plugin: "demo", opener: "edit", path: "目录/通知.docx" }, expect.anything())
+})
+
+it("retains an open store editor and its draft only while the directory is incomplete", async () => {
+  state.catalog = [{ installed: true, name: "demo", file_openers: [{ id: "edit", label: "编辑", extensions: [".docx"] }] }]
+  await show()
+  const select = node.querySelector("select")!
+  await act(async () => {
+    select.value = JSON.stringify(["demo", "edit"])
+    select.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  const app = Array.from(node.querySelectorAll("p")).find(p => p.textContent === "应用内容")!
+  expect(app).toBeTruthy()
+  app.dataset.draft = "未保存"
+  const refresh = async (partial: boolean) => act(async () => {
+    state.partial = partial
+    state.catalog = []
+    for (const listener of state.listeners) listener()
+  })
+  await refresh(true)
+  expect(app.isConnected).toBe(true)
+  expect(app.dataset.draft).toBe("未保存")
+  await act(async () => {
+    state.partial = false
+    state.catalog = [{ installed: true, name: "demo", file_openers: [], file_openers_known: false }]
+    for (const listener of state.listeners) listener()
+  })
+  expect(app.isConnected).toBe(true)
+  expect(app.dataset.draft).toBe("未保存")
+  await refresh(false)
+  expect(app.isConnected).toBe(false)
+  expect(state.sessions.openFileOpener).toHaveBeenCalledOnce()
+})
+
+it("requests the new service directory when the old service was still loading", async () => {
+  await show()
+  expect(state.ensureCatalog).toHaveBeenCalledOnce()
+  await act(async () => {
+    state.scope++
+    for (const listener of state.listeners) listener()
+  })
+  expect(state.ensureCatalog).toHaveBeenCalledTimes(2)
 })

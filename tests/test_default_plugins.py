@@ -128,7 +128,10 @@ async def test_real_activation_projects_skills_and_persists_failures(tmp_path, m
     index.create("seed", "seed", user_id="alice")
     payload = package_bytes(metadata={"default_enabled": True}, **{"skills/proof/SKILL.md": "# Proof\nReview a document."})
 
+    preparing = asyncio.Event()
+
     async def prepare(*_args):
+        preparing.set()
         if outcome == "failed":
             raise OSError("plugin unavailable")
         if outcome == "timeout":
@@ -157,7 +160,14 @@ async def test_real_activation_projects_skills_and_persists_failures(tmp_path, m
         assert threading.get_ident() != loop_thread
         return original_get(*args)
     monkeypatch.setattr(ResourceStore, "get", off_loop_get)
-    monkeypatch.setattr(default_plugins, "DEFAULT_PLUGIN_TIMEOUT", 0.1 if outcome == "timeout" else 10)
+    if outcome == "timeout":
+        wait = asyncio.wait
+
+        async def expire_during_prepare(tasks, *, timeout):
+            await asyncio.wait_for(preparing.wait(), timeout=timeout)
+            return await wait(tasks, timeout=0)
+
+        monkeypatch.setattr(default_plugins.asyncio, "wait", expire_during_prepare)
     sql_engine = index._sessionmaker.kw["bind"]
     def off_loop_sql(*_args):
         assert threading.get_ident() != loop_thread
@@ -308,3 +318,11 @@ async def test_slow_cold_discovery_does_not_delay_cached_activation(mirror, monk
     await asyncio.gather(*default_plugins._pending_defaults, return_exceptions=True)
     assert warm_started.is_set()
     resources.set_plugin_active.assert_awaited_once()
+
+
+def test_store_default_cannot_override_bundled_proofreader(mirror):
+    name = "official-doc-proofread"
+    mirror(name, enabled=True)
+    assert default_plugins.read_default_plugins(Path("unused"), "alice") == ([], False)
+    selected, _ = default_plugins.read_default_plugins(Path("unused"), "alice", frozenset({name}))
+    assert [(item.name, root.parent.name) for item, root in selected] == [(name, "plugins")]

@@ -13,7 +13,7 @@ import (
 )
 
 func TestBuiltinKnowledgeConfigDoesNotContactStore(t *testing.T) {
-	h := &pluginConfigHandler{builtinKnowledgeRoot: "../../../builtin/plugins/knowledge-library", python: "http://store.invalid"}
+	h := &pluginConfigHandler{builtinPackages: sessionmcp.BuiltinPackages{"knowledge-library": {Root: "../../../builtin/plugins/knowledge-library"}}, python: "http://store.invalid"}
 	root, err := h.packageFor(httptest.NewRequest(http.MethodPost, "/", nil), "knowledge-library")
 	if err != nil {
 		t.Fatal(err)

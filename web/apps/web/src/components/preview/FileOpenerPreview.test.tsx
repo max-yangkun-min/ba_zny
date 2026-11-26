@@ -4,7 +4,11 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { BladeApiError } from "@blade-hq/agent-client"
 import type { McpAppFrameProps } from "@blade-hq/agent-react/internal"
-import { FileOpenerPreview } from "./FileOpenerPreview"
+import { FileOpenerSurface as FileOpenerPreview } from "./FileOpenerSurface"
+
+vi.mock("./preview-loaders", async () => ({
+  LazyFileOpenerPreview: (await import("./FileOpenerPreview")).FileOpenerPreview,
+}))
 import { matchingFileOpeners, preferredFileOpener } from "./file-openers"
 
 const state = vi.hoisted(() => ({
@@ -12,6 +16,7 @@ const state = vi.hoisted(() => ({
   frame: {} as McpAppFrameProps,
   mountFrame: vi.fn(),
   unmountFrame: vi.fn(),
+  deferHandshake: false,
   addContext: vi.fn(),
   notifyChanged: vi.fn(),
   sessionId: "s1",
@@ -23,7 +28,15 @@ vi.mock("@/agent", () => {
 vi.mock("@/agent/runtime/session-effects", () => ({ notifyWorkspaceFilesChanged: state.notifyChanged }))
 vi.mock("@blade-hq/agent-react/internal", () => ({
   composerChannels: { addPendingContext: state.addContext },
-  McpAppFrame: (props: McpAppFrameProps) => { useEffect(() => { state.mountFrame(); return state.unmountFrame }, []); state.frame = props; return <p>应用内容</p> },
+  McpAppFrame: (props: McpAppFrameProps) => {
+    state.frame = props
+    useEffect(() => {
+      state.mountFrame()
+      if (!state.deferHandshake) state.frame.onReady?.({} as never)
+      return state.unmountFrame
+    }, [])
+    return <p>应用内容</p>
+  },
 }))
 vi.mock("@blade-hq/ui/composites/select", () => ({
   Select: ({ value, disabled, onValueChange, children }: { value: string; disabled: boolean; onValueChange: (value: string) => void; children: ReactNode }) => <select aria-label="打开方式" value={value} disabled={disabled} onChange={(event) => onValueChange(event.target.value)}>{children}</select>,
@@ -39,12 +52,13 @@ const opened = { token: "token", html: "<p>app</p>", resourceMeta: {}, appToolNa
 let root: Root
 let node: HTMLDivElement
 beforeEach(() => {
+  state.deferHandshake = false
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   vi.resetAllMocks()
   localStorage.clear()
   state.sessionId = "s1"
   state.sessions.listSessionPlugins.mockResolvedValue({ plugins: [] })
-  state.sessions.setSessionPluginActivation.mockResolvedValue({})
+  state.sessions.setSessionPluginActivation.mockResolvedValue({ plugin: { active: true, status: "valid" } })
   state.sessions.openFileOpener.mockResolvedValue(opened)
   state.sessions.callFileOpener.mockImplementation(async (_session, body) => ({ response: { content: [] }, ...(body.file === "save" || body.file === "read" ? { file: { revision: body.file === "save" ? "saved" : "first" } } : {}) }))
   node = document.createElement("div")
@@ -95,8 +109,16 @@ it("activation failures stay in preview and do not open the application", async 
   expect(state.sessions.openFileOpener).not.toHaveBeenCalled()
 })
 
+it("opens an active store plugin when its installation catalog is unavailable", async () => {
+  state.sessions.listSessionPlugins.mockResolvedValue({ plugins: [{ name: "demo", active: true, installed: null, status: "error" }] })
+  await mount()
+  await choose()
+  expect(state.sessions.setSessionPluginActivation).not.toHaveBeenCalled()
+  expect(state.sessions.openFileOpener).toHaveBeenCalledOnce()
+})
+
 it("uses current revisions for saves, updates tool input, and reports conflicts", async () => {
-  state.sessions.listSessionPlugins.mockResolvedValue({ plugins: [{ name: "demo", active: true }] })
+  state.sessions.listSessionPlugins.mockResolvedValue({ plugins: [{ name: "demo", active: true, status: "valid" }] })
   await mount()
   await choose()
   expect(state.sessions.setSessionPluginActivation).not.toHaveBeenCalled()
@@ -149,7 +171,8 @@ it("requires a successful read before saving", async () => {
   expect(state.sessions.callFileOpener).not.toHaveBeenCalled()
   state.sessions.callFileOpener.mockResolvedValueOnce({ response: { isError: true }, file: { revision: "failed" } })
   await act(async () => { await call("read", 2) })
-  await act(async () => { await expect(call("save", 3)).rejects.toThrow("请先加载") })
+  expect(node.textContent).toContain("原有预览")
+  expect(state.sessions.callFileOpener).toHaveBeenCalledOnce()
 })
 
 it("keeps the draft baseline through external notifications until a successful read", async () => {
@@ -229,7 +252,7 @@ it("returns to preview with a notice when the selected opener is removed", async
   await mount()
   await choose()
   await act(async () => {
-    root.render(<FileOpenerPreview file={{ sessionId: "s1", path: target.content }} options={[]}><p>原有预览</p></FileOpenerPreview>)
+    root.render(<FileOpenerPreview file={{ sessionId: "s1", path: target.content }} options={[{ ...options[0]!, key: "other" }]}><p>原有预览</p></FileOpenerPreview>)
   })
   expect(state.unmountFrame).toHaveBeenCalledTimes(1)
   expect(node.textContent).toContain("原有预览")
@@ -312,4 +335,116 @@ it.each(["activation", "open"])("returns to preview with a notice when default %
   expect(node.textContent).toContain("原有预览")
   expect(node.querySelector('[role="alert"]')?.textContent).toBe("打开失败，请稍后重试")
   if (stage === "activation") expect(state.sessions.openFileOpener).not.toHaveBeenCalled()
+})
+
+it("acknowledges the saved revision to the editor", async () => {
+  await mount()
+  await choose()
+  await act(async () => { await call("read", 1) })
+  let result: unknown
+  await act(async () => { result = await call("save", 2) })
+  expect(result).toMatchObject({ _meta: { "cn.com.bladeai.agent/saved-file": { revision: "saved" } } })
+})
+it("renews and saves when AbortSignal has no throwIfAborted method", async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "throwIfAborted")
+  Object.defineProperty(AbortSignal.prototype, "throwIfAborted", { configurable: true, value: undefined })
+  try {
+    await mount()
+    await choose()
+    await act(async () => { await call("read", 1) })
+    state.sessions.openFileOpener.mockResolvedValue({ ...opened, token: "renewed" })
+    state.sessions.callFileOpener.mockRejectedValueOnce(expiredToken())
+    await act(async () => { await call("save", 2) })
+    expect(state.sessions.callFileOpener).toHaveBeenLastCalledWith("s1", expect.objectContaining({ token: "renewed", base_revision: "first" }), expect.anything())
+    expect(state.mountFrame).toHaveBeenCalledTimes(1)
+  } finally {
+    if (descriptor) Object.defineProperty(AbortSignal.prototype, "throwIfAborted", descriptor)
+    else Reflect.deleteProperty(AbortSignal.prototype, "throwIfAborted")
+  }
+})
+
+it("keeps the same document while the directory, instance and first tool calls arrive", async () => {
+  vi.useFakeTimers()
+  try {
+    const render = async (available: typeof options) => {
+      await act(async () => { root.render(<FileOpenerPreview file={{ sessionId: "s1", path: target.content }} options={available}><p id="doc">正文</p></FileOpenerPreview>) })
+    }
+    await render([])
+    const documentNode = node.querySelector("#doc")
+    await render(options)
+    let finishOpen!: (value: typeof opened) => void
+    state.sessions.openFileOpener.mockImplementationOnce(() => new Promise(resolve => { finishOpen = resolve }))
+    await choose()
+    expect(node.querySelector("#doc")).toBe(documentNode)
+    await act(async () => { finishOpen(opened) })
+    let finishRead!: (value: object) => void
+    state.sessions.callFileOpener.mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve }))
+    let read: ReturnType<typeof call>
+    await act(async () => { read = call("read", 1) })
+    await act(async () => { vi.advanceTimersByTime(2000) })
+    expect(node.querySelector("#doc")).toBe(documentNode)
+    await act(async () => { finishRead({ response: {}, file: { revision: "one" } }); await read })
+    await act(async () => { vi.advanceTimersByTime(150) })
+    expect(node.querySelector("#doc")).toBeNull()
+    expect(state.mountFrame).toHaveBeenCalledOnce()
+    expect(state.sessions.openFileOpener).toHaveBeenCalledOnce()
+  } finally { vi.useRealTimers() }
+})
+
+it("shows an initialized app that needs no tool call", async () => {
+  vi.useFakeTimers()
+  try {
+    await mount()
+    await choose()
+    await act(async () => { vi.advanceTimersByTime(1499) })
+    expect(node.textContent).toContain("原有预览")
+    await act(async () => { vi.advanceTimersByTime(1) })
+    expect(node.textContent).not.toContain("原有预览")
+    expect(state.mountFrame).toHaveBeenCalledOnce()
+  } finally { vi.useRealTimers() }
+})
+
+it("keeps the document and lets the user retry a failed app handshake", async () => {
+  await mount()
+  const doc = node.querySelector("p")
+  await choose()
+  await act(async () => { state.frame.onLoadError?.() })
+  expect(node.querySelector('[role="alert"]')?.textContent).toContain("打开失败")
+  expect(doc?.isConnected).toBe(true)
+  await choose()
+  expect(state.mountFrame).toHaveBeenCalledTimes(2)
+})
+
+it("retains the document when a successful read precedes the handshake", async () => {
+  vi.useFakeTimers()
+  try {
+    state.deferHandshake = true
+    await mount()
+    await choose()
+    await act(async () => { await call("read", 1) })
+    await act(async () => { vi.advanceTimersByTime(2000) })
+    expect(node.textContent).toContain("原有预览")
+    await act(async () => { state.frame.onReady?.({} as never) })
+    await act(async () => { vi.advanceTimersByTime(150) })
+    expect(node.textContent).not.toContain("原有预览")
+  } finally { vi.useRealTimers() }
+})
+
+it("keeps ordinary Word content after a subsequent preview chunk fails", async () => {
+  vi.useFakeTimers()
+  try {
+    state.sessions.openFileOpener.mockResolvedValue({ ...opened, resourceMeta: { ui: { waitForInitialSize: true } } })
+    await mount()
+    await choose()
+    await act(async () => { await call("read", 1) })
+    await act(async () => { vi.advanceTimersByTime(2000) })
+    expect(node.textContent).toContain("原有预览")
+    state.sessions.callFileOpener.mockResolvedValueOnce({ response: { isError: true } })
+    await act(async () => {
+      await state.frame.callTool!({ name: "preview_document", arguments: { offset: 262144 } }, { mcpReq: { id: 2, signal: new AbortController().signal } } as never)
+    })
+    await act(async () => { vi.advanceTimersByTime(2000) })
+    expect(node.textContent).toContain("原有预览")
+    expect(node.textContent).toContain("读取失败")
+  } finally { vi.useRealTimers() }
 })

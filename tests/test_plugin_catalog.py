@@ -113,7 +113,7 @@ async def test_catalog_lists_installed_plugins_with_display_metadata(tmp_path):
     listed = {entry.name: entry for entry in entries}
 
     assert [entry.name for entry in entries] == sorted(listed)
-    assert set(listed) == set(packages)
+    assert set(listed) == set(packages) | {"official-doc-proofread"}
 
     assert listed["crm-a"].display_name == "客户系统"
     assert listed["crm-a"].icon == digest_of(packages["crm-a"])
@@ -122,7 +122,7 @@ async def test_catalog_lists_installed_plugins_with_display_metadata(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_catalog_without_a_registry_token_lists_nothing_and_never_calls_the_hub(tmp_path):
+async def test_catalog_without_a_registry_token_only_lists_bundled_plugins(tmp_path):
     def explode(token: str) -> Hub:
         pytest.fail("没有 registry token 时不得联系 Hub")
 
@@ -131,7 +131,9 @@ async def test_catalog_without_a_registry_token_lists_nothing_and_never_calls_th
         client_factory=explode,
     )
 
-    assert await catalog.list_for_user("ba-user", token=None) == []
+    entries = await catalog.list_for_user("ba-user", token=None)
+    assert [entry.name for entry in entries] == ["official-doc-proofread"]
+    assert not entries[0].default_enabled and not entries[0].file_openers[0].get("default")
 
 
 @pytest.mark.asyncio
@@ -142,18 +144,20 @@ async def test_one_broken_package_only_degrades_itself(tmp_path):
         ),
         "broken": b"not a zip at all",
     })
-    entries = await catalog_for(tmp_path, hub).list_for_user("ba-user", token="pat")
+    entries, complete = await catalog_for(tmp_path, hub).snapshot_for_user("ba-user", token="pat")
+    assert complete
     listed = {entry.name: entry for entry in entries}
 
     assert listed["good"].display_name == "好的" and listed["good"].icon
+    assert listed["broken"].as_dict()["file_openers_known"] is False
     assert listed["broken"].display_name is None and listed["broken"].icon is None
 
 
 @pytest.mark.asyncio
-async def test_catalog_maps_a_hub_outage_instead_of_lying(tmp_path):
+async def test_catalog_still_offers_bundled_plugins_on_hub_outage(tmp_path):
     hub = Hub({}, fail_installed=True)
-    with pytest.raises(HubError):
-        await catalog_for(tmp_path, hub).list_for_user("ba-user", token="pat")
+    entries = await catalog_for(tmp_path, hub).list_for_user("ba-user", token="pat")
+    assert [entry.name for entry in entries] == ["official-doc-proofread"]
 
 
 @pytest.mark.asyncio
@@ -268,7 +272,7 @@ async def test_account_publication_failure_is_retryable_without_false_success(tm
         await catalog.list_for_user("alice", token="token")
     assert hub.downloads == []
     entries = await catalog.list_for_user("alice", token="token")
-    assert [entry.name for entry in entries] == ["demo"]
+    assert [entry.name for entry in entries] == ["demo", "official-doc-proofread"]
     assert publish.await_count == 2
     assert hub.downloads == ["demo"]
 
@@ -286,4 +290,74 @@ async def test_catalog_exposes_file_openers_without_activation(tmp_path):
 async def test_catalog_exposes_default_enabled(tmp_path):
     hub = Hub({"proof": package_bytes("proof", metadata={"default_enabled": True}), "plain": package_bytes("plain")})
     entries = await catalog_for(tmp_path, hub).list_for_user("ba-user", token="pat")
-    assert {entry.name: entry.as_dict()["default_enabled"] for entry in entries} == {"plain": False, "proof": True}
+    assert {entry.name: entry.as_dict()["default_enabled"] for entry in entries} == {"plain": False, "proof": True, "official-doc-proofread": False}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["missing", "outage", "installed"])
+async def test_bundled_plugin_never_publishes_a_partial_store_catalog(tmp_path, mode):
+    from unittest.mock import Mock, AsyncMock
+
+    name = "official-doc-proofread"
+    hub = Hub({name: package_bytes(name, metadata={"default_enabled": True})}, fail_installed=mode == "outage")
+    publisher = Mock(installed=AsyncMock(), package=AsyncMock())
+    catalog = PluginCatalog(cache_root_for=lambda _: tmp_path, client_factory=lambda _: hub, publisher=publisher)
+    result = await catalog.list_for_user("alice", token=None if mode == "missing" else "token")
+    assert [p.name for p in result] == [name]
+    assert result[0].file_openers[0]["id"] == "proofread" and not result[0].default_enabled
+    assert not hub.downloads
+    publisher.package.assert_not_awaited()
+    if mode == "installed":
+        publisher.installed.assert_awaited_once_with("user:alice", [item for item in await hub.installed() if item.kind == "plugins"])
+    else:
+        publisher.installed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_image_metadata_read_once_outside_event_loop(tmp_path, monkeypatch):
+    import threading
+    from blade_agent.host.resources import plugin_catalog
+
+    loop = threading.get_ident()
+    reads = []
+    read_display = plugin_catalog._read_display
+
+    def tracked(package):
+        assert threading.get_ident() != loop
+        reads.append(package.name)
+        return read_display(package)
+
+    monkeypatch.setattr(plugin_catalog, "_read_display", tracked)
+    PluginCatalog._builtin_entries.cache_clear()
+    try:
+        catalog = catalog_for(tmp_path, Hub({}))
+        await catalog.list_for_user("alice", token=None)
+        await catalog.list_for_user("bob", token=None)
+        assert reads == ["official-doc-proofread"]
+    finally:
+        PluginCatalog._builtin_entries.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_failed_updated_package_download_preserves_uncertainty_for_only_that_plugin(tmp_path, monkeypatch):
+    opener = {"id": "edit", "label": "编辑", "extensions": [".csv"], "server": "csv", "resource": "ui://csv/edit"}
+    hub = Hub({"csv": package_bytes("csv", metadata={"file_openers": [opener]})})
+    catalog = catalog_for(tmp_path, hub)
+    previous, complete = await catalog.snapshot_for_user("alice", token="pat")
+    assert complete and next(p for p in previous if p.name == "csv").file_openers
+
+    hub.packages["csv"] = package_bytes("csv", metadata={"display_name": "新版"})
+    download = hub.download
+
+    async def unavailable(*args):
+        raise HubError("下载失败")
+
+    monkeypatch.setattr(hub, "download", unavailable)
+    entries, complete = await catalog.snapshot_for_user("alice", token="pat")
+    assert complete
+    assert {entry.name: entry.file_openers_known for entry in entries} == {"csv": False, "official-doc-proofread": True}
+
+    monkeypatch.setattr(hub, "download", download)
+    entries, complete = await catalog.snapshot_for_user("alice", token="pat")
+    updated = next(entry for entry in entries if entry.name == "csv")
+    assert complete and updated.file_openers_known and not updated.file_openers

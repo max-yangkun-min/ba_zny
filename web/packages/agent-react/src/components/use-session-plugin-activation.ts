@@ -6,7 +6,7 @@ import type {
   SessionPluginActivation,
   SessionPluginConfigState,
 } from "@blade-hq/agent-client/internal"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import type { ConfiguringPlugin } from "./PluginConnectorList"
 import {
   mergeConnectorItems,
@@ -14,6 +14,8 @@ import {
 } from "./plugin-connector"
 
 export interface UseSessionPluginActivationResult {
+  catalog: PluginCatalogEntry[] | null
+  catalogScope: number
   items: PluginConnectorItem[]
   loading: boolean
   /** 插件列表本身读不到（Hub 不可用等），已有选择仍然可取消。 */
@@ -56,7 +58,9 @@ export function useSessionPluginActivation({
   onChange?: (plugin: SessionPluginActivation) => void
 }): UseSessionPluginActivationResult {
   const [plugins, setPlugins] = useState<SessionPlugin[]>([])
-  const [catalog, setCatalog] = useState<PluginCatalogEntry[] | null>(null)
+  const subscribe = useCallback((listener: () => void) => client.plugins.subscribeCatalog(listener), [client])
+  const catalog = useSyncExternalStore(subscribe, () => client.plugins.getCatalogSnapshot()) ?? null
+  const catalogScope = useSyncExternalStore(subscribe, () => client.plugins.getCatalogScope())
   const [loading, setLoading] = useState(false)
   const [listError, setListError] = useState(false)
   const [mutationError, setMutationError] = useState(false)
@@ -109,7 +113,6 @@ export function useSessionPluginActivation({
   useEffect(() => {
     alive.current = true
     setPlugins([])
-    setCatalog(null)
     setLoading(false)
     setListError(false)
     setMutationError(false)
@@ -125,7 +128,7 @@ export function useSessionPluginActivation({
       generation.current++
       request.current?.abort()
     }
-  }, [client])
+  }, [client, catalogScope])
 
   const load = useCallback(async () => {
     if (!alive.current) return
@@ -166,16 +169,16 @@ export function useSessionPluginActivation({
 
   const loadCatalog = useCallback(async () => {
     try {
-      const { plugins: entries } = await client.plugins.catalog()
-      if (alive.current) setCatalog(entries)
+      await client.plugins.catalog()
     } catch {
     }
   }, [client])
 
   const reload = useCallback(() => {
+    if (catalogScope !== client.plugins.getCatalogScope()) return
     void load()
     void loadCatalog()
-  }, [load, loadCatalog])
+  }, [client, catalogScope, load, loadCatalog])
 
   const abandon = useCallback((name: string) => {
     setDesired(name, null)
@@ -328,7 +331,7 @@ export function useSessionPluginActivation({
   }, [abandon, configuring, load])
 
   return {
-    items,
+    catalog, catalogScope, items,
     loading,
     listError,
     mutationError,

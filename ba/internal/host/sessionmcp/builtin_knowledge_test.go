@@ -24,7 +24,7 @@ func TestBuiltinKnowledgeIsAvailableWithoutInstallationAndKeepsOwnership(t *test
 			t.Fatal(err)
 		}
 	}
-	s := &Store{DB: db, BuiltinKnowledgeRoot: "../../../../builtin/plugins/knowledge-library", BuiltinKnowledgeDigest: "v1"}
+	s := &Store{DB: db, BuiltinPackages: BuiltinPackages{"knowledge-library": {Root: "../../../../builtin/plugins/knowledge-library", Digest: "v1"}}}
 	ctx := context.Background()
 	for _, session := range []string{"owned", "user:alice"} {
 		id := Identity{UserID: "alice", SessionID: session}

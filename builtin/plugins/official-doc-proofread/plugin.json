@@ -1,0 +1,24 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "official-doc-proofread",
+  "version": "0.2.3",
+  "description": "校对公文中的错别字、用词、标点和日期，将建议写入 Word 批注，逐条采纳或忽略后保存。",
+  "extensions": {
+    "cn.com.bladeai.agent": {
+      "display_name": "公文校对",
+      "file_openers": [
+        {
+          "id": "proofread",
+          "label": "公文校对",
+          "extensions": [
+            ".docx"
+          ],
+          "server": "docx",
+          "resource": "ui://docx-demo/editor",
+          "default": false
+        }
+      ],
+      "default_enabled": false
+    }
+  }
+}

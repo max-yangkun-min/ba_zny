@@ -18,7 +18,7 @@ it("sends file opener calls through the authenticated client with encoded sessio
 
 it("observing the loaded directory makes no request and discards a previous identity's snapshot", async () => {
   const jsonFromInit = vi.fn(async () => ({ plugins: [{ name: "demo", file_openers: [] }] }))
-  const client = { token: "first", jsonFromInit }
+  const client = { options: { baseUrl: "https://blade.test" }, token: "first", jsonFromInit }
   const resource = new PluginsResource(client as unknown as BladeClient)
   const changed = vi.fn()
   const off = resource.subscribeCatalog(changed)
@@ -35,7 +35,7 @@ it("observing the loaded directory makes no request and discards a previous iden
 it("loads a missing directory once on demand and shares requests with existing catalog consumers", async () => {
   let resolve!: (value: { plugins: [] }) => void
   const jsonFromInit = vi.fn(() => new Promise<{ plugins: [] }>((done) => { resolve = done }))
-  const resource = new PluginsResource({ token: "identity", jsonFromInit } as unknown as BladeClient)
+  const resource = new PluginsResource({ options: { baseUrl: "https://blade.test" }, token: "identity", jsonFromInit } as unknown as BladeClient)
   const existingConsumer = resource.catalog()
   const preview = resource.ensureCatalog()
   expect(jsonFromInit).toHaveBeenCalledOnce()
@@ -47,8 +47,47 @@ it("loads a missing directory once on demand and shares requests with existing c
 
 it("a failed directory request can be retried by the next preview", async () => {
   const jsonFromInit = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ plugins: [] })
-  const resource = new PluginsResource({ token: "identity", jsonFromInit } as unknown as BladeClient)
+  const resource = new PluginsResource({ options: { baseUrl: "https://blade.test" }, token: "identity", jsonFromInit } as unknown as BladeClient)
   await expect(resource.ensureCatalog()).rejects.toThrow("offline")
   expect(resource.getCatalogSnapshot()).toBeUndefined()
   await expect(resource.ensureCatalog()).resolves.toEqual({ plugins: [] })
+})
+
+it("invalidates snapshots and pending requests when a cookie client switches servers", async () => {
+  const replies: Array<(value: Response) => void> = []
+  const fetcher = vi.fn(() => new Promise<Response>((resolve) => replies.push(resolve)))
+  const client = new BladeClient({ baseUrl: "https://first.test", token: () => null, tokenStorage: "memory", fetchImpl: fetcher })
+  const reply = (name: string) => new Response(JSON.stringify({ plugins: [{ name }] }), { headers: { "Content-Type": "application/json" } })
+  const first = client.plugins.catalog()
+  client.setBaseUrl("https://second.test")
+  const second = client.plugins.ensureCatalog()
+  expect(fetcher).toHaveBeenCalledTimes(2)
+  replies[1]!(reply("second"))
+  await second
+  expect(client.plugins.getCatalogSnapshot()?.[0]?.name).toBe("second")
+  replies[0]!(reply("first"))
+  await first
+  expect(client.plugins.getCatalogSnapshot()?.[0]?.name).toBe("second")
+  client.setBaseUrl("https://third.test")
+  expect(client.plugins.getCatalogSnapshot()).toBeUndefined()
+  const third = client.plugins.ensureCatalog()
+  expect(fetcher).toHaveBeenCalledTimes(3)
+  replies[2]!(reply("third"))
+  await third
+  expect(client.plugins.getCatalogSnapshot()?.[0]?.name).toBe("third")
+})
+
+it("distinguishes a partial directory from confirmed removals", async () => {
+  const plugin = { name: "csv", installed: true, file_openers: [{ id: "table" }] }
+  const jsonFromInit = vi.fn().mockResolvedValueOnce({ plugins: [plugin] })
+    .mockResolvedValueOnce({ complete: false, plugins: [{ name: "official-doc-proofread" }] })
+    .mockResolvedValueOnce({ complete: true, plugins: [] })
+  const resource = new PluginsResource({ options: { baseUrl: "https://blade.test" }, token: "a", jsonFromInit } as unknown as BladeClient)
+  await resource.catalog()
+  await resource.catalog()
+  expect(resource.isCatalogPartial()).toBe(true)
+  expect(resource.getCatalogSnapshot()).not.toContainEqual(plugin)
+  await resource.catalog()
+  expect(resource.getCatalogSnapshot()).toEqual([])
+  expect(resource.isCatalogPartial()).toBe(false)
 })

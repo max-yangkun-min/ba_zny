@@ -1,4 +1,4 @@
-import type { BladeClient, PluginCatalogEntry, SessionPlugin } from "@blade-hq/agent-client/internal"
+import { BladeClient, type PluginCatalogEntry, type SessionPlugin } from "@blade-hq/agent-client/internal"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { ConnectorPanel } from "../src/components/ConnectorPanel"
@@ -13,11 +13,11 @@ const plugins: SessionPlugin[] = [
 ]
 
 function clientWith(overrides: Record<string, unknown>, catalogImpl?: () => Promise<{ plugins: PluginCatalogEntry[] }>) {
-  return {
-    sessions: { listSessionPlugins: vi.fn().mockResolvedValue({ plugins, sync_version: 1, sync_pending: false }), ...overrides },
-    plugins: { catalog: vi.fn(catalogImpl ?? (() => Promise.resolve({ plugins: catalog }))) },
-    connectors: { list: vi.fn().mockResolvedValue({ connectors: [] }), listForSession: vi.fn().mockResolvedValue({ connectors: [] }) },
-  } as unknown as BladeClient
+  const client = new BladeClient({ baseUrl: "https://first.test", tokenStorage: "memory" })
+  vi.spyOn(client, "jsonFromInit").mockImplementation(catalogImpl ?? (async () => ({ plugins: catalog })))
+  Object.assign(client.sessions, { listSessionPlugins: vi.fn().mockResolvedValue({ plugins, sync_version: 1, sync_pending: false }), ...overrides })
+  Object.assign(client.connectors, { list: vi.fn().mockResolvedValue({ connectors: [] }), listForSession: vi.fn().mockResolvedValue({ connectors: [] }) })
+  return client
 }
 
 describe("ConnectorPanel 首页（没有 sessionId）", () => {
@@ -168,4 +168,18 @@ it.each([null, "s1"])("待选及会话已启用连接器保留包图标（sessio
     fireEvent.click(await screen.findByRole("button", { name: "使用" }))
     await waitFor(() => expect(onPendingPluginsChange).toHaveBeenCalledWith([expect.objectContaining({ name: item.name, icon })]))
   }
+})
+
+it("mounted panel follows the current server and ignores late catalog responses", async () => {
+  let finish!: (value: { plugins: PluginCatalogEntry[] }) => void
+  const late = new Promise<{ plugins: PluginCatalogEntry[] }>(resolve => { finish = resolve })
+  const client = clientWith({}, vi.fn().mockResolvedValueOnce({ plugins: catalog })
+    .mockReturnValueOnce(late).mockResolvedValue({ plugins: [{ ...catalog[0], name: "second", display_name: "新服务" }] }))
+  render(<ConnectorPanel client={client} sessionId={null} pendingPlugins={[]} />)
+  await screen.findByRole("switch", { name: "示例登录 待选" })
+  const old = client.plugins.catalog()
+  act(() => client.setBaseUrl("https://second.test"))
+  await screen.findByRole("switch", { name: "新服务 待选" })
+  await act(async () => { finish({ plugins: catalog }); await old })
+  expect(screen.queryByRole("switch", { name: "示例登录 待选" })).toBeNull()
 })

@@ -25,6 +25,11 @@ func TestRuleStoreSQLite(t *testing.T) {
 	verifyRuleStore(t, db, false)
 }
 func TestRuleStorePostgres(t *testing.T) {
+	verifyRuleStore(t, openPostgresTestDB(t), true)
+}
+
+func openPostgresTestDB(t *testing.T) *sql.DB {
+	t.Helper()
 	endpoint := os.Getenv("BLADE_AGENT_TEST_PG_URL")
 	if endpoint == "" {
 		t.Skip("temporary PostgreSQL not configured")
@@ -34,16 +39,16 @@ func TestRuleStorePostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	admin := stdlib.OpenDB(*config)
-	defer admin.Close()
-	schema := fmt.Sprintf("connector_rules_%d", time.Now().UnixNano())
+	t.Cleanup(func() { admin.Close() })
+	schema := fmt.Sprintf("sessionmcp_%d", time.Now().UnixNano())
 	if _, err = admin.Exec("CREATE SCHEMA " + schema); err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Exec("DROP SCHEMA " + schema + " CASCADE")
+	t.Cleanup(func() { admin.Exec("DROP SCHEMA " + schema + " CASCADE") })
 	config.RuntimeParams["search_path"] = schema
 	db := stdlib.OpenDB(*config)
-	defer db.Close()
-	verifyRuleStore(t, db, true)
+	t.Cleanup(func() { db.Close() })
+	return db
 }
 func verifyRuleStore(t *testing.T, db *sql.DB, pg bool) {
 	t.Helper()

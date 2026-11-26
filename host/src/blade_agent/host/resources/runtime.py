@@ -34,6 +34,8 @@ from .plugin_errors import (
     PLUGIN_MCP_UNSUPPORTED_RUNTIME,
     PluginMCPUnsupportedRuntimeError,
 )
+from .fetch import read_manifest_bytes
+from .builtin_packages import builtin_packages, selectable_builtin_packages
 from .plugin_catalog import PluginCatalog
 from .plugin_config import (
     PluginConfigService,
@@ -99,9 +101,6 @@ _PUBLIC_PLUGIN_STATUS = {_PLUGIN_CONFIG_REQUIRED_STATUS: "required"}
 def _public_plugin_status(stored: str) -> str:
     return _PUBLIC_PLUGIN_STATUS.get(stored, stored)
 
-
-class InvalidPluginListError(HubError):
-    """An invalid remote identity is not a recoverable Hub outage."""
 
 async def _drain(fut: "asyncio.Future") -> bool:
     """等一个 future 真正结束,吞掉结果/异常;取消风暴中反复被打断也收敛。
@@ -182,14 +181,15 @@ class ResourceRuntime:
         """Restore current authorization in the existing background sync, without rebuilding user projections."""
         if self._go_plugins is None:
             return
-        store = self.store_for(session_id)
+        store = await asyncio.to_thread(self.store_for, session_id)
         for item in items:
             ResourceStore.validate_resource_name("plugins", item.name)
         await self._go_plugins.installed(session_id, items)
         selected = await asyncio.to_thread(self.selected_plugins, session_id)
+        bundled = await asyncio.to_thread(builtin_packages)
         failed = False
         for item in items:
-            if item.name not in selected:
+            if item.name in bundled or item.name not in selected:
                 continue
             try:
                 package = await asyncio.to_thread(store.cached, "plugins", item.name, item.digest)
@@ -256,12 +256,11 @@ class ResourceRuntime:
             raise HubError("请先登录插件商店")
         items = [item for item in await self.sync._client_factory(token).installed()
                  if item.kind == "plugins"]
-        store = self.store_for(session_id)
         try:
             for item in items:
-                store.dir("plugins", item.name)
+                ResourceStore.validate_resource_name("plugins", item.name)
         except PackageError as exc:
-            raise InvalidPluginListError("installed 响应插件名称非法") from exc
+            raise HubError("installed 响应插件名称非法") from exc
         if self._go_plugins is not None:
             await self._go_plugins.installed(session_id, items)
         return items
@@ -335,7 +334,7 @@ class ResourceRuntime:
         }
 
     async def list_plugins(self, session_id: str, *, registry_token_for: Callable[[], Awaitable[str | None]] | None = None) -> list[dict[str, Any]]:
-        selected = self.selected_plugins(session_id)
+        selected = await asyncio.to_thread(self.selected_plugins, session_id)
         if self._prepare_session is not None:
             try:
                 await self._prepare_session(session_id)
@@ -343,25 +342,31 @@ class ResourceRuntime:
                 if selected:
                     return self._unavailable_selected(selected)
                 raise HubError("插件列表暂不可用，请重试") from exc
-        store = self.store_for(session_id)
-        statuses = {item.name: item for item in store.plugin_statuses()}
+        bundled = await asyncio.to_thread(selectable_builtin_packages)
         try:
             installed = {item.name for item in await self._installed_plugins(session_id, registry_token_for)}
-        except InvalidPluginListError:
-            raise
         except HubError:
-            return await asyncio.to_thread(lambda: [
-                {
-                    **self._plugin_status(session_id, name, installed=None, store=store, statuses=statuses, selected=selected),
-                    "status": "error",
-                    "reason": "插件列表暂不可用，请重试",
-                }
-                for name in sorted(selected)
-            ])
-        return await asyncio.to_thread(lambda: [
-            self._plugin_status(session_id, name, installed=name in installed, store=store, statuses=statuses, selected=selected)
-            for name in sorted(installed | selected)
-        ])
+            installed = None
+
+        def list_statuses():
+            store = self.store_for(session_id)
+            statuses = {item.name: item for item in store.plugin_statuses()}
+            entries = []
+            for name in sorted(selected | bundled.keys() | (installed or set())):
+                available = name in installed if installed is not None else None
+                if name in bundled:
+                    available = True
+                entry = self._plugin_status(session_id, name, installed=available, store=store, statuses=statuses, selected=selected)
+                if available is None:
+                    entry.update(status="error", reason="插件列表暂不可用，请重试")
+                elif name in bundled and not entry["display_name"]:
+                    manifest = read_manifest_bytes(bundled[name][1] / "plugin.json", LIMITS.workflow_manifest_bytes)
+                    if manifest:
+                        entry["display_name"] = read_plugin_display(manifest).display_name
+                entries.append(entry)
+            return entries
+
+        return await asyncio.to_thread(list_statuses)
 
     def _plugin_display(
         self, store: ResourceStore, name: str
@@ -474,6 +479,10 @@ class ResourceRuntime:
                     if self._prepare_session is not None:
                         await self._prepare_session(session_id)
                         home_prepared = True
+                    if installed_plugin is None:
+                        bundled = await asyncio.to_thread(selectable_builtin_packages)
+                        if name in bundled:
+                            installed_plugin, cached_package = bundled[name]
                     item = installed_plugin or next(
                         (item for item in await self._installed_plugins(session_id, registry_token_for) if item.name == name), None
                     )

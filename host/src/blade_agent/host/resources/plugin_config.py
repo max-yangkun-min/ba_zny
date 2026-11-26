@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 
+from .builtin_packages import selectable_builtin_packages
 from .fetch import PackageError, read_package_json
 from .limits import LIMITS
 
@@ -48,7 +49,8 @@ class PluginConfigService:
 
     def declare(self, session_id: str, plugin: str) -> str:
         try:
-            package = self._package_dir(session_id, plugin)
+            bundled = selectable_builtin_packages().get(plugin)
+            package = bundled[1] if bundled else self._package_dir(session_id, plugin)
             manifest = read_package_json(package, "plugin.json", cap=LIMITS.workflow_manifest_bytes)
             extension = manifest.get("extensions", {}).get("cn.com.bladeai.agent", {})
             return "unchecked" if "config" in extension else "not_required"

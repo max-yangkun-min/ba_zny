@@ -17,8 +17,10 @@ import json
 import httpx2
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
+from .builtin_packages import builtin_packages, selectable_builtin_packages
 from .go_plugins import GoPluginPublisher
 from .fetch import read_manifest_bytes
 from .hub import HubClient, HubError, InstalledItem
@@ -51,6 +53,7 @@ class CatalogPlugin:
     connector: bool = False
     file_openers: tuple[dict[str, object], ...] = ()
     default_enabled: bool = False
+    file_openers_known: bool = True
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -61,6 +64,7 @@ class CatalogPlugin:
             "auth_required": self.auth_required,
             "connector": self.connector,
             "file_openers": list(self.file_openers),
+            **({} if self.file_openers_known else {"file_openers_known": False}),
             "default_enabled": self.default_enabled,
         }
 
@@ -115,6 +119,16 @@ def _display_and_icon(package: Path) -> tuple[PluginDisplay, PluginIcon | None]:
     return display, icon
 
 
+def _catalog_entry(item: InstalledItem, package: Path) -> CatalogPlugin:
+    display, icon = _display_and_icon(package)
+    return CatalogPlugin(
+        name=item.name, display_name=display.display_name,
+        icon=icon_token(display, item.digest) if icon is not None else None,
+        installed=True, auth_required=_auth_required(package), connector=_is_connector(package),
+        file_openers=display.file_openers, default_enabled=display.default_enabled,
+    )
+
+
 class PluginCatalog:
     """Read the plugin list and icons for one user, without any session.
 
@@ -141,16 +155,22 @@ class PluginCatalog:
     async def list_for_user(
         self, user_id: str, *, token: str | None
     ) -> list[CatalogPlugin]:
-        """List this user's installed plugins.
+        entries, _ = await self.snapshot_for_user(user_id, token=token)
+        return entries
 
-        ``token`` is the account's registry credential. Without one the Hub is
-        never contacted and the list is empty: every plugin comes from the
-        store, so a user who has not logged in has nothing to show. A Hub that
-        is configured but failing raises :class:`HubError` so the caller can
-        report an outage instead of silently presenting an incomplete list.
-        """
-        items = await self._installed_items(token)
-        store = self._store_for(user_id)
+    async def snapshot_for_user(
+        self, user_id: str, *, token: str | None
+    ) -> tuple[list[CatalogPlugin], bool]:
+        """Combine image packages with this account's current store installations."""
+        local = await asyncio.to_thread(self._builtin_entries)
+        if not token:
+            return list(local), False
+        try:
+            items = await self._installed_items(token)
+        except HubError:
+            logger.warning("plugin store unavailable; showing bundled plugins")
+            return list(local), False
+        store = await asyncio.to_thread(self._store_for, user_id)
         identity = "user:" + user_id
         if self._publisher is not None:
             try:
@@ -159,13 +179,24 @@ class PluginCatalog:
                 raise HubError("plugin account publication unavailable") from exc
         semaphore = asyncio.Semaphore(self._max_downloads)
         entries = await asyncio.gather(
-            *(self._entry(store, item, token, semaphore, identity) for item in items)
+            *(self._entry(store, item, token, semaphore, identity) for item in items if item.name not in builtin_packages())
         )
-        return sorted(entries, key=lambda entry: entry.name)
+        return sorted([*local, *entries], key=lambda entry: entry.name), True
+
+    @staticmethod
+    @cache
+    def _builtin_entries() -> tuple[CatalogPlugin, ...]:
+        return tuple(
+            _catalog_entry(item, package)
+            for item, package in selectable_builtin_packages().values()
+        )
 
     async def package_for_user(self, user_id: str, name: str, *, token: str | None) -> Path:
         """Authorize against the current installation and prepare only the package cache."""
         ResourceStore.validate_resource_name("plugins", name)
+        bundled = await asyncio.to_thread(builtin_packages)
+        if name in bundled:
+            return bundled[name][1]
         items = await self._installed_items(token)
         item = next((item for item in items if item.name == name), None)
         if item is None:
@@ -189,7 +220,8 @@ class PluginCatalog:
         """
         ResourceStore.validate_resource_name("plugins", name)
         store = self._store_for(user_id)
-        package = self._cached_package(store, name)
+        local = builtin_packages().get(name)
+        package = local[1] if local else self._cached_package(store, name)
         if package is None:
             raise PluginDisplayError("插件没有可用的图标")
         _, icon = _display_and_icon(package)
@@ -246,24 +278,10 @@ class PluginCatalog:
                         self._publisher.schedule_catalog(identity, item.name)
                 except (ValueError, OSError, httpx2.HTTPError):
                     logger.warning("plugin package publication unavailable", exc_info=True)
-            display, icon = await asyncio.to_thread(_display_and_icon, package)
-            auth_required = await asyncio.to_thread(_auth_required, package)
-            connector = await asyncio.to_thread(_is_connector, package)
+            return await asyncio.to_thread(_catalog_entry, item, package)
         except (HubError, PackageError, OSError, ValueError):
             logger.warning("plugin %s display metadata unavailable", item.name, exc_info=True)
-            display, icon = PluginDisplay(), None
-            auth_required = False
-            connector = False
-        return CatalogPlugin(
-            name=item.name,
-            display_name=display.display_name,
-            icon=icon_token(display, item.digest) if icon is not None else None,
-            installed=True,
-            auth_required=auth_required,
-            connector=connector,
-            file_openers=display.file_openers,
-            default_enabled=display.default_enabled,
-        )
+            return CatalogPlugin(name=item.name, display_name=None, icon=None, installed=True, file_openers_known=False)
 
     async def _materialize(
         self,

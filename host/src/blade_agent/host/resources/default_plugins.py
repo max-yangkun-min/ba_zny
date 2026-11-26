@@ -15,6 +15,7 @@ from pathlib import Path
 import sqlalchemy as sa
 
 from .. import db
+from .builtin_packages import builtin_packages, selectable_builtin_packages
 from .fetch import read_manifest_bytes
 from .hub import InstalledItem
 from .limits import LIMITS
@@ -126,10 +127,11 @@ def read_default_plugins(
             WHERE p.org_id=COALESCE((SELECT org_id FROM users WHERE id=:user_id), '')
               AND p.owner_id=:user_id
         """), {"user_id": user_id}).all()
-    defaults = []
+    defaults = [package for name, package in selectable_builtin_packages().items()
+                if name in enabled_plugin_ids and name not in disabled_plugin_ids]
     needs_catalog = not rows
     for name, digest, root in rows:
-        if name in disabled_plugin_ids:
+        if name in disabled_plugin_ids or name in builtin_packages():
             continue
         if not root:
             needs_catalog = True

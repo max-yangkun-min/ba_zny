@@ -165,6 +165,7 @@ export class BladeClient {
 
   /** 热挂载访问令牌（null 表示清除）。会重建 Socket.IO 连接以携带新凭证。 */
   setToken(token: string | null): void {
+    const previousRestToken = this.token
     const previousToken = this.resolveToken()
     this.runtimeToken = token
     const nextToken = this.resolveToken()
@@ -178,6 +179,7 @@ export class BladeClient {
       this.hub.disposeAll()
     }
     writeStoredToken(this.options.baseUrl, token, this.options.tokenStorage ?? "local")
+    if (previousRestToken !== this.token) this.plugins.resetCatalog()
     if (this.socketInstance) {
       const wasConnected = this.socketInstance.connected || this.socketInstance.active
       this.socketInstance.disconnect()
@@ -233,6 +235,7 @@ export class BladeClient {
     }
     this.anonymousClients.clear()
     this.options.baseUrl = nextBaseUrl
+    this.plugins.resetCatalog()
     if (this.socketInstance) {
       this.socketInstance.removeAllListeners()
       this.socketInstance.disconnect()

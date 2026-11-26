@@ -3,3 +3,6 @@
 
 # Treat .pen files as binary
 *.pen binary
+
+# Keep the bundled editor byte-identical to its published build.
+builtin/plugins/official-doc-proofread/editor.html whitespace=-blank-at-eol

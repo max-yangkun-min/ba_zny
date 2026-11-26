@@ -1,5 +1,5 @@
 import { isLocalConnectorName } from "@blade-hq/agent-client/internal"
-import type { AccountConnector, BladeClient, PluginCatalogEntry, SessionPluginActivation } from "@blade-hq/agent-client/internal"
+import type { AccountConnector, BladeClient, SessionPluginActivation } from "@blade-hq/agent-client/internal"
 import { Loader2, Search } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { PluginConnectorList } from "./PluginConnectorList"
@@ -75,7 +75,6 @@ export function ConnectorPanel({
 }: ConnectorPanelProps) {
   const [query, setQuery] = useState("")
   const [selectedConnectors, setSelectedConnectors] = useState<AccountConnector[]>([])
-  const [pendingCatalog, setPendingCatalog] = useState<PluginCatalogEntry[] | null>(null)
   const [pendingLoading, setPendingLoading] = useState(false)
   const [pendingError, setPendingError] = useState(false)
 
@@ -84,24 +83,24 @@ export function ConnectorPanel({
     sessionId: sessionId ?? "",
     onChange: onPluginsChanged,
   })
-  const { reload, items: sessionItems } = activation
+  const { reload, items: sessionItems, catalog: pendingCatalog, catalogScope } = activation
 
   useEffect(() => {
     if (sessionId) reload()
   }, [reload, sessionId])
 
   const loadPendingCatalog = useCallback(async () => {
+    const scope = catalogScope
     setPendingLoading(true)
     setPendingError(false)
     try {
-      const { plugins } = await client.plugins.catalog()
-      setPendingCatalog(plugins)
+      await client.plugins.catalog()
     } catch {
-      setPendingError(true)
+      if (client.plugins.getCatalogScope() === scope) setPendingError(true)
     } finally {
-      setPendingLoading(false)
+      if (client.plugins.getCatalogScope() === scope) setPendingLoading(false)
     }
-  }, [client])
+  }, [client, catalogScope])
 
   useEffect(() => {
     if (sessionId) return

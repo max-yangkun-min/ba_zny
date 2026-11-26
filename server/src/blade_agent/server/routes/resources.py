@@ -106,6 +106,11 @@ async def list_session_plugins(session_id: str, auth: AuthenticatedUser = Depend
     }
 
 
+# The public Go gateway waits 20s for the catalog, including credential lookup.
+# Leave time to deliver local openers even when a store request never responds.
+_CATALOG_STORE_BUDGET = 15.0
+
+
 @router.get("/api/plugins/catalog")
 async def list_plugin_catalog(auth: AuthenticatedUser = Depends(get_current_auth)):
     """账号级插件目录:首页连接器面板没有 session_id 也要显示名称与图标。
@@ -115,12 +120,15 @@ async def list_plugin_catalog(auth: AuthenticatedUser = Depends(get_current_auth
     """
     engine = get_engine()
     try:
-        plugins = await engine.resources.plugin_catalog.list_for_user(
-            auth.user_id, token=await _registry_token(auth)
-        )
+        async with asyncio.timeout(_CATALOG_STORE_BUDGET):
+            plugins, complete = await engine.resources.plugin_catalog.snapshot_for_user(
+                auth.user_id, token=await _registry_token(auth)
+            )
+    except TimeoutError:
+        plugins, complete = await engine.resources.plugin_catalog.snapshot_for_user(auth.user_id, token=None)
     except HubError as exc:
         raise HTTPException(503, "插件商店暂不可用，请重试") from exc
-    return {"plugins": [plugin.as_dict() for plugin in plugins]}
+    return {"plugins": [plugin.as_dict() for plugin in plugins], "complete": complete}
 
 
 @router.get("/api/plugins/{name}/icon")

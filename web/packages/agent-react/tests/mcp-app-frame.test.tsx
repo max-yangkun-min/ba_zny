@@ -88,3 +88,23 @@ it("clears the old iframe while the next resource is loading", async () => {
   expect(view.getByTitle("工具界面").getAttribute("srcdoc")).toBeNull()
   expect(bridges[0]!.close).toHaveBeenCalled()
 })
+
+
+it("keeps the iframe when showing, expanding and closing without native dialog methods", async () => {
+  for (const name of ["show", "showModal", "close"]) {
+    Object.defineProperty(HTMLDialogElement.prototype, name, { configurable: true, value: undefined })
+  }
+  const view = render(<McpAppFrame html="<p>Legacy app</p>" resourceMeta={{}} />)
+  await waitFor(() => expect(bridges).toHaveLength(1))
+  const iframe = view.getByTitle("工具界面")
+  const dialog = iframe.closest("dialog")!
+  expect(dialog.hasAttribute("open")).toBe(true)
+  expect(dialog.style.display).toBe("block")
+  fireEvent.click(view.getByLabelText("展开"))
+  expect(dialog.getAttribute("aria-modal")).toBe("true")
+  expect(view.getByTitle("工具界面")).toBe(iframe)
+  fireEvent.keyDown(view.getByLabelText("收起"), { key: "Escape" })
+  expect(view.getByLabelText("展开")).toBeTruthy()
+  expect(view.getByTitle("工具界面")).toBe(iframe)
+  expect(bridges).toHaveLength(1)
+})

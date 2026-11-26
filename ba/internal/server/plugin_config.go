@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -23,15 +22,15 @@ const pluginConfigPath = "/api/sessions/{session_id}/plugins/{name}/config"
 const pluginConfigPreparePath = "/api/sessions/{session_id}/plugins/{name}:prepare-config"
 
 type pluginConfigHandler struct {
-	store                *pluginconfig.Store
-	database             *sql.DB
-	identity             consoleIdentity
-	admin                *sessionConsoleHandler
-	python               string
-	builtinKnowledgeRoot string
-	failure              error
-	organization         func(context.Context, *http.Request) (string, error)
-	host                 *pluginHostGateway
+	store           *pluginconfig.Store
+	database        *sql.DB
+	identity        consoleIdentity
+	admin           *sessionConsoleHandler
+	python          string
+	builtinPackages sessionmcp.BuiltinPackages
+	failure         error
+	organization    func(context.Context, *http.Request) (string, error)
+	host            *pluginHostGateway
 }
 
 func (h *pluginConfigHandler) identityForUser(ctx context.Context, user string) (pluginconfig.Identity, error) {
@@ -68,8 +67,8 @@ func configFailure(w http.ResponseWriter, err error) {
 }
 
 func (h *pluginConfigHandler) packageFor(r *http.Request, name string) (string, error) {
-	if name == "knowledge-library" && h.builtinKnowledgeRoot != "" {
-		return h.builtinKnowledgeRoot, nil
+	if pkg, ok := h.builtinPackages[name]; ok {
+		return pkg.Root, nil
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
@@ -318,13 +317,24 @@ func (h *pluginConfigHandler) catalog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out struct {
-		Plugins []map[string]any `json:"plugins"`
+		Plugins  []map[string]any `json:"plugins"`
+		Complete *bool            `json:"complete,omitempty"`
 	}
 	if json.NewDecoder(io.LimitReader(response.Body, 2<<20)).Decode(&out) != nil {
 		configFailure(w, pluginconfig.ErrContract)
 		return
 	}
-	if len(out.Plugins) > 0 && h.organization != nil {
+	// Image packages carry no account installation to bind to an organization.
+	var needsAccount bool
+	for _, entry := range out.Plugins {
+		name, _ := entry["name"].(string)
+		required, _ := entry["auth_required"].(bool)
+		if _, bundled := h.builtinPackages[name]; !bundled || required {
+			needsAccount = true
+			break
+		}
+	}
+	if needsAccount && h.organization != nil {
 		if current, lookupErr := h.organization(r.Context(), r); lookupErr == nil {
 			changed, syncErr := (&sessionmcp.Store{DB: h.database}).SyncOrganization(r.Context(), user, current)
 			if syncErr == nil && changed && h.host != nil {
@@ -332,10 +342,13 @@ func (h *pluginConfigHandler) catalog(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	id, err := h.identityForUser(r.Context(), user)
 	statuses := map[string]string{}
-	if err == nil && h.store != nil {
-		statuses, err = h.store.AuthStatuses(r.Context(), id)
+	if needsAccount && h.store != nil {
+		var id pluginconfig.Identity
+		id, err = h.identityForUser(r.Context(), user)
+		if err == nil {
+			statuses, err = h.store.AuthStatuses(r.Context(), id)
+		}
 	}
 	configAvailable := err == nil && h.store != nil
 	for _, entry := range out.Plugins {
@@ -348,7 +361,9 @@ func (h *pluginConfigHandler) catalog(w http.ResponseWriter, r *http.Request) {
 				status = "unavailable"
 			}
 		}
-		if current, ok := statuses[fmt.Sprint(entry["name"])]; ok {
+		name, _ := entry["name"].(string)
+		_, bundled := h.builtinPackages[name]
+		if current, ok := statuses[name]; ok && (!bundled || required) {
 			status = current
 		}
 		entry["auth_status"] = status

@@ -5,9 +5,8 @@ import { BladeApiError } from "@blade-hq/agent-client"
 import type { FileOpenerInstance } from "@blade-hq/agent-client/internal"
 import { McpAppFrame, type McpAppFrameProps } from "@blade-hq/agent-react/internal"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@blade-hq/ui/composites/select"
-import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { Suspense, useEffect, useMemo, useRef, useState } from "react"
 import { fileOpenerPreferenceKey, preferredFileOpener, type FileOpeningOption, type SessionPreviewFile } from "./file-openers"
-import { PreviewLoading } from "./PreviewLoading"
 
 // Observing a new revision never advances the baseline of an App's draft.
 type OpenedFile = Omit<FileOpenerInstance, "file"> & {
@@ -48,10 +47,11 @@ async function isExpiredToken(error: unknown): Promise<boolean> {
   } catch { return false }
 }
 
-export function FileOpenerPreview({ file: sessionFile, options, children }: {
+export function FileOpenerPreview({ file: sessionFile, options, onOpened, onShowApp }: {
   file: SessionPreviewFile
   options: FileOpeningOption[]
-  children: ReactNode
+  onOpened: (option?: FileOpeningOption) => void
+  onShowApp: (show: boolean) => void
 }) {
   const client = useBladeClient()
   const { sessionId, path } = sessionFile
@@ -61,9 +61,18 @@ export function FileOpenerPreview({ file: sessionFile, options, children }: {
   const [loading, setLoading] = useState(false)
   const [pendingCalls, setPendingCalls] = useState(0)
   const busy = pendingCalls > 0
+  const [laidOut, setLaidOut] = useState(false)
+  const [initialized, setInitialized] = useState(false)
+  const [readFailed, setReadFailed] = useState(false)
+  const [callsStarted, setCallsStarted] = useState(false)
+  const [visible, setVisible] = useState(false)
   const instanceRef = useRef(instance)
   instanceRef.current = instance
   const option = options.find((item) => item.key === selected)
+  useEffect(() => {
+    onOpened(instance ? option : undefined)
+    return () => onOpened(undefined)
+  }, [instance, option, onOpened])
   const plugin = option?.plugin
   const opener = option?.opener.id
   const server = option?.opener.server
@@ -90,8 +99,11 @@ export function FileOpenerPreview({ file: sessionFile, options, children }: {
     setLoading(true)
     const open = async () => {
       const { plugins } = await client.sessions.listSessionPlugins(sessionId, { signal: controller.signal })
-      if (!plugins.some((item) => item.name === opening.plugin && item.active)) {
-        await client.sessions.setSessionPluginActivation(sessionId, opening.plugin, true, { signal: controller.signal })
+      const active = plugins.find((item) => item.name === opening.plugin && item.active)
+      // A store outage can hide installation status while an active package is still prepared.
+      if (!active || (active.status !== "valid" && active.installed !== null)) {
+        const { plugin } = await client.sessions.setSessionPluginActivation(sessionId, opening.plugin, true, { signal: controller.signal })
+        if (!plugin.active || plugin.status !== "valid") throw new Error("插件准备失败")
       }
       const opened = await client.sessions.openFileOpener(sessionId, {
         plugin: opening.plugin, opener: opening.opener, path,
@@ -147,8 +159,25 @@ export function FileOpenerPreview({ file: sessionFile, options, children }: {
   useEffect(() => {
     lifetime.controller = new AbortController()
     setPendingCalls(0)
-    return () => { lifetime.controller.abort() }
-  }, [lifetime])
+    setLaidOut(false)
+    setInitialized(false)
+    setReadFailed(false)
+    setCallsStarted(false)
+    setVisible(false)
+    return () => { lifetime.controller.abort(); onShowApp(false) }
+  }, [lifetime, onShowApp])
+  const uiMeta = instance?.resourceMeta?.ui as Record<string, unknown> | undefined
+  const waitsForLayout = uiMeta?.waitForInitialSize === true
+  useEffect(() => {
+    if (waitsForLayout && !laidOut) return
+    if (!initialized || !instance || readFailed || busy || visible) return
+    // Some apps make no tool calls. Start the grace period only after their handshake.
+    const timer = setTimeout(() => {
+      setVisible(true)
+      onShowApp(true)
+    }, callsStarted ? 150 : 1500)
+    return () => clearTimeout(timer)
+  }, [busy, callsStarted, initialized, instance, onShowApp, readFailed, visible, laidOut, waitsForLayout])
   const fileDetails = instance?.file
   const latestRevision = instance?.latestRevision
   const file = useMemo(() => fileDetails ? { ...fileDetails, revision: latestRevision! } : undefined, [fileDetails, latestRevision])
@@ -157,6 +186,7 @@ export function FileOpenerPreview({ file: sessionFile, options, children }: {
     const opened = instanceRef.current
     if (!opened || lifetime.controller.signal.aborted) throw new Error("文件已关闭")
     setPendingCalls((count) => count + 1)
+    setCallsStarted(true)
     const controller = new AbortController()
     const abort = () => controller.abort()
     const signals = [lifetime.controller.signal, extra.mcpReq.signal]
@@ -187,14 +217,18 @@ export function FileOpenerPreview({ file: sessionFile, options, children }: {
         const renewed = await client.sessions.openFileOpener(sessionId, {
           plugin: opening!.plugin, opener: opening!.opener, path,
         }, { signal: controller.signal })
-        controller.signal.throwIfAborted()
+        if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError")
         // Only replace authorization: refreshing it must not reload the App or
         // advance either the draft baseline or the observed file revision.
         instanceRef.current = { ...instanceRef.current!, token: renewed.token }
         setInstance(instanceRef.current)
         result = await invoke(renewed.token)
       }
-      if (!lifetime.controller.signal.aborted && !result.response.isError && result.file && (mode === "read" || mode === "save")) {
+      if (!visible && !controller.signal.aborted && (mode === "read" || waitsForLayout)) {
+        setReadFailed(Boolean(result.response.isError))
+        setNotice(result.response.isError ? "读取失败，请切换到预览后重新打开" : undefined)
+      }
+      if (!controller.signal.aborted && !result.response.isError && result.file?.revision && (mode === "read" || mode === "save")) {
         const revision = result.file.revision
         // Publish before notifying other consumers; our own refresh then sees the
         // same revision and does not send another tool-input to the App.
@@ -203,14 +237,24 @@ export function FileOpenerPreview({ file: sessionFile, options, children }: {
           latestRevision: mode === "save" ? revision : current.latestRevision }
         setInstance(instanceRef.current)
         setNotice(undefined)
-        if (mode === "save") notifyWorkspaceFilesChanged(sessionId, { filePath: path })
+        if (mode === "save") {
+          notifyWorkspaceFilesChanged(sessionId, { filePath: path })
+          const meta = result.response._meta
+          result.response = { ...result.response, _meta: {
+            ...(typeof meta === "object" && meta !== null ? meta : {}),
+            "cn.com.bladeai.agent/saved-file": { revision },
+          } }
+        }
       }
       return result.response as Awaited<ReturnType<NonNullable<McpAppFrameProps["callTool"]>>>
     } catch (error) {
       const message = mode === "save" && !opened.baseRevision
         ? "请先加载文件内容，再保存修改"
         : await failureMessage(error, mode === "save" ? "保存没有成功，请稍后重试" : "操作没有成功，请稍后重试")
-      if (!lifetime.controller.signal.aborted) setNotice(message)
+      if (!lifetime.controller.signal.aborted) {
+        setNotice(message)
+        if (!visible && (mode === "read" || waitsForLayout)) setReadFailed(true)
+      }
       throw new Error(message)
     } finally {
       for (const signal of signals) signal.removeEventListener("abort", abort)
@@ -228,7 +272,12 @@ export function FileOpenerPreview({ file: sessionFile, options, children }: {
     lifetime.messages.add(id)
     return {}
   }
-  return <div className="flex h-full flex-col">
+  const startupFailed = () => {
+    if (lifetime.controller.signal.aborted) return
+    setNotice("打开失败，请稍后重试")
+    setSelected("preview")
+  }
+  return <div className={visible ? "flex min-h-0 flex-1 flex-col" : "shrink-0"}>
     <div className="flex shrink-0 items-center gap-2 border-b px-3 py-2 text-sm">
       <span>打开方式</span>
       <Select value={option ? selected : "preview"} onValueChange={choose} disabled={loading || busy}>
@@ -238,16 +287,17 @@ export function FileOpenerPreview({ file: sessionFile, options, children }: {
           {options.map((item) => <SelectItem key={item.key} value={item.key}>{item.opener.label}</SelectItem>)}
         </SelectContent>
       </Select>
-      {busy && <output>正在处理</output>}
+      {option && !visible && !notice ? <output>正在打开{option.opener.label}…</output> : busy && <output>正在处理</output>}
     </div>
     {notice && <p role="alert" className="border-b p-3 text-sm text-destructive">{notice}</p>}
-    <div className="min-h-0 flex-1">
-      {option ? instance ? <div inert={busy} aria-busy={busy}>
-        <Suspense fallback={<PreviewLoading />}>
-          <McpAppFrame html={instance.html} resourceMeta={instance.resourceMeta}
-            title={instance.title} toolInput={toolInput} callTool={callTool} sendMessage={sendMessage} />
-        </Suspense>
-      </div> : <PreviewLoading /> : children}
-    </div>
+    {option && instance && <div className={visible ? "min-h-0 flex-1 overflow-auto" : "invisible absolute inset-0 pointer-events-none"}
+      aria-hidden={!visible || undefined} inert={busy || !visible} aria-busy={busy}>
+      <Suspense fallback={null}>
+        <McpAppFrame html={instance.html} resourceMeta={instance.resourceMeta}
+          title={instance.title} toolInput={toolInput} callTool={callTool} sendMessage={sendMessage}
+          onLayout={waitsForLayout ? () => setLaidOut(true) : undefined}
+          onReady={() => setInitialized(true)} onLoadError={startupFailed} />
+      </Suspense>
+    </div>}
   </div>
 }

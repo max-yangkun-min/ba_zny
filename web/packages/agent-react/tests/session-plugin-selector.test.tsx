@@ -43,7 +43,7 @@ function clientWith(overrides: Record<string, unknown>) {
         getSessionPluginConfig: vi.fn().mockResolvedValue({ plugin: "demo", config: configState() }),
         ...overrides,
       },
-      plugins: { catalog: vi.fn().mockRejectedValue(new Error("no catalog")) },
+      plugins: { getCatalogSnapshot: () => undefined, getCatalogScope: () => 0, subscribeCatalog: () => () => {}, catalog: vi.fn().mockRejectedValue(new Error("no catalog")) },
     } as unknown as BladeClient,
     prepareSessionPluginConfig,
   }

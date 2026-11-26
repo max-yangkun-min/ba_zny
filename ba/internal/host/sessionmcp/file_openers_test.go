@@ -124,3 +124,65 @@ func TestFileOpenerDefaultBoolean(t *testing.T) {
 		})
 	}
 }
+
+func TestBuiltinProofreaderRequiresSelectionAndUsesBundledStdio(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	verifyProofreaderSelection(t, db, false)
+}
+func TestBuiltinProofreaderSelectionPostgres(t *testing.T) {
+	verifyProofreaderSelection(t, openPostgresTestDB(t), true)
+}
+func verifyProofreaderSelection(t *testing.T, db *sql.DB, postgres bool) {
+	t.Helper()
+	packages, err := LoadBuiltinPackages("../../../../builtin/plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{
+		"CREATE TABLE users(id TEXT,org_id TEXT)",
+		"CREATE TABLE sessions(id TEXT,user_id TEXT,plugin_selection TEXT)",
+		"CREATE TABLE plugin_installation(org_id TEXT,owner_id TEXT,plugin_id TEXT,digest TEXT,package_root TEXT)",
+		"INSERT INTO users VALUES('alice','org')",
+		"INSERT INTO sessions VALUES('owned','alice','[]')",
+	} {
+		if _, err := db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const name = "official-doc-proofread"
+	s := &Store{DB: db, Postgres: postgres, BuiltinPackages: packages, Config: fixedConfig{}}
+	id := Identity{"alice", "owned"}
+	ctx := context.Background()
+	account := Identity{"alice", "user:alice"}
+	if _, err := s.Admit(ctx, account, "plugin:"+name+"/docx", CatalogPurpose); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Admit(WithPendingPluginSelection(ctx, nil), account, "plugin:"+name+"/docx", AgentPurpose); err == nil {
+		t.Fatal("empty draft selected proofreader")
+	}
+	if _, err := s.ResolveFileOpener(ctx, id, name, "proofread"); !errors.Is(err, ErrPluginNotEnabled) {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE sessions SET plugin_selection='["official-doc-proofread"]'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, alreadyInstalled := range []bool{false, true} {
+		if alreadyInstalled {
+			if _, err := db.Exec("INSERT INTO plugin_installation VALUES('org','alice',$1,'old','missing')", name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		opener, err := s.ResolveFileOpener(ctx, id, name, "proofread")
+		if err != nil || opener.Default || opener.Server != "docx" {
+			t.Fatal(opener, err)
+		}
+		admitted, err := s.Admit(ctx, id, "plugin:"+name+"/docx", WebPurpose)
+		if err != nil || admitted.Transport != "stdio" || admitted.PackageRoot != packages[name].Root {
+			t.Fatal(admitted, err)
+		}
+	}
+}

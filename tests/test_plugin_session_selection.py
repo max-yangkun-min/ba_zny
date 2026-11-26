@@ -397,7 +397,7 @@ async def test_listing_reads_plugin_status_ledger_once_for_all_rows(tmp_path, in
     monkeypatch.setattr(ResourceStore, "plugin_statuses", counted)
     runtime = runtime_for(tmp_path, index, TwoPluginHub())
 
-    assert [item["name"] for item in await runtime.list_plugins("s1")] == ["demo", "other"]
+    assert [item["name"] for item in await runtime.list_plugins("s1")] == ["demo", "official-doc-proofread", "other"]
     assert calls == 1
 
 
@@ -447,7 +447,8 @@ async def test_hub_outage_keeps_selected_plugin_available_for_deselection(tmp_pa
 
     hub.installed = unavailable
     listed = await runtime.list_plugins("s1")
-    assert listed == [
+    assert next(item for item in listed if item["name"] == "official-doc-proofread")["installed"] is True
+    assert [item for item in listed if item["name"] == "demo"] == [
         {
             "name": "demo", "display_name": None, "icon": None, "config": "not_required",
             "installed": None, "active": True,
@@ -933,8 +934,13 @@ async def test_hub_names_are_rejected_before_projection_paths_are_probed(tmp_pat
     async def malformed():
         return [InstalledItem("plugins", bad_name, "d1", {})]
     hub.installed = malformed
-    with pytest.raises(HubError, match="名称非法"):
-        await runtime.list_plugins("s1")
+    from unittest.mock import AsyncMock, Mock
+    publisher = Mock(installed=AsyncMock())
+    runtime._go_plugins = publisher
+    entries = await runtime.list_plugins("s1")
+    assert [(item["name"], item["config"]) for item in entries] == [("official-doc-proofread", "not_required")]
+    assert (await runtime.set_plugin_active("s1", "official-doc-proofread", True))["status"] == "valid"
+    publisher.installed.assert_not_awaited()
     assert hub.downloads == 0
 
 
@@ -958,3 +964,37 @@ def test_unchanged_plugin_selection_does_not_update(index):
         assert len(updates) == 1
     finally:
         sa.event.remove(engine, "before_cursor_execute", observe)
+
+
+@pytest.mark.asyncio
+async def test_bundled_proofreader_prepares_real_package_without_hub(tmp_path, index):
+    name = "official-doc-proofread"
+    runtime = runtime_for(tmp_path, index, Hub())
+
+    async def unexpected_token():
+        pytest.fail("bundled package activation must not need a registry credential")
+
+    assert index.get_plugin_selection("s1") == set()
+    result = await runtime.set_plugin_active("s1", name, True, registry_token_for=unexpected_token)
+    assert result["status"] == "valid"
+    store = runtime.store_for("s1")
+    projected = store.skill_root() / name / name / "SKILL.md"
+    assert projected.is_file()
+    projected.unlink()
+    result = await runtime.set_plugin_active("s1", name, True, registry_token_for=unexpected_token)
+    assert result["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_sync_publishes_complete_store_response_even_above_preparation_limit(tmp_path, index):
+    from unittest.mock import AsyncMock, Mock
+
+    hub = Hub()
+    items = [InstalledItem("plugins", f"demo-{n}", "store-digest", {}) for n in range(14)]
+    hub.installed = AsyncMock(return_value=items)
+    runtime = runtime_for(tmp_path, index, hub)
+    publisher = Mock(installed=AsyncMock())
+    runtime._go_plugins = publisher
+    await runtime.sync.run_now("s1")
+    publisher.installed.assert_awaited_once_with("s1", items)
+    assert hub.downloads == 0

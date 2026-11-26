@@ -36,6 +36,7 @@ web/apps/mobile/ios
 .cursor/
 
 # Docs & tests (runtime not needed)
+tools/official-doc-proofread/
 tests/
 **/tests/
 *.md

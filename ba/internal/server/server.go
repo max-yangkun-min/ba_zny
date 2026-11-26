@@ -2,9 +2,7 @@ package server
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -930,15 +928,12 @@ func Run(args []string) error {
 		Admin:    consoleHandler.admin,
 		Upstream: runnerQuery.AdminModelConfig,
 	}
-	knowledgeRoot := filepath.Join(configuration.RepoRoot, "builtin", "plugins", "knowledge-library")
-	knowledgeSource, err := os.ReadFile(filepath.Join(knowledgeRoot, "server.py"))
+	packages, err := sessionmcp.LoadBuiltinPackages(filepath.Join(configuration.RepoRoot, "builtin", "plugins"))
 	if err != nil {
-		return fmt.Errorf("load built-in knowledge plugin: %w", err)
+		return fmt.Errorf("load built-in plugins: %w", err)
 	}
-	knowledgeDigest := sha256.Sum256(knowledgeSource)
-	pluginStore.BuiltinKnowledgeRoot = knowledgeRoot
-	pluginConfigHTTP.builtinKnowledgeRoot = knowledgeRoot
-	pluginStore.BuiltinKnowledgeDigest = hex.EncodeToString(knowledgeDigest[:])
+	pluginStore.BuiltinPackages = packages
+	pluginConfigHTTP.builtinPackages = packages
 	emailService := &pluginconfig.EmailService{Store: pluginConfigStore}
 	pluginStore.FallbackEmail = emailService
 	var emailRead func(context.Context, sessionmcp.Identity, string) ([]byte, error)

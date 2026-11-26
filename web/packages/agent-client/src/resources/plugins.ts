@@ -30,8 +30,17 @@ export interface PluginCatalogEntry {
   installed: boolean
   /** Enable once when a new conversation is created. */
   default_enabled?: boolean
+  /** False when this package manifest could not be read during refresh. */
+  file_openers_known?: boolean
   file_openers?: PluginFileOpener[]
   connector?: boolean
+}
+
+let nextCatalogScope = 0
+
+interface PluginCatalogResult {
+  plugins: PluginCatalogEntry[]
+  complete?: boolean
 }
 
 /**
@@ -41,15 +50,32 @@ export interface PluginCatalogEntry {
  * 路径要靠 cookie，token 用户会拿到 401/403。
  */
 export class PluginsResource {
-  private catalogSnapshot: { token: string | null | undefined; entries: PluginCatalogEntry[] } | undefined
-  private pendingCatalog: { token: string | null | undefined; request: Promise<{ plugins: PluginCatalogEntry[] }> } | undefined
+  private catalogSnapshot: { baseUrl: string; token: string | null | undefined; result: PluginCatalogResult } | undefined
+  private pendingCatalog: { baseUrl: string; token: string | null | undefined; request: Promise<PluginCatalogResult> } | undefined
+  private scopeRevision = ++nextCatalogScope
   private catalogListeners = new Set<() => void>()
 
   constructor(private client: BladeClient) {}
 
   /** Observe the directory loaded by existing plugin surfaces without starting a request. */
   getCatalogSnapshot(): PluginCatalogEntry[] | undefined {
-    return this.catalogSnapshot?.token === this.client.token ? this.catalogSnapshot?.entries : undefined
+    return this.catalogSnapshot?.baseUrl === this.client.options.baseUrl && this.catalogSnapshot?.token === this.client.token ? this.catalogSnapshot?.result.plugins : undefined
+  }
+
+  /** An offline list cannot confirm that a previously opened plugin was removed. */
+  isCatalogPartial(): boolean {
+    return this.getCatalogSnapshot() !== undefined && this.catalogSnapshot?.result.complete === false
+  }
+
+  /** Changes when BladeClient switches the directory owner. */
+  getCatalogScope(): number { return this.scopeRevision }
+
+  /** @internal Called by BladeClient when changing the directory owner. */
+  resetCatalog(): void {
+    this.scopeRevision = ++nextCatalogScope
+    this.catalogSnapshot = undefined
+    this.pendingCatalog = undefined
+    for (const listener of this.catalogListeners) listener()
   }
 
   subscribeCatalog(listener: () => void): () => void {
@@ -63,26 +89,28 @@ export class PluginsResource {
    * 服务端可能为了补齐名称/图标惰性获取包内容，但绝不激活插件、不连 MCP；
    * 单个插件的展示信息读不出来只会降级成占位，不会让整份目录失败。
    */
-  catalog(init?: RequestInit): Promise<{ plugins: PluginCatalogEntry[] }> {
+  catalog(init?: RequestInit): Promise<PluginCatalogResult> {
     const token = this.client.token
-    if (!init && this.pendingCatalog && this.pendingCatalog.token === token) return this.pendingCatalog.request
-    const request = this.client.jsonFromInit<{ plugins: PluginCatalogEntry[] }>("/api/plugins/catalog", init).then((result) => {
-      if (token === this.client.token) {
-        this.catalogSnapshot = { token, entries: result.plugins }
+    const baseUrl = this.client.options.baseUrl
+    if (!init && this.pendingCatalog && this.pendingCatalog.token === token && this.pendingCatalog.baseUrl === baseUrl) return this.pendingCatalog.request
+    const scope = this.scopeRevision
+    const request = this.client.jsonFromInit<PluginCatalogResult>("/api/plugins/catalog", init).then((result) => {
+      if (scope === this.scopeRevision && token === this.client.token && baseUrl === this.client.options.baseUrl) {
+        this.catalogSnapshot = { baseUrl, token, result }
         for (const listener of this.catalogListeners) listener()
       }
       return result
     }).finally(() => {
       if (this.pendingCatalog?.request === request) this.pendingCatalog = undefined
     })
-    if (!init) this.pendingCatalog = { token, request }
+    if (!init) this.pendingCatalog = { baseUrl, token, request }
     return request
   }
 
   /** Load once on demand; share both the snapshot and any request already in flight. */
-  ensureCatalog(): Promise<{ plugins: PluginCatalogEntry[] }> {
-    const plugins = this.getCatalogSnapshot()
-    return plugins ? Promise.resolve({ plugins }) : this.catalog()
+  ensureCatalog(): Promise<PluginCatalogResult> {
+    if (this.catalogSnapshot && this.getCatalogSnapshot()) return Promise.resolve(this.catalogSnapshot.result)
+    return this.catalog()
   }
 
   /** 取一个插件的包内图标字节（用户级，不需要会话）。 */
