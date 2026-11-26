@@ -6,11 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/gorilla/websocket"
+	"github.com/redis/go-redis/v9"
 )
 
 // Exercise the public Socket.IO error packet, rather than Python's trusted
@@ -103,5 +106,102 @@ func TestHandshakeKeepsAppOriginCookieIsolation(t *testing.T) {
 				t.Fatalf("selected %v, want token %q", got, c.token)
 			}
 		})
+	}
+}
+
+// Exercise the same namespace packets that socket.io-client receives. Only the
+// test clock window is bypassed; admission, dispatch and disconnect are real.
+func TestEstablishedBrowserLogin(t *testing.T) {
+	for _, event := range []string{"chat", "heartbeat"} {
+		t.Run(event, func(t *testing.T) { checkEstablishedLogin(t, event) })
+	}
+}
+
+func checkEstablishedLogin(t *testing.T, event string) {
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"generation": "worker"})
+	}))
+	defer worker.Close()
+	var status, checks, sends atomic.Int32
+	g, err := New(context.Background(), &redis.Options{Addr: miniredis.RunT(t).Addr()}, []string{worker.URL}, nil,
+		func(context.Context, *http.Request) (Identity, error) {
+			return Identity{UserID: "alice", VerifyBrowserLogin: func(context.Context) error {
+				checks.Add(1)
+				if code := status.Load(); code != 0 {
+					return &auth.UpstreamError{Status: int(code)}
+				}
+				return nil
+			}}, nil
+		}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	g.ConfigureBusiness(map[string]BusinessHandler{"chat:send": func(context.Context, Identity, []any) (any, error) {
+		sends.Add(1)
+		return map[string]any{"ok": true}, nil
+	}})
+	server := httptest.NewServer(g.Handler())
+	defer server.Close()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/socket.io/?EIO=4&transport=websocket", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	read := func() string {
+		t.Helper()
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_, data, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	write := func(frame string) {
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read()
+	write("40")
+	connect := read()
+	var connected struct {
+		SID string `json:"sid"`
+	}
+	if !strings.HasPrefix(connect, "40") || json.Unmarshal([]byte(connect[2:]), &connected) != nil {
+		t.Fatal(connect)
+	}
+	g.mu.RLock()
+	login := g.peers[connected.SID].login
+	g.mu.RUnlock()
+	due := func() { login.mu.Lock(); login.next = time.Time{}; login.mu.Unlock() }
+	send := func() string { write(`421["chat:send",{}]`); return read() }
+
+	due()
+	if !strings.Contains(send(), `"ok":true`) || !strings.Contains(send(), `"ok":true`) || checks.Load() != 1 {
+		t.Fatal("valid messages did not share one check")
+	}
+	due()
+	status.Store(503)
+	if !strings.Contains(send(), "service_unavailable") || sends.Load() != 2 {
+		t.Fatal("temporary failure dispatched chat")
+	}
+	due()
+	status.Store(0)
+	if !strings.Contains(send(), `"ok":true`) {
+		t.Fatal("could not retry on same socket")
+	}
+	due()
+	status.Store(401)
+	if event == "heartbeat" {
+		write("3")
+	} else {
+		write(`421["chat:send",{}]`)
+	}
+	if frame := read(); frame != `42["auth:login_rejected",{"user_id":"alice"}]` {
+		t.Fatalf("missing rejected subject: %s", frame)
+	}
+	if frame := read(); frame != "41" || sends.Load() != 3 {
+		t.Fatalf("revoked login: frame=%s sends=%d", frame, sends.Load())
 	}
 }

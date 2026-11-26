@@ -21,6 +21,7 @@ import {
 } from "./rest"
 import { ProfileResource, PacksResource, StylesResource } from "./resources/profile"
 import { UnitMiniappsResource, UnitStylesResource, UnitResource } from "./resources/unit"
+import { BrowserSession, type BrowserSessionOptions } from "./browser-session"
 import { AuthResource } from "./resources/auth"
 import { HeadlessResource } from "./resources/headless"
 import { ComputersResource } from "./resources/computers"
@@ -59,6 +60,7 @@ export interface BladeClientOptions {
   /** Backend shared application transport, installed by BladeApplicationClient. */
   applicationTransport?: ApplicationUserTransport
   fetchImpl?: typeof fetch
+  browserSession?: BrowserSessionOptions
   onRefreshSuccess?: () => void | Promise<void>
 }
 
@@ -67,7 +69,8 @@ const REFRESH_PATH = "/api/auth/refresh"
 export class BladeClient {
   private readonly anonymousClients = new Map<string, BladeClient>()
   private readonly toolProviders = new Set<ToolProvider>()
-  private refreshPromise: Promise<boolean> | null = null
+  private readonly browserSession?: BrowserSession
+  private refreshPromise: Promise<number> | null = null
   private cookieLogoutPending = 0
   private socketInstance: TypedSocket | null = null
   private readonly socketReplacementListeners = new Set<() => void>()
@@ -108,6 +111,9 @@ export class BladeClient {
     this.options = {
       ...options,
       baseUrl: normalizeBaseUrl(options.baseUrl),
+    }
+    if (options.browserSession) {
+      this.browserSession = this.createBrowserSession(options.browserSession)
     }
     this.styles = new StylesResource(this)
     this.admin = { unit: new UnitResource(this), styles: new UnitStylesResource(this), miniapps: new UnitMiniappsResource(this) }
@@ -252,15 +258,79 @@ export class BladeClient {
 
   socket(): TypedSocket {
     if (!this.socketInstance) {
+      let handshakeEpoch: number | null = null
+      let handshakeToken: string | null = null
+      let embeddedUser: string | undefined
+      let embeddedToken: string | undefined
+      let handshakeCount = 0
+      const socketEpoch = () => {
+        if (this.browserSession) return this.browserEpoch()
+        return this.resolveSocketToken() || this.hasExplicitBearerToken() ? null : handshakeCount
+      }
       this.socketInstance = this.options.applicationTransport?.socket() ?? createSocket({
         baseUrl: this.options.baseUrl,
-        token: () => this.resolveSocketToken(),
+        token: () => {
+          handshakeCount++
+          handshakeEpoch = socketEpoch()
+          handshakeToken = this.resolveSocketToken() ?? embeddedToken ?? null
+          embeddedToken = undefined
+          return handshakeToken
+        },
       })
+      if (!this.options.applicationTransport && !this.options.anonymousSessionId) {
+        const session = this.browserSession ?? this.createBrowserSession({ epoch: socketEpoch, userId: () => embeddedUser })
+        const socket = this.socketInstance
+        let delay = 1_000
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const wanted = (epoch: number) => handshakeEpoch === epoch && socketEpoch() === epoch &&
+          socket === this.socketInstance && this.hub._wantsReconnect() && !socket.connected && !socket.active
+        const schedule = (epoch: number, minimum: number, action: () => void) => {
+          if (timer !== undefined || !wanted(epoch)) return
+          timer = setTimeout(() => {
+            timer = undefined
+            if (wanted(epoch)) action()
+          }, Math.max(delay, minimum))
+          delay = Math.min(30_000, delay * 2)
+        }
+        const verify = async () => {
+          const epoch = handshakeEpoch
+          if (epoch === null || !wanted(epoch) || (!this.browserSession && !embeddedUser)) return
+          const result = await session.check(epoch, !this.hasExplicitBearerToken())
+          if (!result || !wanted(epoch)) return
+          if (result === "unavailable") {
+            schedule(epoch, 0, () => void verify())
+          } else if (!this.browserSession) {
+            // Pin the recovered handshake to the verified subject even if another
+            // tab replaces the cookie before Socket.IO sends its connect packet.
+            if (result.user.token) schedule(epoch, 0, () => {
+              embeddedToken = result.user.token
+              socket.connect()
+            })
+          } else if (!this.hasExplicitBearerToken() && (result.renewed || result.user.token && result.user.token !== handshakeToken)) {
+            this.options.browserSession?.socketVerified(result.user)
+          } else {
+            // /me and Go may temporarily disagree within BO's verification cache.
+            schedule(epoch, 5_000, () => socket.connect())
+          }
+        }
+        socket.on("auth:login_rejected", ({ user_id }) => { embeddedUser = user_id })
+        socket.on("connect", () => {
+          embeddedUser = undefined
+          clearTimeout(timer)
+          timer = undefined
+          delay = 1_000
+        })
+        socket.on("disconnect", reason => { if (reason === "io server disconnect") void verify() })
+        socket.on("connect_error", error => {
+          if ((error as Error & { data?: { status?: number } }).data?.status === 401) void verify()
+        })
+      }
     }
     return this.socketInstance
   }
 
-  requestCommand(event: string, payload: Record<string, unknown>, timeoutMs: number): Promise<Record<string, unknown>> {
+  async requestCommand(event: string, payload: Record<string, unknown>, timeoutMs: number): Promise<Record<string, unknown>> {
+    this.browserSession?.assertPageActive()
     const send = () => new Promise<Record<string, unknown>>((resolve, reject) => {
       // biome-ignore lint/suspicious/noExplicitAny: event names are supplied by the typed session API
       ;(this.socket() as any).timeout(timeoutMs).emit(event, payload, (error: Error | null, ack?: Record<string, unknown>) => {
@@ -336,6 +406,7 @@ export class BladeClient {
     form: FormData,
     options: { expectOk?: boolean; onUploadProgress?: (progress: UploadProgress) => void } = {},
   ): Promise<Response> {
+    this.browserSession?.assertPageActive()
     if (options.onUploadProgress && !this.options.fetchImpl && typeof XMLHttpRequest !== "undefined") {
       return this.formDataWithUploadProgress(method, path, form, options)
     }
@@ -348,9 +419,11 @@ export class BladeClient {
     init: BladeFetchInit = {},
     isRetry = false,
   ): Promise<Response> {
+    this.browserSession?.assertPageActive()
     const url = this.buildUrl(path)
     const isLogout = method === "POST" && url.pathname === this.buildUrl("/api/auth/logout").pathname
       && this.isSameBackendUrl(url)
+    const epoch = this.browserEpoch()
     if (isLogout) this.cookieLogoutPending += 1
     try {
       if (isLogout) await this.refreshPromise
@@ -363,11 +436,9 @@ export class BladeClient {
         redirect: init.redirect,
       })
 
-      if (response.status === 401 && init.refreshOn401 !== false && !isRetry && this.shouldRefreshFor401(url)) {
-        const refreshed = await this.tryRefreshUnlessAborted(init.signal)
-        if (refreshed) {
-          return this.fetch(method, path, init, true)
-        }
+      if (response.status === 401 && init.refreshOn401 !== false &&
+        await this.retryUnauthorized(url, epoch, isRetry, init)) {
+        return this.fetch(method, path, init, true)
       }
 
       if (init.expectOk !== false && !response.ok) {
@@ -395,6 +466,7 @@ export class BladeClient {
       return result
     }
     result.set("X-Blade-Client", `${SDK_NAME}/${SDK_VERSION}`)
+    if (this.browserSession) result.set("X-Blade-Browser-Session", "passive")
     const token = this.resolveRestToken()
     if (token) {
       result.set("Authorization", `Bearer ${token}`)
@@ -422,6 +494,43 @@ export class BladeClient {
     return url.pathname === basePath || url.pathname.startsWith(`${basePath}/`)
   }
 
+  private createBrowserSession(host: BrowserSession["host"]): BrowserSession {
+    return new BrowserSession(host, () => this.fetch("GET", "/api/auth/me", {
+      headers: { "X-Blade-Browser-Session": "passive" }, refreshOn401: false, expectOk: false,
+    }), () => this.tryRefresh(true))
+  }
+
+  private browserEpoch(): number | null {
+    const host = this.browserSession?.host
+    if (!host || this.options.anonymousSessionId) return null
+    const token = this.resolveRestToken()
+    if (token && !token.startsWith("sk-blade-v3-web-") && token.split(".").length !== 3) return null
+    return host.epoch()
+  }
+
+  private async retryUnauthorized(url: URL, epoch: number | null, isRetry: boolean, init: BladeFetchInit = {}): Promise<boolean> {
+    if (!this.isSameBackendUrl(url) || this.cookieLogoutPending || this.browserEpoch() !== epoch) return false
+    const queryToken = url.searchParams.get("token")
+    if (new Headers(init.headers).has("Authorization") || init.credentials === "omit" ||
+      (queryToken !== null && queryToken !== this.resolveRestToken())) return false
+    if (this.browserSession && epoch !== null) {
+      if (url.pathname !== this.buildUrl("/api/auth/me").pathname && url.pathname !== this.buildUrl(REFRESH_PATH).pathname) {
+        const session = this.browserSession
+        const result = await this.unlessAborted(() => session.check(epoch, !isRetry && !this.hasExplicitBearerToken()), init.signal)
+        return !isRetry && result !== "unavailable" && !!result?.renewed && this.browserEpoch() === epoch && !init.signal?.aborted
+      }
+    }
+    if (isRetry || !this.shouldRefreshFor401(url)) return false
+    const status = await this.unlessAborted(() => this.tryRefresh(), init.signal)
+    if (this.browserSession && init.expectOk !== false && url.pathname === this.buildUrl("/api/auth/me").pathname &&
+      status !== 401 && !(status >= 200 && status < 300)) {
+      // Startup hydration also consumes /me. A temporary refresh failure
+      // must not be reported to it as a definitive rejection of the cookie.
+      throw new BladeApiError(new Response(null, { status: 503 }), "暂时无法确认登录状态")
+    }
+    return status >= 200 && status < 300 && this.browserEpoch() === epoch
+  }
+
   private shouldRefreshFor401(url: URL): boolean {
     const refreshUrl = this.buildUrl(REFRESH_PATH)
     return (
@@ -435,8 +544,8 @@ export class BladeClient {
     return Boolean(this.resolveRestToken())
   }
 
-  private async tryRefreshUnlessAborted(signal?: AbortSignal | null): Promise<boolean> {
-    if (!signal) return this.tryRefresh()
+  private async unlessAborted<T>(run: () => Promise<T>, signal?: AbortSignal | null): Promise<T> {
+    if (!signal) return run()
     if (signal.aborted) throw new DOMException("The operation was aborted.", "AbortError")
     let onAbort: (() => void) | undefined
     const aborted = new Promise<never>((_resolve, reject) => {
@@ -444,14 +553,14 @@ export class BladeClient {
       signal.addEventListener("abort", onAbort, { once: true })
     })
     try {
-      return await Promise.race([this.tryRefresh(), aborted])
+      return await Promise.race([run(), aborted])
     } finally {
       if (onAbort) signal.removeEventListener("abort", onAbort)
     }
   }
 
-  private async tryRefresh(): Promise<boolean> {
-    if (this.options.anonymousSessionId || this.cookieLogoutPending > 0) return false
+  private async tryRefresh(passive = !!this.browserSession): Promise<number> {
+    if (this.options.anonymousSessionId || this.cookieLogoutPending > 0) return 0
     if (this.refreshPromise) {
       return this.refreshPromise
     }
@@ -463,16 +572,15 @@ export class BladeClient {
           {
             method: "POST",
             credentials: "include",
-            headers: { "X-Blade-Client": `${SDK_NAME}/${SDK_VERSION}` },
+            headers: { "X-Blade-Client": `${SDK_NAME}/${SDK_VERSION}`,
+              ...(passive ? { "X-Blade-Browser-Session": "passive" } : {}),
+            },
           },
         )
-        if (!response.ok) {
-          return false
-        }
-        await this.options.onRefreshSuccess?.()
-        return true
+        if (response.ok) await this.options.onRefreshSuccess?.()
+        return response.status
       } catch {
-        return false
+        return 0
       } finally {
         this.refreshPromise = null
       }
@@ -513,6 +621,7 @@ export class BladeClient {
   ): Promise<Response> {
     const url = this.buildUrl(path)
     const headers = this.buildHeaders(url)
+    const epoch = this.browserEpoch()
 
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest()
@@ -535,12 +644,9 @@ export class BladeClient {
       xhr.ontimeout = () => reject(new TypeError("Network request timed out"))
       xhr.onabort = () => reject(new DOMException("Request aborted", "AbortError"))
       xhr.onload = async () => {
-        if (xhr.status === 401 && !isRetry && this.shouldRefreshFor401(url)) {
-          const refreshed = await this.tryRefresh()
-          if (refreshed) {
-            resolve(this.formDataWithUploadProgress(method, path, form, options, true))
-            return
-          }
+        if (xhr.status === 401 && await this.retryUnauthorized(url, epoch, isRetry)) {
+          resolve(this.formDataWithUploadProgress(method, path, form, options, true))
+          return
         }
 
         const response = new Response(xhr.responseText, {

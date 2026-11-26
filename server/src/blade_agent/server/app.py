@@ -751,8 +751,12 @@ def create_app(
             return JSONResponse(status_code=400, content={"detail": "登录状态已失效，请重新登录"})
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
 
+    login_cookie_prefixes = tuple(f"{name}=".encode("ascii") for name in (
+        auth.config.cookie.name, auth.config.cookie.refresh_name,
+    ))
+
     @app.middleware("http")
-    async def guard_readonly_session(request: Request, call_next):
+    async def guard_session_requests(request: Request, call_next):
         # Nginx sends Python-owned routes directly here, bypassing the Go write guard.
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             session_id = extract_session_id_from_path(request.url.path)
@@ -760,7 +764,15 @@ def create_app(
                 get_engine().session_manager.index.is_subagent_readonly, session_id,
             ):
                 return JSONResponse(status_code=403, content={"detail": "This session is read-only"})
-        return await call_next(request)
+        response = await call_next(request)
+        if response.status_code == 401 and request.headers.get("x-blade-browser-session") == "passive":
+            # The browser may already hold a later login by the time an old
+            # resource, /me or /refresh response arrives.
+            response.raw_headers[:] = [
+                (key, value) for key, value in response.raw_headers
+                if not (key == b"set-cookie" and value.startswith(login_cookie_prefixes))
+            ]
+        return response
 
     @app.exception_handler(LegacySessionLayoutError)
     async def handle_legacy_session_layout_error(

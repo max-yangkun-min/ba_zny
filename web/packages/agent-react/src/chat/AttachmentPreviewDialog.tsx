@@ -1,4 +1,5 @@
 import { Download, X } from "lucide-react"
+import { useOptionalBladeClient } from "../context"
 import { useAsyncValue } from "./lib/use-async-value"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import { MarkdownContent } from "./markdown/MarkdownContent"
@@ -18,24 +19,19 @@ interface Props {
   open: boolean
   onOpenChange: (open: boolean) => void
   filename: string
-  /**
-   * 由调用方用 `getAuthedUrl()` 构造的完整 URL（baseUrl + 路径 + ?token=…）。
-   * 内部 fetch 直接用原串，**不**再走 `apiFetchText` —— 否则会二次拼 baseUrl，
-   * 在独立前后端部署时会得到形如 `http://api.xxxhttp://api.xxx/…` 的非法 URL。
-   * token 靠 query 字符串携带，因此也不需要再挂 Authorization header。
-   */
+  /** 完整附件地址，已下载的上下文资料使用本地 blob URL。 */
   url: string | null
   mode: "markdown" | "text" | "default"
 }
 
 export function AttachmentPreviewDialog({ open, onOpenChange, filename, url, mode }: Props) {
+  const client = useOptionalBladeClient()
   const enabled = open && url != null && (mode === "markdown" || mode === "text")
   const { data: content, error } = useAsyncValue(enabled ? `${mode}:${url}` : null, async (signal) => {
     if (!url) return null
-    const res = await fetch(url, {
-      signal,
-      credentials: "include",
-    })
+    const res = client && !url.startsWith("blob:")
+      ? await client.fetch("GET", url, { signal, expectOk: false })
+      : await fetch(url, { signal, credentials: "include" })
     if (!res.ok) {
       const body = await res.text().catch(() => "")
       throw new Error(`加载失败（HTTP ${res.status}）${body ? `：${body.slice(0, 200)}` : ""}`)

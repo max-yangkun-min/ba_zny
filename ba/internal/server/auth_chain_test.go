@@ -599,3 +599,46 @@ func TestRuntimeCannotWriteConnectorSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestSocketRechecksOnlyBrowserLogin(t *testing.T) {
+	for _, tc := range []struct {
+		name, token, kind string
+		browser           bool
+	}{
+		{"JWT", "access-token", "jwt", true},
+		{"browser session", "sk-blade-v3-web-session", "web_session", true},
+		{"PAT", "sk-blade-v3-pat", "pat", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := &socketTestVerifier{fakeVerifier: fakeVerifier{claims: claimsFor("alice")}, kind: tc.kind}
+			chain, _ := newTestChain(t, v, &fakeLicense{})
+			identity, err := chain.socketIdentity(context.Background(), bearer(tc.token))
+			if err != nil || (identity.VerifyBrowserLogin != nil) != tc.browser {
+				t.Fatalf("browser=%v err=%v", identity.VerifyBrowserLogin != nil, err)
+			}
+			if !tc.browser {
+				return
+			}
+			if err := identity.VerifyBrowserLogin(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			v.claims = claimsFor("different")
+			if status, _ := upstreamStatus(t, identity.VerifyBrowserLogin(context.Background())); status != 401 {
+				t.Fatalf("changed subject: %d", status)
+			}
+		})
+	}
+}
+
+type socketTestVerifier struct {
+	fakeVerifier
+	kind string
+}
+
+func (v *socketTestVerifier) Verify(ctx context.Context, credential auth.Credential) (*auth.VerifiedCredential, error) {
+	verified, err := v.fakeVerifier.Verify(ctx, credential)
+	if err == nil {
+		verified.Kind = v.kind
+	}
+	return verified, err
+}

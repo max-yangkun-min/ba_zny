@@ -19,6 +19,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
+from urllib.parse import parse_qs
 
 import httpx
 
@@ -432,10 +433,30 @@ class AuthDependencyUnavailable(AuthRefreshBusy):
 async def _preserve_auth_upstream_error(response: httpx.Response) -> None:
     if response.request.url.path.endswith("/oauth/introspect"):
         return
-    if response.status_code in (429, 503):
+    # The BO SDK maps token-exchange HTTP errors to a rejected refresh and
+    # expires both cookies. Keep upstream server failures retryable.
+    if response.status_code in (429, 503) or (
+        response.status_code >= 500 and response.request.method == "POST"
+    ):
         raise AuthDependencyUnavailable(
             response.status_code, response.headers.get("retry-after"),
         )
+
+    if response.status_code in (400, 401, 403) and response.request.method == "POST":
+        # An OAuth client secret can be rotated independently of the user's
+        # grant. Only a rejected user grant should end a browser login.
+        await response.aread()
+        try:
+            error = response.json()
+        except ValueError:
+            error = None
+        if isinstance(error, dict) and error.get("error") == "invalid_client":
+            raise AuthDependencyUnavailable(502)
+        if response.status_code == 403 and isinstance(error, dict) and error.get("error") == "access_denied":
+            # BO checks concurrent-session quota before consuming the refresh
+            # grant. Keep the cookie so the same page can retry after a slot opens.
+            if parse_qs(await response.request.aread()).get(b"grant_type") == [b"refresh_token"]:
+                raise AuthDependencyUnavailable(429, response.headers.get("retry-after"))
 
     if response.status_code == 200 and response.request.url.path.endswith("/api/v1/pat/userinfo"):
         await response.aread()

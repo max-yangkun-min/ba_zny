@@ -25,8 +25,9 @@ const (
 
 // Credential is request-local. Never log it or forward it as a trusted identity.
 type Credential struct {
-	Token  string
-	Source CredentialSource
+	Token          string
+	Source         CredentialSource
+	PreserveCookie bool
 }
 
 type VerifiedCredential struct {
@@ -53,7 +54,9 @@ func SelectCredential(r *http.Request, cookieName string, allowQuery bool) Crede
 			return credential
 		}
 	}
-	return cookieCredential(r.Header.Values("Cookie"), cookieName)
+	credential := cookieCredential(r.Header.Values("Cookie"), cookieName)
+	credential.PreserveCookie = credential.Source == CookieSource && r.Header.Get("X-Blade-Browser-Session") == "passive"
+	return credential
 }
 
 // Select the raw winner before parsing it. net/http drops malformed cookie
@@ -168,7 +171,7 @@ func (v *CredentialVerifier) failure(err error, credential Credential) error {
 		header.Set("Retry-After", "1")
 	} else if errors.Is(err, bladeauth.ErrInvalidToken) || errors.Is(err, bladeauth.ErrExpiredToken) || errors.Is(err, bladeauth.ErrInvalidPAT) || errors.Is(err, bladeauth.ErrTokenPolicy) {
 		status, detail = http.StatusUnauthorized, "Unauthorized"
-		if credential.Source == CookieSource {
+		if credential.Source == CookieSource && !credential.PreserveCookie {
 			sameSite := http.SameSiteLaxMode
 			switch v.config.Cookie.SameSite {
 			case "none":

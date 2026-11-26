@@ -296,5 +296,20 @@ func (c *localAuthChain) socketIdentity(ctx context.Context, request *http.Reque
 	}
 	identity := identityFromClaims(claims)
 	trustedOwner, _ := request.Context().Value(authenticatedOwnerCredentialKey{}).(bool)
-	return socketiogateway.Identity{TrustedOwner: trustedOwner, UserID: id, Username: identity.Username, Name: claims.Name, Token: auth.SelectCredential(request, c.cookieName, false).Token}, nil
+	credential := auth.SelectCredential(request, c.cookieName, false)
+	result := socketiogateway.Identity{TrustedOwner: trustedOwner, UserID: id, Username: identity.Username, Name: claims.Name, Token: credential.Token}
+	if trustedOwner && !strings.HasPrefix(credential.Token, serviceauth.PurposePrefix) {
+		result.VerifyBrowserLogin = func(ctx context.Context) error {
+			verified, err := c.verifier.Verify(ctx, credential)
+			if err != nil {
+				return err
+			}
+			if verified.Claims.Sub != claims.Sub {
+				return &auth.UpstreamError{Status: http.StatusUnauthorized, Detail: "Unauthorized"}
+			}
+			_, err = c.checkLocalRevocation(ctx, credential.Token)
+			return err
+		}
+	}
+	return result, nil
 }

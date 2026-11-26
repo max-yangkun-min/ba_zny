@@ -67,6 +67,34 @@ describe("logout", () => {
     })
   })
 
+  it("确认登录过期后清理身份、会话和缓存并停在登录页", () => {
+    queryClient.setQueryData(["private"], "old")
+    useAuthStore.getState().endBrowserLogin("expired")
+    expect(useAuthStore.getState().user).toBeNull()
+    expect(useAuthStore.getState().token).toBeNull()
+    expect(resetSessions).toHaveBeenCalledOnce()
+    expect(getActiveQueryClient()).not.toBe(queryClient)
+    expect(queryClient.getQueryData(["private"])).toBeUndefined()
+    expect(window.location.pathname + window.location.search).toBe("/login?logged_out=1")
+    expect(logoutApi).not.toHaveBeenCalled()
+  })
+
+  it("换号后释放旧页面并从共享 Cookie 重新加载身份", async () => {
+    const replace = vi.fn()
+    vi.stubGlobal("window", { location: { replace, search: "" }, history: window.history })
+    queryClient.setQueryData(["private"], "A")
+    useAuthStore.getState().endBrowserLogin("changed")
+    expect(useAuthStore.getState().user).toBeNull()
+    expect(resetSessions).toHaveBeenCalledOnce()
+    expect(queryClient.getQueryData(["private"])).toBeUndefined()
+    expect(getActiveQueryClient()).not.toBe(queryClient)
+    expect(replace).toHaveBeenCalledWith("/")
+    expect(logoutApi).not.toHaveBeenCalled()
+    getMeApi.mockResolvedValue({ id: "user-b", username: "B", avatar_url: null, token: "token-b" })
+    await useAuthStore.getState().hydrateFromCookie()
+    expect(useAuthStore.getState().user?.id).toBe("user-b")
+  })
+
   it("同步清除上一用户缓存，让下一用户首次进入重新请求，同时保留启动级运行配置", async () => {
     const preferenceKey = ["user-preference", "preferred_model"] as const
     const runtimeConfigKey = ["runtime-config"] as const

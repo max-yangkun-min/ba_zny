@@ -268,6 +268,11 @@ export class SessionHub {
     }
   }
 
+  /** @internal Only reconnect while the host still wants the socket. */
+  _wantsReconnect(): boolean {
+    return this.connectionDemanded && !this.connectionHeld
+  }
+
   _handleSocketReplaced(): void {
     this.authBusyReconnect.cancel()
     this.bound = false

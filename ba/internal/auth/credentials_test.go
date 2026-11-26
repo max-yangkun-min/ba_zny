@@ -495,3 +495,15 @@ func TestCookieParseFailureCannotRestorePreviousIdentity(t *testing.T) {
 		t.Fatal("empty last Cookie header did not overwrite earlier value")
 	}
 }
+
+func TestPassiveBrowserRejectionNeverDeletesSharedCookie(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
+	r.AddCookie(&http.Cookie{Name: "configured", Value: "old-login"})
+	r.Header.Set("X-Blade-Browser-Session", "passive")
+	credential := SelectCredential(r, "configured", false)
+	var failure *UpstreamError
+	err := (&CredentialVerifier{}).failure(bladeauth.ErrInvalidToken, credential)
+	if !errors.As(err, &failure) || failure.Status != 401 || failure.Header.Get("Set-Cookie") != "" {
+		t.Fatalf("passive rejection: %v", err)
+	}
+}

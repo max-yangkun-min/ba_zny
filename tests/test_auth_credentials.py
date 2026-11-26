@@ -289,3 +289,128 @@ async def test_pat_me_and_sdk_serializer_use_display_name(tmp_path, monkeypatch,
     assert response.json()["username"] == username
     user = user_db.get_by_id(user.id)
     assert user.display_name == ((claim_name or "").strip() or stored_name)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [500, 502, 503, 504])
+async def test_refresh_preserves_cookies_on_bo_failure(status):
+    from blade_auth_client import BladeAuth
+    from fastapi import FastAPI
+
+    config = AuthConfig(oauth={"client_id": "ba", "client_secret": "test", "internal_endpoint": "http://oauth"})
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(status, text="temporarily unavailable")),
+        event_hooks={"response": [auth_setup._preserve_auth_upstream_error]},
+    ) as upstream:
+        auth = BladeAuth(config, provisioner=SimpleNamespace(), http_client=upstream)
+        app = FastAPI()
+        app.include_router(auth.router, prefix="/api/auth")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://ba") as browser:
+            browser.cookies.set(config.cookie.refresh_name, "refresh")
+            response = await browser.post("/api/auth/refresh")
+    assert response.status_code == status
+    assert "set-cookie" not in response.headers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/api/auth/me", "/api/auth/refresh"])
+async def test_late_passive_rejection_preserves_next_login_cookies(tmp_path, auth_harness, monkeypatch, path):
+    import asyncio
+    from blade_agent.server import app as app_module
+    from starlette.responses import Response
+
+    backend = app_module.create_app(workspace=tmp_path / "workspace")
+    name = auth_harness.config.cookie.name
+    refresh = auth_harness.config.cookie.refresh_name
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def app(scope, receive, send):
+        if scope["path"] == "/test-login-b":
+            response = Response()
+            response.set_cookie(name, "B")
+            response.set_cookie(refresh, "refresh-B")
+            return await response(scope, receive, send)
+
+        async def delay_a(message):
+            if message["type"] == "http.response.start":
+                entered.set()
+                await resume.wait()
+            await send(message)
+
+        await backend(scope, receive, delay_a)
+
+    async def reject_a(token):
+        raise InvalidTokenError("old login")
+
+    monkeypatch.setattr(auth_setup, "verify_and_provision", reject_a)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://ba.test") as client:
+        client.cookies.set(name, "A", domain="ba.test", path="/")
+        pending = asyncio.create_task(client.request("GET" if path.endswith("/me") else "POST", path,
+                                                     headers={"X-Blade-Browser-Session": "passive"}))
+        try:
+            await asyncio.wait_for(entered.wait(), 10)
+            await client.get("/test-login-b")
+        finally:
+            resume.set()
+        response = await pending
+        assert response.status_code == 401
+        assert client.cookies.get(name) == "B"
+        assert client.cookies.get(refresh) == "refresh-B"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error,expected_status", [("invalid_client", 502), ("invalid_grant", 401)])
+async def test_refresh_distinguishes_client_configuration_from_user_grant(error, expected_status):
+    from blade_auth_client import BladeAuth
+    from fastapi import FastAPI
+
+    config = AuthConfig(oauth={"client_id": "ba", "client_secret": "test", "internal_endpoint": "http://oauth"})
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(401, json={"error": error})),
+        event_hooks={"response": [auth_setup._preserve_auth_upstream_error]},
+    ) as upstream:
+        app = FastAPI()
+        app.include_router(BladeAuth(config, provisioner=SimpleNamespace(), http_client=upstream).router, prefix="/api/auth")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://ba") as browser:
+            browser.cookies.set(config.cookie.refresh_name, "refresh")
+            response = await browser.post("/api/auth/refresh")
+    assert response.status_code == expected_status
+    assert ("set-cookie" in response.headers) == (error == "invalid_grant")
+
+
+@pytest.mark.asyncio
+async def test_refresh_retries_with_same_cookie_after_quota_is_released():
+    from unittest.mock import AsyncMock
+    from urllib.parse import parse_qs
+    from blade_auth_client import BladeAuth
+    from fastapi import FastAPI
+
+    config = AuthConfig(oauth={"client_id": "ba", "client_secret": "test", "internal_endpoint": "http://oauth"})
+    quota_full = True
+
+    class Provisioner:
+        async def provision_user(self, claims):
+            assert claims.sub == "alice"
+            return SimpleNamespace(id=claims.sub)
+
+    def exchange(request):
+        assert parse_qs(request.content.decode())["refresh_token"] == ["original"]
+        if quota_full:
+            return httpx.Response(403, json={"error": "access_denied"})
+        return httpx.Response(200, json={"access_token": "renewed", "refresh_token": "next"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(exchange),
+                                 event_hooks={"response": [auth_setup._preserve_auth_upstream_error]}) as upstream:
+        auth = BladeAuth(config, provisioner=Provisioner(), http_client=upstream)
+        auth._verifier.verify = AsyncMock(return_value={"sub": "alice"})
+        app = FastAPI()
+        app.include_router(auth.router, prefix="/api/auth")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://ba.test") as page:
+            page.cookies.set(config.cookie.refresh_name, "original", domain="ba.test", path="/")
+            denied = await page.post("/api/auth/refresh")
+            assert denied.status_code == 429
+            assert "set-cookie" not in denied.headers
+            quota_full = False
+            assert (await page.post("/api/auth/refresh")).status_code == 200
+            assert page.cookies.get(config.cookie.name) == "renewed"
+            assert page.cookies.get(config.cookie.refresh_name) == "next"

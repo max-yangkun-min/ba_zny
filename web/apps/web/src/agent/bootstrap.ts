@@ -94,9 +94,19 @@ export function bootstrapBladeClient(options: BladeClientOptions): BladeClient {
       const auth = useAuthStore.getState()
       return auth.token ?? auth.socketAuthToken
     },
-    onRefreshSuccess: async () => {
-      useAuthStore.setState({ token: null })
-    },
+    browserSession: options.token === undefined ? {
+      epoch: () => {
+        const auth = useAuthStore.getState()
+        return auth.user && !auth.loggingOut ? auth.authEpoch : null
+      },
+      userId: () => useAuthStore.getState().user?.id,
+      changed: () => useAuthStore.getState().endBrowserLogin("changed"),
+      expired: () => useAuthStore.getState().endBrowserLogin("expired"),
+      socketVerified: (user) => {
+        useAuthStore.setState({ socketAuthToken: user.token })
+        client.hub.reconnect()
+      },
+    } : undefined,
     ...options,
   })
   bootstrappedClient = client

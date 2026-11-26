@@ -482,7 +482,12 @@ class PackRecordsChanged(BaseModel):
     collection: str
 
 
+class BrowserLoginRejected(BaseModel):
+    user_id: str
+
+
 SERVER_TO_CLIENT: dict[str, type[BaseModel] | None] = {
+    "auth:login_rejected": BrowserLoginRejected,
     "chat:start": ChatStart,
     "chat:end": ChatEnd,
     "chat:queue:updated": ChatQueueUpdated,

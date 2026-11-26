@@ -532,6 +532,16 @@ export namespace AgentBoardProjectUnsubscribePayloadSchema {
 }
 export type AgentBoardProjectUnsubscribePayload = AgentBoardProjectUnsubscribePayloadSchema.AgentBoardProjectUnsubscribePayload
 
+export namespace BrowserLoginRejectedPayloadSchema {
+  export type UserId = string
+
+  export interface BrowserLoginRejectedPayload {
+  user_id: UserId
+  [k: string]: unknown
+  }
+}
+export type BrowserLoginRejectedPayload = BrowserLoginRejectedPayloadSchema.BrowserLoginRejectedPayload
+
 export namespace ChatStartPayloadSchema {
   export type SessionId = (string | null)
   export type ChatRunId = (string | null)
@@ -1047,6 +1057,7 @@ export interface ClientToServerEvents {
 }
 
 export interface ServerToClientEvents {
+  "auth:login_rejected": (payload: BrowserLoginRejectedPayload) => void
   "chat:start": (payload: ChatStartPayload) => void
   "chat:end": (payload: ChatEndPayload) => void
   "chat:queue:updated": (payload: ChatQueueUpdatedPayload) => void

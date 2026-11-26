@@ -33,20 +33,22 @@ const lease = 30 * time.Second
 var Events = []string{"chat:send", "chat:stop", "chat:compact", "chat:model", "chat:append", "chat:queue:list", "chat:queue:request", "chat:queue:update", "chat:queue:reorder", "chat:queue:cancel", "chat:queue:deliver", "chat:queue:resume", "session:subscribe", "session:subscribe_batch", "session:unsubscribe", "gis.event.analysis.request", "asr:start", "asr:audio", "asr:stop", "room:subscribe", "room:unsubscribe", "room:heartbeat", "agent-board:project:subscribe", "agent-board:project:unsubscribe"}
 
 type Identity struct {
-	TrustedOwner  bool            `json:"-"`
-	SocketID      string          `json:"-"`
-	UserID        string          `json:"user_id"`
-	Username      string          `json:"username"`
-	Name          string          `json:"name"`
-	Token         string          `json:"token"`
-	RegistryToken string          `json:"-"`
-	AccessHost    json.RawMessage `json:"-"`
+	VerifyBrowserLogin func(context.Context) error `json:"-"`
+	TrustedOwner       bool                        `json:"-"`
+	SocketID           string                      `json:"-"`
+	UserID             string                      `json:"user_id"`
+	Username           string                      `json:"username"`
+	Name               string                      `json:"name"`
+	Token              string                      `json:"token"`
+	RegistryToken      string                      `json:"-"`
+	AccessHost         json.RawMessage             `json:"-"`
 }
 type Authenticate func(context.Context, *http.Request) (Identity, error)
 
 // Nil membership means an ordinary transport room with no additional ACL.
 type RoomMembers func(context.Context, string) (map[string]bool, error)
 type peer struct {
+	login           *browserLogin
 	socket          *socket.Socket
 	transport       peerTransport
 	worker, user    string
@@ -236,6 +238,9 @@ func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError
 		}
 	})
 	p := &peer{socket: s, lifetime: time.Now(), counters: &transportCounters{}}
+	if identity.VerifyBrowserLogin != nil {
+		p.login = &browserLogin{verify: identity.VerifyBrowserLogin, next: time.Now().Add(time.Second)}
+	}
 	if err := g.attachPeer(req, identity, p, sid); err != nil {
 		fail(err)
 		return
@@ -343,6 +348,9 @@ func (g *Gateway) connection(a ...any) {
 			return
 		}
 		if frame, ok := args[0].(*packet.Packet); ok {
+			if frame.Type == packet.PONG {
+				_ = g.checkBrowserLogin(p)
+			}
 			size := int(frameSize(frame))
 			p.counters.observeInbound(size)
 			if int64(size) > maxLoggedFrame {
@@ -414,6 +422,13 @@ func (g *Gateway) dispatch(p *peer, sid, event string, args []any, ack socket.Ac
 	}
 	if id := sessioncap.SessionID(p.user); id != "" && !anonymousEventAllowed(event, args, id) {
 		reply([]any{map[string]any{"ok": false, "status": "error", "code": "access_denied", "message": "会话链接只允许访问对应的匿名会话"}}, nil)
+		return
+	}
+	stage = "browser_login"
+	if err := g.checkBrowserLogin(p); err != nil {
+		if !loginRejected(err) {
+			reply(nil, err)
+		}
 		return
 	}
 	stage = "admission"

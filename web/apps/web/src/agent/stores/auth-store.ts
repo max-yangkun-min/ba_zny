@@ -33,6 +33,7 @@ interface AuthState extends ClientAwareState {
   authEpoch: number
   loggingOut: boolean
 
+  endBrowserLogin: (reason: "expired" | "changed") => void
   logout: () => void
   checkAuth: () => Promise<void>
   hydrateFromCookie: () => Promise<void>
@@ -106,13 +107,15 @@ function finishAuth(
   payload: { token: string; user: User },
 ) {
   if (get().loggingOut) return
+  const token = payload.token || get().token
+  const sameLogin = get().user?.id === payload.user.id && get().token === token
   set({
-    token: payload.token || get().token,
+    token,
     socketAuthToken: null,
     user: payload.user,
     loading: false,
     error: null,
-    authEpoch: get().authEpoch + (get().user?.id === payload.user.id ? 0 : 1),
+    authEpoch: get().authEpoch + (sameLogin ? 0 : 1),
   })
   agentSocket?.reconnect()
   connectDesktopAfterAuth(get, payload.user.id)
@@ -125,13 +128,14 @@ function finishCookieHydration(
   payload: { token: string; user: User },
 ) {
   if (get().loggingOut) return
+  const sameLogin = get().user?.id === payload.user.id && get().socketAuthToken === payload.token
   set({
     token: null,
     socketAuthToken: payload.token,
     user: payload.user,
     loading: false,
     error: null,
-    authEpoch: get().authEpoch + (get().user?.id === payload.user.id ? 0 : 1),
+    authEpoch: get().authEpoch + (sameLogin ? 0 : 1),
   })
   agentSocket?.reconnect()
   connectDesktopAfterAuth(get, payload.user.id)
@@ -169,6 +173,16 @@ export const useAuthStore = create<AuthState>()(
       error: null,
       authEpoch: 0,
       loggingOut: false,
+
+      endBrowserLogin: (reason) => {
+        set({ authEpoch: get().authEpoch + 1 })
+        agentSocket?.disconnect()
+        useSessionStore.getState().reset()
+        if (reason === "expired") window.history.replaceState(window.history.state, "", "/login?logged_out=1")
+        finishLocalLogout(set)
+        if (reason === "changed") window.location.replace("/")
+        else void disconnectMachineForAuth()
+      },
 
       logout: () => {
         if (get().loggingOut) return

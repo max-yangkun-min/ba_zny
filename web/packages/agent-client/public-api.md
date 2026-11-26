@@ -348,6 +348,7 @@ token: string | null
 anonymousSessionId: string | undefined
 applicationTransport: ApplicationUserTransport | undefined
 baseUrl: string
+browserSession: BrowserSessionOptions | undefined
 commandTransport: ((event: string, payload: Record<string, unknown>, send: () => Promise<Record<string, unknown>>, scope?: { anonymousSessionId: string; }) => Promise<Record<string, unknown>>) | undefined
 fetchImpl: typeof fetch | undefined
 onRefreshSuccess: (() => void | Promise<void>) | undefined
@@ -1328,7 +1329,7 @@ formatAskUserAnswer: (data: AskUserQuestionData, answer: AskUserAnswerData) => s
 ## `getBrowserCapability` (function)
 
 ```ts
-getBrowserCapability: (client: { json<T>(method: string, path: string): Promise<T>; }, sessionId: string) => Promise<BrowserCapability>
+getBrowserCapability: { (client: CapabilityClient, sessionId: string): Promise<BrowserCapability>; (client: AbortableCapabilityClient, sessionId: string, signal: AbortSignal): Promise<BrowserCapability>; }
 ```
 
 ## `getFileParts` (function)
@@ -2485,7 +2486,7 @@ renameFile: (sessionId: string, filePath: string, newName: string) => Promise<{ 
 restartSessionPluginHost: (sessionId: string, name: string) => Promise<{ host: SessionPluginHostState | null; }>
 revokeShare: (sessionId: string, token: string) => Promise<{ revoked: boolean; }>
 rewindSession: (sessionId: string, checkpointId: string) => Promise<{ id: string; content: string; history_committed?: boolean; file_checkpoint_cleanup_failed?: boolean; warning?: string; }>
-searchOwnedContent: (params: { q: string; limit?: number; }) => Promise<GlobalSearchResult>
+searchOwnedContent: (params: { q: string; limit?: number; }, init?: RequestInit) => Promise<GlobalSearchResult>
 sessionPluginIconUrl: (sessionId: string, name: string) => string
 setSessionEnv: (sessionId: string, env: Record<string, string>) => Promise<SessionDetail>
 setSessionPluginActivation: (sessionId: string, name: string, active: boolean, init?: RequestInit) => Promise<{ plugin: SessionPluginActivation; sync_version: number; }>
