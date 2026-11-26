@@ -119,6 +119,7 @@ def inspect() -> dict:
 
     listed = _run_cli(tools_file, "--list")
     called = _run_cli(tools_file, "inspect")
+    unexpected = _run_cli(tools_file, "inspect", "--args", '{"unknown":true}')
 
     schema = json.loads(listed.stdout)["tools"][0]["input_schema"]
     assert schema["type"] == "object"
@@ -127,6 +128,7 @@ def inspect() -> dict:
     assert json.loads(called.stdout) == {
         "result": {"message": "hello", "value": None}
     }
+    assert json.loads(unexpected.stderr)["error"]["code"] == "TOOL_ERROR"
 
 
 def test_quarantines_python_native_and_child_process_output(tmp_path: Path) -> None:
@@ -346,3 +348,109 @@ def echo(value: str) -> str:
     assert json.loads(invalid_arguments.stderr)["error"]["code"] == "VALIDATION_ERROR"
     assert json.loads(missing_tool.stderr)["error"]["code"] == "TOOL_NOT_FOUND"
     assert json.loads(broken_import.stderr)["error"]["code"] == "IMPORT_ERROR"
+
+
+def test_standalone_cli_and_runner_work_without_site_packages(tmp_path: Path) -> None:
+    from shutil import copyfile
+
+    # Ship each entry point on its own, with no import help from the checkout.
+    runner_source = (
+        REPO_ROOT / "host/src/blade_agent/host/execution/langchain_runner.py"
+    )
+    cli = tmp_path / "langchain2cli"
+    runner = tmp_path / "langchain_runner.py"
+    copyfile(CLI, cli)
+    copyfile(runner_source, runner)
+    tools_file = _write_tools(
+        tmp_path,
+        '''
+from __future__ import annotations
+from importlib.util import find_spec
+from typing import Annotated
+
+assert find_spec("pydantic") is None
+assert find_spec("blade_agent") is None
+
+from langchain.tools import BaseTool, InjectedToolArg, tool
+from langchain_core.tools import BaseTool as CoreBaseTool
+
+assert BaseTool is CoreBaseTool
+
+@tool("join", parse_docstring=True)
+async def join(values: list[int], session_dir: Annotated[str, InjectedToolArg()]) -> dict:
+    """Join integer values.
+
+    Args:
+        values: The values to join.
+    """
+    return {"total": sum(values), "workspace": session_dir}
+
+class Greeting(BaseTool):
+    name = "greeting"
+    description = "Greet a person."
+
+    async def _arun(self, name: str = "world") -> str:
+        return f"hello {name}"
+
+greeting = Greeting()
+TOOLS = [join, greeting]
+''',
+    )
+
+    def run(script: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-I", "-S", str(script), *arguments],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+    listed = run(cli, str(tools_file), "--list")
+    assert listed.returncode == 0, listed.stderr
+    join_schema, greeting_schema = json.loads(listed.stdout)["tools"]
+    assert join_schema["input_schema"] == {
+        "type": "object",
+        "properties": {
+            "values": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "description": "The values to join.",
+            },
+        },
+        "required": ["values"],
+    }
+    assert join_schema["unsupported"]["fields"] == ["session_dir"]
+    assert greeting_schema["input_schema"]["properties"]["name"]["default"] == "world"
+    called = run(cli, str(tools_file), "greeting")
+    assert json.loads(called.stdout) == {"result": "hello world"}
+    invalid = run(cli, str(tools_file), "greeting", "--args", '{"name":42}')
+    assert json.loads(invalid.stderr)["error"]["code"] == "VALIDATION_ERROR"
+
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({
+        "tool_path": str(tools_file),
+        "tool_name": "join",
+        "arguments": {"values": [2, 3], "session_dir": "caller"},
+        "injections": {"session_dir": "runtime"},
+    }), encoding="utf-8")
+    called = run(runner, str(request))
+    payload = json.loads(request.with_suffix(".json.result.json").read_text(encoding="utf-8"))
+    assert called.returncode == 0, payload
+    assert payload == {"status": "ok", "result": {"total": 5, "workspace": "runtime"}}
+
+
+@pytest.mark.parametrize(
+    ("source", "code"),
+    [("TOOLS = [object()]", "INVALID_EXPORT"), ("TOOLS = []", "NO_TOOLS")],
+)
+def test_reports_invalid_or_empty_exports(tmp_path: Path, source: str, code: str) -> None:
+    result = _run_cli(_write_tools(tmp_path, source), "--list")
+    assert json.loads(result.stderr)["error"]["code"] == code
+
+
+def test_embedded_compatibility_matches_the_runner() -> None:
+    from scripts.sync_skill_tool_compat import RUNNER, sync_cli
+
+    source = CLI.read_text(encoding="utf-8")
+    assert sync_cli(source, RUNNER.read_text(encoding="utf-8")) == source

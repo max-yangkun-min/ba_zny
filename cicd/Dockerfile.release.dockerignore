@@ -40,6 +40,10 @@ browserd/dist/**
 
 !ba/
 !ba/**
+ba/internal/runner/codemode/runtime/*
+!ba/internal/runner/codemode/runtime/package.json
+!ba/internal/runner/codemode/runtime/package-lock.json
+!ba/internal/runner/codemode/runtime/runtime.mjs
 
 !web/
 !web/apps/
@@ -48,7 +52,10 @@ browserd/dist/**
 !web/apps/web/dist/**
 !web/apps/web/dist-legacy/
 !web/apps/web/dist-legacy/**
-web/apps/web/dist-legacy/fonts/documents/
+web/apps/web/dist-legacy/fonts/
+web/apps/web/dist-legacy/images/
+web/apps/web/dist-legacy/asr/
+web/apps/web/dist-legacy/tailwindcss.js
 
 !configs/
 !configs/oauth_config.mock.yaml

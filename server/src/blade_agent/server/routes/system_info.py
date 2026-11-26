@@ -62,7 +62,7 @@ def _get_package_versions() -> dict[str, str]:
     packages = [
         "blade-agent-core", "blade-agent-host", "blade-agent-server",
         "fastapi", "uvicorn", "pydantic", "litellm",
-        "langchain-core", "openai",
+        "openai",
     ]
     versions: dict[str, str] = {}
     for pkg in packages:

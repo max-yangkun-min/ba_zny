@@ -212,10 +212,20 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+      - name: Remove shared resources from the legacy web artifact
+        shell: bash
+        run: |
+          # Older release sources still need their own copies.
+          if [ -f cicd/dedupe_legacy_web.sh ]; then
+            bash cicd/dedupe_legacy_web.sh
+          fi
+
       - uses: actions/upload-artifact@v4
         with:
           name: web-dist-legacy
-          path: web/apps/web/dist-legacy
+          path: |
+            web/apps/web/dist-legacy
+            !web/apps/web/dist-legacy/fonts/documents/**
           retention-days: 1
           if-no-files-found: error
 
@@ -457,35 +467,8 @@ jobs:
             PYTHON_INDEX_TRUSTED_HOST=${{ matrix.python_index_trusted_host }}
             BASE_IMAGE=ghcr.io/blade-hq/blade-agent-base:1
             PYTHON_IMAGE=python:3.12-slim
-            DOCKER_CLI_IMAGE=docker:27-cli
             GOLANG_IMAGE=golang:1.26-alpine
             SOURCE_DATE_EPOCH=1704067200
-
-      # 老分支的源码可能没有 runner Dockerfile；跳过 runner 镜像而不是让构建失败。
-      - name: Check runner support
-        id: runner
-        run: |
-          if [ -f cicd/Dockerfile.runner ]; then echo "enabled=true" >> "$GITHUB_OUTPUT"; fi
-
-      - name: Build and push runner image
-        if: steps.runner.outputs.enabled == 'true'
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: cicd/Dockerfile.runner
-          secret-files: |
-            "blade_oauth_ssh_key=${{ runner.temp }}/secrets/blade_oauth_ssh_key"
-          platforms: ${{ matrix.platform }}
-          push: true
-          tags: |
-            ${{ env.ALIYUN_REGISTRY }}/${{ env.ALIYUN_NAMESPACE }}/blade-agent-runner:${{ needs.prepare.outputs.image_tag }}-${{ matrix.arch }}
-            ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_NAMESPACE }}/blade-agent-runner:${{ needs.prepare.outputs.image_tag }}-${{ matrix.arch }}
-          labels: |
-            org.opencontainers.image.version=${{ needs.prepare.outputs.image_tag }}
-            org.opencontainers.image.revision=${{ steps.source.outputs.sha }}
-          provenance: false
-          build-args: |
-            GOLANG_IMAGE=golang:1.26-alpine
 
   publish-manifest:
     needs:
@@ -497,19 +480,6 @@ jobs:
       packages: write
     steps:
       - uses: docker/setup-buildx-action@v3
-
-      # Runner support is decided by the source, not by registry lookups,
-      # so a registry error fails the build instead of skipping the runner.
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.source_ref }}
-          sparse-checkout: cicd
-          sparse-checkout-cone-mode: false
-
-      - name: Check runner support
-        id: runner
-        run: |
-          if [ -f cicd/Dockerfile.runner ]; then echo "enabled=true" >> "$GITHUB_OUTPUT"; fi
 
       - name: Login to Aliyun registry
         shell: bash
@@ -566,23 +536,6 @@ jobs:
             refs+=("${IMAGE}:${IMAGE_TAG}-${arch}")
           done
           docker buildx imagetools create -t "${IMAGE}:${IMAGE_TAG}" "${refs[@]}"
-
-      - name: Publish runner multi-arch manifests
-        if: steps.runner.outputs.enabled == 'true'
-        env:
-          IMAGE_TAG: ${{ needs.prepare.outputs.image_tag }}
-          ARCHES: ${{ needs.prepare.outputs.arches }}
-        run: |
-          set -euo pipefail
-          for image in \
-            "${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}/blade-agent-runner" \
-            "${GHCR_REGISTRY}/${GHCR_NAMESPACE}/blade-agent-runner"; do
-            refs=()
-            for arch in ${ARCHES}; do
-              refs+=("${image}:${IMAGE_TAG}-${arch}")
-            done
-            docker buildx imagetools create -t "${image}:${IMAGE_TAG}" "${refs[@]}"
-          done
 
   prepare-notify:
     needs:

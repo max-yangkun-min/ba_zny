@@ -6,6 +6,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from blade_agent.host.skills import SkillRegistry
@@ -107,14 +108,10 @@ def test_download_skill_does_not_fall_back_from_full_id_to_short_name(
     source_root.mkdir()
     requested_urls: list[str] = []
 
-    class MissingResponse:
-        def raise_for_status(self) -> None:
-            raise RuntimeError("Skill not found")
-
-    def fake_httpx_get(url: str, *args: Any, **kwargs: Any) -> MissingResponse:
+    def fake_httpx_get(url: str, *args: Any, **kwargs: Any) -> httpx.Response:
         del args, kwargs
         requested_urls.append(url)
-        return MissingResponse()
+        return httpx.Response(404, request=httpx.Request("GET", url))
 
     monkeypatch.setattr("blade_agent.host.skills.registry.httpx.get", fake_httpx_get)
     registry = SkillRegistry(registry_url="https://skills.example")

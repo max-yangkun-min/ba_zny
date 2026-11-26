@@ -11,12 +11,6 @@ dependencies = [
     "jinja2>=3.1",
     "jieba>=0.42",
     "jsonschema>=4.26",
-    "langchain>=1.2.9",
-    "langchain-community>=0.3.0",
-    "langchain-openai>=1.0.1",
-    # MCP pins follow blade-agent LangChain 1.x + uv.lock; not the multi-agent LangChain 0.3-era floor.
-    # langchain-mcp-adapters 已移除：host 侧 MCP 注入链路在 skill-cli 重构中删除，
-    # 且上游（0.3.2）仍锁 mcp<2.0.0，与沙盒基线不一致。
     "mcp>=2.1.1,<2.2",
     "openai>=1.109.1",
     "pydantic-settings>=2.11.0",
@@ -32,7 +26,8 @@ dependencies = [
     # PG 驱动(同步)。store 是同步调用,psycopg v3 即可;SQLite 仍是默认。
     "psycopg[binary]>=3.1",
     "grpcio>=1.84.0",
-    "grpcio-tools>=1.81.1",
+    # Match the runtime version required by the checked-in sandbox stubs.
+    "protobuf>=6.33.5,<7",
 ]
 
 [build-system]

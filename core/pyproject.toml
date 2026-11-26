@@ -4,14 +4,10 @@ version = "0.1.0"
 description = "Core engine for Blade Agent"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "langchain>=1.2.9",
-    "langchain-community>=0.3.0",
-    "langchain-openai>=1.0.1",
     "langfuse>=2.0.0",
     "pydantic-settings>=2.11.0",
     "httpx[socks]>=0.28.1",
     "mcp>=2.1.1,<2.2",
-    "rich>=13.0.0",
 ]
 
 [project.optional-dependencies]

@@ -1,5 +1,5 @@
+ARG NODE_IMAGE=node:24-slim
 ARG PYTHON_IMAGE=python:3.12-slim
-ARG DOCKER_CLI_IMAGE=docker:27-cli
 ARG GOLANG_IMAGE=golang:1.26-alpine
 ARG BASE_IMAGE=ghcr.io/blade-hq/blade-agent-base:1
 
@@ -52,17 +52,17 @@ RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache
 FROM ${GOLANG_IMAGE} AS blade-cli-build
 
 ARG TARGETARCH
-ARG BLADE_AGENT_VERSION=dev
 ENV CGO_ENABLED=0
-COPY daemonrpc /app/daemonrpc
+COPY daemonrpc/go.mod /app/daemonrpc/go.mod
 WORKDIR /app/builtin/clis/blade-cli
 COPY builtin/clis/blade-cli/go.mod builtin/clis/blade-cli/go.sum ./
-RUN go mod download
+RUN --mount=type=cache,id=blade-agent-go-mod,target=/go/pkg/mod go mod download
+COPY daemonrpc /app/daemonrpc
 COPY builtin/clis/blade-cli ./
+ARG BLADE_AGENT_VERSION=dev
 ARG BLADE_AGENT_COMMIT=""
-RUN CLI_LDFLAGS="-s -w -X github.com/so2liu/blade-agent/cli/internal/cmd.Version=${BLADE_AGENT_VERSION} -X github.com/so2liu/blade-agent/cli/internal/daemon.Version=${BLADE_AGENT_VERSION} -X github.com/so2liu/blade-agent/cli/internal/cmd.Commit=${BLADE_AGENT_COMMIT} -X github.com/so2liu/blade-agent/cli/internal/daemon.Commit=${BLADE_AGENT_COMMIT}" && \
-    GOOS=linux GOARCH="${TARGETARCH}" \
-    go build -trimpath -ldflags "${CLI_LDFLAGS}" -o "/out/blade" . && \
+RUN --mount=type=cache,id=blade-agent-go-mod,target=/go/pkg/mod \
+    --mount=type=cache,id=blade-agent-go-build,target=/root/.cache/go-build CLI_LDFLAGS="-s -w -X github.com/so2liu/blade-agent/cli/internal/cmd.Version=${BLADE_AGENT_VERSION} -X github.com/so2liu/blade-agent/cli/internal/daemon.Version=${BLADE_AGENT_VERSION} -X github.com/so2liu/blade-agent/cli/internal/cmd.Commit=${BLADE_AGENT_COMMIT} -X github.com/so2liu/blade-agent/cli/internal/daemon.Commit=${BLADE_AGENT_COMMIT}" && \
     mkdir -p /out/linux-amd64 /out/linux-arm64 \
              /out/darwin-amd64 /out/darwin-arm64 \
              /out/windows-amd64 /out/windows-arm64 && \
@@ -71,25 +71,54 @@ RUN CLI_LDFLAGS="-s -w -X github.com/so2liu/blade-agent/cli/internal/cmd.Version
     GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "${CLI_LDFLAGS}" -o /out/darwin-amd64/blade . && \
     GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "${CLI_LDFLAGS}" -o /out/darwin-arm64/blade . && \
     GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "${CLI_LDFLAGS}" -o /out/windows-amd64/blade.exe . && \
-    GOOS=windows GOARCH=arm64 go build -trimpath -ldflags "${CLI_LDFLAGS}" -o /out/windows-arm64/blade.exe .
+    GOOS=windows GOARCH=arm64 go build -trimpath -ldflags "${CLI_LDFLAGS}" -o /out/windows-arm64/blade.exe . && \
+    ln -s "linux-${TARGETARCH}/blade" /out/blade
 
-FROM ${GOLANG_IMAGE} AS ba-build
+FROM ${GOLANG_IMAGE} AS ba-go-deps
 RUN apk add --no-cache git openssh-client
 COPY cicd/github-known-hosts /etc/ssh/ssh_known_hosts
 RUN git config --global url."ssh://git@github.com/blade-hq/blade-oauth".insteadOf https://github.com/blade-hq/blade-oauth
 ENV GOPRIVATE=github.com/blade-hq/blade-oauth
 ENV GIT_SSH_COMMAND="ssh -i /run/secrets/blade_oauth_ssh_key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/ssh/ssh_known_hosts"
-ARG BLADE_AGENT_VERSION=dev
-COPY daemonrpc /app/daemonrpc
+COPY daemonrpc/go.mod /app/daemonrpc/go.mod
 WORKDIR /app/ba
-COPY ba/go.mod ./
-COPY ba ./
+COPY ba/go.mod ba/go.sum ./
 RUN --mount=type=secret,id=blade_oauth_ssh_key \
-    test "$(GOFLAGS= go list -f '{{join .GoFiles " "}}' ./internal/license | grep -o dev_disabled.go)" = dev_disabled.go && \
-    GOFLAGS= CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${BLADE_AGENT_VERSION}" -o /out/ba ./cmd/ba && \
-    GOFLAGS= CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/plugin-hostd ./cmd/plugin-host && \
-    go clean -modcache -cache
+    --mount=type=cache,id=blade-agent-go-mod,target=/go/pkg/mod go mod download
 
+FROM ba-go-deps AS ba-go-source
+COPY daemonrpc /app/daemonrpc
+COPY ba/internal ./internal
+
+FROM ba-go-source AS ba-build
+COPY ba/cmd/ba ./cmd/ba
+ARG BLADE_AGENT_VERSION=dev
+RUN --mount=type=secret,id=blade_oauth_ssh_key \
+    --mount=type=cache,id=blade-agent-go-mod,target=/go/pkg/mod \
+    --mount=type=cache,id=blade-agent-go-build,target=/root/.cache/go-build \
+    test "$(GOFLAGS= go list -f '{{join .GoFiles " "}}' ./internal/license | grep -o dev_disabled.go)" = dev_disabled.go && \
+    GOFLAGS= CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${BLADE_AGENT_VERSION}" -o /out/ba ./cmd/ba
+
+FROM ba-go-source AS plugin-hostd-build
+COPY ba/cmd/plugin-host ./cmd/plugin-host
+RUN --mount=type=secret,id=blade_oauth_ssh_key \
+    --mount=type=cache,id=blade-agent-go-mod,target=/go/pkg/mod \
+    --mount=type=cache,id=blade-agent-go-build,target=/root/.cache/go-build \
+    GOFLAGS= CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/plugin-hostd ./cmd/plugin-host
+
+FROM ba-go-source AS runner-build
+COPY ba/cmd/runner ./cmd/runner
+RUN --mount=type=secret,id=blade_oauth_ssh_key \
+    --mount=type=cache,id=blade-agent-go-mod,target=/go/pkg/mod \
+    --mount=type=cache,id=blade-agent-go-build,target=/root/.cache/go-build \
+    GOFLAGS= CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/runner ./cmd/runner
+
+FROM ${NODE_IMAGE} AS code-mode-runtime
+WORKDIR /opt/blade/code-mode
+COPY ba/internal/runner/codemode/runtime/package*.json ./
+RUN --mount=type=cache,id=blade-agent-code-mode-npm,target=/root/.npm \
+    npm ci --ignore-scripts --bin-links=false --no-audit --no-fund
+COPY ba/internal/runner/codemode/runtime/runtime.mjs ./
 
 FROM ${GOLANG_IMAGE} AS browserd-build
 
@@ -97,13 +126,14 @@ ARG TARGETARCH
 ENV CGO_ENABLED=0
 WORKDIR /app/browserd
 COPY browserd/go.mod browserd/go.sum ./
-RUN go mod download
+RUN --mount=type=cache,id=blade-agent-go-mod,target=/go/pkg/mod go mod download
 COPY browserd ./
-RUN GOOS=linux GOARCH="${TARGETARCH}" \
-    go build -trimpath -ldflags "-s -w" -o "/out/blade-browserd" . && \
+RUN --mount=type=cache,id=blade-agent-go-mod,target=/go/pkg/mod \
+    --mount=type=cache,id=blade-agent-go-build,target=/root/.cache/go-build \
     mkdir -p /out/linux-amd64 /out/linux-arm64 && \
     GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o /out/linux-amd64/blade-browserd . && \
-    GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o /out/linux-arm64/blade-browserd .
+    GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o /out/linux-arm64/blade-browserd . && \
+    ln -s "linux-${TARGETARCH}/blade-browserd" /out/blade-browserd
 
 
 FROM python-base AS python-build
@@ -139,13 +169,9 @@ RUN if [ "$ENCRYPT" = "true" ]; then \
     find core host server -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +
 
 
-FROM ${DOCKER_CLI_IMAGE} AS docker-cli
-
 FROM ${BASE_IMAGE} AS runtime
 
-ARG BLADE_AGENT_VERSION=""
-ENV BLADE_AGENT_VERSION=${BLADE_AGENT_VERSION} \
-    PATH="/app/.venv/bin:$PATH" \
+ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     BLADE_AGENT_HOST=0.0.0.0 \
     BLADE_AGENT_PORT=8020 \
@@ -176,15 +202,19 @@ RUN --mount=from=python-base,source=/app/.venv,target=/mnt/venv,readonly \
     find /app -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} + && \
     for d in /mnt /etc; do touch -d "@${SOURCE_DATE_EPOCH}" "$d" 2>/dev/null || true; done
 
-RUN --mount=from=docker-cli,source=/usr/local/bin/docker,target=/mnt/docker,readonly \
-    --mount=from=docker-cli,source=/usr/local/libexec/docker/cli-plugins/docker-compose,target=/mnt/docker-compose,readonly \
-    install -m 755 /mnt/docker /usr/local/bin/docker && \
-    mkdir -p /usr/local/libexec/docker/cli-plugins && \
-    install -m 755 /mnt/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose && \
-    find /usr/local/bin/docker /usr/local/libexec/docker \
-        -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} + && \
-    for d in /usr/local /usr/local/bin /usr/local/libexec /mnt /etc; do \
-        touch -d "@${SOURCE_DATE_EPOCH}" "$d" 2>/dev/null || true; done
+RUN --mount=from=runner-build,source=/out/runner,target=/mnt/runner,readonly \
+    install -m 755 /mnt/runner /usr/local/bin/runner && \
+    touch -d "@${SOURCE_DATE_EPOCH}" /usr/local /usr/local/bin /usr/local/bin/runner /mnt /etc
+
+RUN --mount=from=plugin-hostd-build,source=/out/plugin-hostd,target=/mnt/plugin-hostd,readonly \
+    install -m 755 /mnt/plugin-hostd /usr/local/bin/plugin-hostd && \
+    touch -d "@${SOURCE_DATE_EPOCH}" /usr/local /usr/local/bin /usr/local/bin/plugin-hostd /mnt /etc
+
+RUN --mount=from=code-mode-runtime,source=/opt/blade/code-mode,target=/mnt/code-mode,readonly \
+    mkdir -p /opt/blade && \
+    cp -a /mnt/code-mode /opt/blade/code-mode && \
+    find /opt/blade -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} + && \
+    touch -d "@${SOURCE_DATE_EPOCH}" /opt /mnt /etc
 
 RUN MAIN_SP=$(PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -c "import site; print(site.getsitepackages()[0])") && \
     printf '%s\n' /app/core/src /app/host/src /app/server/src \
@@ -203,9 +233,6 @@ COPY --from=python-final /app/pyproject.toml /app/uv.lock /app/
 COPY --from=python-final /app/core /app/core
 COPY --from=python-final /app/host /app/host
 COPY --from=python-final /app/server /app/server
-COPY --from=blade-cli-build /out/ /app/builtin/clis/blade-cli/dist/
-COPY --from=ba-build /out/ba /usr/local/bin/ba
-COPY --from=ba-build /out/plugin-hostd /usr/local/bin/plugin-hostd
 COPY --from=browserd-build /out/ /app/browserd/dist/
 COPY builtin/clis/chrome-cli/chrome /app/builtin/clis/chrome-cli/chrome
 COPY web/apps/web/dist /app/web/apps/web/dist
@@ -218,9 +245,12 @@ COPY docker/runtime/blade-agent-proxy.conf /etc/nginx/blade-agent-proxy.conf
 COPY docker/runtime/blade-agent-go-routes.conf /etc/nginx/blade-agent-go-routes.conf
 COPY docker/runtime/blade-agent-go-route-maps.conf /etc/nginx/blade-agent-go-route-maps.conf
 
-# The release build context excludes the legacy copy before any COPY layer.
-RUN ln -sT ../../dist/fonts/documents /app/web/apps/web/dist-legacy/fonts/documents && \
-    test -s /app/web/apps/web/dist-legacy/fonts/documents/xiaobiaosong.woff2 && \
+# The release context excludes these copies. Both frontend roots keep the same URLs.
+RUN cd /app/web/apps/web/dist-legacy && \
+    for resource in fonts images asr tailwindcss.js; do \
+        test -e "../dist/$resource" && ln -sT "../dist/$resource" "$resource" || exit 1; \
+    done && \
+    test -s fonts/documents/xiaobiaosong.woff2 && \
     mkdir -p /app/data/frontend_config /app/workspace
 
 # 提示词属于 python-build 的源码之外的交付资源。和上面的稳定层一样用
@@ -232,15 +262,21 @@ RUN --mount=from=python-final,source=/app/docs/specs/260901-operations-analytics
         /app/docs /app/docs/specs /app/docs/specs/260901-operations-analytics \
         /app/docs/specs/260901-operations-analytics/analyst-prompt.txt /mnt
 
-RUN /app/.venv/bin/python -c "import blade_agent.services.license_client" && \
+RUN /app/.venv/bin/python -B -c "import blade_agent.services.license_client" && \
     test ! -e /app/server/src/blade_agent/services/dev_license_unlock.py && \
-    ! /app/.venv/bin/python -c "import blade_agent.services.dev_license_unlock" 2>/dev/null
+    ! /app/.venv/bin/python -B -c "import blade_agent.services.dev_license_unlock" 2>/dev/null
 
 COPY configs/oauth_config.mock.yaml /app/oauth_config.yaml
 
+COPY --from=blade-cli-build /out/ /app/builtin/clis/blade-cli/dist/
+COPY --from=ba-build /out/ba /usr/local/bin/ba
+
+ARG BLADE_AGENT_VERSION=""
+ENV BLADE_AGENT_VERSION=${BLADE_AGENT_VERSION}
+
 VOLUME ["/app/data/frontend_config"]
 
-EXPOSE 80 8020
+EXPOSE 80 8020 18122
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
     CMD ["/app/docker/runtime/healthcheck.sh"]
