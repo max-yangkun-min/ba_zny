@@ -39,7 +39,10 @@ def _panel_target(user_id: str, *, binding: Mapping[str, str | int] | None = Non
 
 
 def preview_target(user_id: str, port: int) -> tuple[str, dict[str, str]]:
-    if not 21000 <= port <= 25000:
+    from .app_ports import configured_app_port_range
+
+    min_port, max_port = configured_app_port_range()
+    if not min_port <= port <= max_port:
         raise ValueError("invalid development preview port")
     panel, headers = _panel_target(user_id)
     return f"{panel}/api/preview/{quote(user_id, safe='')}/{port}", headers

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import os
 import socket
 import sqlite3
 import threading
@@ -29,6 +30,23 @@ HOST_PORT_END = 25000
 DEFAULT_USER_BLOCK_SIZE = 10
 RECENT_ALLOCATION_SECONDS = 10 * 60
 RENEW_AFTER_SECONDS = RECENT_ALLOCATION_SECONDS / 2
+_MIN_PORT = 1024
+_MAX_PORT = 65535
+
+
+def configured_port_pool_settings() -> tuple[int, int, int]:
+    """Read optional env overrides for port range and per-user block size."""
+    raw_start = os.environ.get("BLADE_SANDBOX_PORT_POOL_START", "").strip()
+    raw_end = os.environ.get("BLADE_SANDBOX_PORT_POOL_END", "").strip()
+    raw_size = os.environ.get("BLADE_SANDBOX_USER_PORT_BLOCK_SIZE", "").strip()
+    start = int(raw_start) if raw_start else HOST_PORT_START
+    end = int(raw_end) if raw_end else HOST_PORT_END
+    block_size = int(raw_size) if raw_size else DEFAULT_USER_BLOCK_SIZE
+    if not (_MIN_PORT <= start <= end <= _MAX_PORT):
+        raise ValueError(f"invalid sandbox port pool range {start}-{end}")
+    if not (1 <= block_size <= (end - start + 1)):
+        raise ValueError(f"invalid user_block_size {block_size} for range {start}-{end}")
+    return start, end, block_size
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,13 +73,17 @@ class SandboxPortPool:
         conn: sqlite3.Connection | None = None,
         host_port_start: int = HOST_PORT_START,
         host_port_end: int = HOST_PORT_END,
+        user_block_size: int = DEFAULT_USER_BLOCK_SIZE,
     ) -> None:
         if host_port_end < host_port_start:
             raise ValueError("host_port_end must be greater than or equal to host_port_start")
+        if user_block_size < 1 or user_block_size > (host_port_end - host_port_start + 1):
+            raise ValueError("user_block_size must fit within the configured port range")
         self._db_path = db_path
         self.lock_root = db_path.parent
         self._host_port_start = host_port_start
         self._host_port_end = host_port_end
+        self._user_block_size = user_block_size
         self._host_id = get_host_id()
         self._lock = threading.Lock()
 
@@ -140,12 +162,12 @@ class SandboxPortPool:
                             else set()
                         )
                         ports = _first_contiguous_block_with_probe(
-                            self._free_candidates(s), DEFAULT_USER_BLOCK_SIZE, unavailable
+                            self._free_candidates(s), self._user_block_size, unavailable
                         )
                         if ports is None:
                             raise SandboxPortPoolExhausted(
                                 "端口池已耗尽，无法为用户分配连续 "
-                                f"{DEFAULT_USER_BLOCK_SIZE} 个端口"
+                                f"{self._user_block_size} 个端口"
                             )
                         now = time.time()
                         result = s.execute(
@@ -180,7 +202,7 @@ class SandboxPortPool:
                 return [PortBinding(port, port) for port in block]
 
     def release_user_block(self, user_id: str) -> int:
-        """Release a user's block after their persistent containers are deleted."""
+        """Release a user's block on this host after their persistent containers are deleted."""
         with self._lock, self._sessionmaker() as s:
             self._lock_pool(s)
             ports = [port for port, _ in self._user_block(s, user_id, lock_rows=True)]
@@ -188,9 +210,58 @@ class SandboxPortPool:
             s.commit()
             return count
 
-    def stale_user_ids(self, *, now: float | None = None) -> set[str]:
-        """Get candidates; callers must check Docker again under each user lock."""
-        cutoff = (time.time() if now is None else now) - RECENT_ALLOCATION_SECONDS
+    def release_user_block_all_hosts(self, user_id: str) -> int:
+        """Release a permanently retired user's port blocks across every host_id partition."""
+        user_id = user_id.strip()
+        if not user_id:
+            return 0
+        now = time.time()
+        with self._lock, self._sessionmaker() as s:
+            self._lock_pool(s)
+            query = sa.select(
+                SandboxPortPoolRow.host_id,
+                SandboxPortPoolRow.host_port,
+            ).where(SandboxPortPoolRow.user_id == user_id)
+            if db.is_postgresql(s):
+                query = query.with_for_update()
+            rows = list(s.execute(query).all())
+            if not rows:
+                return 0
+            by_host: dict[str, list[int]] = {}
+            for host_id, host_port in rows:
+                by_host.setdefault(str(host_id), []).append(int(host_port))
+            total = 0
+            for host_id, ports in by_host.items():
+                result = s.execute(
+                    sa.update(SandboxPortPoolRow)
+                    .where(
+                        SandboxPortPoolRow.host_id == host_id,
+                        SandboxPortPoolRow.user_id == user_id,
+                        SandboxPortPoolRow.host_port.in_(ports),
+                    )
+                    .values(user_id=None, allocated_at=None, released_at=now)
+                )
+                s.execute(
+                    sa.delete(AppDevPortLeaseRow).where(
+                        AppDevPortLeaseRow.host_id == host_id,
+                        AppDevPortLeaseRow.runtime_user_id == user_id,
+                        AppDevPortLeaseRow.host_port.in_(ports),
+                    )
+                )
+                total += db.rowcount(result)
+            s.commit()
+            return total
+
+    def stale_user_ids(
+        self, *, now: float | None = None, idle_seconds: float | None = None
+    ) -> set[str]:
+        """Get candidates; callers must verify sandbox absence under each user lock."""
+        grace = (
+            RECENT_ALLOCATION_SECONDS
+            if idle_seconds is None
+            else max(float(idle_seconds), float(RECENT_ALLOCATION_SECONDS))
+        )
+        cutoff = (time.time() if now is None else now) - grace
         with self._sessionmaker() as s:
             rows = s.execute(
                 sa.select(SandboxPortPoolRow.user_id)
@@ -206,14 +277,21 @@ class SandboxPortPool:
             ).scalars()
             return {str(user_id) for user_id in rows}
 
-    def release_if_stale(self, user_id: str, *, now: float | None = None) -> int:
+    def release_if_stale(
+        self, user_id: str, *, now: float | None = None, idle_seconds: float | None = None
+    ) -> int:
         """Recheck the grace period after the caller has locked this user."""
         now = time.time() if now is None else now
+        grace = (
+            RECENT_ALLOCATION_SECONDS
+            if idle_seconds is None
+            else max(float(idle_seconds), float(RECENT_ALLOCATION_SECONDS))
+        )
         with self._lock, self._sessionmaker() as s:
             self._lock_pool(s)
             rows = self._user_block(s, user_id, lock_rows=True)
             if not rows or any(
-                allocated_at is not None and allocated_at > now - RECENT_ALLOCATION_SECONDS
+                allocated_at is not None and allocated_at > now - grace
                 for _, allocated_at in rows
             ):
                 return 0

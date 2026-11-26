@@ -33,7 +33,11 @@ from blade_agent.host.chat_rooms import ChatRoomFileStore, ChatRoomStore
 from blade_agent.services.app_publish import PublishService
 from blade_agent.services.blade_os_client import BladeOsClient
 from blade_agent.services.multica import AgentPlatformService
-from blade_agent.services.sandbox_port_pool import SandboxPortPool
+from blade_agent.host.sandbox.app_ports import revoke_user_app_ports
+from blade_agent.services.sandbox_port_pool import (
+    SandboxPortPool,
+    configured_port_pool_settings,
+)
 from .app_analytics_store import AnalyticsStore
 
 from .api_key_middleware import LastUsedBuffer
@@ -620,10 +624,22 @@ def init_deps(workspace: Path) -> None:
     _api_key_last_used_buffer = LastUsedBuffer()
     _scheduled_task_store = ScheduledTaskStore(workspace / ".sessions.db")
     _scheduler = SchedulerService(store=_scheduled_task_store, engine=engine)
-    _sandbox_port_pool = SandboxPortPool(workspace / ".sessions.db")
+    port_start, port_end, port_block_size = configured_port_pool_settings()
+    _sandbox_port_pool = SandboxPortPool(
+        workspace / ".sessions.db",
+        host_port_start=port_start,
+        host_port_end=port_end,
+        user_block_size=port_block_size,
+    )
+
+    def _release_user_ports_and_revoke_bss(user_id: str) -> int:
+        released = get_sandbox_port_pool().release_user_block(user_id)
+        revoke_user_app_ports(user_id)
+        return released
+
     engine.set_sandbox_port_resolver(
         lambda user_id: get_sandbox_port_pool().ensure_user_block(user_id, renew=True),
-        releaser=lambda user_id: get_sandbox_port_pool().release_user_block(user_id),
+        releaser=_release_user_ports_and_revoke_bss,
     )
     _analytics_store = AnalyticsStore(workspace / ".sessions.db")
     operations_store = OperationsAnalyticsStore(workspace / ".sessions.db")

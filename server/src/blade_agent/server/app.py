@@ -395,6 +395,30 @@ async def _run_app_dev_port_reconciler(interval_seconds: float) -> None:
             )
 
 
+async def _run_sandbox_port_reclaimer(interval_seconds: float) -> None:
+    import asyncio
+
+    if not is_primary_worker():
+        return
+
+    from blade_agent.services.sandbox_port_reclaimer import (
+        reclaim_stale_sandbox_port_blocks,
+    )
+    from .deps import get_sandbox_port_pool
+
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            await reclaim_stale_sandbox_port_blocks(
+                get_sandbox_port_pool(),
+                get_engine()._workspace,
+            )
+        except Exception:
+            logger.debug(
+                "periodic sandbox port reclamation failed (non-fatal)", exc_info=True
+            )
+
+
 async def _run_pat_ensure_loop(interval_seconds: float) -> None:
     import asyncio
 
@@ -610,6 +634,13 @@ def create_app(
         app_dev_port_reconcile_task = asyncio.create_task(
             _run_app_dev_port_reconciler(APP_DEV_PORT_RECONCILE_INTERVAL_SECONDS)
         )
+        from blade_agent.services.sandbox_port_reclaimer import (
+            DEFAULT_RECLAIM_INTERVAL_SECONDS,
+        )
+
+        sandbox_port_reclaim_task = asyncio.create_task(
+            _run_sandbox_port_reclaimer(DEFAULT_RECLAIM_INTERVAL_SECONDS)
+        )
         project_export_sweeper_task = asyncio.create_task(_run_project_export_sweeper())
         startup_agent_board_recovery_task = (
             asyncio.create_task(_run_startup_agent_board_recovery())
@@ -693,6 +724,7 @@ def create_app(
             except Exception:
                 logger.debug("payload log store close failed", exc_info=True)
             await _cancel_and_await(app_dev_port_reconcile_task)
+            await _cancel_and_await(sandbox_port_reclaim_task)
             await _cancel_and_await(project_export_sweeper_task)
             await _cancel_and_await(analytics_cleanup_task)
             await _cancel_and_await(asset_cleanup_task)
@@ -913,6 +945,9 @@ def create_app(
     app.include_router(media.router)
     app.include_router(health.router)
     app.include_router(internal_runner.router)
+    from .routes import internal_sandbox_ports
+
+    app.include_router(internal_sandbox_ports.router)
     from .runner_input import router as runner_input_router
     app.include_router(runner_input_router)
     app.include_router(internal_examples.router)
