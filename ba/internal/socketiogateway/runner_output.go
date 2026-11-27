@@ -87,8 +87,13 @@ func runnerPackets(id string, events []map[string]any, replayed bool, output run
 				appendEvent(nested)
 			}
 		case "log:retract":
-			// The legacy SDK reloads authoritative REST history on rewind.
-			standalone("session:rewind", map[string]any{"checkpoint_id": ""})
+			// Initial subscription replay always starts with log:retract. Old raw
+			// SDKs handle session:rewind by calling setActiveSession -> subscribe,
+			// which would create an infinite subscribe <-> rewind loop if emitted
+			// during replay. Live retracts still trigger a single REST reload.
+			if !replayed {
+				standalone("session:rewind", map[string]any{"checkpoint_id": ""})
+			}
 		case "turn:snapshot":
 			if raw, err := json.Marshal(payload["turn"]); err == nil && string(raw) != "null" {
 				var turn map[string]any

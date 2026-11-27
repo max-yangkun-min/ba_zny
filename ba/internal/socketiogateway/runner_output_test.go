@@ -271,3 +271,32 @@ func TestRawQuestionSnapshotClosesTheSameTurn(t *testing.T) {
 		}
 	}
 }
+
+func TestRunnerRawSkipsReplayedRetractToAvoidRewindLoop(t *testing.T) {
+	retract := map[string]any{"type": "log:retract", "payload": map[string]any{"active_plan": nil, "active_branch_tip": "tip-1"}}
+	turn := map[string]any{"turn_id": "t1", "sequence": 1, "role": "assistant", "status": "completed", "text": "hello"}
+	snapshot := legacyRecord(map[string]any{"type": "turn:snapshot", "payload": map[string]any{"turn": turn}})
+
+	for _, output := range []runnerOutput{{}, {format: "raw"}, {format: "raw", resume: true}} {
+		if packets := runnerPackets("s", []map[string]any{retract}, true, output); len(packets) != 0 {
+			t.Fatalf("replayed raw retract (%+v) emitted unexpected packets: %+v", output, packets)
+		}
+		packets := runnerPackets("s", []map[string]any{retract, snapshot}, true, output)
+		if len(packets) != 1 || packets[0].event != "turn:end" || packets[0].data["turn_id"] != "t1" {
+			t.Fatalf("replayed raw retract+snapshot (%+v) unexpected packets: %+v", output, packets)
+		}
+	}
+
+	// Live retract must still trigger a single rewind reload for legacy raw clients.
+	live := runnerPackets("s", []map[string]any{retract}, false, runnerOutput{format: "raw"})
+	if len(live) != 1 || live[0].event != "session:rewind" || live[0].data["replayed"] != false {
+		t.Fatalf("live raw retract did not emit session:rewind: %+v", live)
+	}
+
+	// Modern log clients must continue receiving replayed log:retract unchanged.
+	modern := runnerPackets("s", []map[string]any{retract}, true, runnerOutput{format: "log"})
+	if len(modern) != 1 || modern[0].event != "turn:events" || modern[0].data["replayed"] != true ||
+		!reflect.DeepEqual(modern[0].data["events"], []map[string]any{retract}) {
+		t.Fatalf("modern log client lost replayed log:retract: %+v", modern)
+	}
+}
