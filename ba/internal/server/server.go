@@ -497,6 +497,9 @@ func redirectTrailingSlashIn(table []route, w http.ResponseWriter, r *http.Reque
 		return false
 	}
 	canonical := strings.TrimSuffix(r.URL.Path, "/")
+	if strings.HasPrefix(canonical, "//") {
+		return false
+	}
 	canonicalRequest := r.Clone(r.Context())
 	canonicalRequest.URL = cloneURL(r.URL)
 	canonicalRequest.URL.Path = canonical
@@ -515,11 +518,7 @@ func redirectTrailingSlashIn(table []route, w http.ResponseWriter, r *http.Reque
 	if !routeForPathIn(table, canonical) {
 		return false
 	}
-	target := *r.URL
-	target.Path = canonical
-	// RawPath can otherwise preserve the slash and make net/http emit a
-	// non-canonical Location for escaped path segments.
-	target.RawPath = ""
+	target := url.URL{Path: canonical, RawQuery: r.URL.RawQuery, ForceQuery: r.URL.ForceQuery}
 	http.Redirect(w, r, target.String(), http.StatusTemporaryRedirect)
 	return true
 }

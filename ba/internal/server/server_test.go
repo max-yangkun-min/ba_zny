@@ -1410,3 +1410,23 @@ func TestGatewayStartupDoesNotPrewarmPackFunctions(t *testing.T) {
 		t.Fatal("gateway startup must leave QuickJS compilation to the first Pack function call")
 	}
 }
+
+func TestTrailingSlashRedirectStaysOnCurrentOrigin(t *testing.T) {
+	t.Run("absolute request target", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "http://other.example/api/sessions/s1/extra_info/?x=1", nil)
+		response := httptest.NewRecorder()
+		router(nil).ServeHTTP(response, request)
+		if got := response.Header().Get("Location"); response.Code != http.StatusTemporaryRedirect || got != "/api/sessions/s1/extra_info?x=1" {
+			t.Fatalf("status=%d Location=%q", response.Code, got)
+		}
+	})
+
+	t.Run("path beginning with two slashes", func(t *testing.T) {
+		table := []route{{path: "//other.example/path", methods: []string{http.MethodGet}}}
+		request := httptest.NewRequest(http.MethodGet, "//other.example/path/", nil)
+		response := httptest.NewRecorder()
+		if redirectTrailingSlashIn(table, response, request) {
+			t.Fatalf("redirected to %q", response.Header().Get("Location"))
+		}
+	})
+}

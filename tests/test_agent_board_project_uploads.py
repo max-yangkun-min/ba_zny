@@ -7,11 +7,12 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
-from fastapi import HTTPException, UploadFile
+from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.testclient import TestClient
 
 from blade_agent.host.agent_board.models import AgentBoardProject
 from blade_agent.server.app import create_app
+from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_db
 from blade_agent.server.routes import agent_board as agent_board_routes
 from blade_agent.server.routes import _agent_board_bootstrap as bootstrap_routes
@@ -701,7 +702,6 @@ async def test_cancelled_project_creation_waits_for_write_then_rolls_back(
     from types import SimpleNamespace
 
     from blade_agent.host.agent_board import AgentBoardStore
-    from blade_agent.server.auth import AuthenticatedUser
 
     home = tmp_path / "home"
     home.mkdir()
@@ -742,3 +742,23 @@ async def test_cancelled_project_creation_waits_for_write_then_rolls_back(
         await asyncio.wait_for(task, 2)
     assert store.list_for_user("u1") == []
     assert list((home / "projects").iterdir()) == []
+
+
+@pytest.mark.parametrize("body", [
+    {"json": {"create_mode": "blank", "member_user_ids": {"private-input": "value"}}},
+    {"content": b'{"create_mode": "private-input"', "headers": {"Content-Type": "application/json"}},
+    {"files": {"model": (None, "private-input")}, "data": {"refs": json.dumps([
+        {"provider": "skill", "id": f"private-input-{index}", "label": "skill"}
+        for index in range(21)
+    ])}},
+])
+def test_create_project_invalid_parameters_return_422_without_input(body):
+    app = FastAPI()
+    app.include_router(agent_board_routes.router)
+    app.dependency_overrides[agent_board_routes.get_current_auth] = lambda: AuthenticatedUser(
+        user_id="u1", username="user", avatar_url=None,
+    )
+    with TestClient(app) as client:
+        response = client.post("/api/agent-board/projects", **body)
+    assert response.status_code == 422, response.text
+    assert "private-input" not in response.text

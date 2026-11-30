@@ -12,7 +12,11 @@ from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import get_agent_platform_service, get_current_auth, get_prod_solution_store
 from blade_agent.server.prod_solution_store import ArchitectureDocument, DagDocument, ProdSolutionStore
 
-router = APIRouter(prefix="/api/prod_solution", tags=["prod-solution"])
+router = APIRouter(
+    prefix="/api/prod_solution",
+    tags=["prod-solution"],
+    dependencies=[Depends(get_current_auth)],
+)
 
 
 class CreateProdSolutionRequest(BaseModel):

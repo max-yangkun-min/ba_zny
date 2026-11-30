@@ -5,7 +5,7 @@ from __future__ import annotations
 from blade_agent.host.llm.config import EngineConfig
 from blade_agent.host.network_env import NetworkEnv
 
-from ._common import CheckResult, new_client
+from ._common import CheckResult, new_client, strip_url_userinfo
 
 
 async def run(
@@ -15,9 +15,11 @@ async def run(
 ) -> CheckResult:
     pip_url = config.sandbox_pip_index_url
     npm_url = config.sandbox_npm_config_registry
+    pip_display = strip_url_userinfo(pip_url or "")
+    npm_display = strip_url_userinfo(npm_url or "")
     check_config: dict[str, object] = {
-        "SANDBOX_PIP_INDEX_URL": pip_url or "",
-        "SANDBOX_NPM_CONFIG_REGISTRY": npm_url or "",
+        "SANDBOX_PIP_INDEX_URL": pip_display,
+        "SANDBOX_NPM_CONFIG_REGISTRY": npm_display,
     }
     if network_env != NetworkEnv.OFFLINE:
         return (
@@ -37,14 +39,14 @@ async def run(
                 if resp.status_code >= 500:
                     errors.append(f"PIP 源返回 {resp.status_code}")
             except Exception as exc:
-                errors.append(f"PIP 源 ({pip_url}) 不可达: {exc}")
+                errors.append(f"PIP 源 ({pip_display}) 不可达: {strip_url_userinfo(str(exc))}")
         if npm_url:
             try:
                 resp = await client.get(npm_url)
                 if resp.status_code >= 500:
                     errors.append(f"NPM 源返回 {resp.status_code}")
             except Exception as exc:
-                errors.append(f"NPM 源 ({npm_url}) 不可达: {exc}")
+                errors.append(f"NPM 源 ({npm_display}) 不可达: {strip_url_userinfo(str(exc))}")
     if errors:
         return ("fail", "; ".join(errors), check_config, "检查设置的包源地址是否可用")
 

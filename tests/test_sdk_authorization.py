@@ -345,6 +345,8 @@ def test_authorization_pages_inline_script_matches_own_csp_nonce(
         params={"client_origin": CLIENT_ORIGIN, "state": STATE},
     )
     assert_nonce_matches(authorize, "授权页")
+    assert authorize.headers.get_list("Referrer-Policy") == ["no-referrer"]
+    assert authorize.headers.get_list("X-Content-Type-Options") == ["nosniff"]
 
     completion = sdk_client.post(
         "/api/auth/sdk/authorize",

@@ -829,3 +829,54 @@ def test_runtime_nginx_serves_swagger_assets_from_disk() -> None:
     assert 'alias "${BLADE_AGENT_STATIC_DIR}/";' in template
     assert "alias ${BLADE_AGENT_STATIC_DIR}" not in template
     assert "location ^~ /static/ { proxy_pass" not in template
+
+
+def test_runtime_nginx_security_headers_keep_local_headers_and_backend_logging() -> None:
+    template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
+    http = template.split("    server {", 1)[0]
+    for name in ("X-Blade-Backend", "Server", "X-Powered-By"):
+        assert f"proxy_hide_header {name};" in http
+    assert "$upstream_http_x_blade_backend" in http
+    assert "more_clear_headers" not in http
+    assert "server_tokens off;" in http
+    assert "ngx_http_headers_more_filter_module" not in template
+    for path in ("cicd/Dockerfile", "cicd/Dockerfile.release"):
+        assert "libnginx-mod-http-headers-more-filter" not in (REPO_ROOT / path).read_text(encoding="utf-8")
+
+    for header, upstream, default_var, fallback in (
+        ("Referrer-Policy", "referrer_policy", "default_referrer_policy", "strict-origin-when-cross-origin"),
+        ("X-Content-Type-Options", "x_content_type_options", "default_content_type_options", "nosniff"),
+    ):
+        assert f"proxy_hide_header {header};" not in http
+        block = _location_block(http, f"map $upstream_http_{upstream} ${default_var} {{")
+        assert f'"" {fallback};' in block
+        assert 'default "";' in block
+
+    for block in [
+        http,
+        *(
+            _location_block(template, marker)
+            for marker in (
+                "location = / {",
+                "location = /index.html {",
+                "location /fonts/documents/ {",
+                "location /assets/ {",
+                "location ^~ /static/ {",
+                "location ~ ^/api/daemon/download/(?<daemon_platform>",
+                "location / {",
+            )
+        ),
+    ]:
+        assert "add_header X-Content-Type-Options $default_content_type_options always;" in block
+        assert "add_header Referrer-Policy $default_referrer_policy always;" in block
+        assert "add_header X-Request-ID $request_id always;" in block
+
+
+def test_runtime_nginx_rejects_maps_only_in_platform_static_locations() -> None:
+    template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
+    for marker in ("location /assets/ {", "location ^~ /static/ {", "location / {"):
+        block = _location_block(template, marker)
+        assert 'if ($uri ~* "[.]map$") { return 404; }' in block
+        assert "add_header Cache-Control" in block
+    for marker in ("location ^~ /proxy/ {", "location ^~ /app-proxy/ {"):
+        assert "[.]map" not in _location_block(template, marker)

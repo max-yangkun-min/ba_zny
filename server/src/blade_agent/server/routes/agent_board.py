@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import UploadFile as StarletteUploadFile
@@ -955,7 +956,7 @@ async def create_project(
             excluded_computers = TypeAdapter(list[str]).validate_json(str(form.get("excluded_computers") or "[]"))
         except ValidationError as exc:
             raise HTTPException(422, "电脑选择格式无效") from exc
-        req = CreateProjectRequest(
+        payload = dict(
             excluded_computers=excluded_computers,
             refs=refs,
             description=str(form.get("description") or ""),
@@ -975,7 +976,17 @@ async def create_project(
             reasoning_level=str(form.get("reasoning_level") or ""),
         )
     else:
-        req = CreateProjectRequest.model_validate(await request.json())
+        try:
+            payload = await request.json()
+        except ValueError as exc:
+            raise HTTPException(422, "项目参数必须是有效的 JSON") from exc
+    try:
+        req = CreateProjectRequest.model_validate(payload)
+    except ValidationError as exc:
+        errors = exc.errors(include_context=False, include_input=False, include_url=False)
+        for error in errors:
+            error["loc"] = ("body", *error["loc"])
+        raise RequestValidationError(errors) from exc
     if req.initial_mode not in {"planning", "executing"}:
         raise HTTPException(422, "initial_mode 必须是 planning 或 executing")
     selected_model = None

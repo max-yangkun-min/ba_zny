@@ -173,7 +173,7 @@ def list_prod_agents(
     return {"items": [general_item, *aligned]}
 
 
-@router.get("/catalog/solutions")
+@router.get("/catalog/solutions", dependencies=[Depends(get_current_auth)])
 def list_solution_catalog() -> dict[str, list[dict[str, Any]]]:
     engine = get_engine()
     items: list[dict[str, Any]] = []

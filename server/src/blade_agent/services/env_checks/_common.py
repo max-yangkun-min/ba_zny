@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import httpx
 
@@ -10,6 +11,14 @@ from blade_agent.host.llm.app_identity import merge_app_identity_headers
 from blade_agent.host.llm.config import EngineConfig, get_ssl_verify
 
 CheckResult = tuple[str, str, dict[str, object], str]
+
+# Diagnostics can contain a URL alone or a URL embedded in an exception message.
+_URL_USERINFO = re.compile(r"""(https?://)[^\s/?#<>"']*@""", re.IGNORECASE)
+
+
+def strip_url_userinfo(text: str) -> str:
+    return _URL_USERINFO.sub(r"\g<1>", text)
+
 
 SIMPLE_TOOL = [
     {

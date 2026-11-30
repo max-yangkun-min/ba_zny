@@ -20,3 +20,14 @@ overrides:
   'socket.io-client>socket.io-parser': ^4.2.7
   'socket.io-client>engine.io-client': ^6.6.6
   'engine.io-client>ws': ^8.22.0
+  'socket.io-parser@>=4.0.0 <4.2.7': 4.2.7
+  'markdown-it@>=14.0.0 <14.3.3': 14.3.3
+  'linkify-it@>=5.0.0 <5.0.2': 5.0.2
+  'lodash-es@>=4.0.0 <4.18.0': 4.18.0
+  'postcss@8.5.20>nanoid': 3.3.18
+  'prosemirror-view@>=1.0.0 <1.42.3': 1.42.3
+  'source-map-js@>=1.0.0 <1.2.2': 1.2.2
+
+  # Keep the Tiptap extensions and their exact peer versions aligned.
+  '@tiptap/react@3.30.5>@tiptap/extension-bubble-menu': 3.30.5
+  '@tiptap/react@3.30.5>@tiptap/extension-floating-menu': 3.30.5
