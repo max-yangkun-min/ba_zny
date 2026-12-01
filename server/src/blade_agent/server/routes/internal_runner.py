@@ -140,7 +140,9 @@ def models_config_payload(
 
     user_auth: tuple[str, dict[str, str]] | None = None
     if lookup.user_id:
-        user_auth = (lookup.token or "", dict(lookup.header or {}))
+        api_key = deps.get_user_model_pat(lookup.user_id) or ""
+        if api_key:
+            user_auth = (api_key, dict(lookup.header or {}))
     config = get_models_config(user_auth=user_auth)
     if not lookup.user_id:
         _clear_direct_service(config)

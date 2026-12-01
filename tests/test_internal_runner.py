@@ -1219,6 +1219,7 @@ def _models_client(monkeypatch, *, models_config) -> TestClient:
         "blade_agent.server.routes.config", fromlist=["config"]
     )
     monkeypatch.setattr(runtime_config, "get_models_config", lambda *_a, **_kw: models_config)
+    monkeypatch.setattr(internal_runner.deps, "get_user_model_pat", lambda _user_id: None)
     app.dependency_overrides[service_auth.require_service_auth] = lambda: None
     return TestClient(app)
 
@@ -1259,6 +1260,35 @@ def test_models_config_route_keeps_direct_service_for_identified_user(monkeypatc
     payload = response.json()["payload"]
     assert payload["baseUrl"] == "http://gateway.internal:31000/v1"
     assert payload["models"][0]["serviceModelId"] == "svc"
+
+
+def test_models_config_route_uses_model_pat_instead_of_login_credential(monkeypatch) -> None:
+    client = _models_client(monkeypatch, models_config=_models_config())
+    runtime_config = __import__(
+        "blade_agent.server.routes.config", fromlist=["config"]
+    )
+    seen = {}
+
+    def get_models_config(*, user_auth):
+        seen["user_auth"] = user_auth
+        return _models_config()
+
+    monkeypatch.setattr(runtime_config, "get_models_config", get_models_config)
+    monkeypatch.setattr(
+        internal_runner.deps, "get_user_model_pat", lambda user_id: f"model-pat:{user_id}"
+    )
+
+    response = client.post(
+        "/internal/runner/models-config",
+        json={
+            "user_id": "u1",
+            "token": "browser-login-credential",
+            "header": {"X-User-ID": "u1"},
+        },
+    )
+
+    assert response.status_code == 200
+    assert seen["user_auth"] == ("model-pat:u1", {"X-User-ID": "u1"})
 
 
 def test_models_config_route_rejects_unknown_fields(monkeypatch) -> None:
