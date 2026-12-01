@@ -328,14 +328,14 @@ async def test_image_metadata_read_once_outside_event_loop(tmp_path, monkeypatch
         return read_display(package)
 
     monkeypatch.setattr(plugin_catalog, "_read_display", tracked)
-    PluginCatalog._builtin_entries.cache_clear()
+    plugin_catalog._builtin_entries.cache_clear()
     try:
         catalog = catalog_for(tmp_path, Hub({}))
         await catalog.list_for_user("alice", token=None)
         await catalog.list_for_user("bob", token=None)
         assert reads == ["official-doc-proofread"]
     finally:
-        PluginCatalog._builtin_entries.cache_clear()
+        plugin_catalog._builtin_entries.cache_clear()
 
 
 @pytest.mark.asyncio

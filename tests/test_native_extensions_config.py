@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import importlib.util
 import sys
 from pathlib import Path
@@ -92,6 +93,39 @@ def test_discovery_covers_all_three_source_roots() -> None:
     assert "host/src/blade_agent/host/engine.py" in protected_paths
     assert "server/src/blade_agent/server/app.py" in protected_paths
     assert "server/src/blade_agent/services/license_client.py" in protected_paths
+
+
+def _cached_static_methods(source: str) -> list[str]:
+    found = []
+    for owner in ast.walk(ast.parse(source)):
+        if not isinstance(owner, ast.ClassDef):
+            continue
+        for method in owner.body:
+            if not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            names = {
+                ast.unparse(decorator).split("(")[0].rsplit(".", 1)[-1]
+                for decorator in method.decorator_list
+            }
+            if "staticmethod" in names and names & {"cache", "lru_cache"}:
+                found.append(f"{owner.name}.{method.name}")
+    return found
+
+
+def test_compiled_modules_have_no_cached_static_methods() -> None:
+    # Source runs accept this, but Cython binds the cached function to the
+    # instance and the call fails in the release image (beta.113-117 lost the
+    # plugin catalog this way). Use a module-level cached function instead.
+    sample = "class A:\n    @staticmethod\n    @functools.lru_cache(maxsize=1)\n    def f(): ..."
+    assert _cached_static_methods(sample) == ["A.f"]
+
+    modules, _ = native_build.discover_modules(REPO_ROOT)
+    offenders = {
+        module.repo_relative.as_posix(): methods
+        for module in modules
+        if (methods := _cached_static_methods(module.path.read_text("utf-8")))
+    }
+    assert offenders == {}
 
 
 def test_verify_protected_passes_when_only_excluded_sources_remain(

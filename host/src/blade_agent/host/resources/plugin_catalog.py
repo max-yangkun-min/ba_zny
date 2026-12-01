@@ -129,6 +129,16 @@ def _catalog_entry(item: InstalledItem, package: Path) -> CatalogPlugin:
     )
 
 
+# Module level on purpose: Cython binds a cached staticmethod to the instance,
+# so calling it through ``self`` fails only in the compiled image.
+@cache
+def _builtin_entries() -> tuple[CatalogPlugin, ...]:
+    return tuple(
+        _catalog_entry(item, package)
+        for item, package in selectable_builtin_packages().values()
+    )
+
+
 class PluginCatalog:
     """Read the plugin list and icons for one user, without any session.
 
@@ -162,7 +172,7 @@ class PluginCatalog:
         self, user_id: str, *, token: str | None
     ) -> tuple[list[CatalogPlugin], bool]:
         """Combine image packages with this account's current store installations."""
-        local = await asyncio.to_thread(self._builtin_entries)
+        local = await asyncio.to_thread(_builtin_entries)
         if not token:
             return list(local), False
         try:
@@ -182,14 +192,6 @@ class PluginCatalog:
             *(self._entry(store, item, token, semaphore, identity) for item in items if item.name not in builtin_packages())
         )
         return sorted([*local, *entries], key=lambda entry: entry.name), True
-
-    @staticmethod
-    @cache
-    def _builtin_entries() -> tuple[CatalogPlugin, ...]:
-        return tuple(
-            _catalog_entry(item, package)
-            for item, package in selectable_builtin_packages().values()
-        )
 
     async def package_for_user(self, user_id: str, name: str, *, token: str | None) -> Path:
         """Authorize against the current installation and prepare only the package cache."""
