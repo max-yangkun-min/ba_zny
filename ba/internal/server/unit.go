@@ -10,10 +10,12 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
 	"github.com/blade-hq/blade-agent/ba/internal/pack"
 )
 
@@ -24,6 +26,7 @@ const adminMiniappPath = adminMiniappsPath + "/{name}"
 const adminStylePath = adminStylesPath + "/{name}"
 
 var unitRoutes = []route{
+	{path: miniappSecretsPath, methods: []string{http.MethodGet, http.MethodPut}},
 	{path: adminMiniappsPath, methods: []string{http.MethodPost}},
 	{path: adminMiniappPath, methods: []string{http.MethodDelete}},
 	{path: adminStylesPath, methods: []string{http.MethodPost}},
@@ -47,6 +50,7 @@ func bindUnitRoutes(table []route, h *unitHandler) {
 }
 
 type unitHandler struct {
+	secrets          *pluginconfig.Store
 	store            *pack.Store
 	auth             *auth.Client
 	admin            *sessionConsoleHandler
@@ -70,6 +74,10 @@ func (h *unitHandler) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.URL.Path == adminMiniappsPath+"/"+r.PathValue("name")+"/secrets" {
+		h.serveMiniappSecrets(w, r)
+		return
+	}
 	if r.Method == http.MethodGet {
 		var out any
 		if r.URL.Path == unitPath+"/export" {
@@ -111,7 +119,13 @@ func (h *unitHandler) serve(w http.ResponseWriter, r *http.Request) {
 	case (r.URL.Path == adminStylesPath || r.URL.Path == adminMiniappsPath) && r.Method == http.MethodPost:
 		var raw json.RawMessage
 		var in pack.PackageInput
-		if err = decodeUnitInput(w, r, &raw); err == nil {
+		if r.URL.Path == adminMiniappsPath {
+			var zipBytes []byte
+			zipBytes, err = io.ReadAll(http.MaxBytesReader(w, r.Body, pack.MaxZipBytes))
+			if err == nil {
+				in, err = pack.DecodeMiniappZip(zipBytes)
+			}
+		} else if err = decodeUnitInput(w, r, &raw); err == nil {
 			in, err = pack.DecodePackageInput(raw)
 		}
 		if err == nil {
@@ -213,4 +227,62 @@ func brandSettingsURL(publicEndpoint string) string {
 	}
 	u.RawQuery, u.Fragment = "", ""
 	return u.JoinPath("config", "settings").String()
+}
+
+func (h *unitHandler) serveMiniappSecrets(w http.ResponseWriter, r *http.Request) {
+	if h.secrets == nil {
+		writeSearchProblem(w, 503, "密钥服务暂时不可用")
+		return
+	}
+	app, err := h.store.MiniappMetadata(r.Context(), h.store.DB, r.PathValue("name"))
+	if err != nil {
+		writeUnitError(w, err)
+		return
+	}
+	if app.Manifest.Name == "" {
+		writeSearchProblem(w, 404, "小程序未安装")
+		return
+	}
+	keys := pack.SecretNames(app.Manifest.HTTP)
+	if r.Method == http.MethodPut {
+		var in struct {
+			Name    string   `json:"name"`
+			Value   string   `json:"value"`
+			Origins []string `json:"origins"`
+		}
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF {
+			writeSearchProblem(w, 400, "密钥内容无效")
+			return
+		}
+		allowed := false
+		for _, key := range keys {
+			allowed = allowed || key == in.Name
+		}
+		if !allowed {
+			writeSearchProblem(w, 400, "小程序未声明这个密钥")
+			return
+		}
+		expected := pack.SecretOrigins(app.Manifest.HTTP, in.Name)
+		slices.Sort(in.Origins)
+		if !slices.Equal(expected, slices.Compact(in.Origins)) {
+			writeSearchProblem(w, http.StatusConflict, "小程序地址已变化，请刷新后确认再填写")
+			return
+		}
+		if err = h.secrets.SetMiniappSecret(r.Context(), r.PathValue("name"), in.Name, in.Value, expected); err != nil {
+			writeSearchProblem(w, 400, "密钥保存失败，请检查内容")
+			return
+		}
+	}
+	out := map[string]string{}
+	for _, key := range keys {
+		value, e := h.secrets.MiniappSecret(r.Context(), r.PathValue("name"), key)
+		if e != nil {
+			writeSearchProblem(w, 503, "密钥服务暂时不可用")
+			return
+		}
+		out[key] = value.Status(pack.SecretOrigins(app.Manifest.HTTP, key))
+	}
+	writeSearchJSON(w, 200, out)
 }

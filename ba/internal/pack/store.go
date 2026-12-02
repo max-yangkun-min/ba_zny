@@ -120,6 +120,7 @@ func (s *Store) List(ctx context.Context, user string) ([]Package, error) {
 }
 
 const installJoin = ` FROM pack_install i JOIN pack_version v ON i.name=v.name AND i.version=v.version WHERE `
+const installMetadataQuery = `SELECT v.manifest,i.source,i.enabled,v.digest,i.name,i.version` + installJoin
 const installQuery = `SELECT v.manifest,v.files,i.source,i.enabled,v.digest,i.name,i.version` + installJoin
 
 func (s *Store) list(ctx context.Context, q queryer, user string, withFiles bool) ([]Package, error) {
@@ -127,7 +128,7 @@ func (s *Store) list(ctx context.Context, q queryer, user string, withFiles bool
 	args := []any{user}
 	query := installQuery
 	if !withFiles {
-		query = `SELECT v.manifest,i.source,i.enabled,v.digest,i.name,i.version` + installJoin
+		query = installMetadataQuery
 		if user != PlatformUser {
 			where = "i.user_id IN (" + s.bind(1) + "," + s.bind(2) + ") AND (i.source <> 'user' OR i.name='my-layout' OR i.name LIKE 'my-layout.%')"
 			args = append(args, PlatformUser)

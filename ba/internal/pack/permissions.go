@@ -38,6 +38,7 @@ var miniappSkillFields = scalarFields(
 )
 
 var miniappPermissions = []Permission{
+	{Name: "http", Label: "通过服务器访问声明的外部地址", Routes: []APIRoute{}},
 	{Name: "sessions.read", Label: "读取你的对话列表", Routes: []APIRoute{{
 		Method: "GET", Pattern: "/api/sessions",
 		Query: []string{"limit", "offset", "solution_id", "solution_registry_id", "chat_group_id"},

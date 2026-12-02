@@ -112,6 +112,7 @@ var routes = append(cloneRoutes(unitRoutes), []route{
 	{path: packsPath, methods: []string{http.MethodGet}},
 	{path: packsPath + "/layout", methods: []string{http.MethodPost}},
 	{path: packsPath + "/reset", methods: []string{http.MethodPost}},
+	{path: packHTTPPath, methods: []string{http.MethodPost}},
 	{path: packFilesPath, methods: []string{http.MethodGet}},
 	// Public hook allowlist: key authentication is owned by serveHook, not login middleware.
 	{path: packHookPath, methods: []string{http.MethodPost}},
@@ -973,7 +974,8 @@ func Run(args []string) error {
 	}
 	sessionHandler.packs = packStore
 	packHTTP := &packHandler{store: packStore, auth: authClient}
-	unitHTTP := &unitHandler{store: packStore, auth: authClient, admin: consoleHandler, brandSettingsURL: brandSettingsURL(oauthConfig.OAuth.PublicEndpoint)}
+	packHTTPProxy := &packHTTPHandler{store: packStore, auth: authClient, secrets: pluginConfigStore}
+	unitHTTP := &unitHandler{secrets: pluginConfigStore, store: packStore, auth: authClient, admin: consoleHandler, brandSettingsURL: brandSettingsURL(oauthConfig.OAuth.PublicEndpoint)}
 	// Pack event planning starts compilation on the first function call.
 	packfn.SetCacheDir(filepath.Join(configuration.Workspace, ".packfn-cache"))
 	packEventStore := packevents.Store{Store: packstate.Store{DB: database, Postgres: driver == sessions.PostgreSQL, Packs: packStore}}
@@ -1435,6 +1437,8 @@ func Run(args []string) error {
 			activeRoutes[i].handler = exportHandler.PublicImagesHandler(configuration.Workspace)
 		case "/api/share/{token}":
 			activeRoutes[i].handler = exportHandler.PublicShareHandler()
+		case packHTTPPath:
+			activeRoutes[i].handler = packHTTPProxy
 		case stylesPath, styleSelectPath, stylesPath + "/reset", styleFilesPath, profilePath, packsPath, packsPath + "/layout", packsPath + "/reset", packFilesPath, memberMiniappPath:
 			activeRoutes[i].handler = packHTTP
 		case packHookPath:

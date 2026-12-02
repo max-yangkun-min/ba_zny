@@ -242,12 +242,14 @@ func (s *Store) ImportUnit(ctx context.Context, in UnitDelivery, previewOnly boo
 		preview.Copy = diffDelivery(oldUnit.Strings, submitted.Strings)
 		oldApps := map[string]PackageInput{}
 		oldPermissions := map[string][]string{}
+		oldHTTP := map[string][]HTTPRule{}
 		for _, item := range previous.Miniapps {
 			m, err := ReadStoredManifest(item.Manifest)
 			if err != nil {
 				return err
 			}
 			oldPermissions[m.Name] = m.Permissions
+			oldHTTP[m.Name] = m.HTTP
 			oldApps[m.Name], err = normalizedPackage(m, item.Files)
 			if err != nil {
 				return err
@@ -261,13 +263,16 @@ func (s *Store) ImportUnit(ctx context.Context, in UnitDelivery, previewOnly boo
 				if err != nil {
 					return err
 				}
-				if _, exists := oldApps[name]; exists && len(m.resolvedPermissions(oldPermissions[name])) == 0 {
+				if _, exists := oldApps[name]; exists && len(m.resolvedPermissions(oldPermissions[name])) == 0 && bytes.Equal(mustJSON(oldHTTP[name]), mustJSON(m.HTTP)) {
 					continue
 				}
-				if len(m.Permissions) > 0 {
+				if len(m.Permissions) > 0 || !bytes.Equal(mustJSON(oldHTTP[name]), mustJSON(m.HTTP)) {
 					app := m.miniappPreview(false)
 					if _, exists := oldApps[name]; exists {
 						app.AddedPermissions = m.resolvedPermissions(oldPermissions[name])
+						if !bytes.Equal(mustJSON(oldHTTP[name]), mustJSON(m.HTTP)) {
+							app.PreviousHTTP = oldHTTP[name]
+						}
 					}
 					preview.MiniappPermissions = append(preview.MiniappPermissions, app)
 				}

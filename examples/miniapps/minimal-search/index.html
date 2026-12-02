@@ -1,0 +1,19 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>极简搜索</title>
+<!-- pack:styles -->
+<body><main><h1>极简搜索</h1><div id="search"><label for="q">搜索单位资料</label><input id="q" placeholder="输入关键词，按回车搜索" required><button id="submit">搜索</button></div><p id="status" role="status"></p><ol id="results"></ol></main>
+<!-- pack:bridge -->
+<script>
+const button=document.getElementById('submit'), status=document.getElementById('status'), results=document.getElementById('results')
+async function search(){
+ button.disabled=true;status.textContent='正在搜索…';results.replaceChildren()
+ try {
+  const response=await pack.call('http.fetch',{method:'GET',url:'http://192.168.120.226:18991/api/search',query:{q:document.getElementById('q').value}})
+  if(response.status>=400) throw new Error(`搜索服务返回错误（${response.status}）：${response.data?.detail||'请联系管理员检查密钥'}`)
+  const items=(response.data.items||[]).slice(0,10)
+  for(const item of items){const row=document.createElement('li'),title=document.createElement('h2'),summary=document.createElement('p'),link=document.createElement('p');title.textContent=item.title;summary.textContent=item.summary;link.textContent=item.url;row.append(title,summary,link);results.append(row)}
+  status.textContent=`找到 ${items.length} 条结果`
+ }catch(error){status.textContent=error.message}finally{button.disabled=false}
+}
+button.addEventListener('click',search)
+document.getElementById('q').addEventListener('keydown',event=>{if(event.key==='Enter'&&!button.disabled){event.preventDefault();void search()}})
+</script></body></html>

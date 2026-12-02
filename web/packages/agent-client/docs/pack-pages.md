@@ -59,3 +59,11 @@ Pack/account claims in page payloads never select authority. With `records.write
 pages can upsert and delete records in their declared collections. Page writes and
 assistant tools share validation and storage. For the full message catalog,
 permissions, and samples, see the [miniapp development guide](../../../../docs/guides/miniapp-development.md).
+
+### 外部请求
+
+管理员上传目录 ZIP 安装小程序，旧 JSON 安装已退出。包中的 `http` 声明授权外部地址和方法，`permissions` 需包含 `http`。页面调用 `http.fetch {method,url,query?,headers?,body?}`，结果为 `{status,headers,data}`；宿主使用当前成员 BladeClient 转发给 Go，页面不能直接联网。密钥只用 `{{secret:NAME}}` 占位，由管理员单独填写，不传给页面。请求限制、ZIP 结构与极简搜索样例见[开发指南](../../../../docs/guides/miniapp-development.md)。
+
+审查修正：共享密钥同时加密保存管理员填写时该占位符使用的 origin 集合（IDNA ASCII 主机、协议、有效端口）。小程序更新或单位导入增加新目的地时，旧密钥不会发出，管理端显示“需重新填写”；卸载时在同一数据库事务删除密钥。没有目的地授权的旧密钥也需重新填写。安装与单位导入预览展示规则的地址与方法变化。请求路径拒绝分号及编码点/斜杠/反斜杠，整站规则须写 `/*`。查询串解析失败直接报错。Mac 元数据在路径/类型验证后直接跳过，不解压、不占解压大小；非 UTF-8 文件名拒绝。HTTP 请求先限流再校验可用性，只读取清单元数据；单个小程序密钥状态也只查询该小程序。响应体按原始字节检测密钥原文，命中时整份拒绝，不修改业务数据。
+
+管理员密钥写入：`client.admin.miniapps.setSecret(name, key, value, preview.secret_origins[key])`。传页面显示时的origin集合；不要在保存前重取最新集合后自动批准。当前清单已变化时接口返回409，要求刷新确认后再填写。首尾空白在保存前裁剪。

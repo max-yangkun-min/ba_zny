@@ -1473,12 +1473,16 @@ builtin: boolean
 collections: string[]
 has_commands: boolean
 hidden_by_me: boolean
+http: { url: string; methods: string[]; headers?: Record<string, string>; }[] | undefined
 icon: string | undefined
 name: string
 nav: string | undefined
 permissions: PackPermission[] | undefined
 persona: string | undefined
+previous_http: { url: string; methods: string[]; headers?: Record<string, string>; }[] | undefined
 right: string | undefined
+secret_origins: Record<string, string[]> | undefined
+secrets: string[] | undefined
 summary: string | undefined
 title: string
 triggers: string[]
@@ -1601,6 +1605,7 @@ collections: { name: string; title?: string; fields: Record<string, string>; }[]
 components: ProfileComponent[] | undefined
 default_style: string | undefined
 hooks: Record<string, unknown[]> | undefined
+http: { url: string; methods: string[]; headers?: Record<string, string>; }[] | undefined
 icon: string | undefined
 kind: "style" | "unit" | "miniapp" | undefined
 layout: PackLayoutOperation[] | undefined
@@ -1653,6 +1658,7 @@ events.emit: Method<{ type: string; payload: unknown; dedupe_key: string; }, Pac
 events.get: Method<{ id: string; }, PackEvent>
 hook.get: Method<EmptyParams, HookResult>
 hook.rotate: Method<EmptyParams, HookResult>
+http.fetch: Method<{ method: string; url: string; query?: Record<string, string | number | boolean>; headers?: Record<string, string>; body?: unknown; }, { status: number; headers: Record<string, string>; data: unknown; }>
 llm.complete: Method<PackPageCompletionRequest, ChatCompletion>
 nav.open: Method<{ target: string; }, { opened: true; }>
 records.clearSimulated: Method<Collection, { deleted: number; }>
@@ -2769,9 +2775,11 @@ style: boolean | undefined
 ## `UnitMiniappsResource` (class)
 
 ```ts
-preview: (input: string, init?: RequestInit) => Promise<MiniappUploadPreview>
+preview: (input: Blob, init?: RequestInit) => Promise<MiniappUploadPreview>
 remove: (name: string, init?: RequestInit) => Promise<{ ok: boolean; }>
-upload: (input: string, init?: RequestInit) => Promise<{ ok: boolean; }>
+secrets: (name: string, init?: RequestInit) => Promise<Record<string, "unfilled" | "filled" | "changed">>
+setSecret: (name: string, key: string, value: string, origins: string[], init?: RequestInit) => Promise<Record<string, "unfilled" | "filled" | "changed">>
+upload: (input: Blob, init?: RequestInit) => Promise<{ ok: boolean; }>
 ```
 
 ## `UnitOverview` (interface)

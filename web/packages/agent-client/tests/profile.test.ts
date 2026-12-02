@@ -67,3 +67,13 @@ it("sends raw import and skin JSON unchanged, including repeated keys", async ()
     ["/api/admin/styles", raw],
   ])
 })
+
+it("sends the administrator's displayed origins when saving a miniapp secret", async () => {
+  const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+    expect(JSON.parse(String(init?.body))).toEqual({ name: "token", value: "secret", origins: ["https://old.intra:443"] })
+    return Response.json({ token: "filled" })
+  })
+  const client = new BladeClient({ baseUrl: "https://blade.example", token: "admin", fetchImpl: fetcher })
+  await client.admin.miniapps.setSecret("search", "token", "secret", ["https://old.intra:443"])
+  expect(fetcher).toHaveBeenCalledOnce()
+})

@@ -6,9 +6,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { UnitAdminPanel } from "./UnitAdminPanel"
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), patch: vi.fn(), pause: vi.fn(), resume: vi.fn(), previewImport: vi.fn(), import: vi.fn() }))
+const miniapps = vi.hoisted(() => ({ preview: vi.fn(), upload: vi.fn(), remove: vi.fn(), secrets: vi.fn(), setSecret: vi.fn() }))
 const skins = vi.hoisted(() => ({ preview: vi.fn(), upload: vi.fn(), remove: vi.fn() }))
 vi.mock("@/agent/api/public-config", () => ({ useAgentAppearance: () => ({ softwareFactoryTitle: "软件工厂" }) }))
-vi.mock("@/agent/api/client", () => ({ getClient: () => ({ admin: { unit: mocks, styles: skins } }) }))
+vi.mock("@/agent/api/client", () => ({ getClient: () => ({ admin: { unit: mocks, styles: skins, miniapps } }) }))
 vi.mock("@/agent/stores/auth-store", () => ({ useAuthStore: () => "alice" }))
 
 const unit = { name: "unit", kind: "unit", title: "单位设置", version: "", default_style: "clean" }
@@ -265,4 +266,56 @@ it("shows the full default copy on hover and saves an explicitly hidden line", a
   expect(hide.getAttribute("aria-checked")).toBe("true")
   await click(button("保存并生效"))
   expect(mocks.patch).toHaveBeenCalledWith({ strings: { "factory.hero.badge": "" } }, "1", expect.any(Object))
+})
+
+it("uploads a ZIP without text conversion and previews external addresses and secret names", async () => {
+  miniapps.preview.mockResolvedValue({ name: "search", title: "搜索", builtin: false, collections: [], triggers: [], warnings: [], http: [{ url: "https://search.intra/api/*", methods: ["GET"] }], secrets: ["search_token"], secret_origins: { search_token: ["https://search.intra:443"] } })
+  miniapps.upload.mockResolvedValue({ ok: true })
+  await mount()
+  await selectTab("小程序")
+  const input = container.querySelector<HTMLInputElement>('input[aria-label="小程序文件"]')!
+  expect(input.accept).toBe(".zip,application/zip")
+  const file = new File(["zip-bytes"], "search.zip", { type: "application/zip" })
+  Object.defineProperty(input, "files", { value: [file] })
+  await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })))
+  expect(miniapps.preview).toHaveBeenCalledWith(file)
+  expect(document.body.textContent).toContain("https://search.intra/api/*")
+  expect(document.body.textContent).toContain("需要填写 search_token")
+  expect(miniapps.upload).not.toHaveBeenCalled()
+  await click(button("确认安装"))
+  expect(miniapps.upload).toHaveBeenCalledWith(file, expect.any(Object))
+})
+
+it("shows only the secret filled state and permits clearing it", async () => {
+  mocks.get.mockResolvedValue({ ...overview, miniapps: [{ name: "search", title: "搜索", builtin: false, collections: [], triggers: [], warnings: [], secrets: ["search_token"], secret_origins: { search_token: ["https://search.intra:443"] } }] })
+  miniapps.secrets.mockResolvedValue({ search_token: "filled" })
+  miniapps.setSecret.mockResolvedValue({ search_token: "unfilled" })
+  await mount()
+  await selectTab("小程序")
+  await vi.waitFor(() => expect(container.textContent).toContain("search_token（已填写）"))
+  expect(container.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe("")
+  await click(button("清除密钥"))
+  expect(miniapps.setSecret).toHaveBeenCalledWith("search", "search_token", "", ["https://search.intra:443"])
+  expect(container.textContent).toContain("search_token（未填写）")
+})
+
+it("shows changed destination approval as needing a new secret", async () => {
+  mocks.get.mockResolvedValue({ ...overview, miniapps: [{ name: "search", title: "搜索", builtin: false, collections: [], triggers: [], warnings: [], secrets: ["search_token"], secret_origins: { search_token: ["https://search.intra:443"] } }] })
+  miniapps.secrets.mockResolvedValue({ search_token: "changed" })
+  await mount()
+  await selectTab("小程序")
+  await vi.waitFor(() => expect(container.textContent).toContain("search_token（需重新填写）"))
+})
+
+it("refreshes the secret approval state when only the destination changes", async () => {
+  const app = { name: "search", title: "搜索", builtin: false, collections: [], triggers: [], warnings: [], secrets: ["search_token"], secret_origins: { search_token: ["https://search.intra:443"] }, http: [{ url: "https://old.intra/*", methods: ["GET"] }] }
+  mocks.get.mockResolvedValue({ ...overview, miniapps: [app] })
+  miniapps.secrets.mockResolvedValueOnce({ search_token: "filled" }).mockResolvedValue({ search_token: "changed" })
+  await mount()
+  await selectTab("小程序")
+  await vi.waitFor(() => expect(container.textContent).toContain("search_token（已填写）"))
+  mocks.get.mockResolvedValue({ ...overview, miniapps: [{ ...app, http: [{ url: "https://new.intra/*", methods: ["GET"] }] }] })
+  await act(async () => { await queryClient.invalidateQueries() })
+  await vi.waitFor(() => expect(container.textContent).toContain("search_token（需重新填写）"))
+  expect(miniapps.secrets).toHaveBeenCalledTimes(2)
 })

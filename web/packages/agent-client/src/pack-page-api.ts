@@ -144,6 +144,35 @@ export function createPackPageApi(
     return { status: response.status, data: fields ? projectResponse(data, fields) : null }
   }
 
+  const takeOrdinaryToken = () => {
+    const now = Date.now()
+    tokens = Math.min(getBurst, tokens + Math.max(0, now - last) * 5 / 1000)
+    last = now
+    if (tokens < 1 || getsInFlight >= getBurst) throw busy()
+    tokens--
+  }
+  async function httpFetch(pack: string, input: Record<string, unknown>): Promise<unknown> {
+    if (!permissions.some(({ name }) => name === "http")) throw packPermissionError("http")
+    const body = JSON.stringify(input)
+    if (new TextEncoder().encode(body).length > maxRequestBytes) throw new Error("请求内容过大")
+    takeOrdinaryToken()
+    getsInFlight++
+    try {
+      const response = await client.fetch("POST", `/api/packs/${encodeURIComponent(pack)}/http`, {
+        body, headers: { "Content-Type": "application/json" }, signal, expectOk: false, refreshOn401: false,
+      })
+      // The proxy wraps a bounded upstream response in JSON, which can expand
+      // text escaping. The server owns the external response byte limit.
+      const result: unknown = await response.json()
+      signal.throwIfAborted()
+      if (!response.ok) {
+        const detail = result && typeof result === "object" ? (result as Record<string, unknown>).detail : undefined
+        throw new Error(typeof detail === "string" ? detail : "外部请求失败")
+      }
+      return result
+    } finally { getsInFlight-- }
+  }
+
   async function request(input: Record<string, unknown>): Promise<PackPageApiResponse> {
     const { method, path } = input
     if (!validatePath(path)) throw new Error("接口路径无效")
@@ -181,11 +210,7 @@ export function createPackPageApi(
     const existing = cache.get(target)
     if (existing) return existing.result
 
-    if (getsInFlight >= getBurst) throw busy()
-    tokens = Math.min(getBurst, tokens + Math.max(0, now - last) * 5 / 1000)
-    last = now
-    if (tokens < 1) throw busy()
-    tokens--
+    takeOrdinaryToken()
     getsInFlight++
 
     const timeout = new AbortController()
@@ -214,5 +239,5 @@ export function createPackPageApi(
     throw new Error(typeof detail === "string" ? detail : `模型请求失败（HTTP ${status}）`)
   }
 
-  return { request, complete }
+  return { request, complete, httpFetch }
 }

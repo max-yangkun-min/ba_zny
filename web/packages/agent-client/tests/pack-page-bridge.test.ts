@@ -429,3 +429,22 @@ it("cancels a GET body reader when the page is disposed without responding to th
   expect(cancel).toHaveBeenCalledOnce()
   expect(f.postMessage).toHaveBeenCalledTimes(count)
 })
+
+it("proxies external HTTP through the selected pack with member auth and revokes it on disposal", async () => {
+  const fetcher = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+    expect(String(url)).toBe("https://blade.example/api/packs/cases/http")
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer owner-token")
+    expect(init?.signal).toBeInstanceOf(AbortSignal)
+    return Response.json({ status: 200, headers: { "content-type": "application/json" }, data: { items: [] } })
+  })
+  const f = fixture(fetcher, { permissions: [{ name: "http", label: "外部请求", routes: [] }] })
+  await f.request("http.fetch", { method: "GET", url: "https://search.intra/api/search", query: { q: "合同" } })
+  expect(fetcher).toHaveBeenCalledOnce()
+  expect(f.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ result: expect.objectContaining({ status: 200 }) }), "*")
+  f.off()
+  expect(fetcher.mock.calls[0][1]?.signal?.aborted).toBe(true)
+  const denied = fixture(fetcher)
+  await denied.request("http.fetch", { method: "GET", url: "https://search.intra" })
+  expect(fetcher).toHaveBeenCalledOnce()
+  expect(denied.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ error: expect.stringContaining("http") }), "*")
+})

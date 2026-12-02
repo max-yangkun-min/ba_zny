@@ -82,7 +82,7 @@ func TestMiniappGuideMatchesPermissionCatalog(t *testing.T) {
 }
 
 func TestMiniappExampleManifests(t *testing.T) {
-	for _, name := range []string{"skill-ranking", "my-session-stats", "session-summary", "ai-drawing-wall"} {
+	for _, name := range []string{"skill-ranking", "my-session-stats", "session-summary", "ai-drawing-wall", "minimal-search"} {
 		t.Run(name, func(t *testing.T) {
 			dir := filepath.Join("../../../examples/miniapps", name)
 			raw, err := os.ReadFile(filepath.Join(dir, "pack.json"))
@@ -90,7 +90,11 @@ func TestMiniappExampleManifests(t *testing.T) {
 				t.Fatal(err)
 			}
 			files := map[string]string{}
-			for _, path := range []string{"page.html", "persona.md"} {
+			var manifest Manifest
+			if err := json.Unmarshal(raw, &manifest); err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{manifest.Components[0].Entry, "persona.md"} {
 				data, err := os.ReadFile(filepath.Join(dir, path))
 				if errors.Is(err, os.ErrNotExist) && path == "persona.md" {
 					continue

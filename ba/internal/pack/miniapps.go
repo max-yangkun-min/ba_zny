@@ -23,6 +23,10 @@ type MiniappSummary struct {
 }
 
 type MiniappPreview struct {
+	SecretOrigins map[string][]string `json:"secret_origins,omitempty"`
+	PreviousHTTP  []HTTPRule          `json:"previous_http,omitempty"`
+	HTTP          []HTTPRule          `json:"http,omitempty"`
+	Secrets       []string            `json:"secrets,omitempty"`
 	MiniappSummary
 	AddedPermissions []Permission `json:"added_permissions,omitempty"`
 	Summary          string       `json:"summary,omitempty"`
@@ -49,9 +53,13 @@ func (m Manifest) miniappSummary() MiniappSummary {
 
 func (m Manifest) miniappPreview(builtin bool) MiniappPreview {
 	out := MiniappPreview{
-		MiniappSummary: m.miniappSummary(), Summary: m.Summary, Builtin: builtin, Persona: m.Persona,
+		HTTP: m.HTTP, Secrets: SecretNames(m.HTTP), MiniappSummary: m.miniappSummary(), Summary: m.Summary, Builtin: builtin, Persona: m.Persona,
 		Collections: []string{}, Triggers: []string{}, Warnings: append(append([]string{}, m.Ignored...), m.Warnings...),
 		HasCommands: len(m.Hooks) > 0,
+	}
+	out.SecretOrigins = map[string][]string{}
+	for _, key := range out.Secrets {
+		out.SecretOrigins[key] = SecretOrigins(m.HTTP, key)
 	}
 	for _, c := range m.Collections {
 		out.Collections = append(out.Collections, c.Title)
@@ -88,6 +96,9 @@ func (s *Store) PreviewMiniapp(ctx context.Context, input PackageInput) (Miniapp
 	out := m.miniappPreview(false)
 	if previous.Manifest.Name != "" {
 		out.AddedPermissions = m.resolvedPermissions(previous.Manifest.Permissions)
+		if string(mustJSON(m.HTTP)) != string(mustJSON(previous.Manifest.HTTP)) {
+			out.PreviousHTTP = previous.Manifest.HTTP
+		}
 	}
 	return out, nil
 }
@@ -136,6 +147,11 @@ func (s *Store) RemoveMiniapp(ctx context.Context, name string) error {
 }
 
 func (s *Store) removeMiniapp(ctx context.Context, q queryer, name string) error {
+	// Delete credentials in the same transaction as the installation, including
+	// removals performed by unit import. Name characters cannot include ':'.
+	if _, err := q.ExecContext(ctx, "DELETE FROM plugin_configuration WHERE org_id='__miniapp__' AND owner_id='__miniapp__' AND scope='global' AND substr(plugin_id,1,"+s.bind(1)+")="+s.bind(2), len("miniapp:"+name+":"), "miniapp:"+name+":"); err != nil {
+		return err
+	}
 	_, err := q.ExecContext(ctx, "DELETE FROM pack_install WHERE user_id="+s.bind(1)+" AND name="+s.bind(2)+" AND source='miniapp'", PlatformUser, name)
 	return err
 }
@@ -205,11 +221,37 @@ func (s *Store) miniapp(ctx context.Context, q queryer, name string) (Package, e
 // MiniappActivation applies the same open and personal visibility rules to
 // records, event admission, delivery, and session preparation.
 func (s *Store) MiniappActivation(ctx context.Context, q queryer, user, name string) (Package, bool, error) {
-	p, err := s.miniapp(ctx, q, name)
+	return s.miniappActivation(ctx, q, user, name, true)
+}
+func (s *Store) MiniappHTTPActivation(ctx context.Context, q queryer, user, name string) (Package, bool, error) {
+	return s.miniappActivation(ctx, q, user, name, false)
+}
+func (s *Store) MiniappMetadata(ctx context.Context, q queryer, name string) (Package, error) {
+	if p, ok := s.Miniapps[name]; ok {
+		p.Files = nil
+		return p, nil
+	}
+	p, _, err := readInstall(q.QueryRowContext(ctx, installMetadataQuery+"i.user_id="+s.bind(1)+" AND i.name="+s.bind(2)+" AND i.source='miniapp'", PlatformUser, name), false)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Package{}, nil
+	}
+	return p, err
+}
+func (s *Store) miniappActivation(ctx context.Context, q queryer, user, name string, withFiles bool) (Package, bool, error) {
+	var p Package
+	var err error
+	if withFiles {
+		p, err = s.miniapp(ctx, q, name)
+	} else {
+		p, err = s.MiniappMetadata(ctx, q, name)
+	}
 	if err != nil || !p.Enabled {
 		return p, false, err
 	}
-	unit, err := s.unitInstall(ctx, q)
+	unit, _, err := readInstall(q.QueryRowContext(ctx, installMetadataQuery+"i.user_id="+s.bind(1)+" AND i.name="+s.bind(2)+" AND i.source='unit'", PlatformUser, UnitName), false)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
 	if err != nil || !unit.Enabled || !miniappOpen(unit.Manifest, name) {
 		return p, false, err
 	}

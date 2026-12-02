@@ -1,0 +1,10 @@
+{
+  "kind": "miniapp",
+  "name": "minimal-search",
+  "version": "1.0.0",
+  "title": "极简搜索",
+  "summary": "查询单位资料，由服务器连接搜索服务。",
+  "permissions": ["http"],
+  "http": [{ "url": "http://192.168.120.226:18991/api/*", "methods": ["GET"], "headers": { "Authorization": "Bearer {{secret:search_token}}" } }],
+  "components": [{ "id": "minimal-search.page", "kind": "iframe", "title": "极简搜索", "regions": ["nav"], "entry": "index.html" }]
+}

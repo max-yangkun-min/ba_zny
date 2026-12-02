@@ -57,6 +57,7 @@ export interface StyleSummary {
   has_triggers: boolean
 }
 export interface PackManifest {
+  http?: { url: string; methods: string[]; headers?: Record<string, string> }[]
   icon?: string
   kind?: "style" | "unit" | "miniapp"
   default_style?: string

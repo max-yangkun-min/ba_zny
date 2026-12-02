@@ -123,8 +123,9 @@ type CopyDefinition struct {
 }
 
 type Manifest struct {
-	Ignored         []string `json:"ignored,omitempty"`
-	Icon            string   `json:"icon,omitempty"`
+	HTTP            []HTTPRule `json:"http,omitempty"`
+	Ignored         []string   `json:"ignored,omitempty"`
+	Icon            string     `json:"icon,omitempty"`
 	copyDefinitions map[string]CopyDefinition
 	Styles          *StyleSettings        `json:"styles,omitempty"`
 	Miniapps        []MiniappSetting      `json:"miniapps,omitempty"`
@@ -233,7 +234,7 @@ func decodeManifest(raw []byte, builtin bool) (Manifest, map[string]json.RawMess
 	_ = json.Unmarshal(raw, &fields)
 	for key := range fields {
 		switch key {
-		case "icon", "ignored", "styles", "miniapps", "default_style", "locks", "strings", "kind", "summary", "preview", "appearance", "landing", "brand", "name", "version", "title", "layout", "components", "regions", "persona", "hooks", "collections", "triggers", "limits", "permissions":
+		case "icon", "ignored", "styles", "miniapps", "default_style", "locks", "strings", "kind", "summary", "preview", "appearance", "landing", "brand", "name", "version", "title", "layout", "components", "regions", "persona", "hooks", "collections", "triggers", "limits", "permissions", "http":
 		default:
 			m.Warnings = append(m.Warnings, "未知字段已忽略: "+key)
 		}
@@ -297,6 +298,9 @@ func Parse(raw []byte, files map[string]string, trust Trust) (Manifest, error) {
 	}
 	if trust == TrustPlatform && (m.Kind == "" || m.Name == "my-layout" || strings.HasPrefix(m.Name, "my-layout.")) {
 		return m, fmt.Errorf("单位层只能安装单位底版、皮肤或小程序")
+	}
+	if err := m.validateHTTP(); err != nil {
+		return m, err
 	}
 	if err := m.validatePermissions(fields); err != nil {
 		return m, err
@@ -474,7 +478,7 @@ func ignoredManifestFields(kind string, fields map[string]json.RawMessage) []str
 	case "unit":
 		allowed = append(allowed, "components", "strings", "default_style", "locks", "styles", "miniapps")
 	case "miniapp":
-		allowed = append(allowed, "components", "summary", "icon", "persona", "hooks", "collections", "triggers", "limits", "permissions")
+		allowed = append(allowed, "components", "summary", "icon", "persona", "hooks", "collections", "triggers", "limits", "permissions", "http")
 	default:
 		allowed = append(allowed, "appearance", "preview", "summary")
 	}

@@ -102,6 +102,10 @@ export function attachPackPageBridge(options: {
     try {
       if (!params || typeof params !== "object" || Array.isArray(params)) throw new Error("请求内容无效")
       const input = params as Record<string, unknown>
+      if (method === "http.fetch") {
+        reply(await api.httpFetch(pack, input))
+        return
+      }
       if (method === "api.request" || method === "llm.complete") {
         reply(await (method === "api.request" ? api.request(input) : api.complete(input)))
         return

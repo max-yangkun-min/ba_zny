@@ -7,7 +7,7 @@ import { Switch } from "@blade-hq/ui/components/switch"
 import { useConfirmDialog } from "@blade-hq/ui/composites/confirm-dialog"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@blade-hq/ui/components/tabs"
 import { ChevronDown, CirclePause, Palette, Puzzle } from "lucide-react"
-import { useRef, useState, type ComponentType } from "react"
+import { useEffect, useRef, useState, type ComponentType } from "react"
 import { toast } from "sonner"
 import { OptionSelect } from "@/components/settings/OptionSelect"
 import { getClient } from "@/agent/api/client"
@@ -227,7 +227,7 @@ function ImportChanges({ preview }: { preview: UnitImportPreview }) {
   ]).filter(Boolean)
   return <span className="block space-y-1">
     {rows.length === 0 && <span className="block">此文件没有界面设置变更。</span>}
-    {preview.miniapp_permissions?.map((app) => <MiniappPermissions key={app.name} app={app} />)}
+    {preview.miniapp_permissions?.map((app) => <MiniappDetails key={app.name} app={app} />)}
     {[...rows, ...preview.warnings].map((row, i) => <span key={i} className="block break-words">{row}</span>)}
   </span>
 }
@@ -466,6 +466,10 @@ function MiniappDetails({ app }: { app: MiniappUploadPreview }) {
       </span>)}
     </span>
     <MiniappPermissions app={app} />
+    {app.previous_http?.map((rule) => <span key={rule.url} className="block break-all text-xs">原访问地址：{rule.methods.join("、")} {rule.url}</span>)}
+    {app.previous_http?.length && !app.http?.length ? <span className="block text-xs">不再访问外部地址</span> : null}
+    {app.http?.map((rule) => <span key={rule.url} className="block break-all text-xs">访问外部地址：{rule.methods.join("、")} {rule.url}</span>)}
+    {app.secrets?.length ? <span className="block text-xs">需要填写 {app.secrets.join("、")}</span> : null}
     {app.has_commands && <span className="block text-xs text-foreground/80">包含会在成员沙盒中执行的命令，仅用于小程序发起的对话。</span>}
     {app.warnings.length > 0 && <span className="block space-y-1 rounded-md bg-swf-warning-soft px-3 py-2 text-xs text-swf-warning">
       {app.warnings.map((warning) => <span key={warning} className="flex min-w-0 items-start gap-2">
@@ -497,7 +501,8 @@ function MiniappSettings({ data, settings, busy, update, execute, dirty }: TabPr
   const install = async (file: File) => {
     setUploading(true)
     try {
-      const raw = await readUnitFile(file)
+      if (!file.name.toLowerCase().endsWith(".zip") || file.size > 8 * 1024 * 1024) throw new Error("请选择不超过 8 MiB 的 ZIP 小程序压缩包")
+      const raw = file
       const service = getClient().admin.miniapps
       const app = await service.preview(raw)
       if (await confirm({ title: `${byName.has(app.name) ? "更新" : "安装"}「${app.title}」？`, description: <MiniappDetails app={app} />, confirmText: "确认安装" })) {
@@ -516,7 +521,7 @@ function MiniappSettings({ data, settings, busy, update, execute, dirty }: TabPr
         <LayoutGrid size={18} aria-hidden="true" className="mt-0.5 shrink-0 text-primary" />
         <div className="space-y-1">
           <h3 className="text-sm font-semibold">小程序只做加法</h3>
-          <p className="text-sm text-foreground/80">小程序可在左侧导航或对话右侧增加业务页面，也可以保存自己的数据。接入单位已有的系统，请到「入口」添加外链。</p>
+          <p className="text-sm text-foreground/80">小程序可在左侧导航或对话右侧增加业务页面，也可以保存自己的数据。小程序可通过服务器访问安装时声明的单位系统，密钥由管理员填写。</p>
         </div>
       </section>
       <section className="flex items-start gap-3 rounded-lg border border-border bg-card p-4">
@@ -531,7 +536,7 @@ function MiniappSettings({ data, settings, busy, update, execute, dirty }: TabPr
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
         <h3 className="text-sm font-semibold">已安装的小程序</h3>
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          <input ref={input} type="file" accept=".json,application/json" hidden aria-label="小程序文件" onChange={(event) => {
+          <input ref={input} type="file" accept=".zip,application/zip" hidden aria-label="小程序文件" onChange={(event) => {
             const file = event.target.files?.[0]
             event.target.value = ""
             if (file) void install(file)
@@ -578,7 +583,7 @@ function MiniappSettings({ data, settings, busy, update, execute, dirty }: TabPr
                   }}>移除</Button>}
                 </div>
               </div>
-              <div className="col-start-2 min-w-0"><MiniappDetails app={app} /></div>
+              <div className="col-start-2 min-w-0"><MiniappDetails app={app} /><MiniappSecrets app={app} disabled={disabled} /></div>
             </li>
           })}
         </ul>
@@ -588,4 +593,33 @@ function MiniappSettings({ data, settings, busy, update, execute, dirty }: TabPr
       </p>
     </section>
   </div>
+}
+
+function MiniappSecrets({ app, disabled }: { app: MiniappUploadPreview; disabled: boolean }) {
+  const [status, setStatus] = useState<Record<string, "unfilled" | "filled" | "changed">>({})
+  const [values, setValues] = useState<Record<string, string>>({})
+  const [saving, setSaving] = useState(false)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: approval state changes when destinations change, even if the secret names are shared
+  useEffect(() => {
+    if (!app.secrets?.length) return
+    const controller = new AbortController()
+    void getClient().admin.miniapps.secrets(app.name, { signal: controller.signal }).then((next) => {
+      if (!controller.signal.aborted) setStatus(next)
+    }).catch((error: unknown) => { if (!controller.signal.aborted) showError(error instanceof Error ? error : new Error("无法读取填写状态")) })
+    return () => controller.abort()
+  }, [app.name, app.secrets, app.http])
+  const save = async (key: string, value: string) => {
+    setSaving(true)
+    try {
+      setStatus(await getClient().admin.miniapps.setSecret(app.name, key, value, app.secret_origins?.[key] ?? []))
+      setValues((previous) => ({ ...previous, [key]: "" }))
+    } catch (error) { showError(error instanceof Error ? error : new Error("密钥保存失败")) }
+    finally { setSaving(false) }
+  }
+  return <div className="mt-2 space-y-2">{app.secrets?.map((key) => <div key={key} className="flex flex-wrap items-center gap-2">
+    <label className="text-xs" htmlFor={`secret-${app.name}-${key}`}>{key}（{status[key] === "changed" ? "需重新填写" : status[key] === "filled" ? "已填写" : "未填写"}）</label>
+    <input id={`secret-${app.name}-${key}`} type="password" autoComplete="new-password" className="rounded border border-border bg-background px-2 py-1 text-sm" aria-label={`填写 ${key}`} value={values[key] ?? ""} disabled={disabled || saving} onChange={(event) => setValues({ ...values, [key]: event.target.value })} />
+    <Button variant="outline" disabled={disabled || saving || !values[key]} onClick={() => void save(key, values[key])}>保存密钥</Button>
+    <Button variant="outline" disabled={disabled || saving || !status[key] || status[key] === "unfilled"} onClick={() => void save(key, "")}>清除密钥</Button>
+  </div>)}</div>
 }

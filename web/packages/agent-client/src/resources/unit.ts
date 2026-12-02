@@ -46,6 +46,10 @@ export interface MiniappUploadPreview extends MiniappSummary {
   triggers: string[]
   has_commands: boolean
   warnings: string[]
+  secret_origins?: Record<string, string[]>
+  previous_http?: { url: string; methods: string[]; headers?: Record<string, string> }[]
+  http?: { url: string; methods: string[]; headers?: Record<string, string> }[]
+  secrets?: string[]
 }
 
 export interface UnitOverview {
@@ -144,14 +148,21 @@ export class UnitStylesResource {
 const adminMiniappsPath = "/api/admin/miniapps"
 
 export class UnitMiniappsResource {
-  constructor(private readonly client: BladeClient) {}
-
-  preview(input: string, init?: RequestInit): Promise<MiniappUploadPreview> {
-    return this.client.jsonFromInit(`${adminMiniappsPath}?dry_run=1`, { ...init, method: "POST", body: input })
+  secrets(name: string, init?: RequestInit): Promise<Record<string, "unfilled" | "filled" | "changed">> {
+    return this.client.jsonFromInit(`${adminMiniappsPath}/${encodeURIComponent(name)}/secrets`, init)
+  }
+  setSecret(name: string, key: string, value: string, origins: string[], init?: RequestInit): Promise<Record<string, "unfilled" | "filled" | "changed">> {
+    return this.client.jsonFromInit(`${adminMiniappsPath}/${encodeURIComponent(name)}/secrets`, { ...init, method: "PUT", body: JSON.stringify({ name: key, value, origins }) })
   }
 
-  upload(input: string, init?: RequestInit): Promise<{ ok: boolean }> {
-    return this.client.jsonFromInit(adminMiniappsPath, { ...init, method: "POST", body: input })
+  constructor(private readonly client: BladeClient) {}
+
+  preview(input: Blob, init?: RequestInit): Promise<MiniappUploadPreview> {
+    return this.client.jsonFromInit(`${adminMiniappsPath}?dry_run=1`, { ...init, method: "POST", headers: { ...Object.fromEntries(new Headers(init?.headers)), "Content-Type": "application/zip" }, body: input })
+  }
+
+  upload(input: Blob, init?: RequestInit): Promise<{ ok: boolean }> {
+    return this.client.jsonFromInit(adminMiniappsPath, { ...init, method: "POST", headers: { ...Object.fromEntries(new Headers(init?.headers)), "Content-Type": "application/zip" }, body: input })
   }
 
   remove(name: string, init?: RequestInit): Promise<{ ok: boolean }> {

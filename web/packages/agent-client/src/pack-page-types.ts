@@ -11,6 +11,8 @@ type Collection = { collection: string }
 type HookResult = { configured: boolean; url: string; key?: string }
 
 export interface PackPageMethods {
+  "http.fetch": Method<{ method: string; url: string; query?: Record<string, string | number | boolean>; headers?: Record<string, string>; body?: unknown }, { status: number; headers: Record<string, string>; data: unknown }>
+
   "api.request": Method<PackPageApiRequest, PackPageApiResponse>
   "llm.complete": Method<PackPageCompletionRequest, ChatCompletion>
   "session.create": Method<{ tag?: string; title?: string; message?: string; request_id?: string }, SessionId>
