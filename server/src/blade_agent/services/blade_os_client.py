@@ -35,7 +35,7 @@ class BladeOsClient:
         base_url: str | None = None,
         service_token: str | None = None,
         *,
-        timeout: float = 5.0,
+        timeout: float = 15.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._base_url = (
@@ -395,10 +395,11 @@ class BladeOsClient:
         timeout: float | None = None,
     ) -> BladeOsResult:
         headers = {"Authorization": f"Bearer {self._service_token}"} if self._service_token else {}
+        effective_timeout = timeout if timeout is not None else self._timeout
         try:
             async with internal_async_client(
                 base_url=self._base_url,
-                timeout=timeout if timeout is not None else self._timeout,
+                timeout=effective_timeout,
                 transport=self._transport,
                 verify=shared_verify_context(),
             ) as client:
@@ -406,7 +407,14 @@ class BladeOsClient:
                     method, path, headers=headers, json=json, files=files, data=form_data, params=params,
                 )
         except httpx.HTTPError as exc:
-            logger.warning("Blade OS request failed: method=%s path=%s error=%s", method, path, exc)
+            logger.warning(
+                "Blade OS request failed: method=%s path=%s timeout=%ss error_type=%s error=%s",
+                method,
+                path,
+                effective_timeout,
+                type(exc).__name__,
+                exc,
+            )
             return BladeOsResult(ok=False, reason="不可达", state="unreachable")
 
         if response.status_code in {401, 403}:
