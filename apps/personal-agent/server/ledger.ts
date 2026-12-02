@@ -34,6 +34,7 @@ export class Ledger {
       CREATE INDEX IF NOT EXISTS activity_run_unreported_task ON activity_runs(status,conversation_id,command_id) WHERE task_id IS NOT NULL AND reported=0;
       CREATE TABLE IF NOT EXISTS activity_publications(message_id TEXT PRIMARY KEY,owner TEXT NOT NULL,activity_id TEXT NOT NULL,command_id TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS activity_publication_activity ON activity_publications(owner,activity_id);
+      CREATE INDEX IF NOT EXISTS activity_publication_command ON activity_publications(command_id);
       CREATE TABLE IF NOT EXISTS activity_steps(id INTEGER PRIMARY KEY AUTOINCREMENT,owner TEXT NOT NULL,command_id TEXT NOT NULL,tool_id TEXT NOT NULL,description TEXT NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(command_id,tool_id));`);
     const runColumns = store.all<{name: string}>('PRAGMA table_info(activity_runs)');
     if (!runColumns.some(column => column.name === 'schedule_run_id')) store.transaction(() => {

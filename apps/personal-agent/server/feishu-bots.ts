@@ -79,6 +79,7 @@ export class FeishuBots {
         UNIQUE(publication_id,part));
       CREATE INDEX IF NOT EXISTS feishu_bot_outputs_remote ON feishu_bot_outputs(remote_message_id) WHERE remote_message_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS feishu_bot_inputs_due ON feishu_bot_inputs(next_attempt) WHERE status='pending';
+      CREATE INDEX IF NOT EXISTS feishu_bot_inputs_command ON feishu_bot_inputs(owner,assistant_id,command_id) WHERE command_id IS NOT NULL;
       CREATE TABLE IF NOT EXISTS feishu_bot_resources(resource_key TEXT PRIMARY KEY,owner TEXT NOT NULL,file_id TEXT NOT NULL);`);
     if (!engine.store.all<{name:string}>('PRAGMA table_info(feishu_bot_inputs)').some(column => column.name === 'attempts')) {
       engine.store.db.exec('ALTER TABLE feishu_bot_inputs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0');
@@ -488,12 +489,13 @@ export class FeishuBots {
         this.store.ledger.source.run(source, () => this.store.ledger.publish(row.owner, row.message_id));
       } catch (error) { this.store.run('UPDATE feishu_bot_bindings SET error=? WHERE assistant_id=? AND status<>?', this.engine.safeError(error), row.conversation_id, 'disconnected'); }
     }
-    for (const row of this.store.all<{input_id:string;message_id:string;owner:string;content:string;attachments:string;definition:string|null}>(`SELECT i.id AS input_id,p.message_id,i.owner,m.content,m.attachments,q.definition FROM activity_publications p
-      JOIN commands c ON c.id=p.command_id AND c.owner=p.owner
-      JOIN feishu_bot_inputs i ON i.command_id=CASE WHEN c.kind='instruction' THEN COALESCE(json_extract(c.payload,'$.modelRecoveryFrom'),c.id) ELSE c.id END AND i.owner=p.owner AND i.assistant_id=c.conversation_id
+    if (!this.store.get('SELECT 1 FROM feishu_bot_inputs WHERE command_id IS NOT NULL LIMIT 1')) return;
+    for (const row of this.store.all<{input_id:string;message_id:string;owner:string;content:string;attachments:string;definition:string|null}>(`SELECT i.id AS input_id,p.message_id,i.owner,m.content,m.attachments,q.definition FROM feishu_bot_inputs i
+      CROSS JOIN commands c ON c.conversation_id=i.assistant_id AND c.owner=i.owner AND i.command_id=CASE WHEN c.kind='instruction' THEN COALESCE(json_extract(c.payload,'$.modelRecoveryFrom'),c.id) ELSE c.id END
+      CROSS JOIN activity_publications p ON p.command_id=c.id AND p.owner=i.owner
       JOIN messages m ON m.id=p.message_id
       LEFT JOIN ask_user_questions q ON q.message_id=m.id
-      WHERE m.role='assistant' AND NOT EXISTS(SELECT 1 FROM feishu_bot_outputs o WHERE o.publication_id=p.message_id) ORDER BY m.sequence LIMIT 100`)) {
+      WHERE i.command_id IS NOT NULL AND m.role='assistant' AND NOT EXISTS(SELECT 1 FROM feishu_bot_outputs o WHERE o.publication_id=p.message_id) ORDER BY m.sequence LIMIT 100`)) {
       this.store.transaction(() => {
         const rendered = questionMessage(row.message_id, row.content, row.definition);
         const parts = [...textParts(rendered.text).map((part,i)=>({...part, ...(i===0 ? {question:rendered.question,card_callback_enabled:false} : {})})), ...(JSON.parse(row.attachments) as Attachment[]).map(file => ({ fileId: file.id }))];

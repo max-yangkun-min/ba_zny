@@ -137,7 +137,6 @@ export class Store {
         id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), task_id TEXT UNIQUE, title TEXT NOT NULL,
         ba_id TEXT, status TEXT NOT NULL DEFAULT 'created', error TEXT, capability_hash TEXT UNIQUE NOT NULL,
         capability TEXT NOT NULL, created_at TEXT NOT NULL);
-      CREATE UNIQUE INDEX IF NOT EXISTS one_main ON conversations(owner) WHERE task_id IS NULL;
       CREATE TABLE IF NOT EXISTS tasks(
         id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), title TEXT NOT NULL, instruction TEXT NOT NULL,
         status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, error TEXT,
@@ -295,8 +294,10 @@ export class Store {
     `);
     const loginColumns = this.db.prepare('PRAGMA table_info(logins)').all() as {name:string}[];
     if (!loginColumns.some(c => c.name === 'source_verified')) this.db.exec('ALTER TABLE logins ADD COLUMN source_verified INTEGER NOT NULL DEFAULT 0');
-    if (!loginColumns.some(c => c.name === 'actor')) this.db.exec('ALTER TABLE logins ADD COLUMN actor TEXT REFERENCES users(id)');
-    this.run('UPDATE logins SET actor=owner,source_verified=1 WHERE actor IS NULL AND expires>?', Date.now());
+    if (!loginColumns.some(c => c.name === 'actor')) {
+      this.db.exec('ALTER TABLE logins ADD COLUMN actor TEXT REFERENCES users(id)');
+      this.run('UPDATE logins SET actor=owner,source_verified=1 WHERE actor IS NULL AND expires>?', Date.now());
+    }
     const ruleColumns = this.db.prepare('PRAGMA table_info(rules)').all() as {name:string}[];
     if (!ruleColumns.some(c => c.name === 'source')) this.db.exec('ALTER TABLE rules ADD COLUMN source TEXT');
     const recoveryColumns=this.db.prepare('PRAGMA table_info(connector_card_requirements)').all() as {name:string}[];
@@ -309,7 +310,9 @@ export class Store {
     if (!columns.some(c => c.name === 'role')) {
       this.db.exec("ALTER TABLE conversations ADD COLUMN role TEXT NOT NULL DEFAULT 'main'; UPDATE conversations SET role='worker' WHERE task_id IS NOT NULL;");
     }
-    this.db.exec("DROP INDEX IF EXISTS one_main; CREATE UNIQUE INDEX one_main ON conversations(owner) WHERE role='main'; CREATE UNIQUE INDEX IF NOT EXISTS one_display ON conversations(owner) WHERE role='display'; CREATE INDEX IF NOT EXISTS conversations_owner_active ON conversations(owner,archived,role,created_at); CREATE INDEX IF NOT EXISTS conversations_role_active ON conversations(role,id) WHERE archived=0; CREATE INDEX IF NOT EXISTS conversations_ba_active ON conversations(owner,ba_id) WHERE archived=0 AND ba_id IS NOT NULL;");
+    const oneMainSql = (this.db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND name='one_main'").get() as { sql?: string } | undefined)?.sql;
+    if (oneMainSql && !oneMainSql.includes("role='main'")) this.db.exec('DROP INDEX IF EXISTS one_main');
+    this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS one_main ON conversations(owner) WHERE role='main'; CREATE UNIQUE INDEX IF NOT EXISTS one_display ON conversations(owner) WHERE role='display'; CREATE INDEX IF NOT EXISTS conversations_owner_active ON conversations(owner,archived,role,created_at); CREATE INDEX IF NOT EXISTS conversations_role_active ON conversations(role,id) WHERE archived=0; CREATE INDEX IF NOT EXISTS conversations_ba_active ON conversations(owner,ba_id) WHERE archived=0 AND ba_id IS NOT NULL;");
     // Accounts that already exist are not new users, so record them as handled
     // without giving them a default address. This runs exactly once, on the
     // start that first adds the created_at column, which is the schema marker —
@@ -688,6 +691,7 @@ export class Store {
   debug(owner: string, conversationId: string, kind: string, data: unknown, identity?: string) {
     if (this.writeDebug(owner, conversationId, kind, data, identity)) this.event(owner, 'debug');
   }
+  private debugWrites = 0;
   private writeDebug(owner: string, conversationId: string, kind: string, data: unknown, identity?: string) {
     const json = JSON.stringify(data);
     if (hasBrowserToolUse(data)) this.run('INSERT INTO browser_eligibility(conversation_id,used) VALUES(?,1) ON CONFLICT(conversation_id) DO UPDATE SET used=1', conversationId);
@@ -696,6 +700,10 @@ export class Store {
       if (previous?.data === json) return false;
       this.run('INSERT INTO debug(owner,conversation_id,kind,data,created_at,identity) VALUES(?,?,?,?,?,?) ON CONFLICT(conversation_id,identity) DO UPDATE SET data=excluded.data', owner, conversationId, kind, json, now(), identity);
     } else this.run('INSERT INTO debug(owner,conversation_id,kind,data,created_at,identity) VALUES(?,?,?,?,?,?)', owner, conversationId, kind, json, now(), null);
+    if (++this.debugWrites % 50 === 0) {
+      this.run(`DELETE FROM debug WHERE owner=? AND conversation_id=?
+        AND id<=COALESCE((SELECT id FROM debug WHERE owner=? AND conversation_id=? ORDER BY id DESC LIMIT 1 OFFSET 500), 0)`, owner, conversationId, owner, conversationId);
+    }
     return true;
   }
   debugEntries(owner: string, conversationId: string, before = Number.MAX_SAFE_INTEGER): DebugEntry[] {

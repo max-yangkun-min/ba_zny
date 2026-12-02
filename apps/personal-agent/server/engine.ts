@@ -217,7 +217,7 @@ export class Engine {
       UNION SELECT c.* FROM tasks t JOIN conversations c ON c.task_id=t.id WHERE t.status IN ('running','waiting','stopping')
       UNION SELECT c.* FROM conversations c JOIN commands q ON q.conversation_id=c.id WHERE c.role='title' AND c.archived=0 AND q.status='sent'
       UNION SELECT c.* FROM activity_runs r JOIN commands q ON q.id=r.command_id JOIN conversations c ON c.id=r.conversation_id WHERE r.status IN ('pending','running','waiting_for_input','steered') AND q.status NOT IN ('cancelled','failed')
-      UNION SELECT c.* FROM activity_runs r JOIN commands q ON q.id=r.command_id JOIN conversations c ON c.id=r.conversation_id WHERE r.task_id IS NOT NULL AND r.reported=0)
+      UNION SELECT c.* FROM activity_runs r CROSS JOIN commands q ON q.id=r.command_id CROSS JOIN conversations c ON c.id=r.conversation_id WHERE r.task_id IS NOT NULL AND r.reported=0)
       WHERE archived=0 AND role IN ('main','worker','title','display','assistant')`);
     const selected = new Set(conversations.map(c => c.id));
     for (const conversation of this.store.all<ConversationRow>(`SELECT c.* FROM conversations c
@@ -880,7 +880,7 @@ export class Engine {
   }
   private async settleLedger(conversation: ConversationRow, _session?: AgentSession) {
     if (!['main', 'worker', 'assistant'].includes(conversation.role) || !conversation.ba_id) return;
-    const commands = this.store.all<CommandRow & { execution_id: string | null; run_status: string }>(`SELECT c.*,r.execution_id,r.status AS run_status FROM commands c JOIN activity_runs r ON r.command_id=c.id WHERE c.conversation_id=? AND c.status='sent' AND r.status IN ('pending','running','waiting_for_input','steered')`, conversation.id);
+    const commands = this.store.all<CommandRow & { execution_id: string | null; run_status: string }>(`SELECT c.*,r.execution_id,r.status AS run_status FROM activity_runs r CROSS JOIN commands c ON c.id=r.command_id WHERE r.conversation_id=? AND r.status IN ('pending','running','waiting_for_input','steered') AND c.conversation_id=? AND c.status='sent'`, conversation.id, conversation.id);
     const consumed: { command: CommandRow & {run_status:string}; executionId: string; rejected?: boolean }[] = [];
     for (const command of commands) {
       try {
