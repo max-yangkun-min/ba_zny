@@ -43,6 +43,12 @@ _CACHE_SECONDS = 2.0
 
 
 
+def invalidate_sandbox_route(user_id: str) -> None:
+    """Drop any cached placement route so the next resolve hits the control plane."""
+    with _lock:
+        _cache.pop(user_id, None)
+
+
 def binding_is_current(user_id: str, route: SandboxRoute) -> bool:
     """Compare known bindings locally; TTL expiry is not an ownership change.
 

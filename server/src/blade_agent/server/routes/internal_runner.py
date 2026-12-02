@@ -1461,9 +1461,29 @@ async def prepare_sandbox(
     engine: Any = Depends(deps.get_engine),
 ) -> dict[str, object]:
     """Prepare execution assets only when the runner first uses its sandbox."""
+    import grpc
+
     provider, account = await _sandbox_execution_provider(lookup, engine)
     try:
-        container_id = await provider._ensure_container()
+        try:
+            container_id = await provider._ensure_container()
+        except grpc.aio.AioRpcError as exc:
+            if exc.code() != grpc.StatusCode.UNAVAILABLE:
+                raise
+            from blade_agent.host.sandbox import cluster_route
+
+            stale_endpoint = provider.runner_route.get("grpcEndpoint")
+            sandbox_subject = provider._sandbox_user_id
+            cluster_route.invalidate_sandbox_route(sandbox_subject)
+            fresh_route = await asyncio.to_thread(
+                cluster_route.resolve_sandbox_route, sandbox_subject
+            )
+            if fresh_route is None or fresh_route.grpc_endpoint == stale_endpoint:
+                raise
+            if account:
+                await provider.disconnect()
+            provider, account = await _sandbox_execution_provider(lookup, engine)
+            container_id = await provider._ensure_container()
         if not account:
             await provider._background.stage_wrapper_for_sandbox()
         from blade_agent.host.sandbox.runner_spec import runner_sandbox_service_spec
