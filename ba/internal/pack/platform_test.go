@@ -17,7 +17,7 @@ func TestPlatformProfileComposition(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			baseline, err := replica.Profile(ctx, "alice")
+			baseline, err := replica.SelectStyle(ctx, "alice", "clean")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -72,7 +72,7 @@ func TestProfileLoadsOnlySelectedFilesOnCacheMiss(t *testing.T) {
 			if _, err := s.DB.ExecContext(ctx, `UPDATE pack_version SET files='invalid JSON' WHERE name='unselected'`); err != nil {
 				t.Fatal(err)
 			}
-			if p, err := s.Profile(ctx, "alice"); err != nil || p.Style.Name != "clean" {
+			if p, err := s.Profile(ctx, "alice"); err != nil || p.Style.Name != "full" {
 				t.Fatal(err, p.Style)
 			}
 			if _, err := s.SelectStyle(ctx, "alice", "unselected"); err == nil {
@@ -98,7 +98,7 @@ func TestRejectAmbiguousManifestBeforeInstalling(t *testing.T) {
 	if err := s.SavePlatform(ctx, "unit", []byte(`{"name":"unit","kind":"unit","version":"1","title":"单位","locks":{"Style":false,"style":true}}`), nil); err == nil || !strings.Contains(err.Error(), "重复字段") {
 		t.Fatal(err)
 	}
-	if p, err := s.Profile(ctx, "alice"); err != nil || len(p.Packs) != 1 || p.Packs[0].Name != "clean" {
+	if p, err := s.Profile(ctx, "alice"); err != nil || len(p.Packs) != 1 || p.Packs[0].Name != "full" {
 		t.Fatal(p.Packs, err)
 	}
 	var count int
@@ -136,7 +136,7 @@ func TestStoredInstallationOwnsIdentityAndAuthority(t *testing.T) {
 				t.Fatal(err)
 			}
 			p, err = s.Profile(ctx, "alice")
-			if err != nil || p.StyleLocked || slices.Contains(p.Hidden, "nav.connectors") || p.Style.Name != "clean" {
+			if err != nil || p.StyleLocked || slices.Contains(p.Hidden, "nav.connectors") || p.Style.Name != "full" {
 				t.Fatal(p, err)
 			}
 		})
@@ -209,7 +209,7 @@ func TestPlatformScopeAndUnitRetention(t *testing.T) {
 				t.Fatal(err)
 			}
 			p1, err := s.Profile(ctx, "alice")
-			if err != nil || p1.Style.Name != "clean" {
+			if err != nil || p1.Style.Name != "full" {
 				t.Fatal(p1.Style, err)
 			}
 			if _, err = s.SetUnitPaused(ctx, false); err != nil {

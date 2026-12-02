@@ -36,7 +36,7 @@ func (s *Store) RemoveStyle(ctx context.Context, name string) error {
 		}
 		unit.Manifest.DefaultStyle = ""
 		if unit.Manifest.Styles != nil {
-			unit.Manifest.Styles.Unavailable = slices.DeleteFunc(unit.Manifest.Styles.Unavailable, func(n string) bool { return n == cleanStyle })
+			unit.Manifest.Styles.Unavailable = slices.DeleteFunc(unit.Manifest.Styles.Unavailable, func(n string) bool { return n == builtinDefaultStyle })
 		}
 		raw, err := marshalPlatformJSON(unit.Manifest)
 		if err != nil {

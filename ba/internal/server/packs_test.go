@@ -85,12 +85,12 @@ func TestStyleREST(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res = call(t, h, "POST", styleSelectPath, "", map[string]string{"name": "full"})
+	res = call(t, h, "POST", styleSelectPath, "", map[string]string{"name": "clean"})
 	if res.Code != 200 {
 		t.Fatal(res.Code, res.Body)
 	}
 	var selected pack.Profile
-	if err = json.Unmarshal(res.Body.Bytes(), &selected); err != nil || selected.Style.Name != "full" || selected.Version == before.Version || notifications != 1 {
+	if err = json.Unmarshal(res.Body.Bytes(), &selected); err != nil || selected.Style.Name != "clean" || selected.Version == before.Version || notifications != 1 {
 		t.Fatal(err, selected, notifications)
 	}
 	res = call(t, h, "GET", styleFilesPath, "", map[string]string{"name": "clean", "path": "preview.png"})
@@ -109,7 +109,7 @@ func TestStyleREST(t *testing.T) {
 	}
 	for _, path := range []string{stylesPath + "/reset", packsPath + "/reset"} {
 		res = call(t, h, "POST", path, "", nil)
-		if res.Code != 200 || !strings.Contains(res.Body.String(), `"name":"clean"`) {
+		if res.Code != 200 || !strings.Contains(res.Body.String(), `"name":"full"`) {
 			t.Fatal(res.Code, res.Body)
 		}
 	}

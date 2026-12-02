@@ -11,7 +11,9 @@ import (
 )
 
 const CurrentStyleKey = "style.current"
-const cleanStyle = "clean"
+
+// builtinDefaultStyle is used when the unit has not set a default style.
+const builtinDefaultStyle = "full"
 
 var ErrStyleLocked = errors.New("本单位已统一皮肤")
 
@@ -72,7 +74,7 @@ func (c styleCatalog) defaultStyle() string {
 	if c.unit != nil && c.selectable(c.unit.DefaultStyle) {
 		return c.unit.DefaultStyle
 	}
-	return cleanStyle
+	return builtinDefaultStyle
 }
 
 // CurrentStyle reads through the caller's transaction, including account writes.
@@ -99,8 +101,8 @@ func (s *Store) currentStyle(ctx context.Context, q queryer, user string, catalo
 		return "", "", err
 	}
 	if catalog.styles != nil && !catalog.selectable(name) {
-		message := "所选皮肤已不可用，已使用清爽版"
-		if fallback != cleanStyle {
+		message := "所选皮肤已不可用，已使用完整版"
+		if fallback != builtinDefaultStyle {
 			message = "所选皮肤已不可用，已使用单位默认皮肤"
 		}
 		return fallback, message + " (" + name + ")", nil

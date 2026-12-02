@@ -20,19 +20,19 @@ func TestUnitDefaultLockAndLibraryLifecycle(t *testing.T) {
 					t.Fatalf("%s: style=%q locked=%v err=%v", user, p.Style.Name, p.StyleLocked, err)
 				}
 			}
-			if _, err := s.SelectStyle(ctx, "alice", "full"); err != nil {
+			if _, err := s.SelectStyle(ctx, "alice", "military"); err != nil {
 				t.Fatal(err)
 			}
 			requireUnit := func() {
 				t.Helper()
-				unit := `{"name":"unit","kind":"unit","version":"1","title":"单位","default_style":"full"}`
+				unit := `{"name":"unit","kind":"unit","version":"1","title":"单位","default_style":"clean"}`
 				if err := s.SavePlatform(ctx, "unit", []byte(unit), nil); err != nil {
 					t.Fatal(err)
 				}
 			}
 			requireUnit()
-			assertStyle("alice", "full", false)
-			assertStyle("bob", "full", false)
+			assertStyle("alice", "military", false)
+			assertStyle("bob", "clean", false)
 
 			lib := `{"name":"desk-x","kind":"style","version":"1","title":"X","landing":"desk-x.page","preview":"assets/preview.svg","appearance":{"theme":"win98","detail":"lite"},"persona":"persona.md","components":[{"id":"desk-x.page","title":"X","kind":"iframe","entry":"page.html","regions":["nav"]}],"layout":[{"op":"add","component":"desk-x.page","region":"nav"}]}`
 			files := map[string]string{"persona.md": "角色", "page.html": "<h1>X</h1>", "assets/preview.svg": "x"}
@@ -58,7 +58,7 @@ func TestUnitDefaultLockAndLibraryLifecycle(t *testing.T) {
 			if err := s.PatchUnit(ctx, "1", map[string]json.RawMessage{"styles": json.RawMessage(`{"unavailable":["desk-x"]}`)}); err != nil {
 				t.Fatal(err)
 			}
-			assertStyle("bob", "full", false)
+			assertStyle("bob", "clean", false)
 			if _, err := s.SelectStyle(ctx, "alice", "desk-x"); !errors.Is(err, ErrNotFound) {
 				t.Fatal(err)
 			}
@@ -70,39 +70,39 @@ func TestUnitDefaultLockAndLibraryLifecycle(t *testing.T) {
 			if err := s.PatchUnit(ctx, "3", map[string]json.RawMessage{"locks": json.RawMessage(`{"style":true}`)}); err != nil {
 				t.Fatal(err)
 			}
-			assertStyle("alice", "full", true)
-			assertStyle("bob", "full", true)
+			assertStyle("alice", "clean", true)
+			assertStyle("bob", "clean", true)
 			list, err = s.ListStyles(ctx, "alice")
-			if err != nil || !list.Locked || len(list.Items) != 1 || list.Items[0].Name != "full" || !list.Items[0].Current {
+			if err != nil || !list.Locked || len(list.Items) != 1 || list.Items[0].Name != "clean" || !list.Items[0].Current {
 				t.Fatal(err, list)
 			}
-			if _, err := s.SelectStyle(ctx, "alice", "full"); !errors.Is(err, ErrStyleLocked) {
+			if _, err := s.SelectStyle(ctx, "alice", "clean"); !errors.Is(err, ErrStyleLocked) {
 				t.Fatal(err)
 			}
-			if p, err := s.Reset(ctx, "alice"); err != nil || p.Style.Name != "full" || !p.StyleLocked {
+			if p, err := s.Reset(ctx, "alice"); err != nil || p.Style.Name != "clean" || !p.StyleLocked {
 				t.Fatal(err, p)
 			}
 			if err := s.PatchUnit(ctx, "4", map[string]json.RawMessage{"locks": json.RawMessage(`{"style":false}`)}); err != nil {
 				t.Fatal(err)
 			}
-			assertStyle("alice", "full", false)
+			assertStyle("alice", "military", false)
 			assertStyle("bob", "desk-x", false)
 			if err := s.RemoveStyle(ctx, "desk-x"); err != nil {
 				t.Fatal(err)
 			}
-			assertStyle("bob", "full", false)
+			assertStyle("bob", "clean", false)
 			if err := s.SavePlatform(ctx, "style", []byte(lib), files); err != nil {
 				t.Fatal(err)
 			}
 			assertStyle("bob", "desk-x", false)
-			if p, err := s.Reset(ctx, "bob"); err != nil || p.Style.Name != "full" {
+			if p, err := s.Reset(ctx, "bob"); err != nil || p.Style.Name != "clean" {
 				t.Fatal(err, p)
 			}
 			if _, err := s.SetUnitPaused(ctx, true); err != nil {
 				t.Fatal(err)
 			}
-			assertStyle("bob", "clean", false)
-			assertStyle("alice", "full", false)
+			assertStyle("bob", "full", false)
+			assertStyle("alice", "military", false)
 		})
 	}
 }
@@ -137,7 +137,7 @@ func TestSkinAvailabilityAndPersonalRestoreAcrossReplicas(t *testing.T) {
 				}
 			}
 			assertCount("office", 1)
-			assertCount("clean", 2)
+			assertCount("full", 2)
 			if err = s.PatchUnit(ctx, "0", map[string]json.RawMessage{"styles": json.RawMessage(`{"unavailable":["office"]}`)}); err != nil {
 				t.Fatal(err)
 			}
@@ -145,11 +145,11 @@ func TestSkinAvailabilityAndPersonalRestoreAcrossReplicas(t *testing.T) {
 			if err != nil || slices.ContainsFunc(list.Items, func(style StyleSummary) bool { return style.Name == "office" }) {
 				t.Fatal(list, err)
 			}
-			if p, err := replica.Profile(ctx, "alice"); err != nil || p.Style.Name != "clean" {
+			if p, err := replica.Profile(ctx, "alice"); err != nil || p.Style.Name != "full" {
 				t.Fatal(p.Style, err)
 			}
 			assertCount("office", 0)
-			assertCount("clean", 3)
+			assertCount("full", 3)
 			p, err := replica.ApplyLayout(ctx, "alice", []Operation{{Op: "show", Target: "nav.group-chat"}})
 			if err != nil || !slices.ContainsFunc(p.Regions["nav"], func(c Component) bool { return c.ID == "nav.group-chat" }) {
 				t.Fatal(p, err)
@@ -165,7 +165,7 @@ func TestSkinAvailabilityAndPersonalRestoreAcrossReplicas(t *testing.T) {
 				t.Fatal("accepted unavailable default")
 			}
 			if err = s.PatchUnit(ctx, "2", map[string]json.RawMessage{
-				"default_style": json.RawMessage(`"office"`), "styles": json.RawMessage(`{"unavailable":["clean"]}`),
+				"default_style": json.RawMessage(`"office"`), "styles": json.RawMessage(`{"unavailable":["full"]}`),
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -173,8 +173,8 @@ func TestSkinAvailabilityAndPersonalRestoreAcrossReplicas(t *testing.T) {
 			if err = s.RemoveStyle(ctx, "office"); err != nil {
 				t.Fatal(err)
 			}
-			assertCount("clean", 3)
-			if list, err = replica.ListStyles(ctx, "alice"); err != nil || !slices.ContainsFunc(list.Items, func(item StyleSummary) bool { return item.Name == "clean" && item.Default && item.Current }) {
+			assertCount("full", 3)
+			if list, err = replica.ListStyles(ctx, "alice"); err != nil || !slices.ContainsFunc(list.Items, func(item StyleSummary) bool { return item.Name == "full" && item.Default && item.Current }) {
 				t.Fatal(list, err)
 			}
 		})

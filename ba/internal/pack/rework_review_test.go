@@ -33,15 +33,15 @@ func TestPauseStopsBuiltInAppsUntilResume(t *testing.T) {
 						t.Fatal(pkg.Manifest.Name, enabled, err)
 					}
 				}
-				check("clean", true)
+				check("full", true)
 				if _, err := s.SetUnitPaused(ctx, true); err != nil {
 					t.Fatal(err)
 				}
-				check("clean", false)
+				check("full", false)
 				if _, err := s.SetUnitPaused(ctx, false); err != nil {
 					t.Fatal(err)
 				}
-				check("clean", true)
+				check("full", true)
 			})
 		}
 	}

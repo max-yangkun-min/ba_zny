@@ -258,7 +258,7 @@
     },
     {
       "id": "fixed.reset",
-      "title": "回到清爽版",
+      "title": "回到默认皮肤",
       "reserved": true,
       "regions": [
         "fixed"

@@ -310,7 +310,7 @@ func Parse(raw []byte, files map[string]string, trust Trust) (Manifest, error) {
 	}
 	if m.Styles != nil {
 		for _, name := range m.Styles.Unavailable {
-			if !namePattern.MatchString(name) || name == m.DefaultStyle || (m.DefaultStyle == "" && name == cleanStyle) {
+			if !namePattern.MatchString(name) || name == m.DefaultStyle || (m.DefaultStyle == "" && name == builtinDefaultStyle) {
 				return m, fmt.Errorf("默认皮肤必须可选，且皮肤名称必须有效")
 			}
 		}
@@ -661,7 +661,7 @@ func Resolve(original Manifest, packages []Package) Profile {
 }
 
 func resolve(original Manifest, packages []Package) Profile {
-	p := Profile{Style: Style{"clean", "清爽版"}, Appearance: Appearance{"default", "normal"}, Regions: map[string][]Component{}, Hidden: []string{}, Packs: []Summary{}, Agent: Agent{Hooks: []HookConfig{}, Persona: []Persona{}, Collections: []Collection{}}, Warnings: []string{}}
+	p := Profile{Style: Style{"full", "完整版"}, Appearance: Appearance{"default", "normal"}, Regions: map[string][]Component{}, Hidden: []string{}, Packs: []Summary{}, Agent: Agent{Hooks: []HookConfig{}, Persona: []Persona{}, Collections: []Collection{}}, Warnings: []string{}}
 	catalog := map[string]Component{}
 	for _, c := range original.Components {
 		catalog[c.ID] = c

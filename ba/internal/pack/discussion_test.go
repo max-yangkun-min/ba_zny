@@ -33,7 +33,7 @@ func TestStyleCannotRestoreAdministratorHiddenCollaboration(t *testing.T) {
 			if err := s.SavePlatform(ctx, "unit", []byte(config), nil); err != nil {
 				t.Fatal(err)
 			}
-			clean, err := s.Profile(ctx, "alice")
+			clean, err := s.SelectStyle(ctx, "alice", "clean")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -50,7 +50,7 @@ func TestStyleCannotRestoreAdministratorHiddenCollaboration(t *testing.T) {
 				}
 			}
 			other, err := s.Profile(ctx, "bob")
-			if err != nil || other.Style.Name != "clean" {
+			if err != nil || other.Style.Name != "full" {
 				t.Fatal(other, err)
 			}
 			// Existing selection stays stored while the unit hides its navigation entry.
