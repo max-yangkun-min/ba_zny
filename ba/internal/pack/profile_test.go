@@ -89,11 +89,6 @@ func TestStore(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			// This store-contract test uses an unchanged baseline; concrete clean/full
-			// layouts are covered by TestCleanAndFullLayouts.
-			cleanStyle := s.Styles["clean"]
-			cleanStyle.Manifest.Layout = nil
-			s.Styles["clean"] = cleanStyle
 			ctx := context.Background()
 			before, e := s.Profile(ctx, "alice")
 			if e != nil {
@@ -188,7 +183,7 @@ func TestStore(t *testing.T) {
 			if e != nil || final.Version != readBack.Version {
 				t.Fatal("write/read composition differs", e)
 			}
-			if final.Packs[len(final.Packs)-1].Name != "my-layout.clean" {
+			if final.Packs[len(final.Packs)-1].Name != "my-layout.full" {
 				t.Fatal("my-layout is not last", final.Packs)
 			}
 			for _, id := range []string{"nav.home", "nav.chats"} {

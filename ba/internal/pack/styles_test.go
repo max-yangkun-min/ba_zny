@@ -65,7 +65,7 @@ func TestStyleSelectionAndComposition(t *testing.T) {
 			s := styleStore(t, pg)
 			ctx := context.Background()
 			initial, err := s.Profile(ctx, "alice")
-			if err != nil || initial.Style.Name != "clean" {
+			if err != nil || initial.Style.Name != "full" {
 				t.Fatal(err, initial)
 			}
 			s.Styles["business"] = Package{Source: "builtin", Enabled: true, Manifest: Manifest{Name: "business", Kind: "style", Version: "1", Title: "业务台", Appearance: &Appearance{"win98", "lite"}, Layout: []Operation{{Op: "hide", Target: "right.browser"}}}}
@@ -80,17 +80,20 @@ func TestStyleSelectionAndComposition(t *testing.T) {
 			if err != nil || len(away.Hidden) != 0 || len(away.Agent.Hooks) != 0 || len(away.Agent.Persona) != 0 {
 				t.Fatal(err, away)
 			}
+			if _, err = s.SelectStyle(ctx, "alice", "clean"); err != nil {
+				t.Fatal(err)
+			}
 			// A fresh Store reads the persisted account choice, without browser/session state.
 			second, err := New(s.DB, pg, "../../..")
 			if err != nil {
 				t.Fatal(err)
 			}
 			persisted, err := second.Profile(ctx, "alice")
-			if err != nil || persisted.Style.Name != "full" {
+			if err != nil || persisted.Style.Name != "clean" {
 				t.Fatal(err, persisted)
 			}
 			other, err := s.Profile(ctx, "bob")
-			if err != nil || other.Style.Name != "clean" {
+			if err != nil || other.Style.Name != "full" {
 				t.Fatal(err, other)
 			}
 			back, err := s.SelectStyle(ctx, "alice", "business")
@@ -104,8 +107,8 @@ func TestStyleSelectionAndComposition(t *testing.T) {
 			if _, err = s.SelectStyle(ctx, "alice", "missing"); !errors.Is(err, ErrNotFound) {
 				t.Fatal(err)
 			}
-			// Escape clears clean and development imports while preserving other styles.
-			if _, err = s.SelectStyle(ctx, "alice", "clean"); err != nil {
+			// Escape clears the default layout and development imports while preserving other layouts.
+			if _, err = s.SelectStyle(ctx, "alice", "full"); err != nil {
 				t.Fatal(err)
 			}
 			if _, err = s.ApplyLayout(ctx, "alice", []Operation{{Op: "hide", Target: "right.files"}}); err != nil {
@@ -168,7 +171,7 @@ func TestConcurrentStyleSelectionReturnsOwnProfile(t *testing.T) {
 	}
 }
 
-func TestUnavailableStyleUsesClean(t *testing.T) {
+func TestUnavailableStyleUsesFull(t *testing.T) {
 	for _, pg := range []bool{false, true} {
 		t.Run(fmt.Sprint(pg), func(t *testing.T) {
 			s := styleStore(t, pg)
@@ -177,7 +180,7 @@ func TestUnavailableStyleUsesClean(t *testing.T) {
 				t.Fatal(err)
 			}
 			p, err := s.Profile(ctx, "alice")
-			if err != nil || p.Style.Name != "clean" || len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "retired") {
+			if err != nil || p.Style.Name != "full" || len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "已使用完整版 (retired)") {
 				t.Fatal(err, p)
 			}
 			items, err := s.ListStyles(ctx, "alice")
@@ -185,12 +188,12 @@ func TestUnavailableStyleUsesClean(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, item := range items.Items {
-				if item.Current != (item.Name == "clean") {
+				if item.Current != (item.Name == "full") {
 					t.Fatal(items)
 				}
 			}
 			current, err := s.CurrentStyle(ctx, s.DB, "alice")
-			if err != nil || current != "clean" {
+			if err != nil || current != "full" {
 				t.Fatal(current, err)
 			}
 			repeat, err := s.Profile(ctx, "alice")
@@ -198,7 +201,7 @@ func TestUnavailableStyleUsesClean(t *testing.T) {
 				t.Fatal("unstable fallback", err)
 			}
 			reset, err := s.Reset(ctx, "alice")
-			if err != nil || reset.Style.Name != "clean" || len(reset.Warnings) != 0 {
+			if err != nil || reset.Style.Name != "full" || len(reset.Warnings) != 0 {
 				t.Fatal(err, reset)
 			}
 		})

@@ -13,7 +13,7 @@ func TestBuiltinCatalog(t *testing.T) {
 	}
 	var names []string
 	for _, item := range styles.Items {
-		if item.Source != "builtin" || item.Default != (item.Name == "clean") {
+		if item.Source != "builtin" || item.Default != (item.Name == "full") {
 			t.Fatal(item)
 		}
 		names = append(names, item.Name)
@@ -42,7 +42,7 @@ func TestProfileWithRetiredBuiltinReferences(t *testing.T) {
 	if _, err := before.SelectStyle(ctx, "alice", "chat-only"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := before.SelectStyle(ctx, "carol", "full"); err != nil {
+	if _, err := before.SelectStyle(ctx, "carol", "clean"); err != nil {
 		t.Fatal(err)
 	}
 	unit := []byte(`{
@@ -65,9 +65,9 @@ func TestProfileWithRetiredBuiltinReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tt := range []struct{ user, style string }{
-		{"alice", "clean"},
-		{"bob", "clean"},
-		{"carol", "full"},
+		{"alice", "full"},
+		{"bob", "full"},
+		{"carol", "clean"},
 	} {
 		t.Run(tt.user, func(t *testing.T) {
 			profile, err := after.Profile(ctx, tt.user)

@@ -79,7 +79,7 @@ func TestPersonalLayoutOnlyHidesAndRestoresCurrentStyle(t *testing.T) {
 func TestCleanAndFullLayouts(t *testing.T) {
 	s := styleStore(t, false)
 	ctx := context.Background()
-	clean, err := s.Profile(ctx, "new-user")
+	clean, err := s.SelectStyle(ctx, "new-user", "clean")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,11 +111,14 @@ func TestCleanAndFullLayouts(t *testing.T) {
 	}
 }
 
-func TestRestoreDefaultsIsScopedAndResetReturnsClean(t *testing.T) {
+func TestRestoreDefaultsIsScopedAndResetReturnsFull(t *testing.T) {
 	for _, pg := range []bool{false, true} {
 		t.Run(map[bool]string{false: "sqlite", true: "postgres"}[pg], func(t *testing.T) {
 			s := styleStore(t, pg)
 			ctx := context.Background()
+			if _, err := s.SelectStyle(ctx, "alice", "clean"); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := s.ApplyLayout(ctx, "alice", []Operation{{Op: "hide", Target: "right.browser"}}); err != nil {
 				t.Fatal(err)
 			}
@@ -136,11 +139,8 @@ func TestRestoreDefaultsIsScopedAndResetReturnsClean(t *testing.T) {
 			if err != nil || !slices.Contains(clean.Hidden, "right.browser") {
 				t.Fatal("restore changed another style", err, clean)
 			}
-			if _, err = s.SelectStyle(ctx, "alice", "full"); err != nil {
-				t.Fatal(err)
-			}
 			reset, err := s.Reset(ctx, "alice")
-			if err != nil || reset.Style.Name != "clean" || slices.Contains(reset.Hidden, "right.browser") || slices.Contains(reset.Hidden, "nav.skills") {
+			if err != nil || reset.Style.Name != "full" || slices.Contains(reset.Hidden, "right.browser") || slices.Contains(reset.Hidden, "nav.skills") {
 				t.Fatal("escape left personal changes or extension", err, reset)
 			}
 			if _, err = s.SelectStyle(ctx, "alice", "full"); err != nil {
@@ -159,13 +159,13 @@ func TestEscapeKeepsOtherPersonalLayouts(t *testing.T) {
 		t.Run(map[bool]string{false: "sqlite", true: "postgres"}[pg], func(t *testing.T) {
 			s := styleStore(t, pg)
 			ctx := context.Background()
-			if _, err := s.SelectStyle(ctx, "alice", "full"); err != nil {
+			if _, err := s.SelectStyle(ctx, "alice", "clean"); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := s.ApplyLayout(ctx, "alice", []Operation{{Op: "hide", Target: "right.browser"}}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.SelectStyle(ctx, "alice", "clean"); err != nil {
+			if _, err := s.SelectStyle(ctx, "alice", "full"); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := s.ApplyLayout(ctx, "alice", []Operation{{Op: "hide", Target: "right.files"}}); err != nil {
@@ -175,12 +175,12 @@ func TestEscapeKeepsOtherPersonalLayouts(t *testing.T) {
 				t.Fatal(err)
 			}
 			reset, err := s.Reset(ctx, "alice")
-			if err != nil || reset.Style.Name != "clean" || slices.Contains(reset.Hidden, "right.files") || slices.Contains(reset.Hidden, "nav.skills") {
+			if err != nil || reset.Style.Name != "full" || slices.Contains(reset.Hidden, "right.files") || slices.Contains(reset.Hidden, "nav.skills") {
 				t.Fatal(err, reset)
 			}
-			full, err := s.SelectStyle(ctx, "alice", "full")
-			if err != nil || !slices.Contains(full.Hidden, "right.browser") {
-				t.Fatal("escape lost full changes", err, full)
+			clean, err := s.SelectStyle(ctx, "alice", "clean")
+			if err != nil || !slices.Contains(clean.Hidden, "right.browser") {
+				t.Fatal("escape lost clean changes", err, clean)
 			}
 		})
 	}
@@ -188,7 +188,7 @@ func TestEscapeKeepsOtherPersonalLayouts(t *testing.T) {
 
 func TestAppearanceStylesMatchCleanLayout(t *testing.T) {
 	s := styleStore(t, false)
-	clean, err := s.Profile(context.Background(), "alice")
+	clean, err := s.SelectStyle(context.Background(), "alice", "clean")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -136,7 +136,7 @@ export function UnitAdminPanel() {
       const changedFields = (Object.keys(next) as (keyof UnitPatch)[]).filter((key) => {
         if (key === "components" || key === "layout" || key === "miniapps") return JSON.stringify(next[key] ?? []) !== JSON.stringify(data.settings[key] ?? [])
         if (key === "strings") return JSON.stringify(next.strings ?? {}) !== JSON.stringify(data.settings.strings ?? {})
-        if (key === "default_style") return (next.default_style || "clean") !== (data.settings.default_style || "clean")
+        if (key === "default_style") return (next.default_style || "full") !== (data.settings.default_style || "full")
         if (key === "locks") return Boolean(next.locks?.style) !== Boolean(data.settings.locks?.style)
           || JSON.stringify(next.locks?.hidden ?? []) !== JSON.stringify(data.settings.locks?.hidden ?? [])
         if (key === "styles") return JSON.stringify(next.styles?.unavailable ?? []) !== JSON.stringify(data.settings.styles?.unavailable ?? [])
@@ -269,7 +269,7 @@ function SkinImportChanges({ preview }: { preview: SkinUploadPreview }) {
 }
 
 function StyleSettings({ data, settings, busy, update, execute, dirty }: TabProps) {
-  const current = settings.default_style || "clean"
+  const current = settings.default_style || "full"
   const unavailable = settings.styles?.unavailable ?? []
   const fileInput = useRef<HTMLInputElement>(null)
   const userId = useAuthStore((state) => state.user?.id)

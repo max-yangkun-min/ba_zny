@@ -33,7 +33,7 @@ func TestPackToolPlatformRoundTrip(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = store.SelectStyle(context.Background(), "u1", "full"); e != nil {
+	if _, e = store.SelectStyle(context.Background(), "u1", "clean"); e != nil {
 		t.Fatal(e)
 	}
 	notifications := 0
@@ -118,7 +118,7 @@ func TestPackToolPlatformRoundTrip(t *testing.T) {
 		t.Fatal(reset)
 	}
 	var p pack.Profile
-	if json.Unmarshal([]byte(reset.Output), &p) != nil || slices.Contains(p.Hidden, "right.browser") || p.Style.Name != "clean" || notifications != 2 {
+	if json.Unmarshal([]byte(reset.Output), &p) != nil || slices.Contains(p.Hidden, "right.browser") || p.Style.Name != "full" || notifications != 2 {
 		t.Fatal(reset, notifications)
 	}
 }
