@@ -336,6 +336,11 @@ export function createRouter(engine: Engine) {
       interval: administrator.query(() => ({ intervalMinutes: engine.attention.interval() })),
       configure: administrator.input(attentionInterval).mutation(({ input }) => engine.attention.configure(input.intervalMinutes)),
     }),
+    adminSessions: t.router({
+      overview: administrator.query(() => engine.adminOverview()),
+      killConversation: administrator.input(z.object({ conversationId: z.string().min(1) })).mutation(({ input }) => engine.adminKillConversation(input.conversationId)),
+      clearPending: administrator.input(z.object({ conversationId: z.string().min(1).optional() }).optional()).mutation(({ input }) => engine.adminClearPending(input?.conversationId)),
+    }),
     schedules: t.router({
       records: authenticated.input(z.object({ids:z.array(z.uuid()).min(1).max(100)})).query(({ctx,input}) => ctx.engine.store.messages(ctx.owner,undefined,input.ids.length,undefined,input.ids)),
       list: authenticated.query(({ctx}) => ctx.engine.schedules.list(ctx.owner, true)),

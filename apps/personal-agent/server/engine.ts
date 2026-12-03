@@ -694,6 +694,7 @@ export class Engine {
     finally { if (this.submissionWaits.get(command.id) === controller) this.submissionWaits.delete(command.id); }
   }
   private async deliverPrepared(command: CommandRow, session: AgentSession, request: OutboxInput) {
+    if (this.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command.id)?.status !== 'pending') return;
     const source = this.store.conversation(command.conversation_id);
     if (source?.task_id && ['stopping', 'stopped'].includes(this.store.task(command.owner, source.task_id)?.status ?? '')) return;
     const receipt = await this.submitInput(command, session, request.content, { ...request.options, requestId: request.requestId }).catch(error => {
@@ -1020,6 +1021,123 @@ export class Engine {
   safeError(error: unknown) {
     const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '连接失败';
     return message.replace(/Bearer\s+\S+|sk-[\w-]+/gi, '[凭据已隐藏]').slice(0, 500);
+  }
+  adminOverview() {
+    const pendingCommands = this.store.get<{ n: number }>("SELECT COUNT(*) n FROM commands WHERE status='pending'")?.n ?? 0;
+    const pendingChannelEvents = this.store.get<{ n: number }>("SELECT COUNT(*) n FROM channel_events WHERE status='pending'")?.n ?? 0;
+    const activeRuns = this.store.get<{ n: number }>("SELECT COUNT(*) n FROM activity_runs WHERE status IN ('pending','running','waiting_for_input','steered')")?.n ?? 0;
+    const conversations = this.store.all<{
+      id: string; owner: string; ba_id: string | null; role: string; status: string; title: string; created_at: string;
+      pending_commands: number; active_runs: number;
+    }>(`SELECT c.id, c.owner, c.ba_id, c.role, c.status, c.title, c.created_at,
+      (SELECT COUNT(*) FROM commands q WHERE q.conversation_id=c.id AND q.status='pending') AS pending_commands,
+      (SELECT COUNT(*) FROM activity_runs r WHERE r.conversation_id=c.id AND r.status IN ('pending','running','waiting_for_input','steered')) AS active_runs
+      FROM conversations c
+      WHERE c.archived=0 AND c.role IN ('main','assistant','worker')
+      ORDER BY (pending_commands + active_runs) DESC, c.created_at DESC
+      LIMIT 100`).map(row => ({
+      id: row.id,
+      owner: row.owner,
+      baId: row.ba_id,
+      role: row.role,
+      status: row.status,
+      title: row.title || row.role,
+      createdAt: row.created_at,
+      pendingCommands: row.pending_commands,
+      activeRuns: row.active_runs,
+      reconciling: this.historyChecks.has(row.id) || this.historyReads.has(row.id),
+    }));
+    return {
+      pendingCommands,
+      pendingChannelEvents,
+      activeRuns,
+      reconcilingCount: this.historyChecks.size + this.historyReads.size,
+      conversations,
+    };
+  }
+  async adminKillConversation(conversationId: string) {
+    const conversation = this.store.conversation(conversationId);
+    if (!conversation) return { ok: false, cancelledCommands: 0, interruptedRuns: 0 };
+    this.forgetHistory(conversationId);
+    const observer = this.observations.get(conversationId);
+    if (observer) {
+      observer.dispose();
+      this.observations.delete(conversationId);
+    }
+    if (conversation.ba_id && this.store.token(conversation.owner)) {
+      try {
+        await this.blade.retire(conversation);
+      } catch (error) {
+        console.error('PA admin kill remote retire failed:', this.safeError(error));
+      }
+    }
+    let cancelledCommands = 0;
+    let interruptedRuns = 0;
+    this.store.transaction(() => {
+      const pending = this.store.all<{ id: string; payload: string }>("SELECT id, payload FROM commands WHERE conversation_id=? AND status='pending'", conversationId);
+      for (const cmd of pending) {
+        this.submissionWaits.get(cmd.id)?.abort(new Error('管理员已手动终止会话'));
+        const msgId = (() => { try { return (JSON.parse(cmd.payload) as { messageId?: string }).messageId; } catch { return undefined; } })();
+        if (msgId) this.store.run("UPDATE messages SET delivery='failed' WHERE id=? AND delivery='pending'", msgId);
+      }
+      cancelledCommands = Number(this.store.run(
+        "UPDATE commands SET status='cancelled',error='管理员已手动终止会话' WHERE conversation_id=? AND status='pending'",
+        conversationId,
+      ).changes ?? 0);
+      interruptedRuns = Number(this.store.run(
+        "UPDATE activity_runs SET status='interrupted',reported=1 WHERE conversation_id=? AND status IN ('pending','running','waiting_for_input','steered')",
+        conversationId,
+      ).changes ?? 0);
+      if (conversation.task_id) {
+        this.store.run("UPDATE tasks SET status='stopped',updated_at=? WHERE id=? AND status IN ('running','waiting','stopping')", now(), conversation.task_id);
+      }
+      if (conversation.role === 'main') {
+        this.store.run("UPDATE conversations SET status='idle',error=NULL WHERE id=?", conversationId);
+      } else {
+        this.store.run("UPDATE conversations SET status='idle',archived=1,error=NULL WHERE id=?", conversationId);
+      }
+    });
+    this.store.event(conversation.owner);
+    return { ok: true, cancelledCommands, interruptedRuns };
+  }
+  adminClearPending(conversationId?: string) {
+    let cancelledCommands = 0;
+    let cancelledEvents = 0;
+    const affectedOwners = new Set<string>();
+    this.store.transaction(() => {
+      if (conversationId) {
+        const pending = this.store.all<{ id: string; owner: string; payload: string }>("SELECT id, owner, payload FROM commands WHERE conversation_id=? AND status='pending'", conversationId);
+        for (const cmd of pending) {
+          affectedOwners.add(cmd.owner);
+          this.submissionWaits.get(cmd.id)?.abort(new Error('管理员已手动清理待发消息'));
+          const msgId = (() => { try { return (JSON.parse(cmd.payload) as { messageId?: string }).messageId; } catch { return undefined; } })();
+          if (msgId) this.store.run("UPDATE messages SET delivery='failed' WHERE id=? AND delivery='pending'", msgId);
+        }
+        cancelledCommands = Number(this.store.run(
+          "UPDATE commands SET status='cancelled',error='管理员已手动清理待发消息' WHERE conversation_id=? AND status='pending'",
+          conversationId,
+        ).changes ?? 0);
+      } else {
+        const pending = this.store.all<{ id: string; owner: string; payload: string }>("SELECT id, owner, payload FROM commands WHERE status='pending'");
+        for (const cmd of pending) {
+          affectedOwners.add(cmd.owner);
+          this.submissionWaits.get(cmd.id)?.abort(new Error('管理员已手动清理待发消息'));
+          const msgId = (() => { try { return (JSON.parse(cmd.payload) as { messageId?: string }).messageId; } catch { return undefined; } })();
+          if (msgId) this.store.run("UPDATE messages SET delivery='failed' WHERE id=? AND delivery='pending'", msgId);
+        }
+        cancelledCommands = Number(this.store.run(
+          "UPDATE commands SET status='cancelled',error='管理员已手动清理待发消息' WHERE status='pending'",
+        ).changes ?? 0);
+        for (const row of this.store.all<{ owner: string }>("SELECT DISTINCT owner FROM channel_events WHERE status='pending' AND owner IS NOT NULL")) {
+          affectedOwners.add(row.owner);
+        }
+        cancelledEvents = Number(this.store.run(
+          "UPDATE channel_events SET status='cancelled',reason='管理员已手动清理待发消息' WHERE status='pending'",
+        ).changes ?? 0);
+      }
+    });
+    for (const owner of affectedOwners) this.store.event(owner);
+    return { ok: true, cancelledCommands, cancelledEvents };
   }
   close() { this.closed = true; for (const id of this.historyReads.keys()) this.interruptHistory(id); this.schedules.close(); clearInterval(this.timer); for (const observer of this.observations.values()) observer.dispose(); this.blade.dispose(); }
 }
