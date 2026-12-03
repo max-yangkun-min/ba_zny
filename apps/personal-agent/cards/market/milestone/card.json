@@ -1,0 +1,27 @@
+{
+  "key": "milestone",
+  "category": "track",
+  "name": "里程碑卡",
+  "description": "一个项目几个关键节点，哪个到了哪个卡住",
+  "trigger": "项目、工程、活动有多阶段节点、需要看整体推进情况时使用",
+  "layout": "steps",
+  "fields": [],
+  "actions": [],
+  "sample": {
+    "steps": [
+      {
+        "name": "第一步",
+        "status": "done"
+      },
+      {
+        "name": "正在做的这一步",
+        "status": "running",
+        "detail": "进度说明"
+      },
+      {
+        "name": "还没开始的一步",
+        "status": "pending"
+      }
+    ]
+  }
+}

@@ -9,6 +9,8 @@ import { ModOrganizations } from './mod-organizations.js';
 import { ModData } from './mod-data.js';
 import { inputModContext } from './mod-store.js';
 import { ModStore } from './mod-store.js';
+import { CardStore, readCard } from './cards.js';
+import type { MessageCard } from '../shared/cards.js';
 import { hasBrowserToolUse } from './browser-use.js';
 import type { MessageOperationTarget } from '../shared/device.js';
 import { Ledger } from './ledger.js';
@@ -104,6 +106,7 @@ export class Store {
   readonly work: WorkStore;
   readonly ledger: Ledger;
   readonly mods: ModStore;
+  readonly cards: CardStore;
   readonly modData: ModData;
   readonly organizations: ModOrganizations;
   private key: Buffer;
@@ -363,6 +366,7 @@ export class Store {
     }
     });
     this.mods = new ModStore(this);
+    this.cards = new CardStore(this);
     this.modData = new ModData(this);
     this.organizations = new ModOrganizations(this);
     this.uiEvents = new UIEvents(this);
@@ -383,7 +387,14 @@ export class Store {
   all<T>(sql: string, ...values: (string | number | null)[]): T[] { return this.statement(sql).all(...values) as T[]; }
   private transactionOpen = false;
   get inTransaction() { return this.transactionOpen; }
+  /**
+   * Nested calls join the open transaction instead of starting a second one:
+   * SQLite has no savepoints here, and a second BEGIN fails outright. The inner
+   * failure therefore rolls back the outer work too, which is what every caller
+   * that wraps business writes in a transaction already expects.
+   */
   transaction<T>(fn: () => T): T {
+    if (this.transactionOpen) return fn();
     this.db.exec('BEGIN IMMEDIATE');
     this.transactionOpen = true;
     try { const value = fn(); this.db.exec('COMMIT'); return value; }
@@ -433,6 +444,18 @@ export class Store {
   saveModelSettings(settings: ModelSettings, initialize = false) {
     this.run(initialize ? 'INSERT OR IGNORE INTO model_settings VALUES(1,?)' : 'INSERT INTO model_settings VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value', JSON.stringify(settings));
   }
+  refreshPendingPreparedModels(owner: string, settings: ModelSettings) {
+    const rows = this.all<{ id: string; payload: string }>("SELECT id,payload FROM commands WHERE owner=? AND status='pending' AND json_type(payload,'$.prepared')='object'", owner);
+    for (const row of rows) {
+      const payload = JSON.parse(row.payload) as { prepared?: { options?: Record<string, unknown> } };
+      if (!payload.prepared?.options) continue;
+      payload.prepared.options.model = settings.model;
+      payload.prepared.options.thinkingOverride = settings.thinking;
+      if (settings.reasoningLevel) payload.prepared.options.reasoningLevel = settings.reasoningLevel;
+      else delete payload.prepared.options.reasoningLevel;
+      this.run('UPDATE commands SET payload=?, error=NULL WHERE id=?', JSON.stringify(payload), row.id);
+    }
+  }
   token(owner: string) { return this.decrypt(this.get<{ token: string }>('SELECT token FROM users WHERE id=?', owner)!.token); }
   providerRoute(owner: string) {
     const select = () => this.get<{ provider_id: string; capability: string }>('SELECT provider_id,capability FROM provider_routes WHERE owner=?', owner);
@@ -475,13 +498,14 @@ export class Store {
       this.run('DELETE FROM tool_receipts WHERE conversation_id IN (SELECT id FROM conversations WHERE owner=?)', owner);
       this.run('UPDATE connector_authorizations SET expires=0 WHERE owner=?', owner);
       this.run('DELETE FROM schedule_messages WHERE message_id IN (SELECT id FROM messages WHERE owner=?)', owner);
-      for (const table of [ 'command_origins', 'ui_events', 'event_decisions', 'event_subscriptions', 'activity_steps', 'activity_publications', 'activity_runs', 'activity_threads', 'display_state', 'work_activities', 'work_records', 'schedule_runs', 'schedules', 'commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
+      for (const table of [ 'card_types', 'command_origins', 'ui_events', 'event_decisions', 'event_subscriptions', 'activity_steps', 'activity_publications', 'activity_runs', 'activity_threads', 'display_state', 'work_activities', 'work_records', 'schedule_runs', 'schedules', 'commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
       return this.main(owner);
     });
     await Promise.all(files.map(async file => {
       try { await rm(join(this.filesDir, file.id), { force: true }); }
       catch { this.debug(owner, main.id, 'error', { message: '旧附件文件清理失败，附件访问权限已撤销', fileId: file.id }); }
     }));
+    await rm(join(this.directory, 'cards', 'users', owner), { recursive: true, force: true }).catch(() => {});
     return main;
   }
   conversation(conversationId: string) { return this.get<ConversationRow>('SELECT * FROM conversations WHERE id=? AND archived=0', conversationId); }
@@ -519,9 +543,18 @@ export class Store {
   }
   cursor(owner: string) { return this.get<{ n: number }>('SELECT coalesce(max(sequence),0) n FROM events WHERE owner=?', owner)!.n; }
   messages(owner: string, before?: number, limit = 100, conversationId?: string, scheduleMessageIds?: string[]): UserMessage[] {
+    // Cards are read per page below: one more LEFT JOIN on the wide message query
+    // would widen every row, including the 99% that carry no card.
     const scope = conversationId ? "m.source=?" : "NOT EXISTS(SELECT 1 FROM conversations a WHERE a.id=m.source AND a.role='assistant')";
     const rows = this.all<any>(`SELECT m.*,sm.schedule_id,sm.title schedule_title,sm.run_ids,ms.source mod_source,b.conversation_id,b.tab_id,b.title browser_title,b.host browser_host,c.status browser_status,b.preview_revision,k.name connector_name,k.label connector_label,k.completed connector_completed,t.target operation_target,q.definition confirmation_definition,q.response confirmation_response,a.definition question_definition,a.tool_call_id,a.status question_status,a.answer question_answer FROM messages m LEFT JOIN schedule_messages sm ON sm.message_id=m.id LEFT JOIN mod_message_sources ms ON ms.message_id=m.id LEFT JOIN message_operation_targets t ON t.message_id=m.id LEFT JOIN connector_cards k ON k.message_id=m.id LEFT JOIN browser_cards b ON b.message_id=m.id LEFT JOIN conversations c ON c.id=b.conversation_id LEFT JOIN confirmation_cards q ON q.message_id=m.id LEFT JOIN ask_user_questions a ON a.message_id=m.id WHERE m.owner=? AND ${scope} AND m.sequence<? ${scheduleMessageIds ? 'AND sm.message_id IS NOT NULL AND m.id IN (SELECT value FROM json_each(?))' : ''} ORDER BY m.sequence DESC LIMIT ?`, owner, ...(conversationId ? [conversationId] : []), before ?? Number.MAX_SAFE_INTEGER, ...(scheduleMessageIds ? [JSON.stringify(scheduleMessageIds)] : []), limit);
-    return rows.reverse().map(r => ({ id: r.id, ...(r.schedule_id ? { scheduleRun: { scheduleId: r.schedule_id, title: r.schedule_title, runs: JSON.parse(r.run_ids).map((runId: string) => this.scheduleRun(owner, runId)) } } : {}), sequence: r.sequence, role: r.role, ...(r.mod_source && r.mod_source !== 'null' ? { sourceMod: JSON.parse(r.mod_source) } : {}), content: r.content, attachments: JSON.parse(r.attachments), ...(r.operation_target ? { operationTarget: JSON.parse(r.operation_target) } : {}), createdAt: r.created_at, replyTo: r.reply_to, delivery: r.delivery, ...(r.connector_name ? { connector: { name: r.connector_name, label: r.connector_label, completed: !!r.connector_completed } } : {}), ...(r.conversation_id ? { browser: { conversationId: r.conversation_id, tabId: r.tab_id, title: r.browser_title, host: r.browser_host, status: r.browser_status, previewRevision: r.preview_revision } } : {}), ...(r.confirmation_definition ? { confirmation: { ...JSON.parse(r.confirmation_definition), response: r.confirmation_response ? JSON.parse(r.confirmation_response) : null } } : {}), ...(r.question_definition ? { askUserQuestion: { ...JSON.parse(r.question_definition), toolCallId: r.tool_call_id, status: r.question_status, answer: r.question_answer ? JSON.parse(r.question_answer) : null } } : {}) }));
+    const cards = new Map<string, MessageCard>();
+    if (rows.length) {
+      const ids = rows.map(r => r.id);
+      for (const row of this.all<{ message_id: string; definition: string; data: string; response: string | null; card_type_id: string | null }>(`SELECT message_id,definition,data,response,card_type_id FROM message_cards WHERE message_id IN (${ids.map(() => '?').join(',')})`, ...ids)) {
+        cards.set(row.message_id, readCard(row.definition, row.data, row.response, row.card_type_id).card);
+      }
+    }
+    return rows.reverse().map(r => ({ id: r.id, ...(r.schedule_id ? { scheduleRun: { scheduleId: r.schedule_id, title: r.schedule_title, runs: JSON.parse(r.run_ids).map((runId: string) => this.scheduleRun(owner, runId)) } } : {}), sequence: r.sequence, role: r.role, ...(r.mod_source && r.mod_source !== 'null' ? { sourceMod: JSON.parse(r.mod_source) } : {}), content: r.content, attachments: JSON.parse(r.attachments), ...(r.operation_target ? { operationTarget: JSON.parse(r.operation_target) } : {}), createdAt: r.created_at, replyTo: r.reply_to, delivery: r.delivery, ...(r.connector_name ? { connector: { name: r.connector_name, label: r.connector_label, completed: !!r.connector_completed } } : {}), ...(r.conversation_id ? { browser: { conversationId: r.conversation_id, tabId: r.tab_id, title: r.browser_title, host: r.browser_host, status: r.browser_status, previewRevision: r.preview_revision } } : {}), ...(r.confirmation_definition ? { confirmation: { ...JSON.parse(r.confirmation_definition), response: r.confirmation_response ? JSON.parse(r.confirmation_response) : null } } : {}), ...(r.question_definition ? { askUserQuestion: { ...JSON.parse(r.question_definition), toolCallId: r.tool_call_id, status: r.question_status, answer: r.question_answer ? JSON.parse(r.question_answer) : null } } : {}), ...(rows.length && cards.has(r.id) ? { card: cards.get(r.id)! } : {}) }));
   }
   scheduleRun(owner: string, runId: string) {
     const run = this.get<{id: string; scheduled_at: string; status: string; error: string | null; command_id: string | null; activity_id: string | null; execution_status: string | null; command_status: string | null; result: string | null}>(`SELECT r.id,r.scheduled_at,r.status,r.error,r.command_id,a.activity_id,a.status execution_status,c.status command_status,a.result FROM schedule_runs r LEFT JOIN activity_runs a ON a.command_id=r.command_id LEFT JOIN commands c ON c.id=r.command_id WHERE r.owner=? AND r.id=?`, owner, runId);
@@ -574,7 +607,8 @@ export class Store {
   message(owner: string, messageId: string) { return this.get<any>('SELECT * FROM messages WHERE owner=? AND id=?', owner, messageId); }
   messageText(owner: string, messageId: string): string | undefined {
     const row = this.get<{ content: string; definition: string | null; response: string | null }>('SELECT m.content,c.definition,c.response FROM messages m LEFT JOIN confirmation_cards c ON c.message_id=m.id WHERE m.owner=? AND m.id=?', owner, messageId);
-    return row ? messageText({ content: row.content, askUserQuestion: this.question(owner, messageId) ?? undefined, ...(row.definition ? { confirmation: { ...JSON.parse(row.definition), response: row.response ? JSON.parse(row.response) : null } } : {}) }) : undefined;
+    const stored = this.cards.messageCard(messageId);
+    return row ? messageText({ content: row.content, askUserQuestion: this.question(owner, messageId) ?? undefined, ...(row.definition ? { confirmation: { ...JSON.parse(row.definition), response: row.response ? JSON.parse(row.response) : null } } : {}), ...(stored ? { card: { definition: stored.definition, card: stored.card } } : {}) }) : undefined;
   }
   question(owner: string, messageId: string): AskUserQuestionCard | null {
     const row = this.get<{ definition: string; tool_call_id: string; status: AskUserQuestionCard['status']; answer: string | null; mod_source: string | null }>('SELECT ms.source mod_source,q.definition,q.tool_call_id,q.status,q.answer FROM ask_user_questions q JOIN messages m ON m.id=q.message_id LEFT JOIN mod_message_sources ms ON ms.message_id=m.id WHERE m.owner=? AND m.id=?', owner, messageId);

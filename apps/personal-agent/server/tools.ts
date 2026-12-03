@@ -2,6 +2,8 @@ import { subscriptionInput } from './event-subscriptions.js';
 import { isMemoryTool } from './memory.js';
 import { componentDefinition, modConfig, modBinding, modActionInput } from '../shared/mod.js';
 import { executeModLogic } from './mod-execution.js';
+import { CARD_LAYOUTS, cardDataSchema, cardDefinition, type CardLayout } from '../shared/cards.js';
+import type { CardStore } from './cards.js';
 import { connectorCatalog, connectorName } from './connectors.js';
 import { scheduleInput, scheduleUpdateInput } from "./schedules.js";
 import { getTextContent, type ProviderTool, type ProviderToolResult } from '@blade-hq/agent-client';
@@ -28,7 +30,11 @@ const attachment = z.object({
   fileId: z.uuid().optional().describe('此前由本应用上传的文件 ID'),
   content: z.string().max(1024 * 1024).optional().describe('直接附上短文本文件内容'),
 }).refine(a => [a.path, a.fileId, a.content].filter(v => v !== undefined).length === 1, 'path / fileId / content 必须且只能提供一项');
-const message = z.object({ content: z.string().max(64000).default(''), attachments: z.array(attachment).max(10).default([]) });
+const cardInput = z.object({
+  type: z.string().trim().min(1).max(80).describe('卡片类型：card_list 返回的 id 或名称'),
+  data: z.unknown().describe('按卡片类型的字段要求填写的数据；结构与 card_list 返回的 dataShape 一致。引用图片或文件时用已发出来的附件文件 id，不要写网址或路径'),
+});
+const message = z.object({ content: z.string().max(64000).default(''), attachments: z.array(attachment).max(10).default([]), card: cardInput.optional() });
 const messageItem = z.union([z.string().min(1).max(64000), attachment, message]);
 export const mimeFor = (name: string) => ({ html: 'text/html', htm: 'text/html', md: 'text/markdown', txt: 'text/plain', json: 'application/json', pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', csv: 'text/csv', tsv: 'text/tab-separated-values', svg: 'image/svg+xml', gif: 'image/gif', avif: 'image/avif', bmp: 'image/bmp', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', ogv: 'video/ogg', m4v: 'video/mp4', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac' }[name.split('.').pop()!.toLowerCase()] ?? 'application/octet-stream');
 const executions = new WeakMap<Engine, Map<string, Promise<Record<string, unknown>>>>();
@@ -288,6 +294,42 @@ function buildTools(engine: Engine, role: ConversationRow['role'], currentConver
     registerTool('mod_enable', { description: '启用已预览的完整草稿。原 Mod 自草稿开始后已变化则拒绝；其他 Mod 不改变。', inputSchema: { requestId, draftId: z.uuid() } }, (input, signal) => result(() => execute('mod_enable', input, signal, () => () => ({ mod: engine.store.mods.enable(conversation.owner, input.draftId), guidance: MOD_OPEN_GUIDANCE + '已启用，预览测试记录不会复制到正式界面；正式记录用 mod_data_read 核对。预览继续使用独立测试数据。' }))));
     registerTool('mod_archive', { description: '归档或找回指定 Mod，保留代码、业务数据与历史。找回时先用 mod_list includeArchived 定位原界面，再传 archived=false；不创建副本。', inputSchema: { requestId, modId: z.uuid(), archived: z.boolean() } }, (input, signal) => result(() => execute('mod_archive', input, signal, () => () => { engine.store.mods.archive(conversation.owner,input.modId,input.archived);return { mod: engine.store.mods.get(conversation.owner,input.modId) }; })));
     registerTool('mod_restore', { description: '回退指定 Mod 的配置/代码版本，保留业务数据和已经执行的外部动作；不兼容则拒绝且保留现状。', inputSchema: { requestId, modId: z.uuid(), revision: z.number().int().positive(), target: z.number().int().positive() } }, (input, signal) => result(() => execute('mod_restore', input, signal, () => () => ({ mod: engine.store.mods.restore(conversation.owner, input.modId, input.revision, input.target) }))));
+    registerTool('card_capabilities', {
+      description: '读取对话卡片的精确数据契约。写卡片定义、或不确定某种卡片要填哪些字段时先读；也能读到当前用户已有的卡片列表。',
+      inputSchema: { area: z.enum(['overview', 'layout']).default('overview').describe('overview 返回全部版式和卡片清单；layout 返回指定版式的数据字段要求') , layout: z.enum(CARD_LAYOUTS).optional() },
+    }, async input => ({ content: [{ type: 'text', text: JSON.stringify(input.area === 'overview' ? {
+      layouts: CARD_LAYOUTS.map(layout => ({ layout, meaning: CARD_LAYOUT_MEANING[layout] })),
+      cards: engine.store.cards.list(conversation.owner).map(card => ({ id: card.id, name: card.definition.name, layout: card.definition.layout, builtin: card.builtin, enabled: card.enabled, hasTemplate: !!card.definition.template })),
+      templateSyntax: {
+        description: '可选在 definition.template 中编写伪 HTML 模板（自动保存为 template.html），用 {{变量}} 读取发布时的 data，并可用 <layout name="..." /> 复用任意内置版式。',
+        containers: '<row gap="sm|md|lg" align="start|center|end|between" cols="1|2|3">, <col ...>, <box title="..." tone="default|muted|info|success|warning|danger" gap="...">, <divider />',
+        display: '<title level="1|2|3">...</title>, <text tone="..." emphasis="strong">...</text>, <badge tone="...">...</badge>, <metric label="..." value="{{v}}" unit="..." note="..." tone="..." />, <progress label="..." value="{{v}}" total="{{t}}" tone="..." />, <kv label="..." value="{{v}}" tone="..." />',
+        form: '<input key="..." label="..." placeholder="..." required="true" />, <textarea ... />, <select key="..." label="..." options="A,B,C" required="true" />, <checkbox key="..." label="..." />, <date key="..." label="..." />',
+        layoutReuse: '<layout name="decision|steps|table|metrics|timeline|brief|collect" />',
+      },
+      guidance: '新建或修改卡片用 card_save；可在 definition.template 中写伪 HTML 模板组合基础组件或通过 <layout name="..." /> 复用内置版式。内置卡片不能改也不能删。',
+    } : { layout: input.layout, data: z.toJSONSchema(cardDataSchema(input.layout ?? 'decision')) }) }] }));
+    registerTool('card_list', {
+      description: '列出当前用户的全部对话卡片：id、名称、版式、启用状态，以及这个版式的数据怎么写（dataShape）。发布卡片、修改或删除卡片前先读，不要猜卡片标识；发布时 card.type 用这里的 id 或名称，card.data 严格按 dataShape 填，不要自创字段。',
+      inputSchema: {},
+    }, async () => ({ content: [{ type: 'text', text: JSON.stringify({
+      cards: engine.store.cards.list(conversation.owner).map(card => ({
+        id: card.id, name: card.definition.name, builtin: card.builtin, enabled: card.enabled,
+        layout: card.definition.layout, useWhen: card.definition.trigger, dataShape: CARD_DATA_SHAPE[card.definition.layout],
+      })),
+    }) }] }));
+    registerTool('card_save', {
+      description: '新建或修改一张对话卡片。省略 id 为新建；传 id 修改会生成新版本，已发布的历史消息继续按发布时的版本显示。内置卡片不能修改。用户只用一句话说想改的地方时，用 card_list 找到那张卡片并沿用它的 id 与其余字段，只改需要变的部分。',
+      inputSchema: { requestId, id: z.uuid().optional().describe('要修改的卡片 id；新建时省略'), definition: cardDefinition },
+    }, (input, signal) => result(() => execute('card_save', input, signal, () => () => ({ card: engine.store.cards.save(conversation.owner, input.id, input.definition) }))));
+    registerTool('card_archive', {
+      description: '启用或停用一张对话卡片。停用后新消息不再用它，历史消息保持原样。内置卡片不能停用。',
+      inputSchema: { requestId, id: z.uuid(), enabled: z.boolean() },
+    }, (input, signal) => result(() => execute('card_archive', input, signal, () => () => ({ card: engine.store.cards.setEnabled(conversation.owner, input.id, input.enabled) }))));
+    registerTool('card_delete', {
+      description: '删除一张用户自定义的对话卡片。内置卡片不能删除。已发布的历史消息仍按发布时的版本显示。',
+      inputSchema: { requestId, id: z.uuid() },
+    }, (input, signal) => result(() => execute('card_delete', input, signal, () => () => { engine.store.cards.remove(conversation.owner, input.id); return { deleted: true }; })));
   }
   if (role === 'main') {
     registerTool('query_work_records', {
@@ -373,16 +415,25 @@ function buildTools(engine: Engine, role: ConversationRow['role'], currentConver
   registerTool('send_user_message', {
     annotations: { idempotentHint: true },
     description: '聊天中通过本工具发布消息和附件；活动详情另外保留本次执行的最终回复。思考、工具原始结果和内部回执只用于调试。所有给用户的内容，包括问候、确认、澄清、进度、答案和最终交付，都必须通过本工具发送，普通回复不能替代。向用户发布不可编辑或撤回的消息。messages 按顺序分别显示正文和文件。示例：{"requestId":"deliver-001","messages":[{"content":"做好了，见附件"},{"attachments":[{"name":"汇报.html","path":"汇报.html"}]}]}。也接受 messages 中的纯字符串和直接文件对象。文件由本服务通过当前会话身份读取 path，调用 lazy_tool_run 时不要传 files/read/write（该会话 MCP 来源不使用 BA 插件文件授权）。与顶层 content/attachments 二选一。发布不表示任务完成，用户回复按消息来源交给管家。',
-    inputSchema: { requestId, notification: z.enum(['message','decision','completed']).default('message').describe('普通消息用 message；需要本人决定用 decision；任务完成交付用 completed，用于用户选择的飞书同步范围。'), content: z.string().max(64000).default(''), attachments: z.array(attachment).max(10).default([]), messages: z.array(messageItem).min(1).max(20).optional().describe('按顺序发布的消息列表：{content,attachments}，也可使用纯字符串或{name,path}文件对象；与顶层 content/attachments 二选一') },
+    inputSchema: { requestId, notification: z.enum(['message','decision','completed']).default('message').describe('普通消息用 message；需要本人决定用 decision；任务完成交付用 completed，用于用户选择的飞书同步范围。'), content: z.string().max(64000).default(''), attachments: z.array(attachment).max(10).default([]), card: cardInput.optional(), messages: z.array(messageItem).min(1).max(20).optional().describe('按顺序发布的消息列表：{content,attachments,card}，也可使用纯字符串或{name,path}文件对象；与顶层 content/attachments 二选一') },
   }, (input, signal, current, context) => result(() => executeCurrent(current, 'send_user_message', input, signal, async () => {
-    if (input.messages && (input.content.trim() || input.attachments.length)) throw new Error('messages 与顶层 content/attachments 不能同时使用');
-    const messages = input.messages?.map(item => typeof item === 'string' ? { content: item, attachments: [] } : 'name' in item ? { content: '', attachments: [item] } : item) ?? [{ content: input.content, attachments: input.attachments }];
-    if (messages.some(m => !m.content.trim() && !m.attachments.length)) throw new Error('消息与附件不能同时为空');
+    if (input.messages && (input.content.trim() || input.attachments.length || input.card)) throw new Error('messages 与顶层 content/attachments/card 不能同时使用');
+    const messages = input.messages?.map(item => typeof item === 'string' ? { content: item, attachments: [] } : 'name' in item ? { content: '', attachments: [item] } : item) ?? [{ content: input.content, attachments: input.attachments, card: input.card }];
+    if (messages.some(m => !m.content.trim() && !m.attachments.length && !m.card)) throw new Error('消息与附件不能同时为空');
     if (messages.reduce((n, m) => n + m.attachments.length, 0) > 10) throw new Error('一次发布最多 10 个附件');
-    const bubbles: { content: string; files: Attachment[] }[] = [];
+    const bubbles: { content: string; files: Attachment[]; card?: ReturnType<CardStore['prepare']> & { ok: true } }[] = [];
     const fileReferences: { name: string; session_id: string; path: string }[] = [];
+    // A card that is missing, disabled or does not fit its data falls back to the
+    // message text instead of failing the publication; the model sees why.
+    const cardNotices: string[] = [];
     for (const message of messages) {
-      if (message.content.trim()) bubbles.push({ content: message.content, files: [] });
+      let card: (ReturnType<CardStore['prepare']> & { ok: true }) | undefined;
+      if (message.card) {
+        const prepared = engine.store.cards.prepare(current.owner, message.card.type, message.card.data);
+        if (prepared.ok) card = prepared; else cardNotices.push(prepared.reason);
+      }
+      const text = card ? message.content : (message.card && !message.content.trim() ? '' : message.content);
+      if (text.trim() || card) bubbles.push({ content: text, files: [], card });
       for (const file of message.attachments) {
         let stored: Attachment;
         if (file.fileId) {
@@ -398,9 +449,13 @@ function buildTools(engine: Engine, role: ConversationRow['role'], currentConver
     }
     guard(current, signal);
     return () => {
-      const messageIds = bubbles.map(bubble => engine.store.insertMessage(current.owner, 'assistant', bubble.content, bubble.files, { source: current.id, notification: input.notification }));
+      const messageIds = bubbles.map(bubble => {
+        const messageId = engine.store.insertMessage(current.owner, 'assistant', bubble.content, bubble.files, { source: current.id, notification: input.notification });
+        if (bubble.card) engine.store.cards.publish(messageId, bubble.card);
+        return messageId;
+      });
       engine.store.debug(current.owner, current.id, 'published_message', { messageIds, attachments: bubbles.flatMap(b => b.files.map(f => f.id)), fileReferences });
-      engine.store.event(current.owner); return { messageId: messageIds[0], messageIds };
+      engine.store.event(current.owner); return { messageId: messageIds[0], messageIds, ...(cardNotices.length ? { cardNotices, notice: '卡片未能发布，已改为普通消息，原因见 cardNotices' } : {}) };
     };
   }, context.requestId ?? context.executionId)));
   registerTool('schedule_wait', {
@@ -552,7 +607,30 @@ const PUSH_TOOLS = ['set_feishu_forwarding', 'list_push_endpoints', 'create_push
 // URL an external system is already calling, so those live only in the settings
 // page, where the user sees the consequence firsthand.
 const MOD_TOOLS = ['mod_capabilities', 'mod_organizations','mod_publish','mod_install','mod_data_create','mod_data_read','mod_invoke','mod_list','mod_view_read','mod_component_read','mod_component_save','mod_create','mod_draft','mod_preview','mod_enable','mod_restore','mod_archive'] as const;
+const CARD_TOOLS = ['card_capabilities', 'card_list', 'card_save', 'card_archive', 'card_delete'] as const;
+/** Reading the catalog is how anyone publishes a card; only changing them is worker work. */
+const CARD_READ_TOOLS = ['card_capabilities', 'card_list'] as const;
+const CARD_DATA_SHAPE: Record<CardLayout, string> = {
+  decision: '{"items":[{"title":"要用户定的事","detail":"说明","badge":"ok|warn|bad|accent|neutral","file":{"id":"附件文件 id"}}]}',
+  steps: '{"steps":[{"name":"步骤","status":"pending|running|done|failed","detail":"说明"}]}',
+  table: '{"columns":["列名"],"rows":[["值"]]}',
+  metrics: '{"items":[{"name":"指标","value":8,"total":10,"unit":"项","segments":[{"label":"已用","value":8,"badge":"ok"}]}]}',
+  timeline: '{"entries":[{"time":"09:00","category":"分类","text":"正文","badge":"warn","file":{"id":"附件文件 id"}}]}',
+  brief: '{"text":"一段说明","file":{"id":"附件文件 id"}}',
+  collect: '{"intro":"为什么需要这些信息","fields":[{"key":"name","label":"姓名","placeholder":"怎么填","required":true,"multiline":false}]}',
+  blocks: '{"blocks":[{"type":"row","align":"between","children":[{"type":"title","text":"标题","level":2},{"type":"badge","text":"状态","tone":"info"}]},{"type":"row","columns":2,"gap":"sm","children":[{"type":"metric","label":"指标","value":90,"unit":"%","tone":"success"}]},{"type":"box","title":"分组","tone":"muted","children":[{"type":"kv","items":[{"label":"字段","value":"值"}]},{"type":"input","key":"remark","label":"备注","required":true}]}],"submitLabel":"提交"}',
+};
+const CARD_LAYOUT_MEANING: Record<CardLayout, string> = {
+  decision: '要用户拍板：items 是几件事，每件有标题、说明和可选状态',
+  steps: '进度：steps 按顺序列步骤，每个有名称、状态（pending/running/done/failed）和说明',
+  table: '清单：columns 是列名，rows 是按列排的数据；卡片的 fields 用来声明列',
+  metrics: '指标：items 每项有名称、主值、可选总数/单位/构成分段/说明',
+  timeline: '记录：entries 每项有时间、分类、正文和可选状态',
+  brief: '图文说明：text 是一段说明，file 是要配的图或文件；只能引用用户已有附件的文件 id，不写地址或路径',
+  collect: '收集：fields 是两到八项要用户填的信息，每项有 key、label，可选 placeholder/required/multiline；用户提交后这些内容会变成一条发给你的消息',
+  blocks: '自由组合：用基础组件和布局容器自由拼装卡片。容器支持 row(gap/align/columns)、column(gap/align)、box(title/tone/gap)、divider；展示组件支持 title(level 1-3)、text(tone/emphasis)、badge(tone)、metric(label/value/unit/note/tone)、kv(items)、progress(label/value/total/tone)、table(columns/rows)；表单组件支持 input、textarea、select(options)、checkbox、date（含表单时自动显示提交按钮，可用 submitLabel 自定义文案）；tone 可选 default/muted/info/success/warning/danger，gap 可选 sm/md/lg，align 可选 start/center/end/between',
+};
 const MANAGED_MOD_TOOLS = ['mod_list', 'mod_restore', 'mod_archive'] as const;
 export const ASSISTANT_TOOLS = ['send_user_message', 'read_feishu_source_messages', ...CONNECTOR_TOOLS] as const;
-export const MAIN_TOOLS = [ 'record_activity', 'record_reflection', 'subscription_list', 'subscription_save', 'subscription_samples', 'memory_read', 'memory_replace', ...MANAGED_MOD_TOOLS, 'query_work_records', 'schedule_check', 'send_user_message', ...CONNECTOR_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_wait', 'schedule_create', 'schedule_update', 'list_rules', 'add_rule', 'update_rule', 'delete_rule', ...PUSH_TOOLS] as const;
-export const WORKER_TOOLS = [...MOD_TOOLS, 'send_user_message', ...CONNECTOR_TOOLS, 'schedule_check', 'schedule_create', 'schedule_wait', 'schedule_stop'] as const;
+export const MAIN_TOOLS = [ 'record_activity', 'record_reflection', 'subscription_list', 'subscription_save', 'subscription_samples', 'memory_read', 'memory_replace', ...MANAGED_MOD_TOOLS, 'query_work_records', ...CARD_READ_TOOLS, 'schedule_check', 'send_user_message', ...CONNECTOR_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_wait', 'schedule_create', 'schedule_update', 'list_rules', 'add_rule', 'update_rule', 'delete_rule', ...PUSH_TOOLS] as const;
+export const WORKER_TOOLS = [...MOD_TOOLS, ...CARD_TOOLS, 'send_user_message', ...CONNECTOR_TOOLS, 'schedule_check', 'schedule_create', 'schedule_wait', 'schedule_stop'] as const;

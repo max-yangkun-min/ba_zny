@@ -1,0 +1,13 @@
+{
+  "key": "location",
+  "category": "show",
+  "name": "位置示意卡",
+  "description": "一张位置图配上地点和注意事项",
+  "trigger": "要说明某个位置在哪、怎么走、周边有什么时使用",
+  "layout": "brief",
+  "fields": [],
+  "actions": [],
+  "sample": {
+    "text": "这里写一段说明，让它先说明情况，再配一张图。"
+  }
+}

@@ -1,0 +1,85 @@
+{
+  "key": "project_board",
+  "category": "track",
+  "name": "项目看板卡",
+  "description": "用组合积木同时展示进度条、关键指标与状态摘要",
+  "trigger": "汇报项目整体进展，需要把指标、进度条和关键信息组合展示时使用",
+  "layout": "blocks",
+  "fields": [],
+  "actions": [],
+  "sample": {
+    "blocks": [
+      {
+        "type": "row",
+        "align": "between",
+        "children": [
+          {
+            "type": "title",
+            "text": "Q4 交付总览",
+            "level": 2
+          },
+          {
+            "type": "badge",
+            "text": "推进中",
+            "tone": "info"
+          }
+        ]
+      },
+      {
+        "type": "row",
+        "columns": 3,
+        "gap": "sm",
+        "children": [
+          {
+            "type": "metric",
+            "label": "总体完成",
+            "value": 86,
+            "unit": "%",
+            "tone": "success"
+          },
+          {
+            "type": "metric",
+            "label": "进行中",
+            "value": 4,
+            "unit": "项",
+            "tone": "info"
+          },
+          {
+            "type": "metric",
+            "label": "风险项",
+            "value": 1,
+            "unit": "项",
+            "tone": "warning"
+          }
+        ]
+      },
+      {
+        "type": "progress",
+        "label": "里程碑进度",
+        "value": 86,
+        "total": 100,
+        "tone": "success"
+      },
+      {
+        "type": "box",
+        "title": "本周重点",
+        "tone": "muted",
+        "children": [
+          {
+            "type": "kv",
+            "items": [
+              {
+                "label": "当前阶段",
+                "value": "联调验收"
+              },
+              {
+                "label": "预计完成",
+                "value": "本周五 18:00"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

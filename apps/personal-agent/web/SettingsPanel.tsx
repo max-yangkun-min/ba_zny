@@ -9,14 +9,15 @@ import { ModelSettings } from './ModelSettings';
 import { useEffect, useState } from 'react';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Copy, Globe2, Grid2X2, ListChecks, LoaderCircle, LogOut, Monitor, Plus, Radio, RefreshCw, Settings, Trash2 } from 'lucide-react';
+import { Check, Copy, Globe2, Grid2X2, KanbanSquare, ListChecks, LoaderCircle, LogOut, Monitor, Plus, Radio, RefreshCw, Settings, Trash2 } from 'lucide-react';
 import { api, request, time } from './api';
 import './settings.css';
 import { BrowserExtensionPane } from './BrowserExtensionPane';
+import { CardsPane } from './CardsPane';
 
 const sections = [
   ['assistant', '通用', Settings], ['connectors', '连接器', Grid2X2],
-  ['devices', '设备', Monitor], ['rules', '规则', ListChecks], ['push', '推送接口', Radio],
+  ['devices', '设备', Monitor], ['rules', '规则', ListChecks], ['cards', '卡片', KanbanSquare], ['push', '推送接口', Radio],
   ['browser', '浏览器', Globe2],
 ] as const;
 
@@ -34,7 +35,7 @@ export function SettingsPanel({ accountName, onError, onLogout, onReset, resetBu
   const [error, setError] = useState('');
   const reportError = (message: string) => { setError(message); onError(message); };
   const { enabled: developerMode } = useDeveloperMode();
-  const [requestedSection, setSection] = useState<'assistant' | 'rules' | 'push' | 'connectors' | 'devices' | 'browser'>('assistant');
+  const [requestedSection, setSection] = useState<'assistant' | 'rules' | 'push' | 'connectors' | 'devices' | 'browser' | 'cards'>('assistant');
   const section = !developerMode && requestedSection === 'push' ? 'assistant' : requestedSection;
 
   const [connectorTarget, setConnectorTarget] = useState<string | null>(null);
@@ -54,6 +55,7 @@ export function SettingsPanel({ accountName, onError, onLogout, onReset, resetBu
         : section === 'devices' ? <Devices />
         : section === 'connectors' ? <Connectors initialConnectorName={connectorTarget} onOpenPush={() => setSection('push')} onOpenRules={() => setSection('rules')} />
         : section === 'browser' ? <BrowserExtensionPane />
+        : section === 'cards' ? <CardsPane onError={reportError} />
         : section === 'rules'
           ? <RulesPane onError={reportError} />
           : <PushPane onError={reportError} onManageConnector={name => { setConnectorTarget(name); setSection('connectors'); }} />}

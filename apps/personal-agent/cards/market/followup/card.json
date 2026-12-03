@@ -1,0 +1,26 @@
+{
+  "key": "followup",
+  "category": "ask",
+  "name": "信息补全卡",
+  "description": "上一次交代的事还缺几项，补上就能继续",
+  "trigger": "用户的请求缺关键信息、一两句问不清、适合一次补全时使用",
+  "layout": "collect",
+  "fields": [],
+  "actions": [],
+  "sample": {
+    "intro": "把下面几项填好提交，助手就会按这些信息继续。",
+    "fields": [
+      {
+        "key": "name",
+        "label": "第一项",
+        "placeholder": "填写这一项",
+        "required": true
+      },
+      {
+        "key": "note",
+        "label": "第二项",
+        "multiline": true
+      }
+    ]
+  }
+}

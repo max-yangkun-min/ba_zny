@@ -1,0 +1,19 @@
+{
+  "key": "approval",
+  "category": "decide",
+  "name": "审批确认卡",
+  "description": "把待批事项、金额和风险点摆清楚，等用户点头",
+  "trigger": "报销、用款、盖章、对外承诺等需要用户明确批准的事项使用",
+  "layout": "decision",
+  "fields": [],
+  "actions": [],
+  "sample": {
+    "items": [
+      {
+        "title": "这里写需要你拍板的事",
+        "detail": "补充一句为什么现在要定",
+        "badge": "warn"
+      }
+    ]
+  }
+}

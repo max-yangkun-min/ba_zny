@@ -1,0 +1,13 @@
+{
+  "key": "photo",
+  "category": "show",
+  "name": "现场照片卡",
+  "description": "一张现场照片配上要点说明",
+  "trigger": "用户要看的是一处现场、一处破损、一处施工完成情况时使用",
+  "layout": "brief",
+  "fields": [],
+  "actions": [],
+  "sample": {
+    "text": "这里写一段说明，让它先说明情况，再配一张图。"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "key": "inspection",
+  "category": "track",
+  "name": "巡检进度卡",
+  "description": "按顺序列出巡检或检查项和完成情况",
+  "trigger": "一轮巡检、安全检查、验收逐项推进、需要看剩余项时使用",
+  "layout": "steps",
+  "fields": [],
+  "actions": [],
+  "sample": {
+    "steps": [
+      {
+        "name": "第一步",
+        "status": "done"
+      },
+      {
+        "name": "正在做的这一步",
+        "status": "running",
+        "detail": "进度说明"
+      },
+      {
+        "name": "还没开始的一步",
+        "status": "pending"
+      }
+    ]
+  }
+}

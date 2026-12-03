@@ -1,4 +1,5 @@
 import type { AskUserAnswerData, AskUserQuestionData } from '@blade-hq/agent-client';
+import type { MessageCard } from './cards';
 
 export type TaskStatus = 'queued' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'stopping' | 'stopped';
 export type DeliveryStatus = 'pending' | 'sent' | 'failed';
@@ -28,6 +29,7 @@ export interface UserMessage {
   operationTarget?: import('./device').MessageOperationTarget;
   connector?: ConnectorCard;
   browser?: BrowserCard;
+  card?: MessageCard;
   confirmation?: ConfirmationCard;
   askUserQuestion?: AskUserQuestionCard;
   id: string;

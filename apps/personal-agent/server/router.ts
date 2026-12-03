@@ -4,6 +4,8 @@ import { questionnaireView, saveQuestionnaire, questionnaireAnswers } from './co
 import { interfaceContext } from './interface-context.js';
 import { subscriptionInput } from './event-subscriptions.js';
 import { ModError } from './mod-store.js';
+import { CardError } from './cards.js';
+import { previewCardData } from '../shared/cards.js';
 import { modConfig, modSelection, modBinding, modActionInput, modView } from '../shared/mod.js';
 import { BladeApiError } from '@blade-hq/agent-client';
 import { listDevices } from './devices.js';
@@ -436,6 +438,102 @@ export function createRouter(engine: Engine) {
         contextAttachments: [interfaceContext(store, ctx.owner, { source: context, replyTo: input.replyTo, modContext, page: input.page })],
       });
       engine.wake(); return { messageId: input.requestId };
+    }),
+    /**
+     * Clicking a card action is just a user message with preset text, so it
+     * enters the same queue, provenance and idempotency path as the composer.
+     */
+    answerCard: authenticated.input(z.object({ messageId: z.uuid(), actionId: z.string().min(1).max(40), requestId: z.uuid(), values: z.record(z.string().max(40), z.string().max(2000)).optional() })).mutation(async ({ ctx, input }) => {
+      const store = engine.store;
+      const message = store.message(ctx.owner, input.messageId);
+      if (!message) throw new TRPCError({ code: 'NOT_FOUND', message: '卡片已失效' });
+      const conversation = message.source ? store.conversation(message.source) : undefined;
+      if (!conversation || conversation.owner !== ctx.owner || !['main', 'worker', 'assistant'].includes(conversation.role)) throw new TRPCError({ code: 'NOT_FOUND', message: '卡片已失效' });
+      if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '助手正在重置，请稍后重试' });
+      // A retried click re-uses its own message id, so the second attempt is a no-op.
+      const existing = store.message(ctx.owner, input.requestId);
+      if (existing) return { messageId: existing.id };
+      try {
+        const result = store.transaction(() => {
+          const claimed = store.cards.claim(ctx.owner, input.messageId, input.actionId, input.values);
+          const messageId = input.requestId;
+          queueUserInput(store, conversation, {
+            messageId, content: claimed.action.text, attachments: [], replyTo: input.messageId,
+            ownerInput: ctx.sourceVerified === true,
+            contextAttachments: [interfaceContext(store, ctx.owner, {})],
+          });
+          return { messageId, label: claimed.action.label };
+        });
+        engine.wake(); return result;
+      } catch (error) {
+        if (error instanceof CardError) throw new TRPCError({ code: error.code, message: error.message });
+        throw error;
+      }
+    }),
+    cards: authenticated.query(({ ctx }) => engine.store.cards.list(ctx.owner)),
+    cardMarket: authenticated.query(({ ctx }) => engine.store.cards.market(ctx.owner)),
+    cardInstall: authenticated.input(z.object({ key: z.string().min(1).max(40) })).mutation(({ ctx, input }) => {
+      try {
+        return engine.store.uiEvents.change(ctx.owner, `用户在卡片市场安装了卡片（${input.key}）`, () => engine.store.cards.install(ctx.owner, input.key));
+      } catch (error) {
+        if (error instanceof CardError) throw new TRPCError({ code: error.code, message: error.message });
+        throw error;
+      }
+    }),
+    cardUninstall: authenticated.input(z.object({ key: z.string().min(1).max(40) })).mutation(({ ctx, input }) => {
+      try {
+        return engine.store.uiEvents.change(ctx.owner, `用户在卡片市场卸载了卡片（${input.key}）`, () => engine.store.cards.uninstall(ctx.owner, input.key));
+      } catch (error) {
+        if (error instanceof CardError) throw new TRPCError({ code: error.code, message: error.message });
+        throw error;
+      }
+    }),
+    cardSetEnabled: authenticated.input(z.object({ id: z.uuid(), enabled: z.boolean() })).mutation(({ ctx, input }) => {
+      try {
+        return engine.store.uiEvents.change(ctx.owner, result => `用户在设置中${input.enabled ? '启用' : '停用'}了卡片「${result.definition.name}」（${input.id}）`, () => engine.store.cards.setEnabled(ctx.owner, input.id, input.enabled));
+      } catch (error) {
+        if (error instanceof CardError) throw new TRPCError({ code: error.code, message: error.message });
+        throw error;
+      }
+    }),
+    /** The sample is debug data. It never changes how the assistant uses the card. */
+    cardSaveSample: authenticated.input(z.object({ id: z.uuid(), sample: z.unknown().nullable() })).mutation(({ ctx, input }) => {
+      try {
+        const card = engine.store.cards.get(ctx.owner, input.id);
+        const definition = { ...card.definition, ...(input.sample === null ? { sample: undefined } : { sample: input.sample }) };
+        const saved = engine.store.cards.saveSample(ctx.owner, input.id, definition);
+        return { card: saved };
+      } catch (error) {
+        if (error instanceof CardError) throw new TRPCError({ code: error.code, message: error.message });
+        if (error instanceof z.ZodError) throw new TRPCError({ code: 'BAD_REQUEST', message: error.issues.map(issue => issue.message).join('；') });
+        throw error;
+      }
+    }),
+    /**
+     * Renders the card into the chat with the user's own sample data, without
+     * waking the assistant. This is the "试发" path: instant and predictable,
+     * because the data is already known and no model decision is involved.
+     */
+    cardPreview: authenticated.input(z.object({ id: z.uuid() })).mutation(({ ctx, input }) => {
+      try {
+        const card = engine.store.cards.get(ctx.owner, input.id);
+        const main = engine.store.main(ctx.owner);
+        const messageId = engine.store.insertMessage(ctx.owner, 'assistant', '', [], { source: main.id });
+        engine.store.cards.publish(messageId, { cardType: card, definition: card.definition, data: previewCardData(card.definition) });
+        engine.store.event(ctx.owner);
+        return { messageId };
+      } catch (error) {
+        if (error instanceof CardError) throw new TRPCError({ code: error.code, message: error.message });
+        throw error;
+      }
+    }),
+    cardDelete: authenticated.input(z.object({ id: z.uuid() })).mutation(({ ctx, input }) => {
+      try {
+        return engine.store.uiEvents.change(ctx.owner, `用户在设置中删除了卡片（${input.id}）`, () => { engine.store.cards.remove(ctx.owner, input.id); return { deleted: true }; });
+      } catch (error) {
+        if (error instanceof CardError) throw new TRPCError({ code: error.code, message: error.message });
+        throw error;
+      }
     }),
     cancelPendingDelivery: authenticated.input(z.object({ conversationId: z.uuid(), commandId: z.uuid() })).mutation(async ({ ctx, input }) => {
       const conversation = engine.store.conversation(input.conversationId);

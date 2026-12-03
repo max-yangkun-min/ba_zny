@@ -1,0 +1,26 @@
+{
+  "key": "signup",
+  "category": "ask",
+  "name": "报名登记卡",
+  "description": "收报名信息：姓名、联系方式、备注",
+  "trigger": "组织活动、培训、体检等需要收一批人报名信息时使用",
+  "layout": "collect",
+  "fields": [],
+  "actions": [],
+  "sample": {
+    "intro": "把下面几项填好提交，助手就会按这些信息继续。",
+    "fields": [
+      {
+        "key": "name",
+        "label": "第一项",
+        "placeholder": "填写这一项",
+        "required": true
+      },
+      {
+        "key": "note",
+        "label": "第二项",
+        "multiline": true
+      }
+    ]
+  }
+}

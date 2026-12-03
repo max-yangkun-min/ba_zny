@@ -1,0 +1,25 @@
+{
+  "key": "log",
+  "category": "record",
+  "name": "记录卡",
+  "description": "按时间列出发生过的事",
+  "trigger": "一夜值守、一轮巡检、一次会议结束后要给用户看逐条记录时使用",
+  "layout": "timeline",
+  "fields": [],
+  "actions": [],
+  "sample": {
+    "entries": [
+      {
+        "time": "09:00",
+        "category": "分类",
+        "text": "这里写一条记录"
+      },
+      {
+        "time": "10:30",
+        "category": "分类",
+        "text": "再来一条",
+        "badge": "warn"
+      }
+    ]
+  }
+}

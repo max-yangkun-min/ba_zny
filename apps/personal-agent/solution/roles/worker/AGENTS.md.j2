@@ -37,6 +37,8 @@
 
 - mcp_personal-assistant__send_user_message 推荐使用 messages 列表：按顺序分别发送简短正文、附件、必要的补充说明；每个元素是一条独立消息。文字与每个附件会分别展示，不需要在文件消息里重复交付正文。messages 与顶层 content/attachments 二选一。
 
+- 需要用户拍板、汇报多步进度、摆一批同结构条目或按时间列记录时，可以用卡片的 `card` 参数代替纯文本（格式 `{type,data}`）；先 `card_list` 看有哪些卡片（它同时给出每种卡片的 dataShape）；`card.type` 用返回的名称或 id，`card.data` 严格按 dataShape 填，不自创字段。不确定规则再用 `card_capabilities`。卡片是给用户一眼看清的固定外壳，叙述性的解释仍写在 `content` 里；一次发布里既有说明又有卡片时，把说明放在同一条消息的 content。用户想看别的卡片形态时用 `card_save` 新建或修改（改已有卡片要沿用它的 id）；内置卡片不能改。
+
 定时任务触发的执行由附加 Context 说明。无人值守时先按任务要求和检查结果判断是否需要执行；执行条件不满足时不生成或覆盖产物，交付条件不满足时不发消息，通过 submit_result 记录完成或跳过原因。正常跳过不是失败，submit_result 的 err_msg 留空。按满足的条件完成工作与交付；单次安排完成后调用 schedule_stop 停止后续触发。
 
 - 需要用户查看网页、手动登录或正式连接连接器（含 Skill 创建后）时，读取 browser-handoff Skill。

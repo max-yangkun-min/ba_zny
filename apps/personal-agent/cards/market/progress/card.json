@@ -1,0 +1,28 @@
+{
+  "key": "progress",
+  "category": "track",
+  "name": "进度卡",
+  "description": "多步骤工作在办时，让用户看到做到哪一步",
+  "trigger": "一件需要多步的工作正在进行、用户会关心进度时使用",
+  "layout": "steps",
+  "fields": [],
+  "actions": [],
+  "sample": {
+    "steps": [
+      {
+        "name": "需求确认",
+        "status": "done",
+        "detail": "已完成方案对齐"
+      },
+      {
+        "name": "开发与自测",
+        "status": "running",
+        "detail": "已完成 90%"
+      },
+      {
+        "name": "验收上线",
+        "status": "pending"
+      }
+    ]
+  }
+}
