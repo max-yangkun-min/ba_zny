@@ -52,6 +52,12 @@ type adminRuntimeOpsOverview struct {
 	PausedQueues         int                          `json:"paused_queues"`
 	StuckSessions        int                          `json:"stuck_sessions"`
 	FinalizationRetries  int                          `json:"finalization_retries"`
+	RedisAvailable       bool                         `json:"redis_available"`
+	RedisStreamLen       int64                        `json:"redis_stream_len"`
+	RedisPendingCount    int64                        `json:"redis_pending_count"`
+	ActiveLeases         int                          `json:"active_leases"`
+	ExpiredLeases        int                          `json:"expired_leases"`
+	MemoryIndexPending   int                          `json:"memory_index_pending"`
 	Sessions             []adminQueueSessionItem      `json:"sessions"`
 	Retries              []adminFinalizationRetryItem `json:"retries"`
 }
@@ -150,6 +156,22 @@ func (h *adminRuntimeOpsHandler) handleOverview(w http.ResponseWriter, r *http.R
 		}
 	}
 	overview.FinalizationRetries = len(overview.Retries)
+
+	if h.redis.Client != nil {
+		if n, err := h.redis.Client.XLen(ctx, "runs:pending").Result(); err == nil {
+			overview.RedisAvailable = true
+			overview.RedisStreamLen = n
+		}
+		if p, err := h.redis.Client.XPending(ctx, "runs:pending", "runners").Result(); err == nil && p != nil {
+			overview.RedisAvailable = true
+			overview.RedisPendingCount = p.Count
+		}
+	}
+
+	nowUTC := time.Now().UTC().Format(time.RFC3339)
+	_ = h.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM session_activity_lease WHERE status = 'active'`).Scan(&overview.ActiveLeases)
+	_ = h.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM session_activity_lease WHERE status = 'active' AND expires_at < $1`, nowUTC).Scan(&overview.ExpiredLeases)
+	_ = h.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM session_memory_index_pending`).Scan(&overview.MemoryIndexPending)
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(overview)

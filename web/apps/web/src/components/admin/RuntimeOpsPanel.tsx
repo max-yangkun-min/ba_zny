@@ -29,6 +29,12 @@ interface RuntimeOpsOverview {
   paused_queues: number
   stuck_sessions: number
   finalization_retries: number
+  redis_available?: boolean
+  redis_stream_len?: number
+  redis_pending_count?: number
+  active_leases?: number
+  expired_leases?: number
+  memory_index_pending?: number
   sessions: QueueSessionItem[]
   retries: FinalizationRetryItem[]
 }
@@ -131,6 +137,25 @@ export function RuntimeOpsPanel() {
       {notice ? <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm">{notice}</div> : null}
       {overview.error ? <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">{(overview.error as Error).message}</div> : null}
 
+      <details className="rounded-lg border border-border bg-muted/20 px-4 py-3 text-sm" open>
+        <summary className="cursor-pointer font-medium">面板说明：各项列表代表什么、什么时候处理</summary>
+        <div className="mt-2.5 space-y-2 text-xs leading-relaxed text-muted-foreground">
+          <p>
+            <strong className="text-foreground">1. 队列积压与异常会话：</strong>
+            用户发送的消息会先进入待执行队列，再由执行器逐条认领运行。当上一轮对话长时间未结束、队列被自动暂停（如上游模型或沙盒异常），或执行器异常退出导致消息一直停在排队状态时，会话会出现在这里。
+            <span className="ml-1">常用操作：<strong>恢复</strong>（解除暂停继续执行）、<strong>清空</strong>（取消尚未开始的排队消息）、<strong>强行终止</strong>（取消排队并强制释放执行占用，用于彻底卡死的会话）。</span>
+          </p>
+          <p>
+            <strong className="text-foreground">2. 终态收尾重试列表：</strong>
+            每轮对话执行结束后，系统会异步完成收尾工作（如写入历史记录、更新检索索引、清理临时资源等）。若因网络或数据库瞬时抖动失败，任务会进入此列表并自动按退避间隔重试；如重试次数持续上升或长期堆积，通常说明下游依赖异常，需要排查对应服务。
+          </p>
+          <p>
+            <strong className="text-foreground">3. Redis 队列、活跃租约与记忆索引：</strong>
+            Redis 待执行流反映待认领/未确认的运行任务积压（若持续增长通常是执行器离线或负载打满）；活跃执行租约显示当前正在运行的会话数及疑似心跳超时的僵死租约；记忆索引积压显示待写入长期记忆的异步任务数。
+          </p>
+        </div>
+      </details>
+
       {data ? (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div className="rounded-lg border border-border bg-card p-4">
@@ -148,6 +173,23 @@ export function RuntimeOpsPanel() {
           <div className="rounded-lg border border-border bg-card p-4">
             <div className="text-xs text-muted-foreground">终态收尾重试</div>
             <div className="mt-1 text-2xl font-semibold">{data.finalization_retries}</div>
+          </div>
+          <div className="rounded-lg border border-border bg-card p-4">
+            <div className="text-xs text-muted-foreground">Redis 待执行流 / 未确认</div>
+            <div className="mt-1 text-2xl font-semibold">
+              {data.redis_available ? `${data.redis_stream_len ?? 0} / ${data.redis_pending_count ?? 0}` : "—"}
+            </div>
+          </div>
+          <div className="rounded-lg border border-border bg-card p-4">
+            <div className="text-xs text-muted-foreground">活跃执行租约（超时）</div>
+            <div className="mt-1 text-2xl font-semibold">
+              {data.active_leases ?? 0}
+              <span className="ml-1 text-sm font-normal text-muted-foreground">({data.expired_leases ?? 0})</span>
+            </div>
+          </div>
+          <div className="rounded-lg border border-border bg-card p-4">
+            <div className="text-xs text-muted-foreground">记忆索引积压</div>
+            <div className="mt-1 text-2xl font-semibold">{data.memory_index_pending ?? 0}</div>
           </div>
         </div>
       ) : null}
