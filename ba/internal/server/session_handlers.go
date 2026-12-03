@@ -32,7 +32,7 @@ const (
 	sessionDetailPath = "/api/sessions/{session_id}"
 
 	defaultSessionPageSize = 20
-	maxSessionPageSize     = int(^uint(0) >> 1)
+	maxSessionPageSize     = 100
 )
 
 var errMetadataNotRegular = errors.New("session metadata is not a regular file")
@@ -634,7 +634,7 @@ func (h *SessionHandler) sessionPayload(session sessions.Session, viewerID strin
 		"workspace_path":   workspacePath,
 		"model":            stringPtrAny(session.Model),
 		"compaction_ratio": floatPtrAny(session.CompactionRatio),
-		"enable_thinking":  h.readEnableThinking(session.ID),
+		"enable_thinking":  nil,
 		"shared":           session.Shared,
 		"memory_enabled":   session.MemoryEnabled,
 		"is_persistent":    boolPtrValue(session.IsPersistent),
@@ -684,6 +684,7 @@ func (h *SessionHandler) sessionPayload(session sessions.Session, viewerID strin
 }
 
 func (h *SessionHandler) addDetailMetadata(ctx context.Context, payload map[string]any, session sessions.Session, viewerID string) error {
+	payload["enable_thinking"] = h.readEnableThinking(session.ID)
 	isOwner := session.UserID != nil && *session.UserID == viewerID
 	solution, err := h.readSolutionManifestWithError(ctx, session.ID, session, viewerID)
 	if err != nil {

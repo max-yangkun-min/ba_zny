@@ -161,8 +161,9 @@ func TestConfigurationThinkingMatchesAllSessionProjections(t *testing.T) {
 				t.Fatalf("list=%s", list.Body.String())
 			}
 			item := decodeSessionHandlerJSON(t, list)["items"].([]any)[0].(map[string]any)
-			if item["enable_thinking"] != test.want {
-				t.Fatalf("list thinking=%v, want %v", item["enable_thinking"], test.want)
+			// GET /api/sessions stays SQL-only and never reads per-session files from disk.
+			if item["enable_thinking"] != nil {
+				t.Fatalf("list thinking=%v, want nil", item["enable_thinking"])
 			}
 			session, err := handler.reader.Get(context.Background(), "owned")
 			if err != nil {
