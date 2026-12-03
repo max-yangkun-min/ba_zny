@@ -30,7 +30,7 @@ type Reader struct {
 	driver                 Driver
 	userIDResolver         UserIDResolver
 	userHomeProductionOnly bool
-	refreshSearch          func(context.Context, []string)
+	refreshSearch          func()
 }
 
 func NewReader(db *sql.DB, driver Driver) *Reader { return &Reader{db: db, driver: driver} }

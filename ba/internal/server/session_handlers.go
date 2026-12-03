@@ -431,7 +431,7 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 	var total int
 	var truncated, indexing bool
 	if search != "" {
-		result, searchErr := h.reader.SearchList(ctx, h.workspace, search, options)
+		result, searchErr := h.reader.SearchList(ctx, search, options)
 		err = searchErr
 		total, truncated, indexing = result.Total, result.ContentMatchTruncated, result.Indexing
 		for _, hit := range result.Hits {

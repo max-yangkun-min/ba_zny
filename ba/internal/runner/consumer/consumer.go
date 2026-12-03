@@ -171,7 +171,7 @@ func (c Consumer) Consume(ctx context.Context, sid string) (resultErr error) {
 		}
 		return metadata, metadataErr
 	}
-	invalidateSearch := false
+	invalidateSearch := nextOffset < offset || (fileID != "" && nextFileID != fileID)
 	var batch []sessions.Entry
 	for _, entry := range entries {
 		if entry.LogSeq <= uint64(current) {
@@ -187,7 +187,7 @@ func (c Consumer) Consume(ctx context.Context, sid string) (resultErr error) {
 				return fmt.Errorf("%w: session %s expected %d got %d", ErrLogGap, sid, current+1, entry.LogSeq)
 			}
 		}
-		if entry.Kind == "message" || entry.Kind == "truncate" || entry.Kind == "workspace_change" {
+		if sessions.AffectsConversationSearch(entry) {
 			invalidateSearch = true
 		}
 		if err = c.apply(ctx, tx, sid, entry, readMetadata); err != nil {
@@ -212,7 +212,7 @@ func (c Consumer) Consume(ctx context.Context, sid string) (resultErr error) {
 		}
 	}
 	if invalidateSearch {
-		if _, err = tx.ExecContext(ctx, `UPDATE session_search_documents SET history_signature='' WHERE session_id=`+c.bind(1)+` AND history_signature<>''`, sid); err != nil {
+		if err = sessions.InvalidateConversationSearch(ctx, tx, sid, c.Postgres); err != nil {
 			return err
 		}
 	}

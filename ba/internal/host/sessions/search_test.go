@@ -3,10 +3,8 @@ package sessions
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -36,7 +34,7 @@ func TestSearchSQLiteIsolatesUserAndEscapesLike(t *testing.T) {
 	}
 }
 
-func TestSearchStaleHistoryFallbackIsBounded(t *testing.T) {
+func TestSearchReportsDirtyHistoryWithoutReadingIt(t *testing.T) {
 	db := fixture(t)
 	defer db.Close()
 	if _, err := db.Exec(`CREATE TABLE session_search_documents (session_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,body TEXT NOT NULL,history_signature TEXT NOT NULL,indexed_at TEXT NOT NULL)`); err != nil {
@@ -53,12 +51,12 @@ func TestSearchStaleHistoryFallbackIsBounded(t *testing.T) {
 	if err := os.WriteFile(path, []byte(history), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO session_search_documents VALUES ('s1','u1','old text','0:0','2026-01-01T00:00:00Z')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO session_search_documents VALUES ('s1','u1','old text','dirty:fixture','2026-01-01T00:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
 	result, err := NewReader(db, SQLite).Search(context.Background(), root, "u1", "budget", 100)
-	if err != nil || len(result.Items) != 1 || result.Items[0].Matched != SearchMatchContent || !result.Indexing {
-		t.Fatalf("stale fallback failed: %+v err=%v", result, err)
+	if err != nil || len(result.Items) != 0 || !result.Indexing {
+		t.Fatalf("dirty document should wait for the index: %+v err=%v", result, err)
 	}
 }
 
@@ -220,7 +218,7 @@ func TestSearchKeepsResultsWhenOwnerMappingIsTemporarilyUnavailable(t *testing.T
 	}
 }
 
-func TestConversationSearchSharesVisibleProjectionAndDefersLargeHistory(t *testing.T) {
+func TestConversationSearchMatchesIndexedBodyAndReportsScopedLag(t *testing.T) {
 	for _, driver := range []string{"sqlite", "pgx"} {
 		t.Run(driver, func(t *testing.T) {
 			root := t.TempDir()
@@ -249,22 +247,6 @@ INSERT INTO session_search_files VALUES ('s1','private-directory/report.txt','u1
 				t.Fatal(err)
 			}
 			writeSearchStartupStateForTest(t, root, "ready", "test")
-			path := filepath.Join(root, "s1", ".blade", "history", "session.jsonl")
-			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-				t.Fatal(err)
-			}
-			history := `{"id":"secret-entry-id","kind":"message","message":{"role":"user","content":"黄河 <system-reminder>secret-reminder</system-reminder> River"}}
-{"id":"old","parent_id":"secret-entry-id","kind":"message","message":{"role":"assistant","content":"secret-old-branch"}}
-{"kind":"rewind_marker","target_id":"secret-entry-id"}
-{"id":"tool","parent_id":"secret-entry-id","kind":"message","message":{"role":"tool","content":"secret-tool-output"}}
-{"id":"summary","parent_id":"tool","kind":"compaction","message":{"role":"user","content":"secret-compaction"}}
-{"id":"context","parent_id":"summary","kind":"context","message":{"role":"user","content":"secret-context"}}
-{"id":"plan","parent_id":"context","kind":"plan_update","message":{"role":"assistant","content":"secret-plan"}}
-{"id":"reply","parent_id":"plan","kind":"message","message":{"role":"assistant","_reasoning":"secret-reasoning","content":[{"type":"text","text":"答复"},{"type":"text","text":{"key":"secret-json-key"}},{"type":"reasoning","text":"secret-reasoning-part"}]}}
-`
-			if err := os.WriteFile(path, []byte(history), 0600); err != nil {
-				t.Fatal(err)
-			}
 			reader := NewReader(db, dialect)
 			user := "u1"
 			options := ListOptions{UserID: &user, Limit: 10}
@@ -274,46 +256,27 @@ INSERT INTO session_search_files VALUES ('s1','private-directory/report.txt','u1
 				if err != nil || len(global.Items) != want || global.Indexing != pending {
 					t.Fatalf("global %q: %+v %v", q, global, err)
 				}
-				list, err := reader.SearchList(t.Context(), root, q, options)
-				if err != nil || len(list.Hits) != want || list.Total != want {
+				list, err := reader.SearchList(t.Context(), q, options)
+				if err != nil || len(list.Hits) != want || list.Total != want || list.Indexing != pending {
 					t.Fatalf("list %q: %+v %v", q, list, err)
 				}
 			}
-			for _, q := range []string{"黄", "V", "答"} {
-				search(q, 1, true)
-			}
-			for _, q := range []string{"secret-", "_reasoning", "private-directory"} {
-				search(q, 0, true)
+			refreshes := 0
+			reader.SetSearchRefresh(func() { refreshes++ })
+			search("黄", 0, true)
+			list, err := reader.SearchList(t.Context(), "标", options)
+			if err != nil || !list.Indexing || len(list.Hits) != 1 || refreshes != 3 {
+				t.Fatalf("pending list: %+v; refreshes: %d; err: %v", list, refreshes, err)
 			}
 			result, err := reader.Search(t.Context(), root, user, "report", 10)
 			if err != nil || len(result.Items) != 1 || result.Items[0].Matched != SearchMatchName {
 				t.Fatalf("file name search: %+v %v", result, err)
 			}
 
-			largeHistory := history + `{"id":"large-tool","parent_id":"reply","kind":"message","message":{"role":"tool","content":"` +
-				strings.Repeat("x", SearchHistoryByteBudget) + `"}}
-{"id":"tail","parent_id":"large-tool","kind":"message","message":{"role":"assistant","content":"末尾 budget"}}
-`
-			if err := os.WriteFile(path, []byte(largeHistory), 0600); err != nil {
-				t.Fatal(err)
-			}
-			var refreshes [][]string
-			reader.SetSearchRefresh(func(_ context.Context, ids []string) { refreshes = append(refreshes, ids) })
-			search("末", 0, true)
-			list, err := reader.SearchList(t.Context(), root, "标", options)
-			if err != nil || !list.Indexing || len(list.Hits) != 1 || !reflect.DeepEqual(refreshes, [][]string{{"s1"}, {"s1"}, {"s1"}}) {
-				t.Fatalf("pending list: %+v; refreshes: %v; err: %v", list, refreshes, err)
-			}
-
-			stat, err := os.Stat(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			signature := fmt.Sprintf("visible-v2:%d:%d", stat.Size(), stat.ModTime().UnixNano())
 			// An indexed match close to the end must reach both callers with
 			// just enough of the text for a snippet.
 			body := "黄河 River\n\n答复\n\n" + strings.Repeat("x", 4000) + " 末尾 budget"
-			_, err = db.Exec("INSERT INTO session_search_documents VALUES ('s1','u1',"+reader.bind(1)+","+reader.bind(2)+",'ready')", body, signature)
+			_, err = db.Exec("INSERT INTO session_search_documents VALUES ('s1','u1',"+reader.bind(1)+","+reader.bind(2)+",'ready')", body, "visible-v2:123:456")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -343,45 +306,22 @@ func TestSearchStaleDocumentsDoNotCrowdOutOlderFreshMatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeSession := func(id, updatedAt, diskText, indexedBody string, freshSig bool) {
+	writeSession := func(id, updatedAt, body, signature string) {
 		t.Helper()
-		dir := filepath.Join(root, id, ".blade", "history")
-		if err := os.MkdirAll(dir, 0700); err != nil {
+		if _, err := db.Exec(`INSERT INTO sessions(id, user_id, intent, status, created_at, updated_at, is_pinned, disable_tools_json)
+			VALUES (?, 'u1', ?, 'completed', ?, ?, 0, '[]')`, id, "标题 "+id, updatedAt, updatedAt); err != nil {
 			t.Fatal(err)
 		}
-		path := filepath.Join(dir, "session.jsonl")
-		raw := fmt.Sprintf("{\"id\":\"u1\",\"kind\":\"message\",\"message\":{\"role\":\"user\",\"content\":%q}}\n", diskText)
-		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
-			t.Fatal(err)
-		}
-		stat, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sig := "visible-v2:0:0"
-		if freshSig {
-			sig = fmt.Sprintf("visible-v2:%d:%d", stat.Size(), stat.ModTime().UnixNano())
-		}
-		if _, err := db.Exec(`UPDATE sessions SET user_id='u1', intent=?, updated_at=? WHERE id=?`, "标题 "+id, updatedAt, id); err != nil {
-			t.Fatal(err)
-		}
-		res, err := db.Exec(`INSERT OR IGNORE INTO sessions(id, user_id, intent, status, created_at, updated_at, is_pinned, disable_tools_json) SELECT ?, 'u1', ?, 'completed', created_at, ?, 0, disable_tools_json FROM sessions WHERE id='s1'`,
-			id, "标题 "+id, updatedAt)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = res
-		if _, err := db.Exec(`INSERT INTO session_search_documents(session_id, user_id, body, history_signature, indexed_at) VALUES (?,?,?,?,'ready')`,
-			id, "u1", indexedBody, sig); err != nil {
+		if _, err := db.Exec(`INSERT INTO session_search_documents VALUES (?, 'u1', ?, ?, 'ready')`,
+			id, body, signature); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// Two newer sessions have stale indexed bodies matching "target" whose
-	// current disk histories no longer match "target".
-	writeSession("s-new-1", "2026-11-25T10:03:00Z", "unrelated text", "old target text", false)
-	writeSession("s-new-2", "2026-11-25T10:02:00Z", "unrelated text", "old target text", false)
-	// An older freshly indexed session still matches "target".
-	writeSession("s-old-fresh", "2026-11-25T10:01:00Z", "fresh target text", "fresh target text", true)
+
+	// Two newer rows retain stale text to exercise filtering before LIMIT.
+	writeSession("s-new-1", "2026-11-25T10:03:00Z", "old target text", "dirty:a")
+	writeSession("s-new-2", "2026-11-25T10:02:00Z", "old target text", "")
+	writeSession("s-old-fresh", "2026-11-25T10:01:00Z", "fresh target text", "visible-v2:1:1")
 	if _, err := db.Exec(`DELETE FROM sessions WHERE id NOT IN ('s-new-1','s-new-2','s-old-fresh')`); err != nil {
 		t.Fatal(err)
 	}

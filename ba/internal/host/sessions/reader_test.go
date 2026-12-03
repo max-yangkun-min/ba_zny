@@ -15,7 +15,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-func fixture(t *testing.T) *sql.DB {
+func fixture(t testing.TB) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -296,7 +296,9 @@ func TestScheduledSessionIsTaskOwnedAndExcludedFromList(t *testing.T) {
 func TestLegacyTemplatePrefixFiltersListCountAndSearch(t *testing.T) {
 	db := fixture(t)
 	defer db.Close()
-	_, err := db.Exec(`UPDATE sessions SET user_id='u1', solution_identity_json='{"solution_id":"skill_editor","source_ref":{"name":"skill_editor","source":"builtin"}}' WHERE id='s2'`)
+	_, err := db.Exec(`UPDATE sessions SET user_id='u1', solution_identity_json='{"solution_id":"skill_editor","source_ref":{"name":"skill_editor","source":"builtin"}}' WHERE id='s2';
+		CREATE TABLE session_search_documents (session_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,body TEXT NOT NULL,history_signature TEXT NOT NULL,indexed_at TEXT NOT NULL);
+		INSERT INTO session_search_documents SELECT id,user_id,'往年归档','missing','ready' FROM sessions`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +315,7 @@ func TestLegacyTemplatePrefixFiltersListCountAndSearch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			search, err := reader.SearchList(context.Background(), t.TempDir(), "o", opts)
+			search, err := reader.SearchList(context.Background(), "归", opts)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -324,8 +326,8 @@ func TestLegacyTemplatePrefixFiltersListCountAndSearch(t *testing.T) {
 			if count != wantCount || len(rows) != wantCount || search.Total != wantCount || len(search.Hits) != wantCount {
 				t.Fatalf("rows=%v count=%d search=%+v", rows, count, search)
 			}
-			if wantCount == 1 && rows[0].ID != tc.want {
-				t.Fatalf("id=%s want=%s", rows[0].ID, tc.want)
+			if wantCount == 1 && (rows[0].ID != tc.want || search.Hits[0].Session.ID != tc.want || search.Indexing) {
+				t.Fatalf("list id=%s search=%+v want=%s", rows[0].ID, search, tc.want)
 			}
 			opts.Offset = 1
 			page, err := reader.List(context.Background(), opts)

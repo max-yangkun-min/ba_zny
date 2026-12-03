@@ -16,13 +16,7 @@ router = APIRouter(prefix="/internal/runner", include_in_schema=False,
 async def session_maintenance(payload: dict[str, Any]) -> dict[str, Any]:
     operation = payload.get("operation")
     if operation == "search-refresh":
-        ids = payload.get("session_ids")
-        if not isinstance(ids, list) or not 1 <= len(ids) <= 200:
-            raise HTTPException(422, "Invalid search refresh batch")
-        runtime = deps.get_search_index_runtime()
-        for session_id in ids:
-            if isinstance(session_id, str) and session_id not in {"", ".", ".."} and "/" not in session_id and "\\" not in session_id:
-                await runtime.request_async(session_id, conversation=True)
+        deps.get_search_index_runtime().wake_conversation_refresh()
         return {}
     engine = deps.get_engine()
     sid = payload.get("session_id")

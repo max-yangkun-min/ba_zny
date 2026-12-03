@@ -5,6 +5,8 @@ import (
 	"strings"
 )
 
+const listSearchContentLimit = 200
+
 type SnippetInfo struct {
 	Role string `json:"role"`
 	Text string `json:"text"`
@@ -25,7 +27,7 @@ type SessionSearchResult struct {
 }
 
 // SearchList keeps title-first pagination and shares the global content search.
-func (r *Reader) SearchList(ctx context.Context, workspace, query string, o ListOptions) (SessionSearchResult, error) {
+func (r *Reader) SearchList(ctx context.Context, query string, o ListOptions) (SessionSearchResult, error) {
 	result := SessionSearchResult{Hits: []SessionSearchHit{}}
 	lower := searchLower(query)
 	where, args := r.sessionFilters(o)
@@ -64,15 +66,14 @@ func (r *Reader) SearchList(ctx context.Context, workspace, query string, o List
 		return result, err
 	}
 	contentScope := strings.Join(where, " AND ") + exclusions
-	matches, err := r.searchConversationRows(ctx, workspace, contentScope, args[:len(args)-1], query, StaleSearchCandidateCap+1)
+	matches, err := r.searchConversationRows(ctx, contentScope, args[:len(args)-1], query, listSearchContentLimit+1)
 	if err != nil {
 		return result, err
 	}
-	result.ContentMatchTruncated = matches.truncated
-	result.Indexing = matches.deferred
+	result.Indexing = matches.indexing
 	content := matches.rows
-	if len(content) > StaleSearchCandidateCap {
-		content = content[:StaleSearchCandidateCap]
+	if len(content) > listSearchContentLimit {
+		content = content[:listSearchContentLimit]
 		result.ContentMatchTruncated = true
 	}
 	result.Total += len(content)

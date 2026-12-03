@@ -23,6 +23,8 @@ _STARTUP_PENDING = "pending"
 _STARTUP_READY = "ready"
 _STARTUP_ERROR = "error"
 _FILE_MARKER_RETRY_DELAY_SECONDS = 0.25
+_CONVERSATION_POLL_SECONDS = 2
+_CONVERSATION_RECONCILE_SECONDS = 300
 
 
 @dataclass
@@ -40,7 +42,10 @@ class SearchIndexRuntime:
         self._queue: asyncio.Queue[str] = asyncio.Queue()
         self._pending: dict[str, _Request] = {}
         self._worker: asyncio.Task[None] | None = None
+        self._conversation_poller: asyncio.Task[None] | None = None
+        self._conversation_wake = asyncio.Event()
         self._active = False
+        self._active_conversation_id: str | None = None
         self._active_user_id: str | None = None
         self._stopping = False
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -135,6 +140,10 @@ class SearchIndexRuntime:
             if _owns_startup_reconciliation():
                 await asyncio.to_thread(self._write_startup_state, _STARTUP_PENDING)
             self._worker = asyncio.create_task(self._run(), name="search-index-worker")
+            if _owns_startup_reconciliation() and isinstance(self.index, SessionSearchIndex):
+                self._conversation_poller = asyncio.create_task(
+                    self._poll_conversations(), name="search-conversation-poller"
+                )
             for session_id in tuple(self._failed_file_requests):
                 self._remember_failed_file_request(session_id)
 
@@ -143,6 +152,11 @@ class SearchIndexRuntime:
         self._worker = None
         self._stopping = True
         self._startup_reconciliation_active = False
+        poller = self._conversation_poller
+        self._conversation_poller = None
+        if poller is not None:
+            poller.cancel()
+            await asyncio.gather(poller, return_exceptions=True)
         request_tasks = tuple(self._request_tasks)
         for task in request_tasks:
             task.cancel()
@@ -211,7 +225,12 @@ class SearchIndexRuntime:
 
         async def collect_stale_sessions() -> list[str] | None:
             try:
-                return await asyncio.to_thread(self.index.stale_session_ids)
+                collect = (
+                    self.index.reconcile_conversation_ids
+                    if isinstance(self.index, SessionSearchIndex)
+                    else self.index.stale_session_ids
+                )
+                return await asyncio.to_thread(collect)
             except Exception:
                 logger.warning(
                     "search index startup stale-session scan failed (non-fatal)",
@@ -350,40 +369,16 @@ class SearchIndexRuntime:
 
             self._failed_file_requests.difference_update(file_candidates)
 
-            for session_id in stale_ids:
+            stale = set(stale_ids)
+            for session_id in file_candidates:
                 file_token = file_tokens.get(session_id)
-                if file_token is None:
-                    continue
-                self._enqueue(
-                    session_id,
-                    conversation=True,
-                    files=True,
-                    file_token=file_token,
-                )
-            for session_id in accessible_ids:
-                if session_id in stale_ids:
-                    continue
-                file_token = file_tokens.get(session_id)
-                if file_token is None:
-                    continue
-                self._enqueue(
-                    session_id,
-                    files=True,
-                    conversation=False,
-                    file_token=file_token,
-                )
-            for session_id in projected_ids:
-                if session_id in stale_ids or session_id in accessible_ids:
-                    continue
-                file_token = file_tokens.get(session_id)
-                if file_token is None:
-                    continue
-                self._enqueue(
-                    session_id,
-                    files=True,
-                    conversation=False,
-                    file_token=file_token,
-                )
+                if file_token is not None:
+                    self._enqueue(
+                        session_id,
+                        conversation=session_id in stale,
+                        files=True,
+                        file_token=file_token,
+                    )
 
             return True
 
@@ -795,6 +790,40 @@ class SearchIndexRuntime:
                 return True
         return self.index.has_stale_session_for_user(user_id)
 
+    async def _enqueue_pending_conversations(self, *, reconcile: bool = False) -> None:
+        collect = (
+            self.index.reconcile_conversation_ids if reconcile
+            else self.index.pending_conversation_ids
+        )
+        for session_id in await asyncio.to_thread(collect):
+            if session_id != self._active_conversation_id:
+                self._enqueue(session_id, conversation=True, files=False)
+
+    def wake_conversation_refresh(self) -> None:
+        if self._conversation_poller is not None:
+            self._conversation_wake.set()
+
+    async def _poll_conversations(self) -> None:
+        """Recover missed wakes and revisit stale legacy projections off-loop."""
+        loop = asyncio.get_running_loop()
+        reconcile_at = loop.time() + _CONVERSATION_RECONCILE_SECONDS
+        while True:
+            try:
+                await asyncio.wait_for(
+                    self._conversation_wake.wait(),
+                    timeout=_CONVERSATION_POLL_SECONDS,
+                )
+            except TimeoutError:
+                pass
+            self._conversation_wake.clear()
+            reconcile = loop.time() >= reconcile_at
+            if reconcile:
+                reconcile_at = loop.time() + _CONVERSATION_RECONCILE_SECONDS
+            try:
+                await self._enqueue_pending_conversations(reconcile=reconcile)
+            except Exception:
+                logger.warning("failed to collect pending conversation indexes", exc_info=True)
+
     async def _run(self) -> None:
         while True:
             session_id = await self._queue.get()
@@ -804,6 +833,7 @@ class SearchIndexRuntime:
                 continue
             try:
                 self._active = True
+                self._active_conversation_id = session_id if request.conversation else None
                 session = await asyncio.to_thread(self.index.index.get, session_id)
                 self._active_user_id = session.user_id if session is not None else None
                 if request.conversation:
@@ -842,6 +872,7 @@ class SearchIndexRuntime:
                     )
             finally:
                 self._active = False
+                self._active_conversation_id = None
                 self._active_user_id = None
                 self._queue.task_done()
 

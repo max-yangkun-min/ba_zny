@@ -17,6 +17,7 @@ import sqlalchemy as sa
 
 from .. import db
 from ..db_models import (
+    AgentBoardSession,
     ScheduledSessionRow,
     SessionRow,
     SessionSearchDocumentRow,
@@ -58,6 +59,7 @@ MAX_FILES_PER_SESSION = 5_000
 MAX_QUERY_LENGTH = 200
 FILE_INDEX_PENDING_PREFIX = "pending:"
 VISIBLE_HISTORY_SIGNATURE_PREFIX = "visible-v2:"
+HISTORY_DIRTY_PREFIX = "dirty:"
 _SYSTEM_REMINDER = re.compile(r"<system-reminder>.*?(?:</system-reminder>|$)", re.I | re.S)
 
 
@@ -319,16 +321,15 @@ def _history_signature_matches(path: Path, indexed_signature: str) -> bool:
     try:
         with path.open("rb") as history_file:
             history_file.seek(indexed_size)
-            appended = history_file.read()
-        for line in appended.splitlines():
-            if not line.strip():
-                continue
-            entry = json.loads(line)
-            if (
-                not isinstance(entry, dict)
-                or entry.get("kind") not in DETACHED_ANNOTATION_KINDS
-            ):
-                return False
+            for line in history_file:
+                if not line.strip():
+                    continue
+                entry = json.loads(line)
+                if (
+                    not isinstance(entry, dict)
+                    or entry.get("kind") not in DETACHED_ANNOTATION_KINDS
+                ):
+                    return False
     except (OSError, PermissionError, UnicodeError, json.JSONDecodeError):
         return False
     return True
@@ -364,40 +365,84 @@ class SessionSearchIndex:
         self.rebuild_conversation(session_id)
         self.rebuild_files(session_id)
 
-    def rebuild_conversation(self, session_id: str) -> None:
-        session = self.index.get(session_id)
-        if (
-            session is None
-            or not session.user_id
-            or not self.session_allowed(session_id)
-        ):
-            self.delete_session(session_id)
-            return
+    def rebuild_conversation(self, session_id: str) -> bool:
+        """Publish only against the exact projection observed before scanning."""
+        if not self.session_allowed(session_id):
+            return False
+        document = SessionSearchDocumentRow
+        owner = sa.select(SessionRow.user_id, SessionRow.created_at).where(
+            SessionRow.id == session_id,
+            SessionRow.user_id != "",
+        )
+        with self._sessionmaker() as db_session:
+            snapshot = db_session.execute(
+                owner.add_columns(document.history_signature, document.indexed_at)
+                .outerjoin(document, document.session_id == SessionRow.id)
+            ).one_or_none()
+        if snapshot is None:
+            return False
+        user_id, created_at, previous_signature, previous_indexed_at = snapshot
+
         body, history_signature = _stream_visible_conversation(
             self._history_path(session_id)
         )
         if history_signature != "missing":
             history_signature = VISIBLE_HISTORY_SIGNATURE_PREFIX + history_signature
         now = datetime.now(timezone.utc).isoformat()
+        owner = owner.where(
+            SessionRow.user_id == user_id, SessionRow.created_at == created_at
+        )
         with self._sessionmaker() as db_session:
-            statement = db.dialect_insert(db_session)(SessionSearchDocumentRow).values(
-                session_id=session_id,
-                user_id=session.user_id,
-                body=body,
-                history_signature=history_signature,
-                indexed_at=now,
-            )
-            statement = statement.on_conflict_do_update(
-                index_elements=["session_id"],
-                set_={
-                    "user_id": statement.excluded.user_id,
-                    "body": statement.excluded.body,
-                    "history_signature": statement.excluded.history_signature,
-                    "indexed_at": statement.excluded.indexed_at,
-                },
-            )
-            db_session.execute(statement)
+            if db.is_postgresql(db_session):
+                # Serialize with owner changes and cascade deletion. SQLite
+                # serializes writes and checks the owner in the DML below.
+                if db_session.execute(owner.with_for_update()).first() is None:
+                    return False
+            if previous_signature is None:
+                statement = db.dialect_insert(db_session)(document).from_select(
+                    ["session_id", "user_id", "body", "history_signature", "indexed_at"],
+                    owner.with_only_columns(
+                        SessionRow.id, SessionRow.user_id, sa.literal(body),
+                        sa.literal(history_signature), sa.literal(now),
+                    ),
+                ).on_conflict_do_nothing(index_elements=["session_id"])
+            else:
+                statement = sa.update(document).where(
+                    document.session_id == session_id,
+                    document.history_signature == previous_signature,
+                    document.indexed_at == previous_indexed_at,
+                    owner.exists(),
+                ).values(
+                    user_id=user_id, body=body, history_signature=history_signature,
+                    indexed_at=now,
+                )
+            committed = db.rowcount(db_session.execute(statement)) == 1
             db_session.commit()
+        return committed
+
+    def pending_conversation_ids(self) -> list[str]:
+        """Read the durable backlog in a stable order without probing history."""
+        document = SessionSearchDocumentRow
+        statement = (
+            sa.select(SessionRow.id)
+            .outerjoin(document, sa.and_(
+                document.session_id == SessionRow.id,
+                document.user_id == SessionRow.user_id,
+            ))
+            .where(
+                SessionRow.user_id != "",
+                ~sa.exists().where(ScheduledSessionRow.session_id == SessionRow.id),
+                ~sa.exists().where(AgentBoardSession.session_id == SessionRow.id),
+                sa.or_(
+                    document.session_id.is_(None),
+                    document.history_signature == "",
+                    document.history_signature.startswith(HISTORY_DIRTY_PREFIX),
+                ),
+            )
+            .order_by(SessionRow.id)
+        )
+        with self._sessionmaker() as db_session:
+            return list(db_session.scalars(statement))
 
     def index_history(
         self, session_id: str, *, history=None  # noqa: ANN001
@@ -442,7 +487,7 @@ class SessionSearchIndex:
             or not session.user_id
             or not self.session_allowed(session_id)
         ):
-            self.delete_session(session_id)
+            self._delete_file_projection(session_id)
             return False
         root = self._accessible_workspace_root(session_id)
         if root is None:
@@ -543,7 +588,7 @@ class SessionSearchIndex:
             or not session.user_id
             or not self.session_allowed(session_id)
         ):
-            self.delete_session(session_id)
+            self._delete_file_projection(session_id)
             return None
         token = token or uuid.uuid4().hex
         marker = f"{FILE_INDEX_PENDING_PREFIX}{token}"
@@ -604,11 +649,6 @@ class SessionSearchIndex:
         with self._sessionmaker() as db_session:
             for offset in range(0, len(invalid), dml_chunk_size):
                 invalid_chunk = invalid[offset : offset + dml_chunk_size]
-                db_session.execute(
-                    sa.delete(SessionSearchDocumentRow).where(
-                        SessionSearchDocumentRow.session_id.in_(invalid_chunk)
-                    )
-                )
                 db_session.execute(
                     sa.delete(SessionSearchFileRow).where(
                         SessionSearchFileRow.session_id.in_(invalid_chunk)
@@ -672,23 +712,28 @@ class SessionSearchIndex:
         return changed
 
     def delete_session(self, session_id: str) -> None:
-        with self._sessionmaker() as db_session:
+        with self._sessionmaker.begin() as db_session:
             db_session.execute(
                 sa.delete(SessionSearchDocumentRow).where(
                     SessionSearchDocumentRow.session_id == session_id
                 )
             )
-            db_session.execute(
-                sa.delete(SessionSearchFileRow).where(
-                    SessionSearchFileRow.session_id == session_id
-                )
+            self._delete_file_rows(db_session, session_id)
+
+    def _delete_file_projection(self, session_id: str) -> None:
+        with self._sessionmaker.begin() as db_session:
+            self._delete_file_rows(db_session, session_id)
+
+    @staticmethod
+    def _delete_file_rows(db_session: sa.orm.Session, session_id: str) -> None:
+        db_session.execute(
+            sa.delete(SessionSearchFileRow).where(SessionSearchFileRow.session_id == session_id)
+        )
+        db_session.execute(
+            sa.delete(SessionSearchFileIndexRow).where(
+                SessionSearchFileIndexRow.session_id == session_id
             )
-            db_session.execute(
-                sa.delete(SessionSearchFileIndexRow).where(
-                    SessionSearchFileIndexRow.session_id == session_id
-                )
-            )
-            db_session.commit()
+        )
 
     def _accessible_workspace_root(self, session_id: str) -> Path | None:
         """Return the workspace root this host can reconcile, or None.
@@ -799,27 +844,50 @@ class SessionSearchIndex:
                 and self._has_accessible_workspace(str(row[0]))
             ]
 
-    def _stale_session_ids(self, *, user_id: str | None = None) -> list[str]:
+    def _stale_session_ids(
+        self, *, user_id: str | None = None, reconcile: bool = False,
+    ) -> list[str]:
         document = SessionSearchDocumentRow
-        statement = sa.select(SessionRow.id, document.history_signature).outerjoin(
-            document, document.session_id == SessionRow.id
-        )
-        conditions = [SessionRow.user_id.is_not(None)]
+        statement = sa.select(
+            SessionRow.id, document.history_signature, document.indexed_at,
+        ).outerjoin(document, sa.and_(
+            document.session_id == SessionRow.id,
+            document.user_id == SessionRow.user_id,
+        ))
+        conditions = [SessionRow.user_id != ""]
         if user_id is not None:
             conditions.append(SessionRow.user_id == user_id)
-        statement = statement.where(*conditions).order_by(SessionRow.updated_at.desc())
+        statement = statement.where(*conditions).order_by(SessionRow.id)
         with self._sessionmaker() as db_session:
             rows = db_session.execute(statement).all()
         stale: list[str] = []
-        for session_id_value, indexed_signature in rows:
-            session_id = str(session_id_value)
+        for session_id, signature, indexed_at in rows:
             if not self.session_allowed(session_id):
                 continue
-            if indexed_signature is None or not _history_signature_matches(
-                self._history_path(session_id), str(indexed_signature)
-            ):
+            if not signature or signature.startswith(HISTORY_DIRTY_PREFIX):
                 stale.append(session_id)
+                continue
+            if _history_signature_matches(self._history_path(session_id), signature):
+                continue
+            if reconcile:
+                # Only fence the legacy snapshot we inspected. A live
+                # consumer or publisher may have updated it during the probe.
+                with self._sessionmaker.begin() as db_session:
+                    changed = db_session.execute(sa.update(document).where(
+                        document.session_id == session_id,
+                        document.history_signature == signature,
+                        document.indexed_at == indexed_at,
+                    ).values(
+                        history_signature=HISTORY_DIRTY_PREFIX + uuid.uuid4().hex,
+                        body="", indexed_at="",
+                    ))
+                    if db.rowcount(changed) != 1:
+                        continue
+            stale.append(session_id)
         return stale
+
+    def reconcile_conversation_ids(self) -> list[str]:
+        return self._stale_session_ids(reconcile=True)
 
     def has_stale_session_for_user(self, user_id: str) -> bool:
         return bool(self._stale_session_ids(user_id=user_id))

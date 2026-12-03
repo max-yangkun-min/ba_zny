@@ -1029,18 +1029,39 @@ func Run(args []string) error {
 	browserHandler := newSessionBrowser()
 	configureSessionBrowser(browserHandler, database, driver == sessions.PostgreSQL, publicConfigHandler, runnerQuery)
 	sessionReader := sessions.NewReader(database, driver)
-	refreshSearch := func(ctx context.Context, ids []string) {
-		ctx, cancel := context.WithTimeout(ctx, time.Second)
-		defer cancel()
-		var result struct{}
-		if err := runnerQuery.SessionMaintenance(ctx, map[string]any{
-			"operation": "search-refresh", "session_ids": ids,
-		}, &result); err != nil {
-			log.Printf("request search index refresh: %v", err)
+	// Search only signals the durable backlog. Coalesce wake-ups and keep
+	// the service call off the request path; the worker also polls the DB.
+	searchRefresh := make(chan struct{}, 1)
+	refreshSearch := func() {
+		select {
+		case searchRefresh <- struct{}{}:
+		default:
 		}
 	}
 	sessionReader.SetSearchRefresh(refreshSearch)
 	sessionHandler.reader.SetSearchRefresh(refreshSearch)
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				select {
+				case <-searchRefresh:
+					wakeCtx, cancel := context.WithTimeout(ctx, time.Second)
+					var result struct{}
+					err := runnerQuery.SessionMaintenance(wakeCtx, map[string]any{"operation": "search-refresh"}, &result)
+					cancel()
+					if err != nil && ctx.Err() == nil {
+						log.Printf("wake search index worker: %v", err)
+					}
+				default:
+				}
+			}
+		}
+	}()
 	portProxy := NewSandboxPortProxy(
 		authClient, database,
 		sandboxports.NewStore(database, driver == sessions.PostgreSQL), oauthConfig.Config)
