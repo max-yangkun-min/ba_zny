@@ -1025,13 +1025,13 @@ export class SessionsResource {
     })
   }
 
-  async getSessionTurnCommands(sessionId: string): Promise<HistoricalCommand[]> {
-    const commands = await this.client.json<Array<{
+  async getSessionTurnCommands(sessionId: string, init?: RequestInit): Promise<HistoricalCommand[]> {
+    const commands = await this.client.jsonFromInit<Array<{
       delivery_id: string
       tool_call_id?: string | null
       action: string
       payload?: unknown
-    }>>("GET", `/api/sessions/${encodeURIComponent(sessionId)}/turn-commands`)
+    }>>(`/api/sessions/${encodeURIComponent(sessionId)}/turn-commands`, { ...init, method: "GET" })
     return commands.map((command) => ({
       deliveryId: command.delivery_id,
       toolCallId: command.tool_call_id ?? undefined,

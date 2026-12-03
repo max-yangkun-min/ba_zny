@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest"
 import type { PlanDocument } from "../src/schemas/plan"
 import type { TurnProjection } from "../src/schemas/projection"
 import type { HistoricalCommand, SessionTurnsPage } from "../src/resources/sessions"
+import { BladeApiError } from "../src/rest"
 import { AgentSession, type SessionRuntime } from "../src/session/agent-session"
 import { prependOlder, replaceWindow } from "../src/session/history-page"
 import { makeTurn, textBlock } from "./factories"
@@ -50,6 +51,16 @@ const historicalCommands = (withToolCallId = true) => [
     payload: { id: 1 },
   },
 ]
+
+function deferredCommands() {
+  let resolve!: (commands: HistoricalCommand[]) => void
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<HistoricalCommand[]>((onResolve, onReject) => {
+    resolve = onResolve
+    reject = onReject
+  })
+  return { promise, resolve, reject }
+}
 
 function runtime(
   fetchTurnsPage: SessionRuntime["fetchTurnsPage"],
@@ -1044,12 +1055,16 @@ describe("AgentSession projected paging", () => {
     await vi.waitFor(() => expect(received).toEqual(["historical", "replayed"]))
   })
 
-  it("retries failed command history without reconnect and preserves buffered order", async () => {
+  it.each([
+    ["old BA 404", new BladeApiError(new Response(null, { status: 404 }))],
+    ["network failure", new TypeError("Failed to fetch")],
+  ])("backs off on %s and preserves buffered order", async (_scenario, error) => {
     vi.useFakeTimers()
     const dependencies = runtime(async () => projectedPage([]))
     dependencies.fetchCommands = vi
       .fn<SessionRuntime["fetchCommands"]>()
-      .mockRejectedValueOnce(new Error("temporary command log failure"))
+      .mockRejectedValueOnce(error)
+      .mockRejectedValueOnce(error)
       .mockResolvedValueOnce([
         {
           deliveryId: "historical-command",
@@ -1076,8 +1091,15 @@ describe("AgentSession projected paging", () => {
       ])
       expect(received).toEqual([])
 
-      await vi.advanceTimersByTimeAsync(1_000)
+      await vi.advanceTimersByTimeAsync(999)
+      expect(dependencies.fetchCommands).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(1)
       expect(dependencies.fetchCommands).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1_999)
+      expect(dependencies.fetchCommands).toHaveBeenCalledTimes(2)
+      expect(received).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(dependencies.fetchCommands).toHaveBeenCalledTimes(3)
       expect(received).toEqual(["historical", "live"])
     } finally {
       session.dispose()
@@ -1150,29 +1172,99 @@ describe("AgentSession projected paging", () => {
     await vi.waitFor(() => expect(received).toEqual(["historical", "live"]))
   })
 
-  it("does not start a queued command restore after dispose", async () => {
-    let resolveBootstrapCommands!: (commands: HistoricalCommand[]) => void
+  it.each(["late success", "abort rejection"] as const)(
+    "starts reconnect recovery without waiting for the aborted request (%s)",
+    async (outcome) => {
+      vi.useFakeTimers()
+      const old = deferredCommands()
+      const current = deferredCommands()
+      const dependencies = runtime(async () => projectedPage([]))
+      const fetchCommands = vi.fn<SessionRuntime["fetchCommands"]>()
+        .mockReturnValueOnce(old.promise)
+        .mockReturnValueOnce(current.promise)
+      dependencies.fetchCommands = fetchCommands
+      const session = new AgentSession("s1", dependencies, "connected")
+      const received: string[] = []
+      session.on("command", ({ action }) => received.push(action))
+
+      try {
+        await session._bootstrap()
+        const oldSignal = fetchCommands.mock.calls[0]![1]
+        const reconnect = session._rejoinAfterReconnect()
+        expect(oldSignal.aborted).toBe(true)
+        await reconnect
+        expect(fetchCommands).toHaveBeenCalledTimes(2)
+        expect(fetchCommands.mock.calls[1]![1].aborted).toBe(false)
+
+        session._handleTurnEvents([{
+          type: "loop:tool_bridge",
+          payload: { delivery_id: "live", bridge: { action: "live", payload: null } },
+        }])
+        if (outcome === "late success") {
+          old.resolve(historicalCommands())
+        } else {
+          old.reject(oldSignal.reason)
+        }
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(fetchCommands).toHaveBeenCalledTimes(2)
+        expect(received).toEqual([])
+
+        current.resolve([{ deliveryId: "current", action: "current", payload: null }])
+        await current.promise
+        expect(received).toEqual(["current", "live"])
+      } finally {
+        session.dispose()
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it("aborts the active recovery and ignores a late response on dispose", async () => {
+    const old = deferredCommands()
     const dependencies = runtime(async () => projectedPage([]))
-    dependencies.fetchCommands = vi
-      .fn<SessionRuntime["fetchCommands"]>()
-      .mockImplementationOnce(
-        () =>
-          new Promise<HistoricalCommand[]>((resolve) => {
-            resolveBootstrapCommands = resolve
-          }),
-      )
-      .mockResolvedValueOnce([])
+    const fetchCommands = vi.fn<SessionRuntime["fetchCommands"]>().mockReturnValue(old.promise)
+    dependencies.fetchCommands = fetchCommands
     const session = new AgentSession("s1", dependencies, "connected")
+    const handler = vi.fn()
+    session.onCommand("map.add", handler)
 
     await session._bootstrap()
-    await vi.waitFor(() => expect(dependencies.fetchCommands).toHaveBeenCalledOnce())
-    await session._rejoinAfterReconnect()
+    const signal = fetchCommands.mock.calls[0]![1]
     session.dispose()
-    resolveBootstrapCommands([])
-    await Promise.resolve()
-    await Promise.resolve()
+    expect(signal.aborted).toBe(true)
+    old.resolve(historicalCommands())
+    await old.promise
+    expect(fetchCommands).toHaveBeenCalledOnce()
+    expect(handler).not.toHaveBeenCalled()
+  })
 
-    expect(dependencies.fetchCommands).toHaveBeenCalledOnce()
+  it.each(["reconnect", "dispose"] as const)("stops historical delivery when a command handler calls %s", async (action) => {
+    const dependencies = runtime(async () => projectedPage([]))
+    const commands = historicalCommands()
+    const recovered = deferredCommands()
+    const fetchCommands = vi.fn<SessionRuntime["fetchCommands"]>()
+      .mockResolvedValueOnce(commands)
+      .mockReturnValueOnce(recovered.promise)
+    dependencies.fetchCommands = fetchCommands
+    const session = new AgentSession("s1", dependencies, "connected")
+    let reconnect: Promise<void> | undefined
+    const handler = vi.fn(() => {
+      if (handler.mock.calls.length !== 1) return
+      if (action === "dispose") session.dispose()
+      else reconnect = session._rejoinAfterReconnect()
+    })
+    session.onCommand("map.add", handler)
+
+    await session._bootstrap()
+    await reconnect
+    expect(handler).toHaveBeenCalledOnce()
+    expect(fetchCommands.mock.calls[0]![1].aborted).toBe(true)
+    if (action === "reconnect") {
+      recovered.resolve(commands)
+      await recovered.promise
+      expect(handler).toHaveBeenCalledTimes(2)
+    }
+    session.dispose()
   })
 
   it("moves the unflushed suffix behind a reconnect triggered by a command handler", async () => {
@@ -1198,7 +1290,13 @@ describe("AgentSession projected paging", () => {
     let reconnect: Promise<void> | null = null
     session.on("command", ({ action }) => {
       received.push(action)
-      if (action === "live-1") reconnect = session._rejoinAfterReconnect()
+      if (action === "live-1") {
+        reconnect = session._rejoinAfterReconnect()
+        session._handleTurnEvents([{
+          type: "loop:tool_bridge",
+          payload: { delivery_id: "live-3", bridge: { action: "live-3", payload: null } },
+        }])
+      }
     })
 
     await session._bootstrap()
@@ -1218,12 +1316,11 @@ describe("AgentSession projected paging", () => {
     await vi.waitFor(() => expect(dependencies.fetchCommands).toHaveBeenCalledTimes(2))
     expect(received).not.toContain("live-2")
     resolveReconnectCommands([
-      { deliveryId: "live-1", action: "live-1", payload: null },
-      { deliveryId: "live-2", action: "live-2", payload: null },
+      { deliveryId: "recovered", action: "recovered", payload: null },
     ])
 
     await reconnect
-    await vi.waitFor(() => expect(received).toEqual(["live-1", "live-2"]))
+    await vi.waitFor(() => expect(received).toEqual(["live-1", "recovered", "live-2", "live-3"]))
   })
 })
 

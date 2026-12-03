@@ -329,6 +329,36 @@ describe("状态订阅与 Hub 级事件", () => {
 })
 
 describe("Hub 配置", () => {
+  it("forwards the recovery signal to the authenticated turn-commands GET", async () => {
+    const command = { delivery_id: "historical", action: "map.add", payload: null }
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json([command]))
+      .mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true })
+      }))
+    const client = new BladeClient({ baseUrl: "https://blade.example", token: "token", fetchImpl })
+    const socket = new FakeSocket()
+    vi.spyOn(client, "socket").mockReturnValue(socket as unknown as ReturnType<BladeClient["socket"]>)
+    vi.spyOn(client.sessions, "getSessionTurnsPage").mockResolvedValue({
+      turns: [], nextBefore: null, currentMode: "executing",
+    })
+    vi.spyOn(client.sessions, "getSession").mockResolvedValue({} as Awaited<ReturnType<typeof client.sessions.getSession>>)
+
+    await expect(client.sessions.getSessionTurnCommands("s/1")).resolves.toEqual([
+      { deliveryId: "historical", action: "map.add", payload: null },
+    ])
+
+    const session = await client.hub.connect("s/1")
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+    const [url, init] = fetchImpl.mock.calls[1]!
+    expect(url).toBe("https://blade.example/api/sessions/s%2F1/turn-commands")
+    expect(init?.method).toBe("GET")
+    expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer token")
+    expect(init?.signal?.aborted).toBe(false)
+    session.dispose()
+    expect(init?.signal?.aborted).toBe(true)
+  })
+
   it("关掉历史指令恢复后进入会话不再请求指令", async () => {
     const socket = new FakeSocket()
     const { client, getSessionTurnCommands } = makeClient(socket)

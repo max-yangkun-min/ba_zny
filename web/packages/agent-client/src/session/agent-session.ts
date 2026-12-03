@@ -79,7 +79,7 @@ export interface SessionRuntime {
     init?: RequestInit,
   ): Promise<SessionTurnsPage>
   fetchTurnIndex(sessionId: string): Promise<SessionTurnIndex>
-  fetchCommands(sessionId: string): Promise<HistoricalCommand[]>
+  fetchCommands(sessionId: string, signal: AbortSignal): Promise<HistoricalCommand[]>
   fetchRunResult?(sessionId: string, runId: string): Promise<SessionRunResult | null>
   /**
    * 会话详情包含会话状态、回放状态、查看权限和运行时类型。`fresh` 为 true 时必须取最新值
@@ -376,8 +376,8 @@ export class AgentSession {
   private olderPending: Promise<void> | null = null
   private replaceInFlight = 0
   private replayQueue: Promise<unknown> = Promise.resolve()
-  private commandRestoreQueue: Promise<unknown> = Promise.resolve()
   private commandRecoveryGeneration = 0
+  private commandRecoveryAbort = new AbortController()
   private commandRestoreRetryAttempt = 0
   private commandRestoreRetryHandle: ReturnType<typeof globalThis.setTimeout> | null = null
   private bufferedCommandDeliveries: PendingCommandDelivery[] | null = null
@@ -1124,6 +1124,7 @@ export class AgentSession {
     this.emitter.clear()
     this.commands.clear()
     this.commandRecoveryGeneration += 1
+    this.commandRecoveryAbort.abort()
     this.commandRestoreRetryAttempt = 0
     this.bufferedCommandDeliveries = null
     if (this.commandRestoreRetryHandle !== null) {
@@ -1172,7 +1173,7 @@ export class AgentSession {
           await this.ensureJoined(reconnectLiveRevision)
         } finally {
           this.subscriptionReplaySource = null
-          this.scheduleHistoricalCommandRestore(commandRecoveryGeneration)
+          void this.scheduleHistoricalCommandRestore(commandRecoveryGeneration)
         }
         await Promise.all([
           this.refreshAuthoritativeHistory({
@@ -1207,7 +1208,7 @@ export class AgentSession {
       } finally {
         this.subscriptionReplaySource = null
       }
-      this.scheduleHistoricalCommandRestore(commandRecoveryGeneration)
+      void this.scheduleHistoricalCommandRestore(commandRecoveryGeneration)
       const stalePlanDetail = planRevisionAtDetail === this.planRevision && this.state.activePlan &&
         detail?.active_plan !== undefined && !samePlanSnapshot(this.state.activePlan, detail.active_plan)
       await Promise.all([
@@ -2156,56 +2157,49 @@ export class AgentSession {
   }
 
   private beginCommandRecovery(): number {
-    this.commandRecoveryGeneration += 1
+    const generation = ++this.commandRecoveryGeneration
+    const previousRecovery = this.commandRecoveryAbort
+    this.commandRecoveryAbort = new AbortController()
     this.commandRestoreRetryAttempt = 0
     this.bufferedCommandDeliveries ??= []
     if (this.commandRestoreRetryHandle !== null) {
       globalThis.clearTimeout(this.commandRestoreRetryHandle)
       this.commandRestoreRetryHandle = null
     }
-    return this.commandRecoveryGeneration
+    previousRecovery.abort()
+    return generation
   }
 
-  private scheduleHistoricalCommandRestore(generation: number): void {
-    const restore = async () => {
-      if (this.disposed || generation !== this.commandRecoveryGeneration) return
-      try {
-        const commands = await this.runtime.fetchCommands(this.sessionId)
-        if (this.disposed) return
-        for (const command of commands) {
-          if (this.disposed) return
-          this.deliverCommandNow({
-            deliveryKey: commandDeliveryKey(command.deliveryId),
-            action: command.action,
-            payload: command.payload,
-            toolCallId: command.toolCallId,
-          })
-        }
-        if (generation !== this.commandRecoveryGeneration) return
-        this.commandRestoreRetryAttempt = 0
-        this.flushBufferedCommands(generation)
-      } catch {
-        if (
-          !this.disposed &&
-          generation === this.commandRecoveryGeneration &&
-          this.commandRestoreRetryHandle === null
-        ) {
-          const retryDelay = Math.min(
-            COMMAND_RESTORE_RETRY_BASE_MS * 2 ** this.commandRestoreRetryAttempt,
-            COMMAND_RESTORE_RETRY_MAX_MS,
-          )
-          this.commandRestoreRetryAttempt += 1
-          this.commandRestoreRetryHandle = globalThis.setTimeout(() => {
-            this.commandRestoreRetryHandle = null
-            if (!this.disposed && generation === this.commandRecoveryGeneration) {
-              this.scheduleHistoricalCommandRestore(generation)
-            }
-          }, retryDelay)
-        }
+  private async scheduleHistoricalCommandRestore(generation: number): Promise<void> {
+    const isCurrent = () => !this.disposed && generation === this.commandRecoveryGeneration
+    if (!isCurrent()) return
+    try {
+      const commands = await this.runtime.fetchCommands(this.sessionId, this.commandRecoveryAbort.signal)
+      if (!isCurrent()) return
+      for (const command of commands) {
+        if (!isCurrent()) return
+        this.deliverCommandNow({
+          deliveryKey: commandDeliveryKey(command.deliveryId),
+          action: command.action,
+          payload: command.payload,
+          toolCallId: command.toolCallId,
+        })
       }
+      if (!isCurrent()) return
+      this.commandRestoreRetryAttempt = 0
+      this.flushBufferedCommands(generation)
+    } catch {
+      if (!isCurrent() || this.commandRestoreRetryHandle !== null) return
+      const retryDelay = Math.min(
+        COMMAND_RESTORE_RETRY_BASE_MS * 2 ** this.commandRestoreRetryAttempt,
+        COMMAND_RESTORE_RETRY_MAX_MS,
+      )
+      this.commandRestoreRetryAttempt += 1
+      this.commandRestoreRetryHandle = globalThis.setTimeout(() => {
+        this.commandRestoreRetryHandle = null
+        void this.scheduleHistoricalCommandRestore(generation)
+      }, retryDelay)
     }
-    const run = this.commandRestoreQueue.then(restore)
-    this.commandRestoreQueue = run.catch(() => undefined)
   }
 
   private flushBufferedCommands(generation: number): void {
