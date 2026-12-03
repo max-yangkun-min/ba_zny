@@ -173,38 +173,54 @@ func (g *Gateway) deliver(r record) {
 		return
 	}
 	to, skip := stringsOf(r.To), stringsOf(r.Skip)
-	allowed := map[string]map[string]bool{}
-	unavailable := map[string]bool{}
-	for target := range to {
-		members, err := g.members(target)
-		if err != nil {
-			members = map[string]bool{}
-			unavailable[target] = true
-		}
-		allowed[target] = members
+	type candidate struct {
+		peer   *peer
+		direct bool
+		rooms  []string
 	}
+	type roomAccess struct {
+		members map[string]bool
+		err     error
+	}
+	var candidates []candidate
+	localRooms := make(map[string]roomAccess)
 	g.mu.RLock()
-	peers := make(map[string]*peer, len(g.peers))
 	for sid, p := range g.peers {
-		peers[sid] = p
-	}
-	g.mu.RUnlock()
-	for sid, p := range peers {
 		if skip[sid] {
 			continue
 		}
-		match := r.To == nil || to[sid]
-		if !match {
-			for _, room := range p.rooms() {
-				name := string(room)
-				if unavailable[name] {
-					p.close()
-				}
-				if to[name] && (allowed[name] == nil || allowed[name][p.user]) {
-					match = true
-					break
+		c := candidate{peer: p, direct: r.To == nil || to[sid]}
+		if len(to) != 0 {
+			rooms := p.rooms()
+			for _, room := range rooms {
+				if room != sid && to[room] {
+					c.rooms = append(c.rooms, room)
+					localRooms[room] = roomAccess{}
 				}
 			}
+		}
+		if c.direct || len(c.rooms) != 0 {
+			candidates = append(candidates, c)
+		}
+	}
+	g.mu.RUnlock()
+
+	// Keep access checks in relay order and only query rooms with local recipients.
+	for room := range localRooms {
+		members, err := g.members(room)
+		localRooms[room] = roomAccess{members: members, err: err}
+	}
+	for _, c := range candidates {
+		p := c.peer
+		match := c.direct
+		for _, room := range c.rooms {
+			access := localRooms[room]
+			if access.err != nil {
+				p.close()
+				match = false
+				break
+			}
+			match = match || access.members == nil || access.members[p.user]
 		}
 		if !match {
 			continue

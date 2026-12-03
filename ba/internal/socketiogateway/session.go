@@ -41,22 +41,22 @@ func splitRunnerEvents(events []map[string]any) [][]map[string]any {
 		return [][]map[string]any{events}
 	}
 	frames := make([][]map[string]any, 0, 1)
-	current := make([]map[string]any, 0, len(events))
+	start := 0
 	size := 0
-	for _, event := range events {
+	for i, event := range events {
 		encoded, err := json.Marshal(event)
 		if err != nil {
 			return [][]map[string]any{events}
 		}
-		if len(current) > 0 && size+len(encoded) > maxRunnerMessageBytes {
-			frames = append(frames, current)
-			current = make([]map[string]any, 0, len(events))
+		if i > start && size+len(encoded) > maxRunnerMessageBytes {
+			// Frames are read-only views used to encode the existing event batch.
+			frames = append(frames, events[start:i:i])
+			start = i
 			size = 0
 		}
-		current = append(current, event)
 		size += len(encoded)
 	}
-	return append(frames, current)
+	return append(frames, events[start:len(events):len(events)])
 }
 
 func (g *Gateway) sendRunner(ctx context.Context, sid, id string, events []map[string]any, replayed bool, delivered func(bool), access runnerstream.Access) error {
