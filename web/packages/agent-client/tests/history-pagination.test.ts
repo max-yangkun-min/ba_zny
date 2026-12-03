@@ -356,6 +356,34 @@ describe("AgentSession projected paging", () => {
     expect(fetch).toHaveBeenCalledTimes(2)
   })
 
+  it("reseeds batched increments from the paged and rewound history window", async () => {
+    const older = turn("older", 1)
+    const recent = turn("recent", 2)
+    let currentPage = projectedPage([recent], { nextBefore: "recent" })
+    const session = new AgentSession("batch-window", runtime(async (_id, query) =>
+      query?.before ? projectedPage([older]) : currentPage,
+    ), "connected")
+    await session._bootstrap()
+    const advance = (ids: string[]) => session._handleTurnEvents(ids.map((id) => ({
+      type: "llm:first_token:delivered", payload: { turn_id: id, first_token_delivery_ms: 12 },
+    })))
+    await session.loadOlderHistory()
+    advance(["recent", "older"])
+    expect(session.getState().turns.map(({ turn_id, first_token_delivery_ms }) =>
+      [turn_id, first_token_delivery_ms],
+    )).toEqual([["older", 12], ["recent", 12]])
+
+    currentPage = projectedPage([older, turn("replacement", 2)])
+    const revision = session.getState().historyRevision
+    session._handleRewind("checkpoint")
+    await vi.waitFor(() => expect(session.getState().historyRevision).toBe(revision + 1))
+    advance(["older", "recent", "replacement"])
+    expect(session.getState().turns.map(({ turn_id, first_token_delivery_ms }) =>
+      [turn_id, first_token_delivery_ms],
+    )).toEqual([["older", 12], ["replacement", 12]])
+    session.dispose()
+  })
+
   it("releases an older-page request when repair publishes a new cursor", async () => {
     type Page = SessionTurnsPage
     let resolveStaleOlder!: (page: Page) => void

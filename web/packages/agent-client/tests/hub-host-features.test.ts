@@ -2,10 +2,11 @@ import { getServerTime } from "../src/server-clock"
 import { describe, expect, it, vi } from "vitest"
 import { BladeClient } from "../src/blade-client"
 import type { TurnProjection } from "../src/schemas/projection"
+import type { RawEvent } from "../src/shared/projection"
 import type { SessionDetailSnapshot } from "../src/session/agent-session"
 import { SessionHub } from "../src/session/hub"
 import { createInitialSessionState, upsertTurn, withTurns } from "../src/session/state"
-import { makeTurn, textBlock } from "./factories"
+import { makeToolCall, makeTurn, textBlock } from "./factories"
 
 type AnyHandler = (...args: unknown[]) => void
 
@@ -437,6 +438,64 @@ describe("历史修订号", () => {
       events: [{ type: "loop:turn", payload: { loop_name: "root", turn: 1, turn_id: "t-live" } }],
     }, () => undefined)
     expect(sources).toEqual(["t-live:live"])
+  })
+
+  it("连续文本回合只提交一次，并按旧顺序跨越工具、计划和工作区事件", async () => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket).client)
+    const session = await hub.connect("batch")
+    const events: string[] = []
+    let plainCommits = 0
+    const turnIds = () => session.getState().turns.map((turn) => turn.turn_id)
+    session.subscribe(() => {
+      if (!events.length && turnIds().length) plainCommits += 1
+    })
+    session.on("turnUpdated", ({ turn, source }) => {
+      events.push(`turn:${turn.turn_id}:${source}`)
+      if (turn.turn_id === "plan") events.push(`plan:${session.getState().activePlan?.plan_id}`)
+    })
+    session.on("message", ({ turn }) => events.push(`message:${turn.turn_id}`))
+    session.on("toolCall", ({ toolCall }) => events.push(`call:${toolCall.id}`))
+    session.on("toolResult", ({ toolCall, source }) => events.push(`result:${toolCall.id}:${source}`))
+    session.on("modeChange", ({ mode }) => events.push(`mode:${mode}`))
+    session.on("taskListUpdated", () => events.push(`tasks:${turnIds().includes("discard-me")}`))
+    session.on("workspaceChanged", ({ paths }) =>
+      events.push(`workspace:${paths?.join(",") ?? ""}:${turnIds().includes("discard-me")}`),
+    )
+    const reply = (id: string): RawEvent[] => [
+      { type: "loop:turn", payload: { turn_id: id } },
+      { type: "llm:response:done", payload: { content: id } },
+    ]
+    const plan = makeTurn({ turn_id: "plan", sequence: 20, blocks: [
+      { type: "plan_update", content: { plan_id: "p", phase: "draft", revision: 1, title: "计划", nodes: [] } },
+      { type: "mode_change", content: { from: "executing", to: "planning" } },
+    ] })
+    socket.fire("turn:events", { session_id: "batch", replayed: true, events: [
+      ...reply("hello"), ...reply("discard-me"),
+      { type: "log:notification", payload: { event: { type: "task:updated", payload: { tasks: [] } } } },
+      { type: "turn:discard", payload: { turn_id: "discard-me" } },
+      { type: "workspace:changed", payload: { paths: ["file.txt"] } },
+      { type: "turn:snapshot", payload: { turn: plan } },
+      { type: "loop:turn", payload: { turn_id: "tools" } },
+      { type: "llm:response:done", payload: { tool_calls: [{ id: "check", function: { name: "Bash", arguments: "{}" } }] } },
+      { type: "tool:result:done", payload: { tool_call_id: "check", content: "OK" } },
+      ...reply("after-a"), ...reply("after-b"),
+    ] })
+    expect(plainCommits).toBe(1)
+    expect(events).toEqual([
+      "turn:hello:bootstrap_replay", "message:hello", "turn:discard-me:bootstrap_replay", "message:discard-me",
+      "tasks:true", "workspace::false", "workspace:file.txt:false",
+      "turn:plan:bootstrap_replay", "plan:p", "mode:planning", "message:plan",
+      "turn:tools:bootstrap_replay", "call:check", "result:check:bootstrap_replay", "message:tools",
+      "turn:after-a:bootstrap_replay", "message:after-a", "turn:after-b:bootstrap_replay", "message:after-b",
+    ])
+    const raw = makeTurn({ turn_id: "after-b", sequence: 100, blocks: [textBlock("raw final")],
+      tool_calls: [makeToolCall({ id: "raw", status: "done" })] })
+    socket.fire("turn:end", { ...raw, session_id: "batch" })
+    expect(turnIds()).toEqual(["hello", "plan", "tools", "after-a", "after-b"])
+    expect(session.getState().messages.at(-1)?.content).toBe("raw final")
+    expect(events.slice(-3)).toEqual(["turn:after-b:live", "call:raw", "result:raw:live"])
+    session.dispose()
   })
 })
 
