@@ -1,3 +1,7 @@
+import { useFactoryProjectActions } from "@/components/studio/app-dev/use-factory-project-actions"
+import { toFactoryProject } from "@/lib/factory-projects"
+import type { ProjectAction } from "@/components/studio/app-dev/ProjectActionsMenu"
+import type { SidebarProject } from "./sidebar/session-tree"
 import { cn } from "@/lib/utils"
 import { PortalContainerProvider } from "@blade-hq/ui/lib/overlay-container"
 import { useMediaQuery } from "@/hooks/use-media-query"
@@ -33,7 +37,13 @@ export function FactoryWorkspaceSidebar(props: FactoryWorkspaceSidebarProps) {
   const [isHoverPeeking, setIsHoverPeeking] = useState(false)
   const closeTimeoutRef = useRef<number | null>(null)
 
-  const [pinnedOnly, setPinnedOnly] = useState(false)
+  const [pinnedExpanded, setPinnedExpanded] = useState(true)
+  const [projectsExpanded, setProjectsExpanded] = useState(true)
+  const projectActions = useFactoryProjectActions(props.currentProject?.id)
+  const onProjectAction = (action: ProjectAction, project: SidebarProject) => {
+    const factoryProject = toFactoryProject(project)
+    if (factoryProject) projectActions.run(action, factoryProject)
+  }
   const [mainListExpandOverride, setMainListExpandOverride] = useState<Map<number, boolean>>(
     () => new Map(),
   )
@@ -43,8 +53,10 @@ export function FactoryWorkspaceSidebar(props: FactoryWorkspaceSidebarProps) {
   )
   const [draftsExpanded, setDraftsExpanded] = useState(true)
   const browseState: FactoryWorkspaceSidebarBrowseState = {
-    pinnedOnly,
-    setPinnedOnly,
+    pinnedExpanded,
+    projectsExpanded,
+    onTogglePinned: () => setPinnedExpanded((expanded) => !expanded),
+    onToggleProjects: () => setProjectsExpanded((expanded) => !expanded),
     mainListExpandOverride,
     setMainListExpandOverride,
     expandedSessionIds,
@@ -105,7 +117,7 @@ export function FactoryWorkspaceSidebar(props: FactoryWorkspaceSidebarProps) {
 
   // 真正的实例（第一个 FactoryWorkspaceSidebarImpl）不能跟着 canPeek 在
   // "直接返回它自己" 和 "包一层 div 再返回" 之间切换——那样 React 会把它当成
-  // 树上不同位置的不同组件，收起/展开一次就把 pinnedOnly、展开的项目/对话、
+  // 树上不同位置的不同组件，收起/展开一次就把分区、项目/对话的展开状态、
   // draftsExpanded 这些本地状态整个卸载重建掉。改成外层 div 和真实实例永远
   // 渲染，只有悬浮覆盖层（第二份实例）跟着 canPeek 有无。
   return (
@@ -116,7 +128,7 @@ export function FactoryWorkspaceSidebar(props: FactoryWorkspaceSidebarProps) {
       onMouseLeave={canPeek ? scheduleClose : undefined}
       onBlur={canPeek ? handleWrapperBlur : undefined}
     >
-      <FactoryWorkspaceSidebarImpl {...props} {...browseState} peekOverlayVisible={isHoverPeeking} />
+      <FactoryWorkspaceSidebarImpl {...props} {...browseState} onProjectAction={onProjectAction} peekOverlayVisible={isHoverPeeking} />
       {canPeek && (
         <div
           ref={setOverlayNode}
@@ -130,12 +142,14 @@ export function FactoryWorkspaceSidebar(props: FactoryWorkspaceSidebarProps) {
             <FactoryWorkspaceSidebarImpl
               {...props}
               {...browseState}
+              onProjectAction={onProjectAction}
               collapsed={false}
               isHoverPeekOverlay
             />
           </PortalContainerProvider>
         </div>
       )}
+      {projectActions.dialogs}
     </div>
   )
 }

@@ -1,4 +1,4 @@
-import { Check, ChevronRight, Download, Folder, FolderOpen, Loader2, Upload, X } from "lucide-react"
+import { Check, ChevronRight, Download, Folder, FolderOpen, Loader2, X } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 import { apiFetchResponse, getBaseUrl } from "@/agent"
 import { AGENT_BOARD_API } from "@/components/agent-board/api/base"
@@ -125,10 +125,10 @@ function DirTreeNode({
   )
 }
 
-async function previewImport(file: File): Promise<ImportPreview> {
+async function previewImport(file: File, signal: AbortSignal): Promise<ImportPreview> {
   const formData = new FormData()
   formData.append("file", file)
-  const resp = await apiFetchResponse(`${AGENT_BOARD_API}/projects/import/preview`, { method: "POST", body: formData })
+  const resp = await apiFetchResponse(`${AGENT_BOARD_API}/projects/import/preview`, { method: "POST", body: formData, signal })
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({ detail: "预览失败" }))
     throw new Error(err.detail ?? "预览失败")
@@ -437,16 +437,23 @@ function isProjectWorkspaceDir(preview: ImportPreview, dirName: string, index: n
   return dirName === projectPath.split("/").pop()
 }
 
-export function ImportProjectDialog({
+export function isProjectArchiveFilename(filename: string): boolean {
+  return /\.(?:tar\.gz|tgz)$/i.test(filename)
+}
+
+export function ProjectArchiveImport({
+  file,
   onClose,
   onImported,
+  onBusyChange,
 }: {
+  file: File
   onClose: () => void
   onImported: (projectId: number) => void | Promise<void>
+  onBusyChange: (busy: boolean) => void
 }) {
-  const [file, setFile] = useState<File | null>(null)
   const [preview, setPreview] = useState<ImportPreview | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [importing, setImporting] = useState(false)
   const [error, setError] = useState("")
   const [dirTargets, setDirTargets] = useState<Record<string, string>>({})
@@ -471,49 +478,64 @@ export function ImportProjectDialog({
     : []
 
   useEffect(() => {
-    const targets = Object.entries(dirTargets).filter(([, v]) => v.trim())
-    if (targets.length === 0) return
+    let active = true
     const timer = setTimeout(() => {
-      for (const [key, val] of targets) {
-        apiFetchResponse(`${AGENT_BOARD_API}/projects/check-path?path=${encodeURIComponent(`/root/${val}`)}`)
-          .then((r) => r.json())
-          .then((data: { exists: boolean }) =>
-            setExistsMap((prev) => (prev[key] === data.exists ? prev : { ...prev, [key]: data.exists })),
-          )
+      for (const [key, target] of Object.entries(dirTargets)) {
+        const folder = target.trim()
+        if (!folder) continue
+        apiFetchResponse(`${AGENT_BOARD_API}/projects/check-path?path=${encodeURIComponent(`/root/${folder}`)}`)
+          .then((response) => response.json())
+          .then((data: { exists: boolean }) => {
+            if (active) setExistsMap((previous) => ({ ...previous, [key]: data.exists }))
+          })
           .catch(() => {})
       }
     }, 300)
-    return () => clearTimeout(timer)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
   }, [dirTargets])
 
-  const handleFileSelect = useCallback(async (selectedFile: File) => {
-    setFile(selectedFile)
-    setError("")
-    setLoading(true)
-    try {
-      const prev = await previewImport(selectedFile)
-      setPreview(prev)
-      const initFolder = resolveImportProjectFolder(prev.original_dir_path, prev.project_name)
-      const defaults: Record<string, string> = { [PROJECT_FILES_KEY]: initFolder }
-      for (let i = 0; i < prev.workspace_dirs.length; i++) {
-        const dirName = prev.workspace_dirs[i]
-        if (isProjectWorkspaceDir(prev, dirName, i)) continue
-        const originalPath = prev.workspace_paths?.[i] ?? ""
-        defaults[dirName] = originalPath.startsWith("/root/") ? originalPath.slice(6) : dirName
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    onBusyChange(true)
+    const loadPreview = async () => {
+      try {
+        const nextPreview = await previewImport(file, signal)
+        if (signal.aborted) return
+        const defaults: Record<string, string> = {
+          [PROJECT_FILES_KEY]: resolveImportProjectFolder(nextPreview.original_dir_path, nextPreview.project_name),
+        }
+        for (const [index, dirName] of nextPreview.workspace_dirs.entries()) {
+          if (isProjectWorkspaceDir(nextPreview, dirName, index)) continue
+          const originalPath = nextPreview.workspace_paths?.[index] ?? ""
+          defaults[dirName] = originalPath.startsWith("/root/") ? originalPath.slice(6) : dirName
+        }
+        setPreview(nextPreview)
+        setDirTargets(defaults)
+      } catch (reason) {
+        if (!signal.aborted) setError(reason instanceof Error ? reason.message : "预览失败")
+      } finally {
+        if (!signal.aborted) {
+          setLoading(false)
+          onBusyChange(false)
+        }
       }
-      setDirTargets(defaults)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "预览失败")
-    } finally {
-      setLoading(false)
     }
-  }, [])
+    void Promise.resolve().then(() => {
+      if (!signal.aborted) return loadPreview()
+    })
+    return () => controller.abort()
+  }, [file, onBusyChange])
 
   const projectDirPath = dirTargets[PROJECT_FILES_KEY]?.trim() ?? ""
 
-  const handleImport = useCallback(async () => {
+  const handleImport = async () => {
     if (!file || !projectDirPath) return
     setImporting(true)
+    onBusyChange(true)
     setError("")
     const finalPath = `/root/${projectDirPath}`
     const wsMapping: Record<string, string> = {}
@@ -527,165 +549,134 @@ export function ImportProjectDialog({
       await onImported(result.project_id)
     } catch (e) {
       setError(e instanceof Error ? e.message : "导入失败")
+    } finally {
       setImporting(false)
+      onBusyChange(false)
     }
-  }, [file, projectDirPath, dirTargets, onImported])
+  }
+
+  const busy = loading || importing
 
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && !importing) onClose() }}>
-      <DialogContent
-        showCloseButton={false}
-        className="w-full max-w-[560px] p-8"
-        onEscapeKeyDown={(event) => event.preventDefault()}
-        onPointerDownOutside={(event) => event.preventDefault()}
-      >
-        <button
-          type="button"
-          onClick={onClose}
-          disabled={importing}
-          className="absolute right-5 top-5 grid h-9 w-9 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
-          aria-label="关闭"
-        >
-          <X size={18} />
-        </button>
-        <DialogTitle className="text-2xl font-semibold tracking-normal text-foreground">通过完整项目归档创建</DialogTitle>
-
-        {!preview ? (
-          <>
-            <div
-              className="mt-6"
-              onDragOver={(e) => {
-                e.preventDefault()
-                e.stopPropagation()
-              }}
-              onDrop={(e) => {
-                e.preventDefault()
-                e.stopPropagation()
-                const f = e.dataTransfer.files[0]
-                if (f && !loading) void handleFileSelect(f)
-              }}
-            >
-              <label className="flex cursor-pointer flex-col items-center gap-4 rounded-[12px] border-2 border-dashed border-border bg-muted/30 px-6 py-10 transition hover:border-primary">
-                <span className="grid h-14 w-14 place-items-center rounded-[12px] border border-border bg-card text-primary">
-                  <Upload size={28} />
+    <>
+      {loading && (
+        <output className="text-sm text-muted-foreground">正在读取文件…</output>
+      )}
+      {preview ? (
+        <div className="mt-6 grid gap-5">
+          <div className="rounded-[12px] border border-border bg-muted/30 p-5">
+            <p className="text-lg font-semibold text-foreground">{preview.project_name}</p>
+            {preview.description ? (
+              <p className="mt-1.5 text-base text-muted-foreground">{preview.description}</p>
+            ) : null}
+            <div className="mt-3 flex flex-wrap gap-2 text-sm">
+              {preview.include_sessions ? (
+                <span className="rounded-[8px] border border-[hsl(var(--swf-success)/0.3)] bg-[hsl(var(--swf-success-soft))] px-2.5 py-1 text-[hsl(var(--swf-success))]">
+                  {preview.session_count} 个会话
                 </span>
-                <span className="text-base text-muted-foreground">
-                  {loading ? "解析归档文件..." : "拖放或点击选择 .tar.gz 导出包"}
-                </span>
-                <input
-                  type="file"
-                  accept=".gz,.tgz,application/gzip,application/x-gzip,application/x-compressed-tar"
-                  className="hidden"
-                  disabled={loading}
-                  onChange={(e) => {
-                    const f = e.target.files?.[0]
-                    if (f) void handleFileSelect(f)
-                  }}
-                />
-              </label>
-              {error ? <p className="mt-3 text-sm text-destructive">{error}</p> : null}
+              ) : null}
+              <span className="rounded-[8px] border border-border bg-card px-2.5 py-1 text-muted-foreground">
+                {preview.task_count} 个任务
+              </span>
             </div>
-            <div className="mt-7 flex justify-end">
-              <button
-                type="button"
-                onClick={onClose}
-                className="h-11 rounded-[8px] border border-border px-5 text-base font-medium text-muted-foreground hover:bg-accent"
-              >
-                取消
-              </button>
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="mt-6 grid gap-5">
-              <div className="rounded-[12px] border border-border bg-muted/30 p-5">
-                <p className="text-lg font-semibold text-foreground">{preview.project_name}</p>
-                {preview.description ? (
-                  <p className="mt-1.5 text-base text-muted-foreground">{preview.description}</p>
-                ) : null}
-                <div className="mt-3 flex flex-wrap gap-2 text-sm">
-                  {preview.include_sessions ? (
-                    <span className="rounded-[8px] border border-[hsl(var(--swf-success)/0.3)] bg-[hsl(var(--swf-success-soft))] px-2.5 py-1 text-[hsl(var(--swf-success))]">
-                      {preview.session_count} 个会话
-                    </span>
-                  ) : null}
-                  <span className="rounded-[8px] border border-border bg-card px-2.5 py-1 text-muted-foreground">
-                    {preview.task_count} 个任务
-                  </span>
-                </div>
-              </div>
+          </div>
 
-              <div className="grid gap-2.5">
-                <span className="text-base font-medium text-foreground">项目包含文件目录</span>
-                <p className="text-sm text-muted-foreground">请确认每个文件目录的保存位置</p>
-                <div className="grid gap-2">
-                  {allDirEntries.map((entry) => {
-                    const exists = existsMap[entry.key] ?? false
-                    return (
-                      <div key={entry.key} className="rounded-[12px] border border-border bg-muted/30 px-4 py-3">
-                        <p className="mb-2 text-sm text-muted-foreground">
-                          原始路径：<span className="font-mono text-secondary-foreground">{entry.originalPath}</span>
-                          {entry.key === PROJECT_FILES_KEY ? (
-                            <span className="ml-2 rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">
-                              项目文件
-                            </span>
-                          ) : null}
-                        </p>
-                        <label className="grid gap-1">
-                          <span className="text-xs text-muted-foreground">保存到</span>
-                          <div
-                            className={`flex items-center gap-0 rounded-[8px] border bg-card px-3 text-sm ${
-                              exists
-                                ? "border-[hsl(var(--swf-warning)/0.3)] focus-within:border-[hsl(var(--swf-warning)/0.3)]"
-                                : "border-input focus-within:border-primary"
-                            }`}
-                          >
-                            <span className="shrink-0 text-muted-foreground">/root/</span>
-                            <input
-                              value={dirTargets[entry.key] ?? ""}
-                              onChange={(e) =>
-                                setDirTargets((prev) => ({ ...prev, [entry.key]: e.target.value }))
-                              }
-                              disabled={importing}
-                              className="min-h-9 min-w-0 flex-1 bg-transparent text-foreground outline-none"
-                              placeholder={entry.label}
-                            />
-                          </div>
-                          {exists ? (
-                            <p className="text-xs text-[hsl(var(--swf-warning))]">该目录已存在，导入将合并到现有内容中</p>
-                          ) : null}
-                        </label>
+          <div className="grid gap-2.5">
+            <span className="text-base font-medium text-foreground">项目包含文件目录</span>
+            <p className="text-sm text-muted-foreground">请确认每个文件目录的保存位置</p>
+            <div className="grid gap-2">
+              {allDirEntries.map((entry) => {
+                const exists = existsMap[entry.key] ?? false
+                return (
+                  <div key={entry.key} className="rounded-[12px] border border-border bg-muted/30 px-4 py-3">
+                    <p className="mb-2 text-sm text-muted-foreground">
+                      原始路径：<span className="font-mono text-secondary-foreground">{entry.originalPath}</span>
+                      {entry.key === PROJECT_FILES_KEY ? (
+                        <span className="ml-2 rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">
+                          项目文件
+                        </span>
+                      ) : null}
+                    </p>
+                    <label className="grid gap-1">
+                      <span className="text-xs text-muted-foreground">保存到</span>
+                      <div
+                        className={`flex items-center gap-0 rounded-[8px] border bg-card px-3 text-sm ${
+                          exists
+                            ? "border-[hsl(var(--swf-warning)/0.3)] focus-within:border-[hsl(var(--swf-warning)/0.3)]"
+                            : "border-input focus-within:border-primary"
+                        }`}
+                      >
+                        <span className="shrink-0 text-muted-foreground">/root/</span>
+                        <input
+                          value={dirTargets[entry.key] ?? ""}
+                          onChange={(event) => {
+                            const target = event.target.value
+                            setDirTargets((prev) => ({ ...prev, [entry.key]: target }))
+                            setExistsMap((prev) => ({ ...prev, [entry.key]: false }))
+                          }}
+                          disabled={importing}
+                          className="min-h-9 min-w-0 flex-1 bg-transparent text-foreground outline-none"
+                          placeholder={entry.label}
+                        />
                       </div>
-                    )
-                  })}
-                </div>
-              </div>
-
-              {error ? <p className="text-sm text-destructive">{error}</p> : null}
+                      {exists ? (
+                        <p className="text-xs text-[hsl(var(--swf-warning))]">该目录已存在，导入将合并到现有内容中</p>
+                      ) : null}
+                    </label>
+                  </div>
+                )
+              })}
             </div>
+          </div>
+        </div>
+      ) : null}
+      {error ? <p className="mt-3 text-sm text-destructive">{error}</p> : null}
+      <ProjectImportFooter
+        busy={busy}
+        submitting={importing}
+        disabled={!preview || !projectDirPath}
+        label="确认导入"
+        onClose={onClose}
+        onSubmit={() => void handleImport()}
+      />
+    </>
+  )
+}
 
-            <div className="mt-7 flex justify-end gap-3">
-              <button
-                type="button"
-                onClick={onClose}
-                disabled={importing}
-                className="h-11 rounded-[8px] border border-border px-5 text-base font-medium text-muted-foreground hover:bg-accent disabled:opacity-50"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={importing || !projectDirPath}
-                onClick={handleImport}
-                className="inline-flex h-11 items-center justify-center gap-2 rounded-[8px] bg-primary px-6 text-base font-semibold text-primary-foreground hover:bg-[hsl(var(--swf-primary-hover))] disabled:opacity-60"
-              >
-                {importing ? <Loader2 size={18} className="animate-spin" /> : <Upload size={18} />}
-                {importing ? "导入中..." : "确认导入"}
-              </button>
-            </div>
-          </>
-        )}
-      </DialogContent>
-    </Dialog>
+export function ProjectImportFooter({
+  busy,
+  submitting,
+  disabled,
+  label,
+  onClose,
+  onSubmit,
+}: {
+  busy: boolean
+  submitting: boolean
+  disabled: boolean
+  label: string
+  onClose: () => void
+  onSubmit: () => void
+}) {
+  return (
+    <div className="mt-6 flex justify-end gap-2">
+      <button
+        type="button"
+        className="rounded-[12px] border border-border px-4 py-2 text-sm font-semibold text-muted-foreground hover:bg-accent"
+        onClick={onClose}
+        disabled={busy}
+      >
+        取消
+      </button>
+      <button
+        type="button"
+        className="inline-flex items-center gap-2 rounded-[12px] bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-50"
+        onClick={onSubmit}
+        disabled={busy || disabled}
+      >
+        {submitting ? <Loader2 className="animate-spin" size={16} /> : null}
+        {label}
+      </button>
+    </div>
   )
 }

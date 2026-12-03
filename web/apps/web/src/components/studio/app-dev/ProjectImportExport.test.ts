@@ -5,7 +5,7 @@ vi.mock("@/agent", () => ({
   getBaseUrl: () => "https://backend.example",
 }))
 
-import { resolveExportDownloadUrl, resolveImportProjectFolder } from "./ProjectImportExport"
+import { isProjectArchiveFilename, resolveExportDownloadUrl, resolveImportProjectFolder } from "./ProjectImportExport"
 
 describe("resolveImportProjectFolder", () => {
   it("uses the archive's recorded project directory", () => {
@@ -22,5 +22,15 @@ describe("resolveExportDownloadUrl", () => {
     expect(resolveExportDownloadUrl("token/with space")).toBe(
       "https://backend.example/api/agent-board/projects/export/download/token%2Fwith%20space",
     )
+  })
+})
+
+describe("isProjectArchiveFilename", () => {
+  it.each(["项目.BASW.tar.gz", "项目.basw.TAR.GZ", "旧项目.tar.gz", "旧项目.TGZ"])("accepts %s for content preview", (filename) => {
+    expect(isProjectArchiveFilename(filename)).toBe(true)
+  })
+
+  it("rejects unrelated file types", () => {
+    expect(isProjectArchiveFilename("project.BASW.tar.gz.zip")).toBe(false)
   })
 })

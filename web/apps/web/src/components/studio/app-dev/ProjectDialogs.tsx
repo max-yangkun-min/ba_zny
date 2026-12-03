@@ -5,7 +5,7 @@ import { queryKeys } from "@/lib/query-keys"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@blade-hq/ui/components/collapsible"
 import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import { useQuery } from "@tanstack/react-query"
-import { ArrowUpRight, ChevronRight, Download, Loader2, MessageSquare, Pencil, Trash2, X } from "lucide-react"
+import { ArrowUpRight, ChevronRight, Download, Loader2, MessageSquare, Pencil, X } from "lucide-react"
 import { type FormEvent, type ReactNode, useState } from "react"
 import { ExportProjectDialog } from "./ProjectImportExport"
 
@@ -88,60 +88,6 @@ export function EditProjectDialog({
           </button>
         </div>
       </form>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-export function DeleteProjectDialog({
-  project,
-  isPending,
-  onClose,
-  onConfirm,
-}: {
-  project: FactoryProject
-  isPending: boolean
-  onClose: () => void
-  onConfirm: () => void
-}) {
-  return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
-      <DialogContent showCloseButton={false} className="w-full max-w-[500px] p-8">
-        <button
-          type="button"
-          onClick={onClose}
-          className="absolute right-5 top-5 grid h-9 w-9 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-accent-foreground"
-          aria-label="关闭"
-        >
-          <X size={18} />
-        </button>
-        <DialogTitle className="text-2xl font-semibold tracking-normal text-foreground">删除项目</DialogTitle>
-        <p className="mt-4 text-base leading-7 text-muted-foreground">
-          删除后会移除「{project.name}」的项目记录、会话和看板任务。
-          工作目录中的文件会原样保留。
-        </p>
-        <div className="mt-5 rounded-[12px] border border-[hsl(var(--swf-success)/0.3)] bg-[hsl(var(--swf-success-soft))] p-4 text-sm leading-6 text-[hsl(var(--swf-success))]">
-          保留工作目录：<span className="font-mono">{project.workspace_path}</span>
-        </div>
-
-        <div className="mt-7 flex justify-end gap-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-11 rounded-[8px] border border-border px-5 text-base font-medium text-muted-foreground hover:bg-accent"
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            disabled={isPending}
-            onClick={onConfirm}
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-[8px] bg-[hsl(var(--swf-danger))] px-6 text-base font-semibold text-[hsl(var(--swf-on-semantic))] transition-colors duration-[120ms] ease-out hover:bg-[hsl(var(--swf-danger)/0.85)] disabled:opacity-60"
-          >
-            {isPending ? <Loader2 size={18} className="animate-spin" /> : <Trash2 size={18} />}
-            删除项目
-          </button>
-        </div>
       </DialogContent>
     </Dialog>
   )

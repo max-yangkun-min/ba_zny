@@ -9,7 +9,7 @@ import {
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { PanelLeft } from "lucide-react"
 import { type ReactNode, useEffect, useState } from "react"
-import { useLocation } from "wouter"
+import { useLocation, useSearch } from "wouter"
 
 export function SoftwareFactoryLayout({
   drafts,
@@ -30,6 +30,7 @@ export function SoftwareFactoryLayout({
 }) {
   const { softwareFactoryTitle } = useAgentAppearance()
   const [location] = useLocation()
+  const route = [location, useSearch()].join("?")
   const isMobile = useMediaQuery("(max-width: 1024px)")
   const [sidebarVisible, setSidebarVisible] = useState(
     () => typeof window === "undefined" || !window.matchMedia("(max-width: 900px)").matches,
@@ -37,8 +38,8 @@ export function SoftwareFactoryLayout({
   const [mobileSessionLoading, setMobileSessionLoading] = useState(false)
 
   useEffect(() => {
-    if (isMobile && location) setSidebarVisible(false)
-  }, [isMobile, location])
+    if (isMobile && route.startsWith("/")) setSidebarVisible(false)
+  }, [isMobile, route])
 
   const openOnMobile = (open: () => void) => {
     startMobileFactoryNavigation(

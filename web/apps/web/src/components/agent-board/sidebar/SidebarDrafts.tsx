@@ -2,7 +2,8 @@ import { HoverRowActions } from "@/components/common/HoverRowActions"
 import { SessionBranchesButton } from "@/agent/components/session/SessionBranchesButton"
 import { IconButton } from "@/components/common/IconButton"
 import { cn } from "@/lib/utils"
-import { ChevronRight, MessageSquare, Trash2 } from "lucide-react"
+import { MessageSquare, Trash2 } from "lucide-react"
+import { SidebarSectionHeader } from "./SidebarSectionHeader"
 import type { SidebarSession } from "./session-tree"
 
 export function SidebarDrafts({
@@ -23,25 +24,13 @@ export function SidebarDrafts({
   onDeleteDraft: (draft: SidebarSession) => void
 }) {
   return (
-    <section aria-labelledby="factory-sidebar-drafts-heading" className="mb-3">
-      <button
-        type="button"
-        onClick={onToggleExpanded}
-        className="flex h-9 w-full items-center gap-3 pl-2.5 pr-0.5 text-left text-[13px] font-medium leading-[18px] tracking-[-0.09px] text-muted-foreground hover:text-foreground"
-        title={expanded ? "收起草稿" : "展开草稿"}
-        aria-expanded={expanded}
-      >
-        <span id="factory-sidebar-drafts-heading">草稿</span>
-        <span className="ml-auto tabular-nums">{drafts.length}</span>
-        <ChevronRight
-          size={14}
-          style={{
-            transitionDuration: "var(--motion-duration-fast)",
-            transitionTimingFunction: "var(--motion-ease-enter)",
-          }}
-          className={cn("ml-1 transition-transform", expanded && "rotate-90")}
-        />
-      </button>
+    <section aria-label="草稿" className="group/section mb-3">
+      <SidebarSectionHeader
+        label="草稿"
+        expanded={expanded}
+        onToggle={onToggleExpanded}
+        trailing={<span className="pr-2 tabular-nums">{drafts.length}</span>}
+      />
       <div className={cn("motion-reveal", expanded && "open")}>
         <div className="motion-reveal-inner" inert={!expanded || undefined}>
           <div className="max-h-48 overflow-y-auto">

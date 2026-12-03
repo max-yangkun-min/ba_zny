@@ -3,7 +3,6 @@ import {
   deleteSessionEverywhere,
   findCachedSession,
   getSocket,
-  invalidateSessionLists,
   useAuthStore,
   useSessionStore,
 } from "@/agent"
@@ -31,21 +30,19 @@ import {
   Loader2,
   MessageSquarePlus,
   PanelLeft,
-  Pin,
-  Plus,
+  House,
   Search,
 } from "lucide-react"
 import { useCallback, useEffect, useMemo, useReducer, useState } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
 import {
-  deleteProject,
   fetchFactoryDrafts,
   fetchProjectSessions,
-  ProjectDeleteError,
 } from "../api/projects"
 import { SidebarAction } from "./SidebarAction"
-import { DeleteDraftDialog, DeleteProjectDialog } from "./SidebarDeleteDialogs"
+import type { ProjectAction } from "@/components/studio/app-dev/ProjectActionsMenu"
+import { DeleteDraftDialog } from "./SidebarDeleteDialogs"
 import { SidebarDrafts } from "./SidebarDrafts"
 import { SidebarHistoryPopover } from "./SidebarHistoryPopover"
 import { SidebarProjectList } from "./SidebarProjectList"
@@ -56,7 +53,6 @@ import {
   buildFactorySessionTree,
   type FactorySessionTree,
   factorySessionAncestors,
-  isFactoryProjectQuery,
   type SidebarProject,
   type SidebarSession,
   sessionIsVisible,
@@ -83,8 +79,10 @@ export interface FactoryWorkspaceSidebarProps {
 }
 
 export interface FactoryWorkspaceSidebarBrowseState {
-  pinnedOnly: boolean
-  setPinnedOnly: (updater: boolean | ((current: boolean) => boolean)) => void
+  pinnedExpanded: boolean
+  projectsExpanded: boolean
+  onTogglePinned: () => void
+  onToggleProjects: () => void
   mainListExpandOverride: Map<number, boolean>
   setMainListExpandOverride: (
     updater: Map<number, boolean> | ((current: Map<number, boolean>) => Map<number, boolean>),
@@ -100,7 +98,9 @@ export interface FactoryWorkspaceSidebarBrowseState {
 }
 
 export type FactoryWorkspaceSidebarImplProps = FactoryWorkspaceSidebarProps &
-  FactoryWorkspaceSidebarBrowseState
+  FactoryWorkspaceSidebarBrowseState & {
+    onProjectAction: (action: ProjectAction, project: SidebarProject) => void
+  }
 
 function toggleInSet<T>(current: Set<T>, value: T) {
   const next = new Set(current)
@@ -125,8 +125,11 @@ export function FactoryWorkspaceSidebarImpl({
   onRemoveSession,
   isHoverPeekOverlay = false,
   peekOverlayVisible = false,
-  pinnedOnly,
-  setPinnedOnly,
+  pinnedExpanded,
+  projectsExpanded,
+  onTogglePinned,
+  onToggleProjects,
+  onProjectAction,
   mainListExpandOverride,
   setMainListExpandOverride,
   expandedSessionIds,
@@ -136,7 +139,12 @@ export function FactoryWorkspaceSidebarImpl({
   draftsExpanded,
   setDraftsExpanded,
 }: FactoryWorkspaceSidebarImplProps) {
-  const [, navigate] = useLocation()
+  const [location, navigate] = useLocation()
+  const showHomeLink =
+    location === "/projects/list" ||
+    location === "/projects/templates" ||
+    location.startsWith("/projects/templates/") ||
+    location.startsWith("/p/")
   const softwareFactoryScene = useConfiguredScene(SOFTWARE_FACTORY_SCENE)
   const queryClient = useQueryClient()
   const isMobile = useMediaQuery("(max-width: 1024px)")
@@ -175,7 +183,6 @@ export function FactoryWorkspaceSidebarImpl({
   const [sessionTitleDraft, setSessionTitleDraft] = useState("")
   const [sessionTitleSaving, setSessionTitleSaving] = useState(false)
   const [creatingProjectId, setCreatingProjectId] = useState<number | null>(null)
-  const [deletingProject, setDeletingProject] = useState<SidebarProject | null>(null)
   const [deletingDraft, setDeletingDraft] = useState<SidebarSession | null>(null)
 
   const projectsQuery = useQuery({
@@ -280,9 +287,7 @@ export function FactoryWorkspaceSidebarImpl({
     return intent || session.label || "未命名"
   }
 
-  const visibleProjects = (pinnedOnly ? projects.filter((project) => project.is_favorite) : projects)
-    .slice()
-    .sort((a, b) => (a.is_favorite === b.is_favorite ? 0 : a.is_favorite ? -1 : 1))
+  const visibleProjects = [...projects].sort((a, b) => (a.is_favorite === b.is_favorite ? 0 : a.is_favorite ? -1 : 1))
 
   const beginRenameSession = (projectId: number, session: SidebarSession) => {
     setEditingProjectId(projectId)
@@ -316,48 +321,6 @@ export function FactoryWorkspaceSidebarImpl({
       setCreatingProjectId(null)
     }
   }
-
-  const deleteProjectMutation = useMutation({
-    mutationFn: (project: SidebarProject) => deleteProject(project.id),
-    onSuccess: (_result, project) => {
-      setDeletingProject(null)
-      setCollapsedProjectIds((current) => {
-        const next = new Set(current)
-        next.delete(project.id)
-        return next
-      })
-      setMainListExpandOverride((current) => {
-        if (!current.has(project.id)) return current
-        const next = new Map(current)
-        next.delete(project.id)
-        return next
-      })
-      setShowAllSessionProjectIds((current) => {
-        const next = new Set(current)
-        next.delete(project.id)
-        return next
-      })
-      queryClient.setQueryData<SidebarProject[]>(queryKeys.agentBoard.projects, (current) =>
-        current?.filter((item) => item.id !== project.id),
-      )
-      queryClient.removeQueries({
-        predicate: (query) => isFactoryProjectQuery(query.queryKey, project.id),
-      })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.agentBoard.projects })
-      invalidateSessionLists()
-      if (currentProject?.id === project.id) {
-        clearActiveSession()
-        navigate("/projects")
-      }
-      toast.success("项目已删除")
-    },
-    onError: (error) => {
-      if (error instanceof ProjectDeleteError && error.status === 404) {
-        void queryClient.invalidateQueries({ queryKey: queryKeys.agentBoard.projects })
-      }
-      toast.error(error instanceof Error ? error.message : "项目删除失败，请重试")
-    },
-  })
 
   const deleteDraftMutation = useMutation({
     mutationFn: (draft: SidebarSession) =>
@@ -490,14 +453,19 @@ export function FactoryWorkspaceSidebarImpl({
               ) : null}
             </>
           ) : null}
+          {showHomeLink && (
+            <SidebarAction
+              collapsed={collapsed}
+              icon={<House size={18} />}
+              label="首页"
+              onClick={() => navigate("/projects")}
+            />
+          )}
           <SidebarAction
             collapsed={collapsed}
             icon={<FolderOpen size={18} />}
             label="项目"
-            onClick={() => {
-              setPinnedOnly(false)
-              navigate("/projects/list")
-            }}
+            onClick={() => navigate("/projects/list")}
             trailing={
               !collapsed &&
               serviceManagerUrl &&
@@ -520,32 +488,9 @@ export function FactoryWorkspaceSidebarImpl({
             label="模板"
             onClick={() => navigate("/projects/templates")}
           />
-          <SidebarAction
-            collapsed={collapsed}
-            active={pinnedOnly}
-            icon={<Pin size={18} />}
-            label="置顶"
-            onClick={() => setPinnedOnly((current) => !current)}
-          />
         </nav>
 
         <div className="my-3 border-t border-sidebar-border" />
-
-        {!collapsed ? (
-          <div className="flex h-9 items-center justify-between gap-3 pl-2.5 pr-0.5 text-[13px] font-medium leading-[18px] tracking-[-0.09px] text-muted-foreground">
-            <span id="factory-sidebar-projects-heading">
-              {pinnedOnly ? "置顶项目" : "项目"}
-            </span>
-            <button
-              type="button"
-              onClick={() => navigate("/projects")}
-              className="grid h-6 w-6 place-items-center rounded-[8px] hover:bg-sidebar-item-hover hover:text-foreground"
-              title="新建项目"
-            >
-              <Plus size={14} />
-            </button>
-          </div>
-        ) : null}
 
         {collapsed ? (
           <SidebarHistoryPopover
@@ -565,6 +510,11 @@ export function FactoryWorkspaceSidebarImpl({
           />
         ) : (
           <SidebarProjectList
+            pinnedExpanded={pinnedExpanded}
+            projectsExpanded={projectsExpanded}
+            onTogglePinned={onTogglePinned}
+            onToggleProjects={onToggleProjects}
+            onCreateProject={() => navigate("/projects")}
             projectsPending={projectsQuery.isPending}
             projectsError={projectsQuery.isError}
             visibleProjects={visibleProjects}
@@ -590,7 +540,7 @@ export function FactoryWorkspaceSidebarImpl({
               setShowAllSessionProjectIds((current) => toggleInSet(current, projectId))
             }
             onCreateConversation={(projectId) => void createConversationForProject(projectId)}
-            onDeleteProject={setDeletingProject}
+            onProjectAction={onProjectAction}
           />
         )}
 
@@ -619,15 +569,6 @@ export function FactoryWorkspaceSidebarImpl({
         onClose={() => setDeletingDraft(null)}
         onConfirm={() => {
           if (deletingDraft) deleteDraftMutation.mutate(deletingDraft)
-        }}
-      />
-
-      <DeleteProjectDialog
-        project={deletingProject}
-        pending={deleteProjectMutation.isPending}
-        onClose={() => setDeletingProject(null)}
-        onConfirm={() => {
-          if (deletingProject) deleteProjectMutation.mutate(deletingProject)
         }}
       />
 
