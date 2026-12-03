@@ -786,6 +786,7 @@ func Run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("load configuration: %w", err)
 	}
+	go warmRunnerMemory()
 	database, err := db.Open(ctx, db.Options{Workspace: configuration.Workspace, DatabaseURL: configuration.DatabaseURL})
 	if err != nil {
 		return fmt.Errorf("open database %s: %w", db.RedactURL(configuration.DatabaseURL), err)

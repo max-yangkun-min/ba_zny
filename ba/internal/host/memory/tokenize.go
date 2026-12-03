@@ -18,6 +18,12 @@ var segmenter = sync.OnceValues(func() (gse.Segmenter, error) {
 	return gse.NewEmbed("zh", "alpha")
 })
 
+// Warmup initializes the shared offline dictionary before the first recall.
+func Warmup() error {
+	_, err := segmenter()
+	return err
+}
+
 func tokenize(text string) ([]string, error) {
 	if strings.TrimSpace(text) == "" {
 		return nil, nil

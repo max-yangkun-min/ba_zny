@@ -108,6 +108,9 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	if workspace == "" || pythonURL == "" || ready == "" {
 		t.Skip("public replay process fixture")
 	}
+	if os.Getenv("BLADE_PA_LATENCY_FIXTURE") == "1" {
+		go warmRunnerMemory()
+	}
 	dsn, err := dbconfig.SQLiteDSN(filepath.Join(workspace, ".sessions.db"))
 	pg := os.Getenv("BLADE_TEST_POSTGRES_URL") != ""
 	databaseDriver, readDriver := "sqlite", sessions.SQLite

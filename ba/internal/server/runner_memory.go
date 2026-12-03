@@ -1,11 +1,22 @@
 package server
 
 import (
+	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/memory"
 )
+
+func warmRunnerMemory() {
+	started := time.Now()
+	if err := memory.Warmup(); err != nil {
+		log.Printf("memory tokenizer warmup failed: %v", err)
+		return
+	}
+	log.Printf("memory tokenizer initialized in %s", time.Since(started))
+}
 
 func registerRunnerMemory(mux *http.ServeMux, store *memory.Store) {
 	mux.HandleFunc("POST /api/internal/runner/memory-recall", func(w http.ResponseWriter, r *http.Request) {
