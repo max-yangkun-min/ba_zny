@@ -196,6 +196,10 @@ var routes = append(cloneRoutes(unitRoutes), []route{
 	{path: "/api/admin/storage/compact", methods: []string{http.MethodPost}},
 	{path: "/api/admin/storage/delete", methods: []string{http.MethodPost}},
 	{path: "/api/admin/storage/jobs/{job_id}", methods: []string{http.MethodGet}},
+	{path: adminRuntimeOpsOverviewPath, methods: []string{http.MethodGet}},
+	{path: adminRuntimeOpsQueuesClearPath, methods: []string{http.MethodPost}},
+	{path: adminRuntimeOpsQueuesResumePath, methods: []string{http.MethodPost}},
+	{path: adminRuntimeOpsSessionKillPath, methods: []string{http.MethodPost}},
 	{path: "/api/sessions/console", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/console/sandboxes", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/console/users", methods: []string{http.MethodGet}},
@@ -1307,6 +1311,12 @@ func Run(args []string) error {
 		console: consoleHandler, maintenance: maintenanceQuery,
 		store: sessions.StorageGovernance{DB: database, Workspace: configuration.Workspace, Activity: runnerQueue},
 	}
+	runtimeOpsHTTP := &adminRuntimeOpsHandler{
+		console:  consoleHandler,
+		db:       database,
+		postgres: driver == sessions.PostgreSQL,
+		redis:    runnerQueue,
+	}
 	activeRoutes := cloneRoutes(routes)
 	bindUnitRoutes(activeRoutes, unitHTTP)
 	frontendHandler := NewFrontendHandler(configuration.FrontendDist)
@@ -1370,6 +1380,8 @@ func Run(args []string) error {
 			activeRoutes[i].handler = pluginHTTP
 		case "/api/admin/storage/sessions", "/api/admin/storage/compact", "/api/admin/storage/delete", "/api/admin/storage/jobs/{job_id}":
 			activeRoutes[i].handler = storageHTTP
+		case adminRuntimeOpsOverviewPath, adminRuntimeOpsQueuesClearPath, adminRuntimeOpsQueuesResumePath, adminRuntimeOpsSessionKillPath:
+			activeRoutes[i].handler = runtimeOpsHTTP
 		case "/api/sessions/console", "/api/sessions/console/sandboxes", "/api/sessions/console/users", "/api/sessions/console/snapshot", "/api/sessions/console/{console_id}/series":
 			activeRoutes[i].handler = consoleHandler
 		case extraInfoByTaskPath, extraInfoPostPath, extraInfoGetPath:
