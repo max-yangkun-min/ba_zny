@@ -86,3 +86,55 @@ func TestBackgroundBudgetExpiresUnverifiedOwnTasks(t *testing.T) {
 		t.Fatalf("stale own tasks consumed all slots: %q", got)
 	}
 }
+
+func TestPruneFinishedBackgroundDirsReclaimsAcrossSessions(t *testing.T) {
+	runtime := t.TempDir()
+	for _, session := range []string{"s1", "s2"} {
+		dir := filepath.Join(runtime, session, "bg_logs")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < BackgroundKeptTasks; i++ {
+			id := fmt.Sprintf("bg-%s-%03d", session, i)
+			task := filepath.Join(dir, id)
+			if err := os.MkdirAll(task, 0700); err != nil {
+				t.Fatal(err)
+			}
+			meta, _ := json.Marshal(map[string]any{"created_at": float64(i)})
+			if err := os.WriteFile(filepath.Join(task, "meta.json"), meta, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(task, "result.json"), []byte(`{"exit_code":0}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		running := filepath.Join(dir, "bg-"+session+"-running")
+		if err := os.MkdirAll(running, 0700); err != nil {
+			t.Fatal(err)
+		}
+		meta, _ := json.Marshal(map[string]any{"created_at": 0.0})
+		if err := os.WriteFile(filepath.Join(running, "meta.json"), meta, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pruneFinishedBackgroundDirs(filepath.Join(runtime, "s1", "bg_logs"))
+
+	finished := 0
+	for _, session := range []string{"s1", "s2"} {
+		entries, err := os.ReadDir(filepath.Join(runtime, session, "bg_logs"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if _, err := os.Stat(filepath.Join(runtime, session, "bg_logs", entry.Name(), "result.json")); err == nil {
+				finished++
+			}
+		}
+		if _, err := os.Stat(filepath.Join(runtime, session, "bg_logs", "bg-"+session+"-running", "meta.json")); err != nil {
+			t.Fatalf("running task in %s was pruned: %v", session, err)
+		}
+	}
+	if finished != BackgroundKeptTasks {
+		t.Fatalf("finished task dirs kept = %d, want %d", finished, BackgroundKeptTasks)
+	}
+}

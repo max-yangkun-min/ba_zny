@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -153,5 +154,91 @@ func TestBgBashReturnsPythonLimitResultWithoutLaunching(t *testing.T) {
 	}
 	if payload["error"] != "后台任务并发已达上限（8 个）。请先停止一个不再需要的任务，再启动新任务。" {
 		t.Fatalf("payload=%v", payload)
+	}
+}
+
+func TestBackgroundBudgetScriptExitsWhenWrapperIsGone(t *testing.T) {
+	if _, err := os.Stat("/proc/self/cmdline"); err != nil {
+		t.Skip("budget monitor relies on /proc, which this platform does not provide")
+	}
+	root := filepath.Join(t.TempDir(), "runtime", "s1", "bg_logs")
+	task := filepath.Join(root, "bg-orphan")
+	if err := os.MkdirAll(task, 0700); err != nil {
+		t.Fatal(err)
+	}
+	script := backgroundBudgetScript(root, "bg-orphan", "nonce")
+	script = strings.Replace(script, "idle_limit=300", "idle_limit=2", 1)
+	path := filepath.Join(task, "budget.sh")
+	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// pgid points at a pid that no longer exists, mimicking an orphaned task
+	// whose wrapper never wrote result.json.
+	if err := os.WriteFile(filepath.Join(task, "pgid"), []byte("4194300"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	command := osexec.Command("bash", path)
+	command.Dir = task
+	if err := command.Run(); err != nil {
+		t.Fatalf("budget script did not exit cleanly: %v", err)
+	}
+	content, err := os.ReadFile(filepath.Join(task, "result.synthesized.json"))
+	if err != nil || !strings.Contains(string(content), "monitor_orphaned") {
+		t.Fatalf("result=%q err=%v", content, err)
+	}
+}
+
+func TestBackgroundBudgetScriptKeepsRunningWhileWrapperLives(t *testing.T) {
+	if _, err := os.Stat("/proc/self/cmdline"); err != nil {
+		t.Skip("budget monitor relies on /proc, which this platform does not provide")
+	}
+	root := filepath.Join(t.TempDir(), "runtime", "s1", "bg_logs")
+	task := filepath.Join(root, "bg-live")
+	if err := os.MkdirAll(task, 0700); err != nil {
+		t.Fatal(err)
+	}
+	script := backgroundBudgetScript(root, "bg-live", "nonce")
+	script = strings.Replace(script, "idle_limit=300", "idle_limit=2", 1)
+	path := filepath.Join(task, "budget.sh")
+	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// A wrapper whose cmdline still carries the task id and nonce keeps the
+	// monitor alive, so a healthy task is never written off as orphaned.
+	wrapperPath := filepath.Join(task, "wrapper.sh")
+	if err := os.WriteFile(wrapperPath, []byte("sleep 5\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := osexec.Command("bash", wrapperPath, "bg-live", "nonce")
+	if err := wrapper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = wrapper.Process.Kill(); _ = wrapper.Wait() }()
+	if err := os.WriteFile(filepath.Join(task, "pgid"), []byte(fmt.Sprintf("%d", wrapper.Process.Pid)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	command := osexec.Command("bash", path)
+	command.Dir = task
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(4 * time.Second)
+	if command.ProcessState != nil {
+		t.Fatal("budget script exited while the wrapper was still alive")
+	}
+	if _, err := os.Stat(filepath.Join(task, "result.synthesized.json")); !os.IsNotExist(err) {
+		t.Fatalf("live task was marked orphaned: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(task, "stop_request.json"), []byte("{}"), 0600)
+	done := make(chan error, 1)
+	go func() { done <- command.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("budget script exited with error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		_ = command.Process.Kill()
+		t.Fatal("budget script did not stop after stop_request.json")
 	}
 }

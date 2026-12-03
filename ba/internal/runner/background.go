@@ -294,6 +294,7 @@ func MarkBackgroundNotified(ctx context.Context, workspace string, task Backgrou
 		return err
 	}
 	pruneBackgroundTasks(workspace, task.HostRoot)
+	pruneFinishedBackgroundDirs(task.HostRoot)
 	return nil
 }
 
@@ -330,14 +331,62 @@ func pruneBackgroundTasks(workspace, hostRoot string) {
 			notified = append(notified, notifiedTask{task, marker.At})
 		}
 	}
-	if len(notified) <= 50 {
+	if len(notified) <= BackgroundKeptTasks {
 		return
 	}
 	sort.Slice(notified, func(i, j int) bool { return notified[i].at < notified[j].at })
-	for _, old := range notified[:len(notified)-50] {
+	for _, old := range notified[:len(notified)-BackgroundKeptTasks] {
 		if os.RemoveAll(filepath.Join(hostRoot, old.task.TaskID)) == nil {
 			UnregisterBackgroundTask(workspace, old.task.SessionID, old.task.TaskID)
 		}
+	}
+}
+
+// pruneFinishedBackgroundDirs reclaims finished task directories across every
+// session sharing this sandbox home. backgroundBudgetRoots is container-wide
+// while pruneBackgroundTasks is per workspace, so without this the directories
+// left behind by sessions that are no longer registered are never removed.
+// Only tasks holding a terminal result are candidates; running tasks, which
+// have neither result file, are always kept.
+func pruneFinishedBackgroundDirs(root string) {
+	type finishedTask struct {
+		dir string
+		at  float64
+	}
+	var finished []finishedTask
+	for _, sibling := range backgroundBudgetRoots(root) {
+		entries, err := os.ReadDir(sibling)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+				continue
+			}
+			dir := filepath.Join(sibling, entry.Name())
+			if _, err := os.Stat(filepath.Join(dir, "result.json")); err != nil {
+				if _, err := os.Stat(filepath.Join(dir, "result.synthesized.json")); err != nil {
+					continue
+				}
+			}
+			at := 0.0
+			if data, err := os.ReadFile(filepath.Join(dir, "meta.json")); err == nil {
+				var meta struct {
+					CreatedAt float64 `json:"created_at"`
+				}
+				if json.Unmarshal(data, &meta) == nil {
+					at = meta.CreatedAt
+				}
+			}
+			finished = append(finished, finishedTask{dir, at})
+		}
+	}
+	if len(finished) <= BackgroundKeptTasks {
+		return
+	}
+	sort.Slice(finished, func(i, j int) bool { return finished[i].at > finished[j].at })
+	for _, old := range finished[BackgroundKeptTasks:] {
+		_ = os.RemoveAll(old.dir)
 	}
 }
 
