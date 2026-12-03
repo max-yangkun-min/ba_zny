@@ -43,6 +43,7 @@ export function RuntimeOpsPanel() {
   const queryClient = useQueryClient()
   const [notice, setNotice] = useState("")
   const [confirmClearAll, setConfirmClearAll] = useState(false)
+  const [confirmClearRetries, setConfirmClearRetries] = useState(false)
 
   const overview = useQuery<RuntimeOpsOverview>({
     queryKey: ["admin", "runtime-ops", "overview"],
@@ -94,6 +95,22 @@ export function RuntimeOpsPanel() {
       void queryClient.invalidateQueries({ queryKey: ["admin", "runtime-ops", "overview"] })
     },
     onError: (err: Error) => setNotice(`终止失败：${err.message}`),
+  })
+
+  const clearRetries = useMutation({
+    mutationFn: (target?: { session_id: string; run_id: string; task: string }) =>
+      apiFetch<{ ok: boolean; deleted_retries: number }>("/api/admin/runtime-ops/retries/clear", {
+        method: "POST",
+        body: JSON.stringify(target ?? {}),
+      }),
+    onSuccess: (res, target) => {
+      setConfirmClearRetries(false)
+      setNotice(target
+        ? `已清理会话 ${target.session_id} 的 ${target.task || "finalization"} 收尾重试记录`
+        : `已清空全部 ${res.deleted_retries} 条终态收尾重试记录`)
+      void queryClient.invalidateQueries({ queryKey: ["admin", "runtime-ops", "overview"] })
+    },
+    onError: (err: Error) => setNotice(`清理收尾重试失败：${err.message}`),
   })
 
   const data = overview.data
@@ -242,7 +259,25 @@ export function RuntimeOpsPanel() {
 
       {data && data.retries.length > 0 ? (
         <div className="rounded-lg border border-border bg-card">
-          <div className="border-b border-border px-4 py-3 text-sm font-medium">终态收尾重试列表（session_finalization_retry）</div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 text-sm font-medium">
+            <span>终态收尾重试列表（session_finalization_retry）</span>
+            <div className="flex items-center gap-2">
+              {confirmClearRetries ? (
+                <>
+                  <Button type="button" variant="destructive" size="sm" disabled={clearRetries.isPending} onClick={() => clearRetries.mutate(undefined)}>
+                    确认清空全部重试
+                  </Button>
+                  <Button type="button" variant="outline" size="sm" disabled={clearRetries.isPending} onClick={() => setConfirmClearRetries(false)}>
+                    取消
+                  </Button>
+                </>
+              ) : (
+                <Button type="button" variant="outline" size="sm" disabled={clearRetries.isPending} onClick={() => setConfirmClearRetries(true)}>
+                  <Trash2 size={13} className="mr-1" />清空全部重试
+                </Button>
+              )}
+            </div>
+          </div>
           <div className="divide-y divide-border">
             {data.retries.map((r) => (
               <div key={`${r.session_id}-${r.run_id}-${r.task}`} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
@@ -252,8 +287,8 @@ export function RuntimeOpsPanel() {
                     {r.task || "finalization"} · 重试 {r.attempts} 次{r.error_category ? ` · ${r.error_category}` : ""}
                   </span>
                 </div>
-                <Button type="button" variant="destructive" size="sm" disabled={killSession.isPending} onClick={() => killSession.mutate(r.session_id)}>
-                  强制清理
+                <Button type="button" variant="outline" size="sm" disabled={clearRetries.isPending} onClick={() => clearRetries.mutate({ session_id: r.session_id, run_id: r.run_id, task: r.task })}>
+                  <Trash2 size={13} className="mr-1" />清理重试
                 </Button>
               </div>
             ))}

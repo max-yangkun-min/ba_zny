@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -14,10 +16,11 @@ import (
 )
 
 const (
-	adminRuntimeOpsOverviewPath    = "/api/admin/runtime-ops/overview"
-	adminRuntimeOpsQueuesClearPath = "/api/admin/runtime-ops/queues/clear"
+	adminRuntimeOpsOverviewPath     = "/api/admin/runtime-ops/overview"
+	adminRuntimeOpsQueuesClearPath  = "/api/admin/runtime-ops/queues/clear"
 	adminRuntimeOpsQueuesResumePath = "/api/admin/runtime-ops/queues/resume"
-	adminRuntimeOpsSessionKillPath = "/api/admin/runtime-ops/sessions/kill"
+	adminRuntimeOpsSessionKillPath  = "/api/admin/runtime-ops/sessions/kill"
+	adminRuntimeOpsRetriesClearPath = "/api/admin/runtime-ops/retries/clear"
 )
 
 type adminRuntimeOpsHandler struct {
@@ -93,6 +96,8 @@ func (h *adminRuntimeOpsHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		h.handleResumeQueue(w, r)
 	case r.URL.Path == adminRuntimeOpsSessionKillPath && r.Method == http.MethodPost:
 		h.handleKillSession(w, r)
+	case r.URL.Path == adminRuntimeOpsRetriesClearPath && r.Method == http.MethodPost:
+		h.handleClearRetries(w, r)
 	default:
 		writeSearchProblem(w, http.StatusMethodNotAllowed, "不支持的请求方法")
 	}
@@ -299,4 +304,59 @@ func (h *adminRuntimeOpsHandler) clearSessionRunnerState(ctx context.Context, se
 		Payload: json.RawMessage(`{}`),
 	})
 	return h.redis.Client.Del(ctx, "sess:"+sessionID+":lease").Err()
+}
+
+func (h *adminRuntimeOpsHandler) handleClearRetries(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		SessionID string `json:"session_id"`
+		RunID     string `json:"run_id"`
+		Task      string `json:"task"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeSearchProblem(w, http.StatusBadRequest, "请求体 JSON 格式错误")
+		return
+	}
+	sid := strings.TrimSpace(body.SessionID)
+	runID := strings.TrimSpace(body.RunID)
+	task := strings.TrimSpace(body.Task)
+	if (sid != "" || runID != "" || task != "") && (sid == "" || runID == "") {
+		writeSearchProblem(w, http.StatusBadRequest, "单条清理必须同时提供 session_id 和 run_id")
+		return
+	}
+	b := func(i int) string { return sqlBind(h.postgres, i) }
+
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		writeSearchProblem(w, http.StatusInternalServerError, "无法开启数据库事务")
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var res sql.Result
+	if sid != "" && runID != "" {
+		res, err = tx.ExecContext(r.Context(),
+			"DELETE FROM session_finalization_retry WHERE session_id="+b(1)+" AND run_id="+b(2)+" AND task="+b(3),
+			sid, runID, task)
+		if err == nil {
+			_, _ = tx.ExecContext(r.Context(),
+				"DELETE FROM session_pending_finalization WHERE session_id="+b(1)+" AND run_id="+b(2)+" AND NOT EXISTS (SELECT 1 FROM session_finalization_retry r WHERE r.session_id=session_pending_finalization.session_id AND r.run_id=session_pending_finalization.run_id)",
+				sid, runID)
+		}
+	} else {
+		res, err = tx.ExecContext(r.Context(), "DELETE FROM session_finalization_retry")
+		if err == nil {
+			_, _ = tx.ExecContext(r.Context(), "DELETE FROM session_pending_finalization")
+		}
+	}
+	if err != nil {
+		writeSearchProblem(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	deleted, _ := res.RowsAffected()
+	if err := tx.Commit(); err != nil {
+		writeSearchProblem(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "deleted_retries": deleted})
 }
