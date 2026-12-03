@@ -1089,7 +1089,7 @@ export class Engine {
         conversationId,
       ).changes ?? 0);
       if (conversation.task_id) {
-        this.store.run("UPDATE tasks SET status='stopped',updated_at=? WHERE id=? AND status IN ('running','waiting','stopping')", now(), conversation.task_id);
+        this.store.run("UPDATE tasks SET status='stopped',updated_at=? WHERE id=? AND status IN ('running','waiting','stopping')", new Date().toISOString(), conversation.task_id);
       }
       if (conversation.role === 'main') {
         this.store.run("UPDATE conversations SET status='idle',error=NULL WHERE id=?", conversationId);

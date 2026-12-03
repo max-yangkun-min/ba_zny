@@ -56,11 +56,8 @@ export function SettingsPanel({ accountName, onError, onLogout, onReset, resetBu
         : section === 'devices' ? <Devices />
         : section === 'connectors' ? <Connectors initialConnectorName={connectorTarget} onOpenPush={() => setSection('push')} onOpenRules={() => setSection('rules')} />
         : section === 'browser' ? <BrowserExtensionPane />
-<<<<<<< HEAD
         : section === 'cards' ? <CardsPane onError={reportError} />
-=======
         : section === 'adminSessions' ? <AdminSessionsPane onError={reportError} />
->>>>>>> bbeb0d6319 (feat(personal-agent): add admin session and pending message management UI (#4871))
         : section === 'rules'
           ? <RulesPane onError={reportError} />
           : <PushPane onError={reportError} onManageConnector={name => { setConnectorTarget(name); setSection('connectors'); }} />}
