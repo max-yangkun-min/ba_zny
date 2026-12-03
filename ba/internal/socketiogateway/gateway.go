@@ -56,7 +56,6 @@ type peer struct {
 	generation      atomic.Value
 	deliveryPending sync.Map
 	runnerWrite     sync.Mutex
-	runnerOutput    map[string]runnerOutput
 	rawWarning      bool
 	lifetime        time.Time
 	counters        *transportCounters
@@ -86,7 +85,10 @@ type Gateway struct {
 	stopping     atomic.Bool
 	closeOnce    sync.Once
 	runner       *runnerstream.Manager
-	business     map[string]BusinessHandler
+
+	runnerAccess        runnerstream.Access
+	subscriptionRunning func(context.Context, string, runnerstream.Source) (running, rebuilt bool, err error)
+	business            map[string]BusinessHandler
 }
 
 func newSocketServer() *socket.Server {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/blade-hq/blade-agent/ba/internal/runnerstream"
 	"github.com/redis/go-redis/v9"
 	"github.com/zishang520/socket.io/servers/socket/v3"
 	"log"
@@ -14,25 +13,26 @@ import (
 var snapshot = redis.NewScript(`return {redis.call('XRANGE', KEYS[1], '(' .. ARGV[1], '+', 'COUNT', 256), redis.call('GET', KEYS[2]) or '0-0'}`)
 
 type record struct {
-	Op          string    `json:"op"`
-	Event       string    `json:"event"`
-	SID         string    `json:"sid"`
-	Room        string    `json:"room"`
-	UserID      string    `json:"user_id"`
-	Instance    string    `json:"instance"`
-	RequestID   string    `json:"request_id"`
-	Args        wireValue `json:"args"`
-	To          any       `json:"to"`
-	Skip        any       `json:"skip_sid"`
-	Correlation string    `json:"correlation"`
-	Worker      string    `json:"worker"`
-	SessionID   string    `json:"session_id"`
-	After       uint64    `json:"after_log_seq"`
-	Format      string    `json:"event_format"`
-	Resume      bool      `json:"resume"`
-	Context     bool      `json:"include_context"`
-	Mode        string    `json:"mode"`
-	Tokens      bool      `json:"stream_tokens"`
+	Op            string                `json:"op"`
+	Event         string                `json:"event"`
+	SID           string                `json:"sid"`
+	Room          string                `json:"room"`
+	UserID        string                `json:"user_id"`
+	Instance      string                `json:"instance"`
+	RequestID     string                `json:"request_id"`
+	Args          wireValue             `json:"args"`
+	To            any                   `json:"to"`
+	Skip          any                   `json:"skip_sid"`
+	Correlation   string                `json:"correlation"`
+	Worker        string                `json:"worker"`
+	SessionID     string                `json:"session_id"`
+	After         uint64                `json:"after_log_seq"`
+	Format        string                `json:"event_format"`
+	Resume        bool                  `json:"resume"`
+	Context       bool                  `json:"include_context"`
+	Mode          string                `json:"mode"`
+	Tokens        bool                  `json:"stream_tokens"`
+	Subscriptions []subscriptionRequest `json:"subscriptions"`
 }
 type streamRow struct {
 	id, prev string
@@ -255,36 +255,35 @@ func (g *Gateway) control(r record) {
 	case "runner_subscribe":
 		if p == nil || g.runner == nil {
 			ok = false
-		} else {
-			p.runnerWrite.Lock()
-			if p.runnerOutput == nil {
-				p.runnerOutput = map[string]runnerOutput{}
-			}
-			p.runnerOutput[r.SessionID] = runnerOutput{format: r.Format, resume: r.Resume}
-			p.runnerWrite.Unlock()
-			ctx, cancel := context.WithTimeout(g.ctx, 4*time.Second)
-			wait, err := g.runner.BeginSubscribe(ctx, r.SID, p.user, r.SessionID, runnerstream.Scope{Context: r.Context, Status: r.Mode == "status", Tokens: r.Tokens}, r.After)
-			if err == nil {
-				g.wg.Add(1)
-				go func() {
-					defer g.wg.Done()
-					defer cancel()
-					ok := wait() == nil
-					g.replyControl(r, ok, ok)
-				}()
-				return
-			}
+			break
+		}
+		ctx, cancel := context.WithTimeout(g.ctx, 4*time.Second)
+		item := subscriptionRequest{SessionID: r.SessionID, After: r.After, Format: r.Format,
+			Resume: r.Resume, Context: r.Context, Mode: r.Mode, Tokens: r.Tokens}
+		wait, err := g.beginSubscription(ctx, r.SID, p, item, nil, nil)
+		if err != nil {
 			cancel()
 			ok, data = false, false
+			break
 		}
+		g.wg.Add(1)
+		go func() {
+			defer g.wg.Done()
+			defer cancel()
+			installed := wait() == nil
+			g.replyControl(r, installed, installed)
+		}()
+		return
+	case "runner_subscribe_batch":
+		if p != nil && g.runner != nil && g.subscriptionRunning != nil &&
+			len(r.Subscriptions) > 0 && len(r.Subscriptions) <= 200 {
+			g.subscribeStatusBatch(r, p)
+			return
+		}
+		ok = false
 	case "runner_unsubscribe":
 		if g.runner != nil {
 			g.runner.Unsubscribe(r.SID, r.SessionID)
-		}
-		if p != nil {
-			p.runnerWrite.Lock()
-			delete(p.runnerOutput, r.SessionID)
-			p.runnerWrite.Unlock()
 		}
 		data = true
 	case "participants":

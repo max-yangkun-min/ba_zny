@@ -74,11 +74,11 @@ func TestRunnerRawInitialHeadlessDoesNotFinishOnHistoricalRun(t *testing.T) {
 }
 
 func TestRunnerRawAndLogFormatsAcrossRealSocket(t *testing.T) {
-	g := &Gateway{ctx: context.Background(), peers: map[string]*peer{}, io: newSocketServer()}
+	g := &Gateway{ctx: context.Background(), runnerAccess: deliveryOwner, peers: map[string]*peer{}, io: newSocketServer()}
 	connected := make(chan *peer, 1)
 	g.io.On("connection", func(args ...any) {
 		s := args[0].(*socket.Socket)
-		p := &peer{socket: s, user: "owner", runnerOutput: map[string]runnerOutput{"modern": {format: "log"}}}
+		p := &peer{socket: s, user: "owner"}
 		g.mu.Lock()
 		g.peers[string(s.Id())] = p
 		g.mu.Unlock()
@@ -103,10 +103,9 @@ func TestRunnerRawAndLogFormatsAcrossRealSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := <-connected
-	access := func(context.Context, string, string) (string, error) { return "owner", nil }
 	input := []map[string]any{legacyRecord(map[string]any{"type": "chat:end", "payload": map[string]any{"chat_run_id": "r", "status": "completed", "result": "done"}})}
-	for _, id := range []string{"legacy", "modern"} {
-		if err := g.sendRunner(context.Background(), string(p.socket.Id()), id, input, false, nil, access); err != nil {
+	for id, output := range map[string]runnerOutput{"legacy": {}, "modern": {format: "log"}} {
+		if err := g.sendRunner(context.Background(), string(p.socket.Id()), id, input, false, nil, output); err != nil {
 			t.Fatal(err)
 		}
 		_, raw, err := conn.ReadMessage()
@@ -127,11 +126,11 @@ func TestRunnerRawAndLogFormatsAcrossRealSocket(t *testing.T) {
 }
 
 func TestRunnerRawDeliveryACKPrecedesStandaloneTerminal(t *testing.T) {
-	g := &Gateway{ctx: context.Background(), peers: map[string]*peer{}, io: newSocketServer()}
+	g := &Gateway{ctx: context.Background(), runnerAccess: deliveryOwner, peers: map[string]*peer{}, io: newSocketServer()}
 	connected := make(chan *peer, 1)
 	g.io.On("connection", func(args ...any) {
 		s := args[0].(*socket.Socket)
-		p := &peer{socket: s, user: "owner", runnerOutput: map[string]runnerOutput{"log": {format: "log"}}}
+		p := &peer{socket: s, user: "owner"}
 		g.mu.Lock()
 		g.peers[string(s.Id())] = p
 		g.mu.Unlock()
@@ -169,8 +168,12 @@ func TestRunnerRawDeliveryACKPrecedesStandaloneTerminal(t *testing.T) {
 		{"log", []map[string]any{legacyRecord(largeDelta), legacyRecord(largeDelta, delta, end)}, []string{"turn:events", "turn:events"}, 1},
 		{"terminal", []map[string]any{legacyRecord(end)}, []string{"chat:end"}, -1},
 	} {
+		output := runnerOutput{}
+		if test.id == "log" {
+			output.format = "log"
+		}
 		delivered := make(chan bool, 1)
-		if err := g.sendRunner(context.Background(), string(p.socket.Id()), test.id, test.input, false, func(ok bool) { delivered <- ok }, func(context.Context, string, string) (string, error) { return "owner", nil }); err != nil {
+		if err := g.sendRunner(context.Background(), string(p.socket.Id()), test.id, test.input, false, func(ok bool) { delivered <- ok }, output); err != nil {
 			t.Fatal(err)
 		}
 		ackID := ""

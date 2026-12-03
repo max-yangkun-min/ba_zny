@@ -364,6 +364,22 @@ class AgentBoardStore(
         return _row_to_project(row) if row else None
 
 
+    @runner_read
+    def member_session_ids(self, session_ids: list[str], user_id: str) -> set[str]:
+        with self._sessionmaker() as session:
+            return set(session.scalars(
+                sa.select(AgentBoardSessionRow.session_id)
+                .join(AgentBoardProjectRow, AgentBoardProjectRow.id == AgentBoardSessionRow.project_id)
+                .join(
+                    AgentBoardProjectMemberRow,
+                    AgentBoardProjectMemberRow.project_id == AgentBoardProjectRow.id,
+                )
+                .where(
+                    AgentBoardSessionRow.session_id.in_(session_ids),
+                    AgentBoardProjectMemberRow.user_id == user_id,
+                )
+            ))
+
     def list_for_member(self, user_id: str) -> list[AgentBoardProject]:
         """Projects the user participates in (as owner or member)."""
         with self._sessionmaker() as s:

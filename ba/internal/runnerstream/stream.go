@@ -35,11 +35,20 @@ type Manager struct {
 	sessions map[string]*session
 	wg       sync.WaitGroup
 }
+
+// SubscribeOptions binds installation and delivery to the actor command.
+type SubscribeOptions struct {
+	Slots   chan struct{}
+	Prepare func(context.Context, Source) (rebuilt bool, err error)
+	Send    Send
+}
+
 type command struct {
 	sid, user string
 	ctx       context.Context
 	scope     Scope
 	after     uint64
+	options   SubscribeOptions
 	remove    bool
 	expected  *subscription
 	drop      bool
@@ -78,6 +87,7 @@ type subscription struct {
 	bytes          int64
 	collect        *batch
 	consumed       chan int64
+	send           Send
 }
 
 // Notification connections are independent of business bridges and publishers.
@@ -130,6 +140,10 @@ func (m *Manager) Subscribe(ctx context.Context, sid, user, id string, scope Sco
 // BeginSubscribe preserves command order while letting callers wait outside a
 // shared control loop. The session actor owns catchup and authorization.
 func (m *Manager) BeginSubscribe(ctx context.Context, sid, user, id string, scope Scope, after uint64) (func() error, error) {
+	return m.BeginSubscribeWithOptions(ctx, sid, user, id, scope, after, SubscribeOptions{})
+}
+
+func (m *Manager) BeginSubscribeWithOptions(ctx context.Context, sid, user, id string, scope Scope, after uint64, options SubscribeOptions) (func() error, error) {
 	if id == "" {
 		return nil, errors.New("missing session")
 	}
@@ -141,7 +155,7 @@ func (m *Manager) BeginSubscribe(ctx context.Context, sid, user, id string, scop
 	s := m.sessionLocked(id)
 	done := make(chan error, 1)
 	select {
-	case s.commands <- command{sid: sid, user: user, ctx: ctx, scope: scope, after: after, done: done}:
+	case s.commands <- command{sid: sid, user: user, ctx: ctx, scope: scope, after: after, done: done, options: options}:
 		m.mu.Unlock()
 	default:
 		m.mu.Unlock()
@@ -198,9 +212,7 @@ func (s *session) run() {
 				} else {
 					value, rebuilt, err := cmd.query(s.source)
 					if rebuilt {
-						for _, sub := range s.subs {
-							sub.position = ""
-						}
+						s.resetPositions()
 					}
 					cmd.result <- queryResult{value: value, err: err}
 				}
@@ -220,26 +232,10 @@ func (s *session) run() {
 			if cmd.drop {
 				s.manager.drop(cmd.sid)
 			}
-			if old := s.subs[cmd.sid]; old != nil {
-				old.cancel()
-				delete(s.subs, cmd.sid)
-			}
-			if !cmd.remove {
-				ctx, cancel := context.WithCancel(s.manager.ctx)
-				sub := &subscription{sid: cmd.sid, user: cmd.user, scope: cmd.scope, cursor: cmd.after, cancel: cancel, queue: make(chan batch, 128), consumed: make(chan int64, 128), replayed: true}
-				s.subs[cmd.sid] = sub
-				err := s.poll(sub, true)
-				if err == nil {
-					err = cmd.ctx.Err()
-				}
-				if err != nil {
-					cancel()
-					delete(s.subs, cmd.sid)
-				} else {
-					s.manager.wg.Add(1)
-					go s.sender(ctx, sub)
-				}
-				cmd.done <- err
+			if cmd.remove {
+				s.removeSubscriber(cmd.sid)
+			} else {
+				cmd.done <- s.install(cmd)
 			}
 		case <-s.wake:
 			if len(s.subs) > 0 {
@@ -273,6 +269,59 @@ func (s *session) retireIfIdle(now time.Time) bool {
 	return true
 }
 
+func (s *session) removeSubscriber(sid string) {
+	if old := s.subs[sid]; old != nil {
+		old.cancel()
+		delete(s.subs, sid)
+	}
+}
+
+func (s *session) resetPositions() {
+	for _, sub := range s.subs {
+		sub.position = ""
+	}
+}
+
+func (s *session) install(cmd command) error {
+	if slots := cmd.options.Slots; slots != nil {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		case <-cmd.ctx.Done():
+			return cmd.ctx.Err()
+		}
+	}
+	if err := cmd.ctx.Err(); err != nil {
+		return err
+	}
+	// Stop the prior sender before changing the session's projection scope.
+	s.removeSubscriber(cmd.sid)
+	if prepare := cmd.options.Prepare; prepare != nil {
+		rebuilt, err := prepare(cmd.ctx, s.source)
+		if rebuilt {
+			s.resetPositions()
+		}
+		if err != nil {
+			return err
+		}
+	}
+	ctx, cancel := context.WithCancel(s.manager.ctx)
+	sub := &subscription{sid: cmd.sid, user: cmd.user, scope: cmd.scope, cursor: cmd.after,
+		cancel: cancel, queue: make(chan batch, 128), consumed: make(chan int64, 128), replayed: true, send: cmd.options.Send}
+	s.subs[cmd.sid] = sub
+	err := s.poll(sub, true)
+	if err == nil {
+		err = cmd.ctx.Err()
+	}
+	if err != nil {
+		s.removeSubscriber(cmd.sid)
+		return err
+	}
+	s.manager.wg.Add(1)
+	go s.sender(ctx, sub)
+	return nil
+}
+
 func (s *session) remove(sub *subscription, drop bool) {
 	select {
 	case s.commands <- command{sid: sub.sid, remove: true, expected: sub, drop: drop}:
@@ -282,6 +331,10 @@ func (s *session) remove(sub *subscription, drop bool) {
 }
 func (s *session) sender(ctx context.Context, sub *subscription) {
 	defer s.manager.wg.Done()
+	send := sub.send
+	if send == nil {
+		send = s.manager.send
+	}
 	var pending *batch
 	var sentAt time.Time
 	for {
@@ -349,7 +402,7 @@ func (s *session) sender(ctx context.Context, sub *subscription) {
 				}
 			}
 		}
-		if err = s.manager.send(ctx, sub.sid, s.id, b.events, b.replayed, ack); err != nil {
+		if err = send(ctx, sub.sid, s.id, b.events, b.replayed, ack); err != nil {
 			sub.cancel()
 			s.remove(sub, true)
 			return

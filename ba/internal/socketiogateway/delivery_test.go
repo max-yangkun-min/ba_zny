@@ -12,8 +12,10 @@ import (
 	"github.com/zishang520/socket.io/servers/socket/v3"
 )
 
+func deliveryOwner(context.Context, string, string) (string, error) { return "owner", nil }
+
 func TestDeliveryACKsAreIndependentAndBoundedPerSession(t *testing.T) {
-	g := &Gateway{ctx: context.Background(), peers: map[string]*peer{}, io: newSocketServer()}
+	g := &Gateway{ctx: context.Background(), runnerAccess: deliveryOwner, peers: map[string]*peer{}, io: newSocketServer()}
 	connected := make(chan *peer, 1)
 	g.io.On("connection", func(args ...any) {
 		s := args[0].(*socket.Socket)
@@ -44,7 +46,6 @@ func TestDeliveryACKsAreIndependentAndBoundedPerSession(t *testing.T) {
 	p := <-connected
 	sid := string(p.socket.Id())
 	delivered := make(chan string, 4)
-	access := func(context.Context, string, string) (string, error) { return "owner", nil }
 	send := func(id string, ack bool) string {
 		t.Helper()
 		var callback func(bool)
@@ -55,7 +56,7 @@ func TestDeliveryACKsAreIndependentAndBoundedPerSession(t *testing.T) {
 				}
 			}
 		}
-		if err := g.sendRunner(context.Background(), sid, id, []map[string]any{{"type": "llm:content:delta"}}, false, callback, access); err != nil {
+		if err := g.sendRunner(context.Background(), sid, id, []map[string]any{{"type": "llm:content:delta"}}, false, callback, runnerOutput{}); err != nil {
 			t.Fatal(err)
 		}
 		_, raw, err := conn.ReadMessage()

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from contextlib import AbstractAsyncContextManager, nullcontext
 import inspect
 import json
 import logging
 import uuid
+from weakref import WeakValueDictionary
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -91,6 +93,7 @@ class BusinessSocket:
         self.sessions: dict[str, dict[str, Any]] = {}
         self.callbacks: dict[str, tuple[str, Any]] = {}
         self.jobs: dict[str, tuple[str, asyncio.Task[Any]]] = {}
+        self.subscription_publications: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self.generation = uuid.uuid4().hex
         self.client = internal_async_client(timeout=30)
         self.key: str = ""
@@ -156,27 +159,35 @@ class BusinessSocket:
 
     async def control(self, op: str, sid: str | None = None, **fields) -> Any:
         request_id = uuid.uuid4().hex
-        target = fields.pop("instance", None)
-        if sid:
-            record = await self.redis.get(PREFIX + "sid:" + sid)
-            if not record:
-                if op in ("leave", "connected", "disconnect"):
-                    return False
-                raise KeyError(sid)
-            target = json.loads(record)["instance"]
-        if not target:
-            raise ValueError("missing gateway instance")
         key = PREFIX + "reply:" + request_id
+        target = fields.pop("instance", None)
+        publication: AbstractAsyncContextManager = nullcontext()
+        if sid and op in ("runner_subscribe", "runner_subscribe_batch", "runner_unsubscribe"):
+            # Keep relay order across concurrent requests for this connection.
+            # Release the lock before waiting for installation or the reply.
+            publication = self.subscription_publications.setdefault(sid, asyncio.Lock())
+        published = False
         try:
-            await self.append(
-                {
-                    "op": op,
-                    "sid": sid,
-                    "instance": target,
-                    "request_id": request_id,
-                    **fields,
-                }
-            )
+            async with publication:
+                if sid:
+                    record = await self.redis.get(PREFIX + "sid:" + sid)
+                    if not record:
+                        if op in ("leave", "connected", "disconnect"):
+                            return False
+                        raise KeyError(sid)
+                    target = json.loads(record)["instance"]
+                if not target:
+                    raise ValueError("missing gateway instance")
+                published = True
+                await self.append(
+                    {
+                        "op": op,
+                        "sid": sid,
+                        "instance": target,
+                        "request_id": request_id,
+                        **fields,
+                    }
+                )
             result = await self.redis.blpop(key, timeout=5)
             if result is None:
                 raise TimeoutError("socket control temporarily unavailable")
@@ -185,7 +196,14 @@ class BusinessSocket:
                 raise RuntimeError("socket control temporarily unavailable")
             return reply.get("data")
         finally:
-            await self.redis.delete(key)
+            if published:
+                await self.redis.delete(key)
+
+    async def subscribe_status_batch(self, sid: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        results = await self.control("runner_subscribe_batch", sid, subscriptions=items)
+        if not isinstance(results, list) or len(results) != len(items):
+            raise ValueError("invalid batch subscription reply")
+        return [result if isinstance(result, dict) else {} for result in results]
 
     async def enter_room(self, sid, room, namespace=None):
         self._namespace(namespace)

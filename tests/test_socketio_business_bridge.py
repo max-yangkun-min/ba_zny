@@ -231,3 +231,44 @@ async def test_begin_retry_keeps_original_task_and_result(monkeypatch):
         new = await client.post("/api/internal/socket/begin", json={**body, "request_id": "new"})
         assert new.status_code == 503
     await bridge.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_subscription_controls_publish_in_order_without_waiting_for_prior_ack(monkeypatch):
+    redis = AsyncMock()
+    monkeypatch.setattr(deps, "get_runner_redis", lambda: redis)
+    bridge = BusinessSocket()
+    resolving, release_lookup, release_ack = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    records = {}
+
+    async def get(_key):
+        if not resolving.is_set():
+            resolving.set()
+            await release_lookup.wait()
+        return '{"instance":"gateway"}'
+
+    async def append(record):
+        records[PREFIX + "reply:" + record["request_id"]] = record["op"]
+
+    async def blpop(key, timeout):
+        if records[key] == "runner_subscribe_batch":
+            await release_ack.wait()
+        return key, '{"ok":true,"data":true}'
+
+    redis.get.side_effect = get
+    redis.blpop.side_effect = blpop
+    bridge.append = append
+    try:
+        subscribe = asyncio.create_task(bridge.control("runner_subscribe_batch", "sid"))
+        await asyncio.wait_for(resolving.wait(), 1)
+        unsubscribe = asyncio.create_task(bridge.control("runner_unsubscribe", "sid"))
+        release_lookup.set()
+        assert await asyncio.wait_for(unsubscribe, 1) is True
+        assert list(records.values()) == ["runner_subscribe_batch", "runner_unsubscribe"]
+        assert not subscribe.done()
+        release_ack.set()
+        assert await asyncio.wait_for(subscribe, 1) is True
+    finally:
+        release_lookup.set()
+        release_ack.set()
+        await bridge.client.aclose()

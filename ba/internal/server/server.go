@@ -1606,6 +1606,15 @@ func Run(args []string) error {
 	socketGateway.ConfigureSession(func(id string) runnerstream.Source {
 		return &runnerStreamSource{reader: RunnerLogReader{Workspace: configuration.Workspace, SessionID: id}, db: database, postgres: driver == sessions.PostgreSQL, timing: &streamTimings{writes: runnerWrites, slots: timingSlots}}
 	}, runnerStreamAccess(sessionReader), redisOptions)
+	socketGateway.ConfigureSubscriptionState(func(ctx context.Context, id string, source runnerstream.Source) (bool, bool, error) {
+		var rebuilt bool
+		state, err := readRunnerControlState(ctx, configuration.Workspace, func(context.Context, string) (sessions.History, error) {
+			history, replaced, err := source.(*runnerStreamSource).RootMetadata()
+			rebuilt = replaced
+			return history, err
+		}, database, driver == sessions.PostgreSQL, runnerStateRequest{SessionID: id})
+		return state.Status == "running" && state.RunID != "", rebuilt, err
+	})
 	wakeChatQueue := func(ctx context.Context, sid string) error {
 		return runnerQueue.Client.Publish(ctx, "runner:queue-pending", sid).Err()
 	}

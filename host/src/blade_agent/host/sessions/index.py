@@ -680,6 +680,16 @@ class SessionIndex:
             else _row_to_info(row, legacy_checker=self._legacy_checker)
         )
 
+    @runner_read
+    def access_metadata(self, session_ids: list[str]) -> dict[str, tuple[str | None, bool, bool]]:
+        """Read ownership, sharing and readonly flags without loading session content."""
+        with self._sessionmaker() as session:
+            rows = session.execute(
+                sa.select(SessionRow.id, SessionRow.user_id, SessionRow.shared, SessionRow.subagent_readonly)
+                .where(SessionRow.id.in_(session_ids))
+            )
+            return {sid: (owner, shared, readonly) for sid, owner, shared, readonly in rows}
+
     def is_subagent_readonly(self, session_id: str) -> bool:
         with self._sessionmaker() as session:
             return bool(session.scalar(
