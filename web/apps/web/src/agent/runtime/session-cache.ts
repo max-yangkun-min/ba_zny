@@ -12,16 +12,33 @@ export function getSessionQueryClient(): QueryClient | undefined {
 
 const BOOTSTRAP_DETAIL_REUSE_MS = 5_000
 
-async function fetchDetail(sessionId: string, signal?: AbortSignal): Promise<SessionDetail> {
-  const startedAtRevision = sessionEventRevision
-  const detail = await sessionsApi.getSession(sessionId, signal ? { signal } : undefined)
-  return applyEventsSince(detail, startedAtRevision)
+async function fetchDetail(
+  sessionId: string,
+  queryClient: QueryClient | undefined,
+  options: { signal?: AbortSignal; cache?: boolean } = {},
+): Promise<SessionDetail> {
+  const scope = queryClient && getScope(queryClient)
+  const startedAtRevision = scope?.revision ?? 0
+  let detail: SessionDetail
+  try {
+    detail = await sessionsApi.getSession(sessionId, options.signal ? { signal: options.signal } : undefined)
+  } catch (error) {
+    assertActiveClient(queryClient)
+    throw error
+  }
+  assertActiveClient(queryClient)
+  if (scope && wasRemovedSince(scope, sessionId, startedAtRevision)) {
+    throw new DOMException("Session was removed", "AbortError")
+  }
+  const merged = applyEventsSince(detail, scope, startedAtRevision)
+  if (options.cache) upsertSessionDetail(merged, { complete: true })
+  return merged
 }
 
 export function useSessionDetail(sessionId: string | null | undefined): SessionDetail | undefined {
   const { data } = useQuery({
     queryKey: queryKeys.sessions.detail(sessionId),
-    queryFn: ({ signal }) => fetchDetail(sessionId as string, signal),
+    queryFn: ({ client, signal }) => fetchDetail(sessionId as string, client, { signal }),
     enabled: Boolean(sessionId) && !sessionRegistry.isStatic(sessionId),
     retry: false,
   })
@@ -38,10 +55,10 @@ export async function fetchSessionDetail(
   options: { maxAgeMs?: number } = {},
 ): Promise<SessionDetail> {
   const queryClient = getSessionQueryClient()
-  if (!queryClient) return fetchDetail(sessionId)
+  if (!queryClient) return fetchDetail(sessionId, queryClient)
   return queryClient.fetchQuery({
     queryKey: queryKeys.sessions.detail(sessionId),
-    queryFn: ({ signal }) => fetchDetail(sessionId, signal),
+    queryFn: ({ signal }) => fetchDetail(sessionId, queryClient, { signal }),
     staleTime: options.maxAgeMs ?? 0,
     retry: false,
   })
@@ -50,11 +67,7 @@ export async function fetchSessionDetail(
 export async function fetchSessionDetailForHub(sessionId: string, options: { fresh: boolean }) {
   if (!options.fresh) return fetchSessionDetail(sessionId, { maxAgeMs: BOOTSTRAP_DETAIL_REUSE_MS })
   // fetchQuery can reuse a request started before replay, even with staleTime=0.
-  const queryClient = getSessionQueryClient()
-  const detail = await fetchDetail(sessionId)
-  if (getSessionQueryClient() !== queryClient) throw new DOMException("Session identity changed", "AbortError")
-  upsertSessionDetail(detail, { complete: true })
-  return detail
+  return fetchDetail(sessionId, getSessionQueryClient(), { cache: true })
 }
 
 export function findCachedSession(sessionId: string | null | undefined): SessionInfo | undefined {
@@ -94,18 +107,45 @@ const LIST_PREFIXES = [
   queryKeys.chatGroups.sessionsAll(),
 ] as const
 
-let sessionEventRevision = 0
-const sessionEventRevisions = new Map<string, number>()
-const eventPatches = new Map<string, Array<{ revision: number; patch: Partial<SessionInfo> }>>()
-const EVENT_PATCHES_PER_SESSION = 16
-
-function markSessionEvent(sessionId: string) {
-  sessionEventRevisions.set(sessionId, ++sessionEventRevision)
+type SessionFields = Map<keyof SessionInfo, { revision: number; value: unknown }>
+type ScopeState = {
+  revision: number
+  fields: Map<string, SessionFields>
+  removed: Map<string, number>
+  createdSessionsRefreshedByEvent: Set<string>
 }
 
-function rememberEventPatch(sessionId: string, patch: Partial<SessionInfo>) {
-  const entries = [...(eventPatches.get(sessionId) ?? []), { revision: sessionEventRevision, patch }]
-  eventPatches.set(sessionId, entries.slice(-EVENT_PATCHES_PER_SESSION))
+const scopes = new WeakMap<QueryClient, ScopeState>()
+
+function getScope(queryClient: QueryClient): ScopeState {
+  let scope = scopes.get(queryClient)
+  if (!scope) {
+    scope = { revision: 0, fields: new Map(), removed: new Map(), createdSessionsRefreshedByEvent: new Set() }
+    scopes.set(queryClient, scope)
+  }
+  return scope
+}
+
+function assertActiveClient(queryClient: QueryClient | undefined) {
+  if (getSessionQueryClient() !== queryClient) {
+    throw new DOMException("Session identity changed", "AbortError")
+  }
+}
+
+function wasRemovedSince(scope: ScopeState, sessionId: string, startedAtRevision: number): boolean {
+  return (scope.removed.get(sessionId) ?? 0) > startedAtRevision
+}
+
+function rememberEventPatch(scope: ScopeState, sessionId: string, patch: Partial<SessionInfo>) {
+  let fields = scope.fields.get(sessionId)
+  if (!fields) {
+    fields = new Map()
+    scope.fields.set(sessionId, fields)
+  }
+  const revision = ++scope.revision
+  for (const field of Object.keys(patch) as Array<keyof SessionInfo>) {
+    fields.set(field, { revision, value: patch[field] })
+  }
 }
 
 function patchListRows(queryClient: QueryClient, sessionId: string, patch: Partial<SessionInfo>) {
@@ -137,11 +177,10 @@ function patchDetail(queryClient: QueryClient, sessionId: string, patch: Partial
 export function patchSessionCaches(sessionId: string, patch: Partial<SessionInfo>): void {
   const queryClient = getSessionQueryClient()
   if (!queryClient) return
-  markSessionEvent(sessionId)
   const next = patch.updated_at || !changesListTime(sessionId, patch)
     ? patch
     : { ...patch, updated_at: new Date().toISOString() }
-  rememberEventPatch(sessionId, next)
+  rememberEventPatch(getScope(queryClient), sessionId, next)
   patchDetail(queryClient, sessionId, next)
   if ("chat_group_id" in patch) {
     invalidateSessionLists()
@@ -161,17 +200,33 @@ function changesListTime(sessionId: string, patch: Partial<SessionInfo>): boolea
   )
 }
 
-function applyEventsSince<T extends SessionInfo>(item: T, startedAtRevision: number): T {
-  const newer = (eventPatches.get(item.id) ?? []).filter((entry) => entry.revision > startedAtRevision)
-  return newer.length === 0 ? item : (Object.assign({}, item, ...newer.map((entry) => entry.patch)) as T)
+function applyEventsSince<T extends SessionInfo>(item: T, scope: ScopeState | undefined, startedAtRevision: number): T {
+  const fields = scope?.fields.get(item.id)
+  if (!fields) return item
+  let patch: Record<string, unknown> | undefined
+  for (const [field, { revision, value }] of fields) {
+    if (revision <= startedAtRevision) continue
+    patch ??= {}
+    patch[field] = value
+  }
+  return patch ? { ...item, ...patch } : item
 }
 
 export async function reconcileSidebarSessionPage(
   pageRequest: Promise<PaginatedSessionsResult>,
 ): Promise<PaginatedSessionsResult> {
-  const startedAtRevision = sessionEventRevision
+  const queryClient = getSessionQueryClient()
+  const scope = queryClient && getScope(queryClient)
+  const startedAtRevision = scope?.revision ?? 0
   const page = await pageRequest
-  return { ...page, items: page.items.map((item) => applyEventsSince(item, startedAtRevision)) }
+  assertActiveClient(queryClient)
+  if (!scope) return page
+  return {
+    ...page,
+    items: page.items
+      .filter((item) => !wasRemovedSince(scope, item.id, startedAtRevision))
+      .map((item) => applyEventsSince(item, scope, startedAtRevision)),
+  }
 }
 
 export function invalidateSessionLists(): void {
@@ -208,9 +263,10 @@ export function invalidateChatGroupQueries(groupId?: string): void {
   }
 }
 
-const createdSessionsRefreshedByEvent = new Set<string>()
-
 export function rememberCreatedSessionListRefresh(sessionId: string): void {
+  const queryClient = getSessionQueryClient()
+  if (!queryClient) return
+  const { createdSessionsRefreshedByEvent } = getScope(queryClient)
   createdSessionsRefreshedByEvent.add(sessionId)
   if (createdSessionsRefreshedByEvent.size > 64) {
     createdSessionsRefreshedByEvent.delete(createdSessionsRefreshedByEvent.values().next().value!)
@@ -218,7 +274,8 @@ export function rememberCreatedSessionListRefresh(sessionId: string): void {
 }
 
 export function registerSessionInCaches(session: SessionInfo, options: { fresh: boolean }): void {
-  const refreshedByEvent = createdSessionsRefreshedByEvent.delete(session.id)
+  const queryClient = getSessionQueryClient()
+  const refreshedByEvent = queryClient && getScope(queryClient).createdSessionsRefreshedByEvent.delete(session.id)
   upsertSessionDetail(session)
   if (options.fresh && !refreshedByEvent) invalidateHomeSidebarSessions()
 }
@@ -232,6 +289,9 @@ export function isSessionAccessRevoked(error: unknown): boolean {
 export function removeSessionFromCaches(sessionId: string): void {
   const queryClient = getSessionQueryClient()
   if (!queryClient) return
+  const scope = getScope(queryClient)
+  scope.removed.set(sessionId, ++scope.revision)
+  scope.fields.delete(sessionId)
   queryClient.removeQueries({ queryKey: queryKeys.sessions.detail(sessionId), exact: true })
   const drop = (data: InfiniteData<PaginatedSessionsResult> | undefined) => {
     if (!data?.pages) return data
@@ -249,14 +309,20 @@ export async function deleteSessionEverywhere(
   sessionId: string,
   options?: { deleteWorkspace?: boolean },
 ): Promise<void> {
+  const queryClient = getSessionQueryClient()
   await sessionsApi.deleteSession(sessionId, options)
+  if (getSessionQueryClient() !== queryClient) return
   removeSessionFromCaches(sessionId)
   invalidateSessionLists()
   invalidateChatGroupQueries()
 }
 
 export async function pinSessionEverywhere(sessionId: string, pinned: boolean): Promise<void> {
+  const queryClient = getSessionQueryClient()
+  const scope = queryClient && getScope(queryClient)
+  const startedAtRevision = scope?.revision ?? 0
   const updated = await sessionsApi.pinSession(sessionId, pinned)
+  if (getSessionQueryClient() !== queryClient || (scope && wasRemovedSince(scope, sessionId, startedAtRevision))) return
   patchSessionCaches(sessionId, { is_pinned: updated.is_pinned, pinned_at: updated.pinned_at })
   invalidateSessionLists()
 }

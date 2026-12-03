@@ -112,12 +112,14 @@ export function notifyWorkspaceFilesChanged(
   const filePaths = change.filePath ? [change.filePath] : change.paths
   invalidateSessionFiles(sessionId, filePaths)
   const pending = pendingWorkspaceChanges.get(sessionId)
-  const paths: Set<string> | null = filePaths?.length
-    ? new Set([...(pending?.paths ?? []), ...filePaths])
-    : null
+  let paths = pending ? pending.paths : new Set<string>()
+  if (!filePaths?.length) paths = null
+  else if (paths) {
+    for (const path of filePaths) paths.add(path)
+  }
   if (pending) clearTimeout(pending.timer)
   pendingWorkspaceChanges.set(sessionId, {
-    paths: pending && pending.paths === null ? null : paths,
+    paths,
     workspacePath: change.workspacePath ?? pending?.workspacePath,
     timer: setTimeout(() => flushWorkspaceChange(sessionId), WORKSPACE_CHANGE_DEBOUNCE_MS),
   })
