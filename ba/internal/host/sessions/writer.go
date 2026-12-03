@@ -4,12 +4,16 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log"
 	"os"
+	"slices"
 	"sync"
 	"unicode/utf8"
 
@@ -29,23 +33,25 @@ type Publisher func(context.Context, Entry) error
 type BatchPublisher func(context.Context, []Entry) error
 
 type Writer struct {
-	sessionID     string
-	mu            sync.Mutex
-	root          *os.Root
-	lock          *os.File
-	next          uint64
-	epoch         uint64
-	publish       Publisher
-	publishBatch  BatchPublisher
-	closed        bool
-	failed        bool
-	entries       []Entry
-	entriesLoaded bool
-	windowAnchor  windowAnchor
-	windowIDs     map[string]uint64
-	offset        int64
-	line          uint64
-	identity      string
+	sessionID         string
+	mu                sync.Mutex
+	root              *os.Root
+	lock              *os.File
+	next              uint64
+	epoch             uint64
+	publish           Publisher
+	publishBatch      BatchPublisher
+	closed            bool
+	failed            bool
+	entries           []Entry
+	entriesLoaded     bool
+	prepareDigest     string
+	prepareFile       os.FileInfo
+	windowAnchor      windowAnchor
+	windowIDs         map[string]uint64
+	offset            int64
+	line              uint64
+	identity          string
 	trailingBytes     int64
 	trailingLines     uint64
 	deferSync         bool
@@ -57,6 +63,15 @@ type Writer struct {
 // It opens the session below workspace without following session path links.
 // A competing writer returns ErrHistoryBusy immediately.
 func OpenWriter(workspace, sessionID string, publish Publisher, batch ...BatchPublisher) (*Writer, error) {
+	return openWriter(workspace, sessionID, publish, false, batch...)
+}
+
+// OpenAdmissionWriter loads the entries and byte fingerprint needed by StartClaim.
+func OpenAdmissionWriter(workspace, sessionID string, publish Publisher, batch BatchPublisher) (*Writer, error) {
+	return openWriter(workspace, sessionID, publish, true, batch)
+}
+
+func openWriter(workspace, sessionID string, publish Publisher, admission bool, batch ...BatchPublisher) (*Writer, error) {
 	if err := validateHistorySessionID(sessionID); err != nil {
 		return nil, err
 	}
@@ -78,14 +93,14 @@ func OpenWriter(workspace, sessionID string, publish Publisher, batch ...BatchPu
 	if len(batch) > 0 {
 		w.publishBatch = batch[0]
 	}
-	if err = w.repairAndLoad(); err != nil {
+	if err = w.repairAndLoad(admission); err != nil {
 		w.Close()
 		return nil, err
 	}
 	return w, nil
 }
 
-func (w *Writer) repairAndLoad() error {
+func (w *Writer) repairAndLoad(admission bool) error {
 	f, err := w.root.OpenFile("session.jsonl", os.O_CREATE|os.O_RDWR, 0600)
 	if err == nil {
 		err = syncRootDir(w.root)
@@ -103,11 +118,20 @@ func (w *Writer) repairAndLoad() error {
 		w.windowIDs = make(map[string]uint64)
 	}
 	reader := bufio.NewReader(f)
-	var last, line uint64
+	var last, line, skipped uint64
+	var digest hash.Hash
+	var scannedFile os.FileInfo
+	if admission {
+		scannedFile, err = f.Stat()
+		if err != nil {
+			return err
+		}
+		digest = sha256.New()
+	}
 	var offset int64
 	var validationErr error
 	for {
-		raw, readErr := reader.ReadBytes('\n')
+		raw, readErr := readJournalLine(reader)
 		if readErr != nil && readErr != io.EOF {
 			return readErr
 		}
@@ -137,6 +161,15 @@ func (w *Writer) repairAndLoad() error {
 				return err
 			}
 		}
+		if digest != nil {
+			if !utf8.Valid(raw) && validationErr == nil {
+				validationErr = errors.New("session history is not valid UTF-8")
+			}
+			_, _ = digest.Write(raw)
+			if readErr == io.EOF {
+				_, _ = digest.Write([]byte{'\n'})
+			}
+		}
 		line++
 		offset += int64(len(raw))
 		w.next = max(w.next, line)
@@ -151,10 +184,12 @@ func (w *Writer) repairAndLoad() error {
 			continue
 		}
 		if !ok {
+			skipped++
 			continue
 		}
 		if entry.LogSeq == 0 {
 			entry.LogSeq = line
+			entry.syntheticLogSeq = true
 		}
 		if entry.LogSeq < line {
 			validationErr = fmt.Errorf("history line %d has log_seq below its physical line number", line)
@@ -184,6 +219,11 @@ func (w *Writer) repairAndLoad() error {
 		if isWindowCompaction(entry) {
 			w.windowAnchor = windowAnchor{entry.ID, entry.LogSeq, offset}
 		}
+		if admission {
+			entry.physicalLine, entry.skippedLinesBefore = line, skipped
+			w.entries = append(w.entries, entry)
+		}
+		skipped = 0
 		w.offset, w.line = offset, line
 	}
 
@@ -196,7 +236,27 @@ func (w *Writer) repairAndLoad() error {
 	}
 	w.identity, err = historyFileIdentity(f, info)
 	w.trailingBytes, w.trailingLines = offset-w.offset, line-w.line
+	if admission {
+		w.entriesLoaded = true
+		w.prepareDigest = hex.EncodeToString(digest.Sum(nil))
+		if samePreparedFile(info, scannedFile) {
+			w.prepareFile = info
+		}
+	}
 	return err
+}
+
+func readJournalLine(reader *bufio.Reader) ([]byte, error) {
+	raw, err := reader.ReadSlice('\n')
+	if err != bufio.ErrBufferFull {
+		return raw, err
+	}
+	line := append([]byte(nil), raw...)
+	for err == bufio.ErrBufferFull {
+		raw, err = reader.ReadSlice('\n')
+		line = append(line, raw...)
+	}
+	return line, err
 }
 
 func readAll(f *os.File) ([]byte, error) {
@@ -302,6 +362,29 @@ func (w *Writer) History() (History, error) {
 	return w.historyLocked()
 }
 
+// MetadataHistory returns a detached entry list whose field values are read-only.
+// External text is resolved at its consumption point.
+func (w *Writer) MetadataHistory() (History, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	entries, err := w.loadEntriesLocked()
+	if err != nil {
+		return History{}, err
+	}
+	return HistoryFromEntries(slices.Clone(entries)), nil
+}
+
+// MaterializeEntries resolves selected entries against the writer's locked root.
+// The caller owns the slice. Shared raw field maps remain unmodified.
+func (w *Writer) MaterializeEntries(ctx context.Context, entries []Entry) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.failed {
+		return os.ErrClosed
+	}
+	return materializeExternalEntriesWithContext(ctx, w.root.Open, entries)
+}
+
 func (w *Writer) historyLocked() (History, error) {
 	entries, err := w.entriesLocked()
 	if err != nil {
@@ -314,6 +397,14 @@ func (w *Writer) historyLocked() (History, error) {
 }
 
 func (w *Writer) entriesLocked() ([]Entry, error) {
+	entries, err := w.loadEntriesLocked()
+	if err != nil {
+		return nil, err
+	}
+	return CloneEntries(entries), nil
+}
+
+func (w *Writer) loadEntriesLocked() ([]Entry, error) {
 	if w.closed || w.failed {
 		return nil, os.ErrClosed
 	}
@@ -341,7 +432,7 @@ func (w *Writer) entriesLocked() ([]Entry, error) {
 	}
 	w.entriesLoaded = true
 	w.offset, w.line, w.identity = offset, line, identity
-	return CloneEntries(w.entries), nil
+	return w.entries, nil
 }
 
 // CloneEntries detaches messages, fields and pointers before materialization or mutation.
@@ -452,6 +543,7 @@ func (w *Writer) appendBatchLocked(ctx context.Context, entries []Entry, externa
 	if err != nil {
 		return nil, err
 	}
+	w.prepareFile = nil
 	n, err := f.Write(data.Bytes())
 	if err == nil && n != data.Len() {
 		err = io.ErrShortWrite
@@ -610,6 +702,7 @@ func (w *Writer) TruncateWithCommand(ctx context.Context, target, commandID stri
 		w.root.Remove(temp)
 		return Entry{}, err
 	}
+	w.prepareFile = nil
 	if err = renameImageFile(w.root, temp, "session.jsonl"); err != nil {
 		w.failed = true
 		w.root.Remove(temp)

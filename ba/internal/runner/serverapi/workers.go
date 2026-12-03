@@ -22,6 +22,7 @@ func NewGateway(baseURL string, key []byte) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.gatewayURL = c.baseURL
 	c.baseURL += GatewayPythonPrefix
 	c.EnablePluginGateway(baseURL)
 	return c, nil

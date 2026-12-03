@@ -687,6 +687,14 @@ func (h *RunHandle) History() (sessions.History, error) {
 	return h.writer.History()
 }
 
+func (h *RunHandle) MetadataHistory() (sessions.History, error) {
+	return h.writer.MetadataHistory()
+}
+
+func (h *RunHandle) MaterializeEntries(ctx context.Context, entries []sessions.Entry) error {
+	return h.writer.MaterializeEntries(ctx, entries)
+}
+
 func (h *RunHandle) ReadModelWindow(ctx context.Context) ([]sessions.Entry, string, error) {
 	if h == nil || h.writer == nil {
 		return nil, "", errors.New("session is not owned")
@@ -845,6 +853,15 @@ return math.min(tonumber(ARGV[3]), deadline - now)
 // BeginPreparation checks terminal history under the same lock that guards
 // admission and rejection, so stale deliveries cannot recreate their budget.
 func (r Redis) BeginPreparation(ctx context.Context, workspace string, claim PendingRun) (time.Duration, bool, error) {
+	return r.BeginPreparationWithLimit(ctx, workspace, claim, 0)
+}
+
+// BeginPreparationWithLimit can skip heavy preparation for an ordinary start
+// that has no delivery to settle and is already known to be waiting for capacity.
+func (r Redis) BeginPreparationWithLimit(ctx context.Context, workspace string, claim PendingRun, limit int) (time.Duration, bool, error) {
+	startedAt := time.Now()
+	defer func() { observability.Stage("begin_preparation", time.Since(startedAt)) }()
+
 	guard, err := sessions.TryHistoryGuard(workspace, claim.Request.SessionID)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, true, r.ackPreparedClaim(ctx, claim)
@@ -857,12 +874,15 @@ func (r Redis) BeginPreparation(ctx context.Context, workspace string, claim Pen
 			_ = guard.Close()
 		}
 	}()
-	history, err := sessions.ReadRootMetadataAt(workspace, claim.Request.SessionID)
+	controls, admissionSeq, err := sessions.ReadPreparationControls(ctx, workspace, claim.Request.SessionID)
 	if err != nil {
+		if ctx.Err() != nil {
+			return 0, false, ctx.Err()
+		}
 		return 0, false, errors.Join(ErrPreparationHistory, err)
 	}
-	started, ended := runState(history.Entries, claim.Request.RunID)
-	if _, partial := preLLMRejectedStart(history.Entries, claim.Request.RunID); partial && !ended {
+	started, ended := runState(controls, claim.Request.RunID)
+	if _, partial := preLLMRejectedStart(controls, claim.Request.RunID); partial && !ended {
 		err := guard.Close()
 		guard = nil
 		if err != nil {
@@ -870,10 +890,16 @@ func (r Redis) BeginPreparation(ctx context.Context, workspace string, claim Pen
 		}
 		return 0, true, r.FailClaim(ctx, workspace, claim, "")
 	}
-	kind, seq := lastControl(history.Entries, claim.Request.RunID)
+	kind, seq := lastControl(controls, claim.Request.RunID)
 	atHandoff := claim.Request.Kind == "resume" && kind == "step_end" && seq == claim.Request.HandoffLogSeq
 	if (ended && !atHandoff) || (started && claim.Request.Kind == "start" && !claim.Reclaimed) {
 		return 0, true, r.ackPreparedClaim(ctx, claim)
+	}
+	request := claim.Request
+	if limit > 0 && claim.CanProbeUserLimit() &&
+		(request.ExpectedAdmissionLogSeq == nil || *request.ExpectedAdmissionLogSeq == admissionSeq) &&
+		r.userLimitReached(ctx, request, limit) {
+		return 0, false, ErrUserLimit
 	}
 	millis, err := reservePreparation.Run(ctx, r.Client, []string{preparationBudgetKey(claim.Request.RunID)},
 		time.Now().UnixMilli(), preparationAttemptLimit, preparationAttemptTimeout.Milliseconds()).Int64()
@@ -884,6 +910,38 @@ func (r Redis) BeginPreparation(ctx context.Context, workspace string, claim Pen
 		return 0, false, ErrPreparationBudget
 	}
 	return time.Duration(millis) * time.Millisecond, false, nil
+}
+
+func (claim PendingRun) CanProbeUserLimit() bool {
+	request := claim.Request
+	input := request.Input
+	return request.Kind == "start" && !claim.Reclaimed && !request.EconomicalCompaction &&
+		input != nil && input.ApprovePlan == nil && (input.StartReason == "" || input.StartReason == "user") &&
+		len(input.Message) > 0 && string(input.Message) != "null" &&
+		(input.InputKind == "" || input.InputKind == "user")
+}
+
+// The final acquire script owns admission. Expired scores and an existing
+// member for this session cannot establish that the user is over capacity.
+func (r Redis) userLimitReached(ctx context.Context, request RunRequest, limit int) bool {
+	if limit < 1 {
+		return false
+	}
+	key := userLeaseKey(request.UserID)
+	now := time.Now().UnixMilli()
+	pipe := r.Client.Pipeline()
+	count := pipe.ZCount(ctx, key, fmt.Sprintf("(%d", now), "+inf")
+	own := pipe.ZScore(ctx, key, request.SessionID)
+	if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
+		return false
+	}
+	if count.Err() != nil || count.Val() < int64(limit) ||
+		(own.Err() != nil && !errors.Is(own.Err(), redis.Nil)) || own.Val() > float64(now) {
+		return false
+	}
+	// Let the normal writer drain any pending commands before deferring.
+	pending, err := r.Client.XLen(ctx, commandKey(request.SessionID)).Result()
+	return err == nil && pending == 0
 }
 
 var resolvePreparation = redis.NewScript(`

@@ -46,7 +46,7 @@ func TestCapacityCoversPreparationAndReleasesOnEveryExit(t *testing.T) {
 			}
 			done := make(chan admission, 1)
 			go func() {
-				handle, err := queue.StartClaim(firstCtx, workspace, "worker", 1, claims[0], json.RawMessage(`{"model":"test"}`), func(ctx context.Context, _ []sessions.Entry) error {
+				handle, err := queue.StartClaim(firstCtx, workspace, "worker", 1, claims[0], json.RawMessage(`{"model":"test"}`), func(ctx context.Context, _ []sessions.Entry, _ *sessions.Writer) error {
 					close(entered)
 					select {
 					case <-release:

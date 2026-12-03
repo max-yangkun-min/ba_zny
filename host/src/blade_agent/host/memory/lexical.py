@@ -114,6 +114,10 @@ class LexicalMemoryService:
         self._store = store
         self._min_score = min_score
 
+    @property
+    def min_score(self) -> float:
+        return self._min_score
+
     def add_memory(
         self,
         *,

@@ -68,6 +68,7 @@ type runState struct {
 	hookRunner                                                                     *hooks.Runner
 	prompt, lastOutput, lastTurnID                                                 string
 	maxTurns, firstIndex, noToolRetries, sessionLimit                              int
+	sessionLimitResolved                                                           bool
 	compactedThisRun                                                               bool
 	planChanged                                                                    bool
 	toolCallLog                                                                    []string
@@ -298,7 +299,11 @@ func (r *runState) readModelHistory(history sessions.History) ([]any, error) {
 			return modelHistory(window), nil
 		}
 	}
-	return modelHistory(history.ActiveBranchEntries()), nil
+	entries := history.ActiveBranchEntries()
+	if err := r.handle.MaterializeEntries(r.ctx, entries); err != nil {
+		return nil, err
+	}
+	return modelHistory(entries), nil
 }
 
 // The roster is mutable Context, independent of the frozen system prompt.

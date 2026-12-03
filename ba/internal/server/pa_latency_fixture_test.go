@@ -84,7 +84,7 @@ func (s latencyQueryServer) PrepareRun(ctx context.Context, lookup serverapi.Loo
 	return prepared, err
 }
 
-func configurePALatency(t *testing.T, mux *http.ServeMux, engine *loop.Engine, pythonURL string, key []byte, db *sql.DB) {
+func configurePALatency(t *testing.T, mux *http.ServeMux, engine *loop.Engine, gatewayURL string, key []byte, db *sql.DB) {
 	if os.Getenv("BLADE_PA_LATENCY_FIXTURE") != "1" {
 		return
 	}
@@ -153,10 +153,11 @@ func configurePALatency(t *testing.T, mux *http.ServeMux, engine *loop.Engine, p
 		json.NewEncoder(w).Encode(map[string]any{"id": number, "choices": []any{map[string]any{"index": 0, "message": message, "finish_reason": reason}}, "usage": map[string]any{"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110}})
 	}))
 	t.Cleanup(endpoint.Close)
-	query, err := serverapi.New(pythonURL, key)
+	query, err := serverapi.NewGateway(gatewayURL, key)
 	if err != nil {
 		t.Fatal(err)
 	}
+	query.EnablePluginGateway("")
 	engine.Server = latencyQueryServer{query: query, modelURL: endpoint.URL, db: db, streamFailure: streamFailure}
 	engine.Model = llm.New()
 	mux.Handle("GET /fixture/metrics", observability.Handler())

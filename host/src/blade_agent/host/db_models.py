@@ -400,6 +400,10 @@ class RoomSubscription(Base):
 
 class MemoryRow(Base):
     __tablename__ = "memories"
+    __table_args__ = (
+        sa.Index("ix_memories_recall_role", "record_type", "scope", "owner", "created_at", "id"),
+        sa.Index("ix_memories_recall_user", "record_type", "scope", "owner", "user_id", "created_at", "id"),
+    )
 
     id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
     type = sa.Column(sa.Text, nullable=False)

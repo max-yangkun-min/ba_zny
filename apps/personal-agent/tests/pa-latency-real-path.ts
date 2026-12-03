@@ -92,6 +92,9 @@ try {
     const calls: { at: number; messages: unknown }[] = await (await fetch(`${baseUrl}/fixture/latency`)).json();
     const first = calls.find(call => call.at >= sentAt && JSON.stringify(call.messages).includes(marker));
     assert.ok(first, 'actual POST /v1/chat/completions contains the exact input');
+    if (process.argv.includes('--expect-memory')) {
+      assert.ok(JSON.stringify(first.messages).includes('先核对付款清单'), 'first model HTTP includes recalled memory');
+    }
     const result = { sample: i, role: worker ? 'worker' : 'main', sdkSessionAtSend, phase: i ? (worker ? 'warm-runtime-reconnect' : 'warm') : 'cold-prepare', ...(production ? { productionDispatch: true } : {}), bytes: statSync(join(workspace, 'pa-wait01', '.blade', 'history', 'session.jsonl')).size,
       requestId: prepared.requestId, executionId: evidence.executionId, sentAt, firstHTTPAt: first.at, elapsedMs: first.at - sentAt };
     appendFileSync(join(directory, 'latency-evidence.jsonl'), JSON.stringify(result) + '\n');

@@ -346,9 +346,10 @@ def _read_run_input(engine: Any, encoded: str) -> ChatInput:
             branch_tip = store.active_branch
         entries = store.raw_entries()
         frozen = _branch_run_spec(entries, branch_tip, store.branch_records(branch_tip=branch_tip) if isinstance(store, JsonlHistoryStore) else None)
-        if isinstance(store, PrepareHistoryStore) and isinstance(frozen, ProjectedSpec):
-            frozen = store.continuation(frozen, (set(ChatInput.model_fields) - _RUN_INPUT_FIELDS) | {"model", "refs", "plugin_context"})
         continuation = supplied.get("message") is None or supplied.get("start_reason", "user") != "user"
+        if isinstance(store, PrepareHistoryStore) and isinstance(frozen, ProjectedSpec):
+            fields = (set(ChatInput.model_fields) - _RUN_INPUT_FIELDS) | {"model", "refs", "plugin_context"} if continuation else {"refs"}
+            frozen = store.continuation(frozen, fields)
         if "refs" in frozen:
             values["refs"] = (frozen["refs"] if continuation else
                               [ref for ref in frozen["refs"] if ref.get("provider") == "plugin"])
@@ -690,6 +691,7 @@ async def load_context_atoms(
     engine: Any = Depends(deps.get_engine),
     prepared: tuple[dict[str, Any], Any] | None = None,
     resolved_input: ChatInput | None = None,
+    root_memory_in_go: bool = False,
 ) -> dict[str, Any]:
     with runner_read_scope():
         if prepared is None:
@@ -706,6 +708,7 @@ async def load_context_atoms(
         assembly, _ = await _assemble_context(
             engine, lookup, prompt, spec["message"], "root", spec["branch_tip"], spec["start_reason"],
             memory_state=memory_state, registry_token=registry_token, recommendation=recommendation,
+            root_memory_in_go=root_memory_in_go,
             resolved_input=resolved_input.model_copy(update={"topic_asset_note": spec["topic_asset_note"]})
             if resolved_input is not None else None,
         )
@@ -718,6 +721,8 @@ async def load_context_atoms(
         result: dict[str, Any] = {"atoms": atoms, "contexts_frozen": getattr(assembly, "contexts_frozen", False)}
         if recommendation:
             result["skill_recommendation_input"] = recommendation
+        if "recall_input" in memory_state:
+            result["memory_recall_input"] = memory_state["recall_input"]
         return result
 
 
@@ -745,6 +750,7 @@ async def _assemble_context(
     *, registry_token: str | None, memory_state: dict[str, Any] | None = None,
     resolved_input: ChatInput | None = None,
     recommendation: dict[str, Any] | None = None,
+    root_memory_in_go: bool = False,
 ) -> tuple[Any, ContextBuilder | None]:
     snapshot = getattr(prompt, "assemble_context", None)
     runtime_services = await asyncio.to_thread(lambda: engine.runtime_services)
@@ -811,6 +817,20 @@ async def _assemble_context(
         runtime_notes_active=start_reason not in {"ask-user-resume", "parent-continuation"},
         channel_context=channel_context,
     )
+    if root_memory_in_go and loop_name == "root" and memory_state is not None and services.memory_recall is not None:
+        async def defer_memory(ctx: ContextLoadContext) -> str:
+            # The loader calls this only for a fresh, applicable recall. Keep the
+            # normal absent/prior/frozen atoms entirely in the Python assembler.
+            previous = ctx.prior.get("memory")
+            memory_state["recall_input"] = {
+                "query": ctx.user_query,
+                "biz_role_owner": biz_role_owner or "",
+                "min_score": getattr(getattr(runtime_services, "_memory_service", None), "min_score", 0.3),
+                "prior_value": asdict(previous.value) if previous and previous.value and previous.model_visible else None,
+            }
+            return ""
+
+        services = replace(services, memory_recall=defer_memory)
     if loop_name == "root" and lookup.environment_keys is not None:
         async def run_environment_keys(_ctx: ContextLoadContext) -> list[str]:
             return ["__FULL_BASELINE__", *sorted(set(lookup.environment_keys or []))]
@@ -1080,15 +1100,27 @@ def _read_get_credential(
     lookup: RunLookup, engine: Any, profile: LLMProfile | None = None,
     *, resolved_input: ChatInput | None = None,
 ) -> dict[str, Any]:
-    _owned_session(engine, lookup)
-    manager = engine.session_manager
-    input = resolved_input or _resolve_run_input(engine, lookup)
-    mode_id = "executing" if input.headless else input.mode_override or _prepare_mode(engine, lookup.session_id, input.branch_tip)
-    mode = manager.mode_manager.get_spec(mode_id)
-    config = manager.get_session_config(lookup.session_id)
-    runtime_services = engine.runtime_services
-    model = (input.model_override
-             or mode.model_override or config.model or runtime_services.config.default_model)
+    session = _owned_session(engine, lookup)
+    supplied = lookup.input
+    input = resolved_input or supplied
+    model = input.model_override if input is not None else None
+    if not model:
+        if resolved_input is not None:
+            input = resolved_input
+        elif supplied is not None and supplied.message is not None and supplied.start_reason == "user":
+            # Fresh user input can only inherit plugin refs, which credentials do not use.
+            input = supplied
+            if "headless" not in supplied.model_fields_set:
+                input = supplied.model_copy(update={"headless": bool(getattr(session, "is_headless", False))})
+        else:
+            input = _resolve_run_input(engine, lookup)
+        model = input.model_override
+        if not model:
+            manager = engine.session_manager
+            mode_id = "executing" if input.headless else input.mode_override or _prepare_mode(engine, lookup.session_id, input.branch_tip)
+            mode = manager.mode_manager.get_spec(mode_id)
+            config = manager.get_session_config(lookup.session_id)
+            model = mode.model_override or config.model or engine.runtime_services.config.default_model
     profile = profile or _read_model_profile(engine, model, lookup.user_id)
     env = deps.compose_blade_cli_env(lookup.user_id, session_id=lookup.session_id)
     return {
@@ -1317,6 +1349,7 @@ class PrefixConfiguration(BaseModel):
 
 
 class PrepareLookup(ToolEnvLookup):
+    root_memory_in_go: bool = False
     section: Literal["all", "spec", "credential", "env", "context"] = "all"
     prefix_config: PrefixConfiguration | None = None
     cached_prefix_key: str = ""
@@ -1375,7 +1408,10 @@ async def prepare_run(
         def read() -> tuple[dict[str, Any], Any, ChatInput | None, PrepareHistoryStore | None]:
             with phase("session_history_open"):
                 _owned_session(engine, lookup)
-                history = history_reader(lookup.session_id) if history_reader is not None else None
+                uses_history = lookup.section in {"all", "spec", "context"} or (
+                    lookup.section == "credential" and not (lookup.input and lookup.input.model_override)
+                )
+                history = history_reader(lookup.session_id) if uses_history and history_reader is not None else None
             value: dict[str, Any] = {}
             prompt = None
             resolved_input = None
@@ -1446,7 +1482,10 @@ async def prepare_run(
                 if "env" in value:
                     context_fields["environment_keys"] = sorted(value["env"])
                 lookup = lookup.model_copy(update=context_fields)
-                value.update(await load_context_atoms(lookup, engine=engine, prepared=(value["spec"], prompt), resolved_input=resolved_input))
+                value.update(await load_context_atoms(
+                    lookup, engine=engine, prepared=(value["spec"], prompt), resolved_input=resolved_input,
+                    root_memory_in_go=lookup.root_memory_in_go,
+                ))
         if history is not None:
             with phase("final_validate"):
                 await asyncio.to_thread(history.validate)

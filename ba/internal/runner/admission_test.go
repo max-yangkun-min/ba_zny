@@ -62,7 +62,7 @@ func TestAdmissionCASRejectsCompetingRunsAndPlayback(t *testing.T) {
 				release = writer.Close
 			}
 			prepared := 0
-			prepare := func(context.Context, []sessions.Entry) error { prepared++; return nil }
+			prepare := func(context.Context, []sessions.Entry, *sessions.Writer) error { prepared++; return nil }
 			if _, err = queue.StartClaim(ctx, workspace, "runner", 2, claims[0], json.RawMessage(`{"message":"second"}`), prepare); !errors.Is(err, sessions.ErrHistoryBusy) {
 				t.Fatalf("concurrent claim missed lock: %v", err)
 			}

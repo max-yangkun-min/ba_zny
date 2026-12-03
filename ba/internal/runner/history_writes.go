@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
 )
 
 // HistoryWrite is shared by direct writes and commands. BranchTip nil means
@@ -27,14 +29,31 @@ type HistoryWrites struct {
 // Open acquires the nonblocking file lock, then drains history commands before
 // callers perform their own operation. No lease is consulted. Close is required.
 func (s HistoryWrites) Open(ctx context.Context, sid string) (*sessions.Writer, error) {
+	return s.open(ctx, sid, false)
+}
+
+func (s HistoryWrites) open(ctx context.Context, sid string, admission bool) (*sessions.Writer, error) {
 	if s.Queue.Client == nil {
 		return nil, errors.New("history command queue is required")
 	}
-	w, err := sessions.OpenWriter(s.Workspace, sid, s.Queue.Publisher(sid), s.Queue.BatchPublisher(sid))
+	var w *sessions.Writer
+	var err error
+	started := time.Now()
+	if admission {
+		w, err = sessions.OpenAdmissionWriter(s.Workspace, sid, s.Queue.Publisher(sid), s.Queue.BatchPublisher(sid))
+		observability.Stage("admission_open_writer", time.Since(started))
+	} else {
+		w, err = sessions.OpenWriter(s.Workspace, sid, s.Queue.Publisher(sid), s.Queue.BatchPublisher(sid))
+	}
 	if err != nil {
 		return nil, err
 	}
-	if err = s.Drain(ctx, sid, w); err != nil {
+	started = time.Now()
+	err = s.Drain(ctx, sid, w)
+	if admission {
+		observability.Stage("admission_drain", time.Since(started))
+	}
+	if err != nil {
 		return nil, errors.Join(err, w.Close())
 	}
 	return w, nil

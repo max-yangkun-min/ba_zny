@@ -175,7 +175,7 @@ func TestLeaseLostBeforeDurableStartReturnsClaimOnce(t *testing.T) {
 		t.Fatalf("claim: %v %v", claims, err)
 	}
 	claim := claims[0]
-	handle, err := r.StartClaim(ctx, workspace, "owner", 1, claim, json.RawMessage(`{"session_id":"s1","user_id":"u"}`), func(ctx context.Context, _ []sessions.Entry) error {
+	handle, err := r.StartClaim(ctx, workspace, "owner", 1, claim, json.RawMessage(`{"session_id":"s1","user_id":"u"}`), func(ctx context.Context, _ []sessions.Entry, _ *sessions.Writer) error {
 		return r.Client.Del(ctx, leaseKey("s1")).Err()
 	})
 	if handle != nil || !errors.Is(err, ErrLeaseLost) {
@@ -740,7 +740,7 @@ func TestRealRedisAdmissionRenewsAcrossOriginalTTL(t *testing.T) {
 	if err != nil || len(claims) != 1 {
 		t.Fatalf("claim: %v %v", claims, err)
 	}
-	h, err := r.StartClaim(ctx, workspace, "owner", 1, claims[0], json.RawMessage(`{"session_id":"s1","user_id":"u"}`), func(ctx context.Context, _ []sessions.Entry) error {
+	h, err := r.StartClaim(ctx, workspace, "owner", 1, claims[0], json.RawMessage(`{"session_id":"s1","user_id":"u"}`), func(ctx context.Context, _ []sessions.Entry, _ *sessions.Writer) error {
 		select {
 		case <-ctx.Done():
 			return context.Cause(ctx)

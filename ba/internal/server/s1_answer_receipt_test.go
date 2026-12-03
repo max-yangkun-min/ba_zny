@@ -66,7 +66,7 @@ func TestPreparedAnswerReceiptKeepsNewTipAndRejectsLaterChanges(t *testing.T) {
 			}
 			prepared := false
 			spec, _ := json.Marshal(map[string]any{"branch_tip": receipt.BranchTip})
-			handle, err := writes.Queue.StartClaim(ctx, c.Workspace, "worker", 1, claims[0], spec, func(context.Context, []sessions.Entry) error { prepared = true; return nil })
+			handle, err := writes.Queue.StartClaim(ctx, c.Workspace, "worker", 1, claims[0], spec, func(context.Context, []sessions.Entry, *sessions.Writer) error { prepared = true; return nil })
 			if err != nil {
 				t.Fatal(err)
 			}

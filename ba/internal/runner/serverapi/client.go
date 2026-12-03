@@ -22,13 +22,14 @@ import (
 )
 
 type Client struct {
-	baseURL   string
-	pluginURL string
-	key       []byte
-	http      *http.Client
-	pool      *workerPool
-	limits    *sessionLimits
-	prefixes  *prefixCache
+	baseURL    string
+	gatewayURL string
+	pluginURL  string
+	key        []byte
+	http       *http.Client
+	pool       *workerPool
+	limits     *sessionLimits
+	prefixes   *prefixCache
 }
 
 type StatusError struct {
@@ -80,6 +81,7 @@ type Lookup struct {
 	SubagentRequestID     string `json:"-"`
 	IncludeSubagentRoster bool   `json:"-"`
 	// inherited from the owning run; never supplied by the model
+	RootMemoryInGo  bool                         `json:"root_memory_in_go,omitempty"`
 	Section         string                       `json:"section,omitempty"`
 	EffectiveMode   string                       `json:"effective_mode,omitempty"`
 	Resume          bool                         `json:"resume,omitempty"`
@@ -470,6 +472,7 @@ func (c *Client) prepareRun(ctx context.Context, lookup Lookup) (PreparedRun, er
 		}
 	}
 	var response struct {
+		MemoryRecallInput        *memoryRecallInput        `json:"memory_recall_input"`
 		SkillRecommendationInput *SkillRecommendationInput `json:"skill_recommendation_input"`
 		HistoryVersion           string                    `json:"history_version"`
 		Spec                     json.RawMessage           `json:"spec"`
@@ -483,6 +486,7 @@ func (c *Client) prepareRun(ctx context.Context, lookup Lookup) (PreparedRun, er
 	}
 	prepareCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
+	lookup.RootMemoryInGo = c.gatewayURL != ""
 	err := c.post(prepareCtx, "/internal/runner/prepare", lookup, &response)
 	if err != nil {
 		return value, err
@@ -520,7 +524,7 @@ func (c *Client) prepareRun(ctx context.Context, lookup Lookup) (PreparedRun, er
 			lookup.Input, err = json.Marshal(input)
 		}
 		if err == nil && value.Spec.StartReason != "manual-compaction" {
-			value.Atoms, err = c.completeAtoms(ctx, lookup, response.Atoms, response.ContextsFrozen, value.Spec.DisableTools, response.Capabilities, response.SkillRecommendationInput)
+			value.Atoms, err = c.completeAtoms(ctx, lookup, response.Atoms, response.ContextsFrozen, value.Spec.DisableTools, response.Capabilities, response.SkillRecommendationInput, response.MemoryRecallInput)
 		}
 	}
 	if err == nil && lookup.PrefixConfig != nil && response.PrefixKey != "" {
@@ -663,25 +667,53 @@ func (c *Client) PrepareFlow(ctx context.Context, lookup Lookup, skillID, flow s
 	return plan, err
 }
 
-func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom, frozen bool, disabled []string, capabilities *CapabilitySnapshot, recommendations *SkillRecommendationInput) ([]Atom, error) {
+func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom, frozen bool, disabled []string, capabilities *CapabilitySnapshot, recommendations *SkillRecommendationInput, memory *memoryRecallInput) ([]Atom, error) {
+	defer observeAtomStage("complete_atoms")()
+	ctx = withCapabilitySnapshot(ctx, capabilities)
+	group, fetchCtx := errgroup.WithContext(ctx)
+	var lazy, capability, connector, roster, recommended, recalled Atom
+	if !frozen && memory != nil {
+		for _, atom := range atoms {
+			if atom.Name == "memory" {
+				group.Go(func() error {
+					recalled = c.recallMemory(fetchCtx, lookup.UserID, *memory, atom)
+					return nil
+				})
+				break
+			}
+		}
+	}
 	if c.pluginURL != "" {
-		ctx = withCapabilitySnapshot(ctx, capabilities)
-		group, ctx := errgroup.WithContext(ctx)
-		var lazy, capability, connector, roster, recommended Atom
 		group.Go(func() error {
+			defer observeAtomStage("complete_atoms_recommendations")()
 			var err error
-			recommended, err = c.skillRecommendations(ctx, lookup, recommendations)
+			recommended, err = c.skillRecommendations(fetchCtx, lookup, recommendations)
 			return err
 		})
-		group.Go(func() error { var err error; lazy, err = c.lazyAtom(ctx, lookup, disabled); return err })
-		group.Go(func() error { capability = c.capabilityAtom(ctx, lookup, disabled...); return nil })
+		group.Go(func() error {
+			defer observeAtomStage("complete_atoms_lazy")()
+			var err error
+			lazy, err = c.lazyAtom(fetchCtx, lookup, disabled)
+			return err
+		})
+		group.Go(func() error {
+			defer observeAtomStage("complete_atoms_capabilities")()
+			capability = c.capabilityAtom(fetchCtx, lookup, disabled...)
+			return nil
+		})
 		if !frozen {
-			group.Go(func() error { var err error; connector, err = c.connectorAtom(ctx, lookup, disabled...); return err })
+			group.Go(func() error {
+				defer observeAtomStage("complete_atoms_connectors")()
+				var err error
+				connector, err = c.connectorAtom(fetchCtx, lookup, disabled...)
+				return err
+			})
 		}
 		if lookup.IncludeSubagentRoster {
 			group.Go(func() error {
+				defer observeAtomStage("complete_atoms_roster")()
 				var err error
-				roster, err = c.SubagentRoster(ctx, lookup)
+				roster, err = c.SubagentRoster(fetchCtx, lookup)
 				return err
 			})
 		} else {
@@ -690,9 +722,19 @@ func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom,
 				roster = SubagentRosterAtom("")
 			}
 		}
-		if err := group.Wait(); err != nil {
-			return nil, err
+	}
+	if err := group.Wait(); err != nil {
+		return nil, err
+	}
+	if recalled.Name != "" {
+		for i := range atoms {
+			if atoms[i].Name == recalled.Name {
+				atoms[i] = recalled
+				break
+			}
 		}
+	}
+	if c.pluginURL != "" {
 		atoms = append(atoms, lazy, capability)
 		if recommended.Name != "" {
 			atoms = append(atoms, recommended)

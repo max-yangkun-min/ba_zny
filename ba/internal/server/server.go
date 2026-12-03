@@ -37,6 +37,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
 	"github.com/blade-hq/blade-agent/ba/internal/host/feishu"
 	"github.com/blade-hq/blade-agent/ba/internal/host/managedconnectors"
+	"github.com/blade-hq/blade-agent/ba/internal/host/memory"
 	"github.com/blade-hq/blade-agent/ba/internal/host/modelcatalog"
 	"github.com/blade-hq/blade-agent/ba/internal/host/payloads"
 	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
@@ -1674,6 +1675,7 @@ func Run(args []string) error {
 	registerRunnerSessionAccess(runnerMux, database, driver == sessions.PostgreSQL)
 	registerRunnerApplicationContext(runnerMux, pluginStore, appTools)
 	registerRunnerSessionLimit(runnerMux, userSettingsStore)
+	registerRunnerMemory(runnerMux, memory.NewStore(database, driver == sessions.PostgreSQL))
 	dispatcher := &queueDispatcher{business: queueBusiness, history: readRoot, prepare: runnerQuery.PrepareQueueInput, queue: runnerQueue, key: serviceKey, ready: maintenanceDriver.ready}
 	dispatcher.packSource = packEventStore.SourceForRequest
 	packEventHTTP.queue, packEventHTTP.history, packEventHTTP.create, packEventHTTP.notify = queueBusiness.store, readRoot, runnerQuery.EnsurePackSession, queueBusiness.notify

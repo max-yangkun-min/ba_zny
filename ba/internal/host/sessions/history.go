@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -689,6 +690,7 @@ func replaceEntryMessageContent(entry *Entry, contentStart, contentEnd int, b []
 	updated = append(updated, b...)
 	updated = append(updated, entry.Message[contentEnd:]...)
 	entry.Message = updated
+	entry.rawKnown = maps.Clone(entry.rawKnown)
 	if entry.rawKnown == nil {
 		entry.rawKnown = make(map[string]json.RawMessage)
 	}

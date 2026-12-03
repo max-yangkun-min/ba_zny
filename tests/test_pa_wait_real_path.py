@@ -75,6 +75,17 @@ async def test_pa_first_llm_http_latency(tmp_path, replay_public_binary):  # noq
     await run_pa_path(tmp_path, replay_public_binary, 'pa-latency-real-path.ts', latency=True)
 
 
+async def test_pa_go_memory_recall_real_path(tmp_path, replay_public_binary):  # noqa: F811
+    await run_pa_path(
+        tmp_path, replay_public_binary, 'pa-latency-real-path.ts',
+        latency=True, seed_memory=True, fixture_args=('--expect-memory',),
+    )
+    metrics = (tmp_path / 'pa' / 'latency-metrics.txt').read_text()
+    assert 'blade_agent_stage_duration_seconds_count{stage="complete_atoms_memory"} 3' in metrics
+    with sqlite3.connect(tmp_path / 'workspace' / '.sessions.db') as conn:
+        assert conn.execute("SELECT hit_count FROM memories WHERE source_session='memory-fixture'").fetchone() == (3,)
+
+
 async def test_pa_email_real_path(tmp_path, replay_public_binary):  # noqa: F811
     await run_pa_path(tmp_path, replay_public_binary, 'pa-email-real-path.ts', extra_sessions=('web-mail01',))
 
@@ -90,12 +101,19 @@ async def test_pa_economical_compaction_real_path(tmp_path, replay_public_binary
     await run_pa_path(tmp_path, replay_public_binary, 'pa-economical-real-path.ts', extra_sessions=('economic-wait01',))
 
 
-async def run_pa_path(tmp_path, public_binary, script, *, seed_board=False, extra_sessions=(), latency=False, history_path=None, worker=False, samples=3, profile=False, production=False, continuity=False, fixture_args=()):
+async def run_pa_path(tmp_path, public_binary, script, *, seed_board=False, extra_sessions=(), latency=False, history_path=None, worker=False, samples=3, profile=False, production=False, continuity=False, fixture_args=(), seed_memory=False):
     root = Path(__file__).parents[1]
     manager = SessionManager(tmp_path / 'workspace')
     bind_offline_history(manager)
     for session_id in ('pa-wait01', *extra_sessions):
         manager.create_session(session_id, 'PA wait', user_id='u')
+    if seed_memory:
+        from blade_agent.host.memory import MemoryStore
+
+        MemoryStore(manager.workspace / '.sessions.db').add(
+            'feedback', 'latency evidence 先核对付款清单', 'memory-fixture',
+            user_id='u', topic='latency evidence',
+        )
     if seed_board:
         # Existing PA sessions retain a whiteboard snapshot from before its removal.
         manager.history_store('pa-wait01').append({

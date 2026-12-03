@@ -145,6 +145,9 @@ func (e *Engine) resumeChild(ctx context.Context, handle *runner.RunHandle, tool
 		}
 		childEntries = append(childEntries, entry)
 	}
+	if err := handle.MaterializeEntries(ctx, childEntries); err != nil {
+		return "", ToolResult{}, true, err
+	}
 	childEntries = append(childEntries, answerEntry)
 	childTip, contextRecords, err := appendChildContext(ctx, handle, frozen.ContextAtoms, loopName, answerEntry.ID, childEntries)
 	if err != nil {

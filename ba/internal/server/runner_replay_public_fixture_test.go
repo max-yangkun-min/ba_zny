@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"github.com/blade-hq/blade-agent/ba/internal/host/memory"
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"io"
 	"net/http"
@@ -243,7 +244,17 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 		paRPC = configurePAWait(t, ctx, db, workspace, redisOptions, public, &engine, pg)
 		registerRunnerApplicationContext(mux, &sessionmcp.Store{DB: db, Postgres: pg, Workspace: workspace}, paRPC)
 		mux.Handle("/api/internal/session-mcp/", sessionmcp.DiscoveryHandler(appToolConnector(paRPC, sessionmcp.HTTPConnector)))
-		configurePALatency(t, public, &engine, pythonURL, key, db)
+		if os.Getenv("BLADE_PA_LATENCY_FIXTURE") == "1" {
+			queries, err := serverapi.NewPool([]string{pythonURL}, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := registerRunnerPythonQueries(mux, queries, pythonURL, nil); err != nil {
+				t.Fatal(err)
+			}
+			registerRunnerMemory(mux, memory.NewStore(db, pg))
+			configurePALatency(t, public, &engine, api.URL, key, db)
+		}
 	}
 
 	done := make(chan struct{})
