@@ -112,7 +112,7 @@ assert.match(
 
 assert.match(
   visualIndicator,
-  /msg\.phase === "done"[\s\S]*setBotTaskResult\(msg\.text\)/s,
+  /msg\.phase === "done"[\s\S]*setBotTaskResult\(msg\.text \|\| fallback, msg\.phase\)/s,
   "the poller's done phase should populate the panel result card with the task summary",
 );
 
@@ -219,8 +219,8 @@ assert.match(
 
 assert.match(
   background,
-  /msg\.type === "bot:submitTask"[\s\S]*ensureBotSessionForTab\(tab\)[\s\S]*client\.chat\.send\(sessionId, task[\s\S]*browserSafetyContext: buildBrowserRuntimeContext\(sessionId\)/s,
-  "bot:submitTask should reuse the browser-extension REST chat.send on a per-tab session with the full browser runtime context",
+  /msg\.type === "bot:submitTask"[\s\S]*ensureBotSessionForTab\(tab\)[\s\S]*sendBotTask\(client, sessionId, task[\s\S]*browserSafetyContext: buildBrowserRuntimeContext\(sessionId\)/s,
+  "bot:submitTask should submit through the background task sender on a per-tab session with the full browser runtime context",
 );
 
 // the runtime context must tell the agent it operates on the current webpage (user-browser
@@ -268,23 +268,7 @@ assert.match(
 
 assert.match(
   background,
-  /getSession\(sessionId\)[\s\S]*waiting_for_input[\s\S]*findLastBotAskUser\(messages\)/s,
-  "the poller should detect the paused AskUserQuestion from the authoritative waiting_for_input status",
-);
-assert.match(
-  background,
-  /phase: "askuser"[\s\S]*toolCallId: pendingAsk\.toolCallId, questions: pendingAsk\.questions/s,
-  "a pending confirm/question should be relayed to the pet via BOT_TASK_UPDATE(askuser)",
-);
-assert.match(
-  background,
-  /function findLastBotAskUser\(messages\)[\s\S]*AskUserQuestion[\s\S]*args\.questions/s,
-  "findLastBotAskUser should extract the tool_call_id and questions from the AskUserQuestion tool call",
-);
-
-assert.match(
-  background,
-  /msg\.type === "bot:answerTask"[\s\S]*getBotSessionForTab\(tabId\)[\s\S]*client\.chat\.send\(sessionId,[\s\S]*askuserAnswer: \{\s*tool_call_id: toolCallId/s,
+  /msg\.type === "bot:answerTask"[\s\S]*getBotSessionForTab\(tabId\)[\s\S]*sendBotTask\(client, sessionId,[\s\S]*askuserAnswer: \{\s*tool_call_id: toolCallId/s,
   "bot:answerTask should resume the same session via chat.send with the askuser_answer payload",
 );
 assert.doesNotMatch(
@@ -353,33 +337,6 @@ assert.doesNotMatch(
 );
 
 assert.match(
-  background,
-  /function startBotTaskPolling\([\s\S]*const seedAndRun = async \(\)[\s\S]*getMessages\(sessionId\)[\s\S]*lastSerialized = JSON\.stringify\(seed\)[\s\S]*seedAndRun\(\)/s,
-  "the poller should seed its baseline from existing messages so follow-up tasks don't instantly complete",
-);
-
-assert.match(
-  background,
-  /const terminal = status === "completed" \|\| status === "failed" \|\| status === "interrupted"[\s\S]*if \(\(sawActivity && terminal\) \|\| Date\.now\(\) >= deadline\)[\s\S]*relay\(failed \? "failed" : "done"/s,
-  "the poller should emit done/failed only on a terminal session status (guarded by observed activity)",
-);
-assert.match(
-  background,
-  /const failed = status === "failed" \|\| status === "interrupted"/s,
-  "the poller must distinguish failed/interrupted from a successful completion",
-);
-assert.match(
-  visualIndicator,
-  /msg\.phase === "failed"[\s\S]*setBotTaskResult\(msg\.text[\s\S]*, true\)/s,
-  "the pet should render a failure result card (not '已完成') when the backend ends in failure",
-);
-assert.doesNotMatch(
-  background,
-  /stableTicks/,
-  "the fragile stable-ticks completion heuristic must be gone",
-);
-
-assert.match(
   visualIndicator,
   /if \(!state\.hasAuth \|\| !state\.connectable\)[\s\S]*hideBotAskUser\(\);\s*\n\s*botAskUserPending = null/s,
   "losing auth/connectability should clear the pending AskUser card and its pending state",
@@ -419,6 +376,6 @@ assert.doesNotMatch(
 );
 assert.match(
   visualIndicator,
-  /msg\.phase === "message" && !botAgentActive[\s\S]*setBotRobotBubble\("正在处理这一页…"/s,
-  "off-action task progress should show a calm generic working line, not the raw narration",
+  /msg\.phase === "pending_check"[\s\S]*setBotTaskResult\(text, msg\.phase\)/s,
+  "an unconfirmed task should have its own display state",
 );

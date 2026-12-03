@@ -32,7 +32,7 @@ export function createExtensionBaClient({ serverUrl, tokenProvider, fetchImpl = 
       if (refreshed) return request(path, init, true);
     }
     if (!response.ok) {
-      throw new Error(await responseError(response));
+      throw Object.assign(new Error(await responseError(response)), { status: response.status });
     }
     if (response.status === 204) return null;
     return response.json();
@@ -78,11 +78,22 @@ export function createExtensionBaClient({ serverUrl, tokenProvider, fetchImpl = 
         }
         return response;
       },
-      getMessages(sessionId) {
-        return request(`/api/sessions/${encodeURIComponent(sessionId)}/messages`);
+      getMessages(sessionId, { inputRunId, toolCallId, signal } = {}) {
+        const query = new URLSearchParams();
+        if (inputRunId) query.set("input_run_id", inputRunId);
+        if (toolCallId) query.set("tool_call_id", toolCallId);
+        const encoded = query.toString();
+        const suffix = encoded ? `?${encoded}` : "";
+        return request(`/api/sessions/${encodeURIComponent(sessionId)}/messages${suffix}`, { signal });
       },
-      getSession(sessionId) {
-        return request(`/api/sessions/${encodeURIComponent(sessionId)}`);
+      getRequestEvidence(sessionId, requestId, { signal } = {}) {
+        return request(`/api/sessions/${encodeURIComponent(sessionId)}/history?request_id=${encodeURIComponent(requestId)}`, { signal });
+      },
+      getRunResult(sessionId, runId, { signal } = {}) {
+        return request(`/api/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}`, { signal });
+      },
+      getSession(sessionId, { signal } = {}) {
+        return request(`/api/sessions/${encodeURIComponent(sessionId)}`, { signal });
       },
     },
     chat: {
@@ -112,6 +123,20 @@ export function createExtensionBaClient({ serverUrl, tokenProvider, fetchImpl = 
       },
       async send(sessionId, message, options = {}) {
         if (socketAdapter) return socketAdapter.send(sessionId, message, options);
+        if (options.legacy) {
+          return request(`/api/browser-extension/sessions/${encodeURIComponent(sessionId)}/send`, {
+            method: "POST",
+            signal: options.signal,
+            body: JSON.stringify({
+              message,
+              mode: options.mode || "executing",
+              model: options.model || null,
+              browser_safety_context: options.browserSafetyContext || null,
+              resume_browser: Boolean(options.resumeBrowser),
+              askuser_answer: options.askuserAnswer || null,
+            }),
+          });
+        }
         const content = options.resumeBrowser ? "继续之前未完成的任务" : options.askuserAnswer && !message ? "回答确认问题" : message;
         const token = await tokenProvider.accessToken();
         return sendBackgroundInput(baseUrl, token, sessionId, content, {

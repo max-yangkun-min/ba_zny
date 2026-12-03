@@ -120,6 +120,9 @@ test('page overlays remain movable, quiet and usable across state changes', asyn
     assert.equal(await panel.locator('input').inputValue(), '请整理当前页面');
     assert.match(await panel.locator('.blade-bot-status').innerText(), /暂时无法发送/);
     await page.evaluate(() => { window.reply = { success: true }; });
+    await send({ type: 'BOT_TASK_UPDATE', phase: 'pending_check' });
+    await expect(panel.locator('.blade-bot-result-title')).toHaveText('待核对');
+    await expect(panel.locator('.blade-bot-result-text')).toHaveText('仍在等待任务结果。');
     await send({ type: 'BOT_TASK_UPDATE', phase: 'done', text: '无需浏览器操作即可完成' });
     await hidden(panel); await visible(dock);
     await dock.click();
@@ -151,6 +154,10 @@ test('page overlays remain movable, quiet and usable across state changes', asyn
     await send({ type: 'BOT_TASK_UPDATE', phase: 'askuser', toolCallId: 'ask-2', questions: Array.from({ length: 5 }, () => questions[0]) });
     await within(ask); await visible(ask.locator('.blade-bot-ask-cancel'));
     await hidden(ask.locator('.blade-bot-ask-error'));
+    await send({ type: 'BOT_TASK_UPDATE', phase: 'answer_accepted', toolCallId: 'different-question' });
+    await visible(ask);
+    await send({ type: 'BOT_TASK_UPDATE', phase: 'answer_accepted', toolCallId: 'ask-2' });
+    await hidden(ask);
     await connect(false); await hidden(ask);
   });
 

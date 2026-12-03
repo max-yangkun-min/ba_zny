@@ -25,6 +25,7 @@ const nodeTests = [
   "bg-observe.test.mjs",
   "bg-sidepanel-open.test.mjs",
   "bg-text-target.test.mjs",
+  "bg-task-polling.test.mjs",
   "bg-util.test.mjs",
   "bot-overlay-stage2.test.mjs",
   "release-version.test.mjs",
