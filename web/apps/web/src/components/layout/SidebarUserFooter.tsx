@@ -1,3 +1,4 @@
+import { openRechargeDialog, useRechargeAvailable } from "@/components/recharge/recharge-dialog-store"
 import { useWebAppearance } from "@/agent/theme/use-web-appearance"
 import { useSettingsDialog } from "@/components/settings/settings-dialog-store"
 import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
@@ -7,7 +8,7 @@ import {
   useUiStore,
 } from "@/agent"
 import { FEEDBACK_ROUTE, MEMORIES_ROUTE } from "@/agent/routes"
-import { BookMarked, LogOut, MessageSquareWarning, MoreHorizontal, Moon, Settings, Sun } from "lucide-react"
+import { BookMarked, LogOut, MessageSquareWarning, MoreHorizontal, Moon, Settings, Sun, Wallet } from "lucide-react"
 import { useState } from "react"
 import { useLocation } from "wouter"
 import { useFeedbackUnread } from "./use-feedback-unread"
@@ -27,6 +28,7 @@ export function SidebarUserFooter({ variant = "expanded", pollFeedback = true }:
   const [, navigate] = useLocation()
   const [menuOpen, setMenuOpen] = useState(false)
   const { openSettings } = useSettingsDialog()
+  const rechargeAvailable = useRechargeAvailable()
   // 有未读回复才出现红点；0 条时什么都不渲染，不占宽度。
   const feedbackUnread = useFeedbackUnread(pollFeedback)
 
@@ -66,6 +68,15 @@ export function SidebarUserFooter({ variant = "expanded", pollFeedback = true }:
         <Settings size={16} aria-hidden="true" />
         设置
       </button>
+      {rechargeAvailable && (
+        <button type="button" className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left hover:bg-accent" onClick={() => {
+          setMenuOpen(false)
+          openRechargeDialog()
+        }}>
+          <Wallet size={16} aria-hidden="true" />
+          余额充值
+        </button>
+      )}
       {memoryEnabled ? (
         <button
           type="button"

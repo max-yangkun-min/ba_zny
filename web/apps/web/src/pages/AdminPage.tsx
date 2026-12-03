@@ -1,7 +1,7 @@
 import { useAuthStore } from "@/agent"
 import { apiFetch } from "@/agent/api/client"
 import { requireChunkModule, withChunkLoadTimeout } from "@/lib/stale-chunk-reload"
-import { ShieldCheck, Users, Bot, Variable, Server, Globe, Activity, ArrowLeft, LayoutDashboard, TrendingUp, MessageSquareWarning, Megaphone, Palette, HardDrive, Wrench } from "lucide-react"
+import { ShieldCheck, Users, Bot, Variable, Server, Globe, Activity, ArrowLeft, LayoutDashboard, TrendingUp, MessageSquareWarning, Megaphone, Palette, HardDrive, Wallet, Wrench } from "lucide-react"
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { Button } from "@blade-hq/ui/composites/button"
@@ -9,7 +9,7 @@ import { OptionSelect } from "@/components/settings/OptionSelect"
 import { queryKeys } from "@/lib/query-keys"
 import { useLocation, useSearch } from "wouter"
 
-type Section = "overview" | "trends" | "models" | "env" | "runtime" | "runtime-ops" | "capabilities" | "notice" | "unit" | "sessions" | "storage" | "admins" | "ops" | "insights" | "feedback"
+type Section = "overview" | "trends" | "models" | "env" | "runtime" | "runtime-ops" | "capabilities" | "notice" | "recharge" | "unit" | "sessions" | "storage" | "admins" | "ops" | "insights" | "feedback"
 
 const sections: Array<{ id: Section; label: string; icon: typeof Bot }> = [
   { id: "overview", label: "总览", icon: LayoutDashboard },
@@ -21,6 +21,7 @@ const sections: Array<{ id: Section; label: string; icon: typeof Bot }> = [
   { id: "capabilities", label: "平台能力", icon: Globe },
   { id: "unit", label: "单位定制", icon: Palette },
   { id: "notice", label: "通知配置", icon: Megaphone },
+  { id: "recharge", label: "充值配置", icon: Wallet },
   { id: "sessions", label: "会话控制台", icon: Activity },
   { id: "storage", label: "存储治理", icon: HardDrive },
   { id: "admins", label: "管理员权限", icon: Users },
@@ -80,6 +81,7 @@ const SandboxLimitsSection = loadSection("SandboxLimitsPanel", () => import("@/c
 const RuntimeOpsSection = loadSection("RuntimeOpsPanel", () => import("@/components/admin/RuntimeOpsPanel"))
 const UnitSection = loadSection("UnitAdminPanel", () => import("@/components/admin/UnitAdminPanel"))
 const SiteNoticeSection = loadSection("SiteNoticePanel", () => import("@/components/settings/SiteNoticePanel"))
+const RechargeSection = loadSection("RechargeConfigPanel", () => import("@/components/recharge/RechargeConfigPanel"))
 const WebAccessSection = loadSection("WebAccessCard", () => import("@/components/settings/WebAccessCard"))
 const AsrSection = loadSection("AsrCard", () => import("@/components/settings/AsrCard"))
 const SentrySection = loadSection("SentryCard", () => import("@/components/settings/SentryCard"))
@@ -114,6 +116,7 @@ function sectionPanel(section: Section) {
   </div>
   if (section === "unit") return <div className="mx-auto max-w-6xl p-4 sm:p-6 lg:p-8"><UnitSection /></div>
   if (section === "notice") return <div className="mx-auto max-w-3xl p-6"><SiteNoticeSection /></div>
+  if (section === "recharge") return <div className="mx-auto max-w-3xl p-6"><RechargeSection /></div>
   if (section === "insights") return <OpsDashboardSection />
   if (section === "feedback") return <AdminFeedbackSection />
   return <AdminsPanel />

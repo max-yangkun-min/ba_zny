@@ -67,7 +67,7 @@ func TestRuntimeConfigDefaults(t *testing.T) {
 	for _, field := range []string{
 		"sentryDsn", "sentryEnvironment", "asrEnabled", "asrProvider", "gisMapUrl",
 		"bladeOsPath", "publicSharingEnabled", "memoryEnabled", "checkpointsEnabled",
-		"siteNotice", "hubEnabled", "osEnabled",
+		"siteNotice", "rechargeAvailable", "hubEnabled", "osEnabled",
 	} {
 		if _, ok := payload[field]; !ok {
 			t.Fatalf("missing field %q in %v", field, payload)
@@ -522,5 +522,33 @@ func TestPersonalModelAdmissionRequiresSessionAndModelOwnership(t *testing.T) {
 				t.Fatalf("expected model rejection, got %v", err)
 			}
 		})
+	}
+}
+
+func TestRuntimeConfigRechargeAvailability(t *testing.T) {
+	prefs := newTestPrefs(t)
+	handler := NewRuntimeConfigHandler(prefs, nil, nil).Handler()
+	for _, test := range []struct {
+		value string
+		want  bool
+	}{
+		{"", false},
+		{"not json", false},
+		{`{"enabled":true,"account_name":"firm","bank_name":"bank","bank_account":"123"}`, false},
+		{`{"enabled":false,"account_name":"firm","bank_name":"bank","bank_account":"123","feishu_webhook_url":"https://bot.example"}`, false},
+		{`{"enabled":true,"account_name":"firm","bank_name":"bank","bank_account":"123","feishu_webhook_url":"https://bot.example","feishu_webhook_secret":"secret"}`, true},
+	} {
+		setPlatformPreference(t, prefs, preferenceRecharge, test.value)
+		payload := serveRuntimeConfig(t, handler)
+		if payload["rechargeAvailable"] != test.want {
+			t.Fatalf("rechargeAvailable=%v, want %v", payload["rechargeAvailable"], test.want)
+		}
+		body, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(body), "bot.example") || strings.Contains(string(body), "secret") {
+			t.Fatalf("private settings appeared in startup payload: %s", body)
+		}
 	}
 }

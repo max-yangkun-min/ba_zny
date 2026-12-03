@@ -103,6 +103,7 @@ async function loadRuntimeConfig() {
       hubEnabled,
       osEnabled,
       siteNotice,
+      rechargeAvailable,
     } = await client.json<{
       sentryDsn?: string
       sentryEnvironment?: string
@@ -113,6 +114,7 @@ async function loadRuntimeConfig() {
       checkpointsEnabled?: boolean
       hubEnabled?: boolean
       osEnabled?: boolean
+      rechargeAvailable?: boolean
       siteNotice?: {
         enabled?: boolean
         title?: string
@@ -129,6 +131,7 @@ async function loadRuntimeConfig() {
       checkpointsEnabled: !!checkpointsEnabled,
       hubEnabled: !!hubEnabled,
       osEnabled: !!osEnabled,
+      rechargeAvailable: !!rechargeAvailable,
       siteNotice: {
         enabled: !!siteNotice?.enabled,
         title: siteNotice?.title ?? "",

@@ -41,6 +41,7 @@ const groups = [
 vi.mock("@/agent", () => ({
   useAuthStore: (selector: (state: { user: { id: string } }) => unknown) =>
     selector({ user: { id: "user-1" } }),
+  useRuntimeFeaturesStore: () => false,
   useSessionStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({ activeSessionId: null }),
   useSessionDetail: () => undefined,

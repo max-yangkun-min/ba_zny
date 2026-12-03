@@ -23,6 +23,7 @@ import { ShellFrame } from "./components/layout/ShellFrame"
 import { UserProfileGate } from "./components/profile/UserProfileOnboarding"
 import { useAgentAppearance, usePublicConfigAutoRefresh } from "./agent/api/public-config"
 import { getSolutionSessionRoute } from "./components/session/session-list-utils"
+import { RechargeDialogHost } from "./components/recharge/RechargeDialogHost"
 import { SettingsDialogHost } from "./components/settings/SettingsDialogHost"
 import { NetworkStatusBanner } from "./components/layout/NetworkStatusBanner"
 import {
@@ -186,6 +187,7 @@ export function App() {
           <AppLoading />
         )}
         <SettingsDialogHost />
+        {gateMainRoutes && <RechargeDialogHost key={user?.id} />}
       </ConnectorActionsProvider>
     </BrandingThemeProvider>
   )

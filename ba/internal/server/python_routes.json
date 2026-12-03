@@ -2042,6 +2042,118 @@
     ]
    }
   },
+  "/api/admin/recharge": {
+   "get": {
+    "operationId": "read_recharge_api_admin_recharge_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RechargeAdminConfig"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Read Recharge",
+    "tags": [
+     "admin-recharge"
+    ]
+   },
+   "put": {
+    "operationId": "update_recharge_api_admin_recharge_put",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RechargeInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RechargeAdminConfig"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Update Recharge",
+    "tags": [
+     "admin-recharge"
+    ]
+   }
+  },
+  "/api/admin/recharge/test": {
+   "post": {
+    "operationId": "test_recharge_notification_api_admin_recharge_test_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "anyOf": [
+         {
+          "$ref": "#/components/schemas/WebhookInput"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "title": "Payload"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": {
+          "type": "string"
+         },
+         "title": "Response Test Recharge Notification Api Admin Recharge Test Post",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Test Recharge Notification",
+    "tags": [
+     "admin-recharge"
+    ]
+   }
+  },
   "/api/admin/sandbox-limits": {
    "get": {
     "operationId": "read_sandbox_limits_api_admin_sandbox_limits_get",
@@ -13742,6 +13854,72 @@
     "summary": "Get App Logs",
     "tags": [
      "published-apps"
+    ]
+   }
+  },
+  "/api/recharge/config": {
+   "get": {
+    "operationId": "recharge_config_api_recharge_config_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RechargeConfig"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Recharge Config",
+    "tags": [
+     "recharge"
+    ]
+   }
+  },
+  "/api/recharge/notify": {
+   "post": {
+    "operationId": "notify_recharge_api_recharge_notify_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/TransferNotice"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": {
+          "type": "string"
+         },
+         "title": "Response Notify Recharge Api Recharge Notify Post",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Notify Recharge",
+    "tags": [
+     "recharge"
     ]
    }
   },
@@ -25690,6 +25868,13 @@
    "GET",
    "PUT"
   ],
+  "/api/admin/recharge": [
+   "GET",
+   "PUT"
+  ],
+  "/api/admin/recharge/test": [
+   "POST"
+  ],
   "/api/admin/sandbox-limits": [
    "GET",
    "PUT"
@@ -26392,6 +26577,12 @@
   ],
   "/api/published-apps/{session_id}/logs": [
    "GET"
+  ],
+  "/api/recharge/config": [
+   "GET"
+  ],
+  "/api/recharge/notify": [
+   "POST"
   ],
   "/api/registry/installed": [
    "GET"
@@ -32575,6 +32766,157 @@
    "title": "ReadResponse",
    "type": "object"
   },
+  "RechargeAdminConfig": {
+   "properties": {
+    "account_name": {
+     "title": "Account Name",
+     "type": "string"
+    },
+    "available": {
+     "title": "Available",
+     "type": "boolean"
+    },
+    "bank_account": {
+     "title": "Bank Account",
+     "type": "string"
+    },
+    "bank_name": {
+     "title": "Bank Name",
+     "type": "string"
+    },
+    "enabled": {
+     "title": "Enabled",
+     "type": "boolean"
+    },
+    "feishu_webhook_secret_configured": {
+     "title": "Feishu Webhook Secret Configured",
+     "type": "boolean"
+    },
+    "feishu_webhook_url": {
+     "title": "Feishu Webhook Url",
+     "type": "string"
+    },
+    "instructions": {
+     "title": "Instructions",
+     "type": "string"
+    }
+   },
+   "required": [
+    "enabled",
+    "available",
+    "account_name",
+    "bank_name",
+    "bank_account",
+    "instructions",
+    "feishu_webhook_url",
+    "feishu_webhook_secret_configured"
+   ],
+   "title": "RechargeAdminConfig",
+   "type": "object"
+  },
+  "RechargeConfig": {
+   "properties": {
+    "account_name": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Account Name"
+    },
+    "available": {
+     "title": "Available",
+     "type": "boolean"
+    },
+    "bank_account": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Bank Account"
+    },
+    "bank_name": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Bank Name"
+    },
+    "instructions": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Instructions"
+    }
+   },
+   "required": [
+    "available"
+   ],
+   "title": "RechargeConfig",
+   "type": "object"
+  },
+  "RechargeInput": {
+   "properties": {
+    "account_name": {
+     "default": "",
+     "title": "Account Name",
+     "type": "string"
+    },
+    "bank_account": {
+     "default": "",
+     "title": "Bank Account",
+     "type": "string"
+    },
+    "bank_name": {
+     "default": "",
+     "title": "Bank Name",
+     "type": "string"
+    },
+    "clear_feishu_webhook_secret": {
+     "default": false,
+     "title": "Clear Feishu Webhook Secret",
+     "type": "boolean"
+    },
+    "enabled": {
+     "default": false,
+     "title": "Enabled",
+     "type": "boolean"
+    },
+    "feishu_webhook_secret": {
+     "default": "",
+     "title": "Feishu Webhook Secret",
+     "type": "string"
+    },
+    "feishu_webhook_url": {
+     "default": "",
+     "title": "Feishu Webhook Url",
+     "type": "string"
+    },
+    "instructions": {
+     "default": "",
+     "title": "Instructions",
+     "type": "string"
+    }
+   },
+   "title": "RechargeInput",
+   "type": "object"
+  },
   "RegisterSessionPreviewRequest": {
    "properties": {
     "url": {
@@ -37218,6 +37560,48 @@
    "title": "TopicTaskUpdate",
    "type": "object"
   },
+  "TransferNotice": {
+   "properties": {
+    "amount": {
+     "anyOf": [
+      {
+       "maximum": 10000000.0,
+       "minimum": 0.01,
+       "type": "number"
+      },
+      {
+       "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d{0,2}0*$",
+       "type": "string"
+      }
+     ],
+     "title": "Amount"
+    },
+    "note": {
+     "default": "",
+     "maxLength": 300,
+     "title": "Note",
+     "type": "string"
+    },
+    "payer_name": {
+     "maxLength": 100,
+     "minLength": 1,
+     "title": "Payer Name",
+     "type": "string"
+    },
+    "reference_code": {
+     "pattern": "^BA充值 [0-9A-Za-z]{4} [A-HJKMNP-Z]{4}$",
+     "title": "Reference Code",
+     "type": "string"
+    }
+   },
+   "required": [
+    "amount",
+    "payer_name",
+    "reference_code"
+   ],
+   "title": "TransferNotice",
+   "type": "object"
+  },
   "TransferResponse": {
    "properties": {
     "chunk_size": {
@@ -38777,6 +39161,27 @@
     "ok"
    ],
    "title": "WebAccessTestResponse",
+   "type": "object"
+  },
+  "WebhookInput": {
+   "properties": {
+    "clear_feishu_webhook_secret": {
+     "default": false,
+     "title": "Clear Feishu Webhook Secret",
+     "type": "boolean"
+    },
+    "feishu_webhook_secret": {
+     "default": "",
+     "title": "Feishu Webhook Secret",
+     "type": "string"
+    },
+    "feishu_webhook_url": {
+     "default": "",
+     "title": "Feishu Webhook Url",
+     "type": "string"
+    }
+   },
+   "title": "WebhookInput",
    "type": "object"
   },
   "WorkspaceAgentConnectRequest": {

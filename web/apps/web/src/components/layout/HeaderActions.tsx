@@ -1,3 +1,4 @@
+import { openRechargeDialog, useRechargeAvailable } from "@/components/recharge/recharge-dialog-store"
 import { useWebAppearance } from "@/agent/theme/use-web-appearance"
 import { cn } from "@/lib/utils"
 import { useSettingsDialog } from "@/components/settings/settings-dialog-store"
@@ -19,6 +20,7 @@ import {
   Moon,
   Settings,
   Sun,
+  Wallet,
 } from "lucide-react"
 import { useState } from "react"
 import { useLocation } from "wouter"
@@ -48,6 +50,7 @@ export function HeaderActions({
   const [, navigate] = useLocation()
   const [menuOpen, setMenuOpen] = useState(false)
   const { openSettings } = useSettingsDialog()
+  const rechargeAvailable = useRechargeAvailable()
   const userDisplayName = displayName?.trim() || "未登录"
   const rawRoleLabel = bizRoleName?.trim() || null
   const roleLabel = rawRoleLabel === "默认角色" ? null : rawRoleLabel
@@ -94,6 +97,12 @@ export function HeaderActions({
               <Settings size={14} />
               设置
             </DropdownMenuItem>
+            {rechargeAvailable && (
+              <DropdownMenuItem onSelect={openRechargeDialog} className={MENU_ITEM_CLASS}>
+                <Wallet size={14} aria-hidden="true" />
+                余额充值
+              </DropdownMenuItem>
+            )}
             {memoryEnabled && (
               <DropdownMenuItem onSelect={() => navigate(MEMORIES_ROUTE)} className={MENU_ITEM_CLASS}>
                 <BookMarked size={14} />

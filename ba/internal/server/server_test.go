@@ -1430,3 +1430,27 @@ func TestTrailingSlashRedirectStaysOnCurrentOrigin(t *testing.T) {
 		}
 	})
 }
+
+func TestRouterFallsBackToPythonForRecharge(t *testing.T) {
+	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer python.Close()
+	proxy, _, err := fallbackTarget(python.URL, "18020")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range [][2]string{
+		{http.MethodGet, "/api/recharge/config"},
+		{http.MethodPost, "/api/recharge/notify"},
+		{http.MethodGet, "/api/admin/recharge"},
+		{http.MethodPut, "/api/admin/recharge"},
+		{http.MethodPost, "/api/admin/recharge/test"},
+	} {
+		response := httptest.NewRecorder()
+		router(proxy).ServeHTTP(response, httptest.NewRequest(route[0], route[1], nil))
+		if response.Code != http.StatusNoContent {
+			t.Fatalf("%s %s: status=%d, expected Python fallback", route[0], route[1], response.Code)
+		}
+	}
+}

@@ -5,6 +5,7 @@ const appearance = vi.hoisted(() => ({ styleTheme: "default" }))
 vi.mock("@/agent/theme/use-web-appearance", () => ({ useWebAppearance: () => appearance }))
 
 const authState = vi.hoisted(() => ({
+  rechargeAvailable: false,
   user: { display_name: "张三", username: "zhangsan", is_admin: false } as {
     display_name: string
     username: string
@@ -17,7 +18,7 @@ vi.mock("@/agent", () => ({
   useAuthStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({ user: authState.user, logout: vi.fn() }),
   useRuntimeFeaturesStore: (selector: (state: Record<string, unknown>) => unknown) =>
-    selector({ memoryEnabled: false }),
+    selector({ memoryEnabled: false, rechargeAvailable: authState.rechargeAvailable }),
   useUiStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({ theme: "light", effectiveTheme: "light", setTheme: vi.fn() }),
 }))
@@ -44,6 +45,7 @@ function renderFooter() {
 }
 
 beforeEach(() => {
+  authState.rechargeAvailable = false
   appearance.styleTheme = "default"
   authState.user = { display_name: "张三", username: "zhangsan", is_admin: false }
   feedbackState.unread = 0
@@ -103,4 +105,12 @@ it("hides the mode switch in Win98 and restores it for other appearances", () =>
   expect(renderFooter()).toContain("设置")
   appearance.styleTheme = "military"
   expect(renderFooter()).toContain("切换到深色模式")
+})
+
+it("充值开放且已登录时才显示余额充值", () => {
+  expect(renderFooter()).not.toContain("余额充值")
+  authState.rechargeAvailable = true
+  expect(renderFooter()).toContain("余额充值")
+  authState.user = null
+  expect(renderFooter()).not.toContain("余额充值")
 })

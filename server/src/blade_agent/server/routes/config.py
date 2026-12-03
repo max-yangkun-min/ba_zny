@@ -70,6 +70,7 @@ class RuntimeConfig(BaseModel):
     # Chat 顶部统计条是否展示。默认不展示；访问记录始终开启，不受它影响。
     # 首页顶部的全站通知条。enabled=false 或没有内容时前端不渲染。
     siteNotice: SiteNoticePayload = Field(default_factory=SiteNoticePayload)
+    rechargeAvailable: bool = False
     # 是否接入了能力中心（blade_hub）。没接入的部署里，依赖它的导航页签
     # （知识库等）不渲染，避免用户看到一个永远打不开的页面。
     hubEnabled: bool = False

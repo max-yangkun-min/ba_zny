@@ -1,3 +1,4 @@
+import { openRechargeDialog, useRechargeAvailable } from "@/components/recharge/recharge-dialog-store"
 import type { SessionInfo } from "@/agent"
 import { useCopy } from "@/agent/lib/pack-copy"
 import { sessionListQueryOptions } from "@/lib/session-list-query"
@@ -12,7 +13,7 @@ import {
 } from "@/agent"
 import { useQueryClient } from "@tanstack/react-query"
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
-import { ChevronDown, Folder, FolderOpen, Loader2, LogIn, LogOut, MessageSquarePlus, Plus, Settings, ShieldCheck, X } from "lucide-react"
+import { ChevronDown, Folder, FolderOpen, Loader2, LogIn, LogOut, MessageSquarePlus, Plus, Settings, ShieldCheck, X, Wallet } from "lucide-react"
 import { queryKeys } from "@/lib/query-keys"
 import { usePackAction } from "@/agent/hooks/use-pack-action"
 import { useNavEntries } from "@/hooks/use-nav-entries"
@@ -94,6 +95,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
   const queryClient = useQueryClient()
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
   const { openSettings } = useSettingsDialog()
+  const rechargeAvailable = useRechargeAvailable()
   const [creatingGroupId, setCreatingGroupId] = useState<string | null>(null)
   const [createGroupOpen, setCreateGroupOpen] = useState(false)
   const [expandedTopics, setExpandedTopics] = useState<Set<string>>(new Set())
@@ -257,6 +259,16 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
               >
                 <Settings size={16} />
               </button>
+              {rechargeAvailable && (
+                <button type="button" aria-label="余额充值" title="余额充值"
+                  className="grid h-11 w-11 place-items-center rounded-lg text-muted-foreground active:bg-accent"
+                  onClick={() => {
+                    onOpenChange(false)
+                    openRechargeDialog()
+                  }}>
+                  <Wallet size={16} aria-hidden="true" />
+                </button>
+              )}
               <SheetClose
                 aria-label="关闭"
                 className="grid h-11 w-11 place-items-center rounded-lg text-muted-foreground"
