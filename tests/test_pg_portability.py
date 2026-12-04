@@ -24,8 +24,10 @@ import asyncio
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from tests._helpers.payloads import go_payload_store, go_payload_url, write_payload_sync, purge_payload_sync  # noqa: F401
 
@@ -169,6 +171,49 @@ def test_auth_and_api_keys_roundtrip() -> None:
         aks.create_with_plaintext(u1.id, "dup", plaintext)
     aks.revoke(u1.id, rec.id)
     assert aks.lookup_by_plaintext(plaintext) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mock_mode", [False, True], ids=["user-transaction", "mock-key-lookup"])
+async def test_postgres_provision_pool_timeout_is_retryable(tmp_path, monkeypatch, mock_mode):
+    import sqlalchemy as sa
+    from blade_auth_client import CasdoorClaims
+    from fastapi import HTTPException
+    from sqlalchemy.orm import sessionmaker
+
+    from blade_agent.server import auth_setup
+    from blade_agent.server.auth import UserDB, UserProvisionBusy
+
+    user_db = UserDB(tmp_path / ".sessions.db")
+    url = user_db._sessionmaker.kw["bind"].url
+    engine = sa.create_engine(url, pool_size=1, max_overflow=0, pool_timeout=0.02)
+    provisioner = auth_setup.BladeAgentProvisioner(user_db, is_mock_mode=mock_mode)
+    monkeypatch.setattr(user_db, "_sessionmaker", sessionmaker(bind=engine))
+    claims = CasdoorClaims(sub="pool-timeout", name="Alice")
+    try:
+        if mock_mode:
+            monkeypatch.setattr(provisioner._api_key_store, "_sessionmaker", sessionmaker(bind=engine))
+            mock_auth = SimpleNamespace(issue_personal_access_token=lambda *a, **kw: "sk-blade-v3-" + "x" * 40)
+            monkeypatch.setattr(auth_setup, "get_auth", lambda: mock_auth)
+            lookup = provisioner._api_key_store.lookup_by_plaintext
+
+            def checkout_while_busy(key):
+                with engine.connect():
+                    return lookup(key)
+
+            monkeypatch.setattr(provisioner._api_key_store, "lookup_by_plaintext", checkout_while_busy)
+        with (nullcontext() if mock_mode else engine.connect()), pytest.raises(HTTPException) as error:
+            await provisioner.provision_user(claims)
+        assert error.value.status_code == 503
+        assert error.value.headers == {"Retry-After": "1"}
+        cause = error.value.__cause__
+        if not mock_mode:
+            assert isinstance(cause, UserProvisionBusy)
+            cause = cause.__cause__
+        assert isinstance(cause, sa.exc.TimeoutError)
+    finally:
+        await provisioner.aclose()
+        engine.dispose()
 
 
 def test_pg_overlapping_api_key_flushes_only_write_one_sample(tmp_path: Path) -> None:

@@ -33,6 +33,7 @@ from blade_agent.host.service_endpoints import (
     service_url,
 )
 from fastapi import HTTPException, Request, status
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from starlette.requests import HTTPConnection
 
 from .api_keys import (
@@ -299,8 +300,11 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
             )
             self.cache.put(fingerprint, user)
             return user
-        except (TimeoutError, UserProvisionBusy) as exc:
-            reason = "postgres_database_busy" if isinstance(exc, UserProvisionBusy) else "postgres_admission_timeout"
+        except (TimeoutError, PoolTimeout, UserProvisionBusy) as exc:
+            reason = (
+                "postgres_database_busy" if isinstance(exc, (PoolTimeout, UserProvisionBusy))
+                else "postgres_admission_timeout"
+            )
             logger.warning("auth provision unavailable reason=%s", reason)
             raise HTTPException(503, "user database is busy", headers={"Retry-After": "1"}) from exc
         finally:

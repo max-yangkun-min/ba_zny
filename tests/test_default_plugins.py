@@ -50,15 +50,14 @@ def test_local_mirror_filters_owner_org_missing_cache_and_opt_in(mirror):
     mirror("bob", owner="bob")
     mirror("old-org", org="old")
     mirror("not-cached", cached=False)
-    result, needs_catalog = default_plugins.read_default_plugins(Path("unused"), "alice")
-    assert needs_catalog
+    result = default_plugins.read_default_plugins(Path("unused"), "alice")
     assert [(item.name, package) for item, package in result] == [("proof", root)]
 
 
 @pytest.mark.asyncio
 async def test_defaults_use_normal_activation_and_read_off_loop(mirror, monkeypatch):
-    root = mirror("proof")
-    mirror("off", False)
+    root = mirror("proof", False)
+    mirror("disabled")
     read = default_plugins.read_manifest_bytes
     loop_thread = threading.get_ident()
 
@@ -69,7 +68,11 @@ async def test_defaults_use_normal_activation_and_read_off_loop(mirror, monkeypa
     monkeypatch.setattr(default_plugins, "read_manifest_bytes", check_thread)
     resources = SimpleNamespace(plugin_catalog=None, set_plugin_active=AsyncMock(), _record_plugin_error=AsyncMock())
     token = AsyncMock(return_value="token")
-    await default_plugins.enable_default_plugins(resources, Path("unused"), "new", "alice", registry_token_for=token)
+    await default_plugins.enable_default_plugins(
+        resources, Path("unused"), "new", "alice", registry_token_for=token,
+        enabled_plugin_ids=frozenset({"proof"}), disabled_plugin_ids=frozenset({"disabled"}),
+    )
+    resources.set_plugin_active.assert_awaited_once()
     call = resources.set_plugin_active.call_args
     assert call.args == ("new", "proof", True)
     assert call.kwargs["installed_plugin"].digest == "digest"
@@ -150,7 +153,7 @@ async def test_real_activation_projects_skills_and_persists_failures(tmp_path, m
     package = runtime.store_for("seed").cache_put("plugins", "demo", "digest", payload)
     assert package == tmp_path / ".resource-meta/seed/registry-cache/plugins/demo/digest"
     from blade_agent.host.resources.hub import InstalledItem
-    monkeypatch.setattr(default_plugins, "read_default_plugins", lambda *_: ([(InstalledItem("plugins", "demo", "digest", {}), package)], False))
+    monkeypatch.setattr(default_plugins, "read_default_plugins", lambda *_: [(InstalledItem("plugins", "demo", "digest", {}), package)])
     def no_hub(*_args):
         pytest.fail("new-session activation must not call Hub")
     runtime.sync._client_factory = no_hub
@@ -264,65 +267,32 @@ async def test_timeout_does_not_wait_for_cancellation_cleanup(mirror, monkeypatc
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("has_installation", [False, True], ids=["empty-mirror", "missing-package"])
-async def test_sdk_cold_creation_discovers_defaults_without_home_catalog(mirror, monkeypatch, has_installation):
+async def test_cold_creation_does_not_query_hub(mirror, has_installation):
     if has_installation:
         mirror("uncached", cached=False)
-    def publish(*_args, **_kwargs):
-        mirror("proof")
-        return []
-    catalog = SimpleNamespace(list_for_user=AsyncMock(side_effect=publish))
+    catalog = SimpleNamespace(list_for_user=AsyncMock())
     resources = SimpleNamespace(plugin_catalog=catalog, set_plugin_active=AsyncMock(), _record_plugin_error=AsyncMock())
     token = AsyncMock(return_value="registry-token")
     await default_plugins.enable_default_plugins(resources, Path("unused"), "sdk-new", "alice", registry_token_for=token)
-    catalog.list_for_user.assert_awaited_once_with("alice", token="registry-token")
-    assert resources.set_plugin_active.call_args.args == ("sdk-new", "proof", True)
+    token.assert_not_awaited()
+    catalog.list_for_user.assert_not_awaited()
+    resources.set_plugin_active.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_complete_mirror_reuses_cache_without_refreshing_catalog(mirror):
+async def test_partial_mirror_reuses_cache_without_refreshing_catalog(mirror):
     mirror("proof")
+    mirror("uncached", cached=False)
     resources = SimpleNamespace(plugin_catalog=SimpleNamespace(list_for_user=AsyncMock()), set_plugin_active=AsyncMock())
     await default_plugins.enable_default_plugins(resources, Path("unused"), "new", "alice", registry_token_for=AsyncMock())
     resources.plugin_catalog.list_for_user.assert_not_awaited()
     resources.set_plugin_active.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_cold_discovery_failure_keeps_known_cached_defaults(mirror):
-    mirror("proof")
-    mirror("uncached", cached=False)
-    resources = SimpleNamespace(
-        plugin_catalog=SimpleNamespace(list_for_user=AsyncMock(side_effect=OSError("offline"))),
-        set_plugin_active=AsyncMock(),
-    )
-    await default_plugins.enable_default_plugins(resources, Path("unused"), "new", "alice", registry_token_for=AsyncMock())
     assert resources.set_plugin_active.call_args.args == ("new", "proof", True)
-
-
-@pytest.mark.asyncio
-async def test_slow_cold_discovery_does_not_delay_cached_activation(mirror, monkeypatch):
-    mirror("proof")
-    mirror("uncached", cached=False)
-    warm_started = asyncio.Event()
-    async def discover(*_args, **_kwargs):
-        await warm_started.wait()
-        await asyncio.Event().wait()
-    async def activate(*_args, **_kwargs):
-        warm_started.set()
-    resources = SimpleNamespace(
-        plugin_catalog=SimpleNamespace(list_for_user=discover),
-        set_plugin_active=AsyncMock(side_effect=activate), _record_plugin_error=AsyncMock(),
-    )
-    monkeypatch.setattr(default_plugins, "DEFAULT_PLUGIN_TIMEOUT", 0.1)
-    await default_plugins.enable_default_plugins(resources, Path("unused"), "new", "alice", registry_token_for=AsyncMock())
-    await asyncio.gather(*default_plugins._pending_defaults, return_exceptions=True)
-    assert warm_started.is_set()
-    resources.set_plugin_active.assert_awaited_once()
 
 
 def test_store_default_cannot_override_bundled_proofreader(mirror):
     name = "official-doc-proofread"
     mirror(name, enabled=True)
-    assert default_plugins.read_default_plugins(Path("unused"), "alice") == ([], False)
-    selected, _ = default_plugins.read_default_plugins(Path("unused"), "alice", frozenset({name}))
+    assert default_plugins.read_default_plugins(Path("unused"), "alice") == []
+    selected = default_plugins.read_default_plugins(Path("unused"), "alice", frozenset({name}))
     assert [(item.name, root.parent.name) for item, root in selected] == [(name, "plugins")]

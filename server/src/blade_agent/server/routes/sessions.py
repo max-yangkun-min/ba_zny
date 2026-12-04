@@ -997,7 +997,9 @@ async def create_session(
 
         create_kwargs["pre_init_hook"] = _prepare_session_resources
 
-        session_depth = guard_session_creation(engine, user_id, body)
+        session_depth = 0
+        if body.parent_session_id:
+            session_depth = await asyncio.to_thread(guard_session_creation, engine, user_id, body)
         eager_sources = eager_mcp_sources(create_kwargs.get("mcp_sources", []))
         if eager_sources:
             try:

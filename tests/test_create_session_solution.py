@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -191,6 +192,28 @@ def test_create_session_ensures_user_port_block(monkeypatch) -> None:
 
     assert response.status_code == 200
     assert port_pool.ensured_user_ids == ["user-1"]
+
+
+def test_create_session_checks_parent_off_loop(monkeypatch) -> None:
+    engine = _FakeEngine()
+    index = engine.session_manager.index
+    recorded = {}
+
+    def get_parent(session_id):
+        assert session_id == "parent"
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        return SimpleNamespace(user_id="user-1")
+
+    index.get = get_parent
+    index.get_extra_info = lambda _: None
+    index.upsert_extra_info = recorded.__setitem__
+    with _client(engine, monkeypatch) as client:
+        response = client.post("/api/sessions", json={"intent": "demo", "parent_session_id": "parent"})
+
+    assert response.status_code == 200
+    assert recorded["session-1"]["parent_session_id"] == "parent"
+    assert recorded["session-1"]["session_depth"] == 1
 
 
 def test_create_session_passes_model(monkeypatch) -> None:
