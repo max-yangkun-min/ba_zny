@@ -1265,7 +1265,6 @@ async def test_runtime_paths_bind_home_off_loop_and_reuse_hot_mapping(session, t
     manager = engine.session_manager
     monkeypatch.setenv('BLADE_SERVICE_OS_URL', 'http://blade-os.test')
     engine.set_sandbox_subject_resolver(lambda user_id: user_id)
-    runtime._user_home_fail_cache.clear()
     calls = []
     home = tmp_path / 'os-home'
     home.mkdir()
@@ -1312,7 +1311,6 @@ async def test_app_cli_cold_home_is_resolved_off_loop(session, tmp_path, monkeyp
     home.mkdir()
     monkeypatch.setenv('BLADE_SERVICE_OS_URL', 'http://blade-os.test')
     engine.set_sandbox_subject_resolver(lambda user_id: user_id)
-    runtime._user_home_fail_cache.clear()
     calls = []
     def resolve(*args):
         calls.append(threading.get_ident())
@@ -1345,7 +1343,6 @@ async def test_async_workspace_consumers_bind_cold_home_off_loop(session, tmp_pa
     home.mkdir()
     monkeypatch.setenv('BLADE_SERVICE_OS_URL', 'http://blade-os.test')
     engine.set_sandbox_subject_resolver(lambda user_id: user_id)
-    runtime._user_home_fail_cache.clear()
     calls = []
     def resolve(*args):
         calls.append(threading.get_ident())
@@ -1381,7 +1378,6 @@ async def test_deploy_service_binds_cold_home_before_source_resolution(session, 
     absolute_app.mkdir(parents=True)
     monkeypatch.setenv('BLADE_SERVICE_OS_URL', 'http://blade-os.test')
     engine.set_sandbox_subject_resolver(lambda user_id: user_id)
-    runtime._user_home_fail_cache.clear()
     calls = []
     def resolve(*args):
         calls.append(threading.get_ident())
@@ -1452,7 +1448,6 @@ async def test_skill_use_resolves_injected_cold_home_paths_off_loop(session, tmp
         shutil.move(str(manager.runtime_state_dir(sid)), target)
     monkeypatch.setenv('BLADE_SERVICE_OS_URL', 'http://blade-os.test')
     engine.set_sandbox_subject_resolver(lambda user_id: user_id)
-    runtime._user_home_fail_cache.clear()
     calls = []
     def resolve(*args):
         calls.append(threading.get_ident())

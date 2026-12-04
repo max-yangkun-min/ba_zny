@@ -1,7 +1,8 @@
-"""用户文件目录解析的负缓存行为（#1232）。
+"""用户文件目录解析行为。
 
-成功结果由 SessionManager.register_user_home() 缓存（唯一来源）；这里只验证
-本模块对“解析失败”的短时负缓存，避免每个文件请求都重打 blade-os。
+成功结果由 SessionManager.register_user_home() 缓存（唯一来源）；失败结果不缓存，
+与 Go 侧 ba/internal/userhome/resolver.go 保持一致，避免 Blade OS 短暂超时后
+长时间阻塞新用户重试。
 """
 
 from __future__ import annotations
@@ -13,42 +14,30 @@ import httpx
 import pytest
 
 
-def test_failure_is_negatively_cached(monkeypatch):
+def test_failure_is_not_negatively_cached(monkeypatch, tmp_path):
     monkeypatch.setenv("BLADE_SERVICE_OS_URL", "http://blade-os")
-    rt._user_home_fail_cache.clear()
+    results: list[object] = [None, tmp_path]
     calls: list[str] = []
 
     def fake(user_id, base_url, service_token):
         calls.append(user_id)
-        return None
+        return results.pop(0)
 
     monkeypatch.setattr(rt, "_resolve_user_home_uncached", fake)
     session = SimpleNamespace(user_id="u1")
 
     with pytest.raises(rt.UserHomeUnavailableError):
         rt._resolve_user_home_host_path(session)
-    with pytest.raises(rt.UserHomeUnavailableError):
-        rt._resolve_user_home_host_path(session)
-    assert calls == ["u1"]
-
-
-def test_success_is_not_negatively_cached(monkeypatch, tmp_path):
-    """成功不进本模块缓存（正结果归 SessionManager），且清掉遗留的失败标记。"""
-    monkeypatch.setenv("BLADE_SERVICE_OS_URL", "http://blade-os")
-    rt._user_home_fail_cache.clear()
-    rt._user_home_fail_cache["u2"] = 0.0
-
-    monkeypatch.setattr(rt, "_resolve_user_home_uncached", lambda *a: tmp_path)
-    session = SimpleNamespace(user_id="u2")
-
     assert rt._resolve_user_home_host_path(session) == tmp_path
-    assert "u2" not in rt._user_home_fail_cache
+    assert calls == ["u1", "u1"]
+
+
+def test_request_timeout_matches_go_resolver():
+    assert rt._USER_HOME_REQUEST_TIMEOUT == 5.0
 
 
 def test_no_base_url_returns_none_without_resolving(monkeypatch):
     monkeypatch.delenv("BLADE_SERVICE_OS_URL", raising=False)
-    monkeypatch.delenv("BLADE_SERVICE_OS_URL", raising=False)
-    rt._user_home_fail_cache.clear()
     called = False
 
     def fake(*args):
@@ -85,7 +74,6 @@ def test_transient_not_found_is_retried(monkeypatch, tmp_path):
 
 def test_ba_local_id_resolves_os_home_by_oauth_subject(monkeypatch, tmp_path):
     monkeypatch.setenv("BLADE_SERVICE_OS_URL", "http://blade-os")
-    rt._user_home_fail_cache.clear()
     subjects = []
     engine = rt.EngineRuntimeMixin()
     engine.set_sandbox_subject_resolver(
