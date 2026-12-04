@@ -180,6 +180,28 @@ func appendToolPresentation(ctx context.Context, handle *runner.RunHandle, loopN
 	return tip, nil
 }
 
+func appendRuntimeText(message map[string]any, suffix string) {
+	base := message["_runtime_content"]
+	if base == nil {
+		base = message["content"]
+	}
+	switch content := base.(type) {
+	case string:
+		if content == "" {
+			message["_runtime_content"] = suffix
+		} else {
+			message["_runtime_content"] = content + "\n\n" + suffix
+		}
+	case []any:
+		parts := make([]any, len(content)+1)
+		copy(parts, content)
+		parts[len(content)] = map[string]any{"type": "text", "text": suffix}
+		message["_runtime_content"] = parts
+	default:
+		message["_runtime_content"] = suffix
+	}
+}
+
 func trustedPluginPresentation(message map[string]any, presentation *sessionmcp.Presentation) []sessions.Entry {
 	if presentation == nil {
 		return nil
@@ -187,6 +209,12 @@ func trustedPluginPresentation(message map[string]any, presentation *sessionmcp.
 	annotateMCPResultIdentity(message, mcpIdentity{presentation.ServerID, presentation.ToolName, presentation.DisplayName})
 	if presentation.UI == nil {
 		return nil
+	}
+	if app, ok := presentation.UI["mcpApp"].(map[string]any); ok {
+		if sourceID := presentationString(app["sourceId"]); sourceID != "" {
+			ref, _ := json.Marshal(map[string]any{"mcpApp": map[string]any{"sourceId": sourceID}})
+			appendRuntimeText(message, "MCP App archived (pass mcpApp reference when publishing this card): "+string(ref))
+		}
 	}
 	raw, _ := json.Marshal(map[string]any{"tool_call_id": message["tool_call_id"], "ui": presentation.UI})
 	return []sessions.Entry{{Kind: "tool_ui", Extra: map[string]json.RawMessage{"data": raw}}}

@@ -560,6 +560,11 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 			t.Fatal("connection bypassed business activation", purpose)
 		}
 	}
+	for _, purpose := range []sessionmcp.Purpose{sessionmcp.AppResourcePurpose, sessionmcp.AppWebPurpose} {
+		if _, err := store.Admit(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "one"}, "plugin:"+publicName+"/erp", purpose); err != nil {
+			t.Fatal("connected connector should admit exact-source MCP App purpose", purpose, err)
+		}
+	}
 	// CRUD shares the existing personal directory and encrypted account config.
 	call("PATCH", "/api/connectors/connector.builtin.erpnext", "connector.builtin.erpnext", "", `{"display_name":"不可修改"}`, 403)
 	call("DELETE", "/api/connectors/connector.builtin.erpnext", "connector.builtin.erpnext", "", "", 403)

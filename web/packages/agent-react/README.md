@@ -299,6 +299,18 @@ models.filter((m) => m.serviceModelId)
 <MarkdownContent sessionId={sessionId}>{markdownText}</MarkdownContent>
 ```
 
+## McpAppCard
+
+独立渲染一张标准 MCP Apps 卡片（按需懒加载，不增加首屏体积）。`ChatView` 默认已内置消费；自建时间线或宿主页面可直接渲染 `McpAppCard`（属性类型为 `McpAppCardProps`），并通过 `onMessage`（参数类型为 `McpAppMessage`）接收应用发回的草稿消息。
+
+直连 BA 时传入 `sessionId`、`sourceId`（默认复用 `BladeProvider` 的 `BladeClient`）；后端代理宿主（如不向浏览器暴露 BA Token 的独立应用）可注入自定义 `McpAppTransport`：
+
+```tsx
+<Suspense fallback={null}>
+  <McpAppCard sourceId={cardId} transport={hostTransport} onMessage={handleAppMessage} />
+</Suspense>
+```
+
 ## 选择模型
 
 SDK 的 ChatView / `<blade-chat>` 不内置模型选择器（默认用后端配置的模型）。指定模型有两种方式：

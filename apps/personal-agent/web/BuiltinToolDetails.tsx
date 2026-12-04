@@ -3,6 +3,7 @@ import { parseAskUserQuestion, type ToolCallInfo } from '@blade-hq/agent-client'
 import { FileCode2, Terminal, Search, ListChecks, Wrench, CheckCircle2 } from 'lucide-react';
 import type { WorkToolDetail } from '../shared/types';
 import { Markdown } from './Markdown';
+import { McpAppView } from './McpAppView';
 import { toolValue, toolMediaResult } from './tool-invocations';
 
 const labels: Record<string, string> = {
@@ -66,7 +67,7 @@ export default function BuiltinToolDetails({ detail, id }: { detail: WorkToolDet
       </section>)}
       <p className="tool-empty">请在聊天中的提问卡片查看和提交回答。</p>
       {error && <section data-error><h4>执行未完成</h4><Value value={result} /></section>}
-    </div> : Renderer ? <div className={name === 'submit_result' ? 'markdown' : undefined}><Renderer toolCall={toolCall} /></div> : html ? <ToolUiCardView card={html} /> : plan ? <ol className="tool-plan">{plan.plan.map((item, index) => <li key={index}><span className="tool-plan-index">{item.status === 'completed' ? <CheckCircle2 size={17} /> : index + 1}</span><div><p>{item.step}</p><span className="tool-state" data-status={item.status}>{states[item.status]}</span></div></li>)}</ol> : <div className="tool-sections"><section><h4>调用内容</h4><Value value={parse(detail.arguments)} /></section><section data-error={error || undefined}><h4>{error ? '执行未完成' : '执行结果'}</h4><Value value={result} field={name === 'ReadSkill' ? 'output' : ''} /></section></div>}
+    </div> : Renderer ? <div className={name === 'submit_result' ? 'markdown' : undefined}><Renderer toolCall={toolCall} /></div> : detail.mcpApp ? <McpAppView card={detail.mcpApp} /> : html ? <ToolUiCardView card={html} /> : plan ? <ol className="tool-plan">{plan.plan.map((item, index) => <li key={index}><span className="tool-plan-index">{item.status === 'completed' ? <CheckCircle2 size={17} /> : index + 1}</span><div><p>{item.step}</p><span className="tool-state" data-status={item.status}>{states[item.status]}</span></div></li>)}</ol> : <div className="tool-sections"><section><h4>调用内容</h4><Value value={parse(detail.arguments)} /></section><section data-error={error || undefined}><h4>{error ? '执行未完成' : '执行结果'}</h4><Value value={result} field={name === 'ReadSkill' ? 'output' : ''} /></section></div>}
     {plan && error && <div className="tool-error"><Value value={result} /></div>}
     <details className="tool-original"><summary>查看原始调用</summary><h4>工具名称</h4><pre>{detail.name}</pre><h4>参数</h4><pre>{toolValue(detail.arguments)}</pre><h4>返回结果</h4><pre>{toolValue(detail.result)}</pre></details>
   </div>;

@@ -32,10 +32,26 @@ func HTTPConnector(ctx context.Context, identity Identity, admitted Admission) (
 	return connectInvocationHTTP(ctx, admitted.URL, transport, InvocationClient(identity, admitted))
 }
 
+const (
+	MCPAppsExtensionID = "io.modelcontextprotocol/ui"
+	MCPAppsMIMEType    = "text/html;profile=mcp-app"
+)
+
+func mcpClientCapabilities() *mcp.ClientCapabilities {
+	caps := &mcp.ClientCapabilities{
+		RootsV2: &mcp.RootCapabilities{ListChanged: true},
+	}
+	caps.AddExtension(MCPAppsExtensionID, map[string]any{
+		"mimeTypes": []string{MCPAppsMIMEType},
+	})
+	return caps
+}
+
 // InvocationClient also covers initialize, pagination and cancellation RPCs;
 // request metadata is never taken from business arguments.
 func InvocationClient(identity Identity, admitted Admission) *mcp.Client {
 	client := mcp.NewClient(&mcp.Implementation{Name: "blade-agent", Version: "1"}, &mcp.ClientOptions{
+		Capabilities: mcpClientCapabilities(),
 		ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) {
 			if admitted.toolsChanged != nil {
 				admitted.toolsChanged()

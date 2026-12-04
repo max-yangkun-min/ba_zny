@@ -248,7 +248,7 @@ func (h *fileOpenerHandler) call(ctx context.Context, w http.ResponseWriter, r *
 		out["file"] = map[string]string{"revision": readRevision}
 	}
 	if in.File == "save" && !result.AppResponse.IsError {
-		meta, _ := result.AppResponse.Meta[sessionmcp.Namespace+"file_result"].(map[string]any)
+		meta := result.FileResult
 		artifact, _ := meta["artifact"].(map[string]any)
 		output, _ := artifact["file_path"].(string)
 		if !sessionFilePath(output) || !strings.HasPrefix(output, "plugin-output/") || len(strings.Split(output, "/")) != 3 || path.Base(output) != path.Base(token.Path) {

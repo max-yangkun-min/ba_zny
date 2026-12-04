@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 265 个公开声明。
+共 273 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -1402,6 +1402,12 @@ source: "builtin" | "style" | "miniapp"
 isBrowserDisabledError: (error: unknown) => boolean
 ```
 
+## `isMcpAppData` (function)
+
+```ts
+isMcpAppData: (value: unknown) => value is McpAppData
+```
+
 ## `LlmResource` (class)
 
 ```ts
@@ -1421,6 +1427,72 @@ width: number | undefined
 ```ts
 token: string
 user: { id?: string; username?: string; display_name?: string; } | undefined
+```
+
+## `McpAppArchive` (interface)
+
+```ts
+html: string
+mimeType: string
+plugin: string
+previousToolInput: Record<string, unknown> | undefined
+previousToolResult: Record<string, unknown> | undefined
+resourceMeta: Record<string, unknown>
+resourceUri: string
+sourceId: string
+toolInfo: McpAppToolInfo | undefined
+toolInput: Record<string, unknown>
+toolResult: Record<string, unknown>
+```
+
+## `McpAppCallRequest` (interface)
+
+```ts
+arguments: Record<string, unknown>
+name: string
+request_id: string
+```
+
+## `McpAppCallResponse` (interface)
+
+```ts
+replayed: boolean
+response: Record<string, unknown>
+```
+
+## `McpAppContextState` (interface)
+
+```ts
+content: string
+plugin: string | null
+revision: string
+server_alias: string | null
+```
+
+## `McpAppContextUpdate` (interface)
+
+```ts
+content: string
+expected_revision: string | null
+request_id: string
+```
+
+## `McpAppData` (interface)
+
+```ts
+mimeType: string
+resourceMeta: Record<string, unknown>
+resourceUri: string
+sourceId: string
+toolInput: Record<string, unknown>
+toolResult: Record<string, unknown>
+```
+
+## `McpAppToolInfo` (interface)
+
+```ts
+id: string | undefined
+tool: { name: string; title?: string; description?: string; inputSchema?: Record<string, unknown>; }
 ```
 
 ## `McpSourceConfig` (interface)

@@ -166,7 +166,7 @@ func (h *pluginDispatchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		}
 		input.Source, err = h.Store.ResolveAppSource(ctx, identity, input.Source)
 		if err == nil {
-			output, err = h.Dispatcher.Inspect(ctx, identity, input.Source, sessionmcp.WebPurpose)
+			output, err = h.Dispatcher.Inspect(ctx, identity, input.Source, sessionmcp.AppWebPurpose)
 		}
 	case "app-run":
 		if h.Identity != nil {
@@ -175,7 +175,7 @@ func (h *pluginDispatchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		}
 		input.Source, err = h.Store.ResolveAppSource(ctx, identity, input.Source)
 		if err == nil {
-			output, err = h.Dispatcher.AdmitAndDispatch(ctx, identity, input.Source, input.Tool, input.Arguments, sessionmcp.WebPurpose)
+			output, err = h.Dispatcher.DispatchForApp(ctx, identity, input.Source, input.Tool, input.Arguments, sessionmcp.AppWebPurpose)
 		}
 	default:
 		writeJSONError(w, 404, "插件操作不存在")

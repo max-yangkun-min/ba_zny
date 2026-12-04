@@ -24,12 +24,14 @@ type Identity struct {
 type Purpose string
 
 const (
-	AgentPurpose      Purpose = "agent"
-	CatalogPurpose    Purpose = "catalog"
-	WebPurpose        Purpose = "web"
-	EntityPurpose     Purpose = "entity"
-	ResourcePurpose   Purpose = "resource"
-	ConnectionPurpose Purpose = "connection"
+	AgentPurpose       Purpose = "agent"
+	CatalogPurpose     Purpose = "catalog"
+	WebPurpose         Purpose = "web"
+	AppWebPurpose      Purpose = "app_web"
+	EntityPurpose      Purpose = "entity"
+	ResourcePurpose    Purpose = "resource"
+	AppResourcePurpose Purpose = "app_resource"
+	ConnectionPurpose  Purpose = "connection"
 )
 
 // Admission is a fresh authoritative read for this invocation. It must not
@@ -359,11 +361,30 @@ func (d *Dispatcher) inspectAdmitted(ctx context.Context, identity Identity, adm
 // tools, entity loaders and continued/child runs. Arguments are business data;
 // they cannot replace the trusted identity, destination or request metadata.
 func (d *Dispatcher) AdmitAndDispatch(ctx context.Context, identity Identity, id, name string, arguments map[string]any, purpose Purpose) (*mcp.CallToolResult, error) {
-	admitted, err := d.admitted(ctx, identity, id, purpose)
+	result, _, err := d.admitAndDispatch(ctx, identity, id, name, arguments, purpose, false)
+	return result, err
+}
+
+// DispatchForApp runs a tool under the specified App purpose and returns the
+// sanitized App-only CallToolResult (preserving safe business _meta while
+// stripping Blade platform namespaces and known secrets).
+func (d *Dispatcher) DispatchForApp(ctx context.Context, identity Identity, id, name string, arguments map[string]any, purpose Purpose) (*mcp.CallToolResult, error) {
+	_, appResult, err := d.admitAndDispatch(ctx, identity, id, name, arguments, purpose, true)
 	if err != nil {
 		return nil, err
 	}
-	return d.dispatch(ctx, identity, admitted, name, arguments, purpose)
+	if err := validateAppResultBudget(appResult); err != nil {
+		return nil, err
+	}
+	return appResult, nil
+}
+
+func (d *Dispatcher) admitAndDispatch(ctx context.Context, identity Identity, id, name string, arguments map[string]any, purpose Purpose, includeAppResult bool) (*mcp.CallToolResult, *mcp.CallToolResult, error) {
+	admitted, err := d.admitted(ctx, identity, id, purpose)
+	if err != nil {
+		return nil, nil, err
+	}
+	return d.dispatch(ctx, identity, admitted, name, arguments, purpose, includeAppResult)
 }
 
 // ErrUpdating means no new tool call has started: the old stdio process is draining.
@@ -388,9 +409,10 @@ func (d *Dispatcher) acquireForPurpose(ctx context.Context, identity Identity, a
 	}
 }
 
-func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted Admission, name string, arguments map[string]any, purpose Purpose) (*mcp.CallToolResult, error) {
+func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted Admission, name string, arguments map[string]any, purpose Purpose, includeAppResult bool) (*mcp.CallToolResult, *mcp.CallToolResult, error) {
 	if name == ConnectorGuideTool && admitted.Guide != nil {
-		return readGuideResult(admitted, arguments)
+		guide, err := readGuideResult(admitted, arguments)
+		return guide, guide, err
 	}
 	if admitted.Connector != nil && (admitted.Transport == "stdio" || admitted.Transport == "builtin") {
 		if locker, ok := d.authority.(interface {
@@ -398,7 +420,7 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 		}); ok {
 			unlock, err := locker.LockConnectorDispatch(ctx, identity, admitted.ID)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if unlock != nil {
 				defer unlock()
@@ -406,7 +428,7 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 			// The prior admission can have waited behind another state-returning call.
 			fresh, err := d.admitted(ctx, identity, admitted.ID, purpose)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			admitted = fresh
 		}
@@ -415,18 +437,18 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 	if purpose == EntityPurpose {
 		declared := (admitted.Mentions != nil && admitted.Mentions.Server == admitted.Server && admitted.Mentions.Tool == name) || (admitted.Context != nil && admitted.Context.Server == admitted.Server && admitted.Context.Tool == name)
 		if !declared {
-			return nil, domainError("此工具未声明条目用途")
+			return nil, nil, domainError("此工具未声明条目用途")
 		}
 	}
 	if admitted.RuleValues[name] == "off" {
-		return nil, domainError("用户已在连接器设置中关闭此操作")
+		return nil, nil, domainError("用户已在连接器设置中关闭此操作")
 	}
 	if name == "" || !visibleTool(admitted, name) {
-		return nil, errors.New("工具未对当前会话开放")
+		return nil, nil, errors.New("工具未对当前会话开放")
 	}
 	encoded, err := json.Marshal(arguments)
 	if err != nil || len(encoded) > 4<<20 {
-		return nil, errors.New("工具参数不可用或超过上限")
+		return nil, nil, errors.New("工具参数不可用或超过上限")
 	}
 	if preparer, ok := d.authority.(interface {
 		PrepareManagedInvocation(context.Context, Identity, Admission, string, map[string]any) (Admission, error)
@@ -435,19 +457,19 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 		admitted, err = preparer.PrepareManagedInvocation(ctx, identity, admitted, name, arguments)
 		if err != nil {
 			if result := authorizationErrorResult(ctx, err); result != nil {
-				return result, nil
+				return result, cloneAppResult(result, nil), nil
 			}
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if len(admitted.FixedArguments) > 0 {
 		arguments, err = withFixedArguments(arguments, admitted.FixedArguments)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		encoded, err = json.Marshal(arguments)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	request, hasFileRequest := ctx.Value(fileRequestKey{}).(FileRequest)
@@ -455,36 +477,36 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 	if admitted.ManagedArtifactFiles && hasFileRequest {
 		preflight, ok := d.Files.(ArtifactFileAccess)
 		if !ok {
-			return nil, domainError("托管文件传输暂不可用")
+			return nil, nil, domainError("托管文件传输暂不可用")
 		}
 		if err := preflight.CheckArtifactRequest(ctx, identity, admitted, arguments, request); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	entry, err := d.acquireForPurpose(ctx, identity, admitted, purpose)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	tools, err := listToolsForAdmission(ctx, entry.session, invocationMeta(identity, admitted), admitted)
 	if err != nil {
 		d.release(identity, admitted, entry, true)
-		return nil, err
+		return nil, nil, err
 	}
 	var files FileCall
 	if admitted.ManagedArtifactFiles && hasFileRequest {
 		if d.Files == nil {
 			d.release(identity, admitted, entry, false)
-			return nil, domainError("文件服务暂时不可用")
+			return nil, nil, domainError("文件服务暂时不可用")
 		}
 		files, err = d.Files.Begin(ctx, identity, admitted, request)
 		if err != nil {
 			d.release(identity, admitted, entry, false)
-			return nil, err
+			return nil, nil, err
 		}
 		defer files.Close()
 		if _, ok := files.(ArtifactFileCall); !ok {
 			d.release(identity, admitted, entry, false)
-			return nil, domainError("托管文件传输暂不可用")
+			return nil, nil, domainError("托管文件传输暂不可用")
 		}
 	}
 	allowed := false
@@ -528,19 +550,19 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 	if !allowed {
 		d.release(identity, admitted, entry, false)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return nil, errors.New("工具未对当前用途开放")
+		return nil, nil, errors.New("工具未对当前用途开放")
 	}
 	if files == nil && hasFileRequest {
 		if d.Files == nil {
 			d.release(identity, admitted, entry, false)
-			return nil, domainError("文件服务暂时不可用")
+			return nil, nil, domainError("文件服务暂时不可用")
 		}
 		files, err = d.Files.Begin(ctx, identity, admitted, request)
 		if err != nil {
 			d.release(identity, admitted, entry, false)
-			return nil, err
+			return nil, nil, err
 		}
 		defer files.Close()
 	}
@@ -554,7 +576,7 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 	result, err := entry.session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: arguments, Meta: meta})
 	d.release(identity, admitted, entry, err != nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var fileMetadata map[string]any
 	if admitted.Connector != nil {
@@ -563,22 +585,22 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 			RecordConnectionResult(context.Context, Identity, Admission, Purpose, *mcp.CallToolResult) error
 		}); ok {
 			if err := recorder.RecordConnectionResult(ctx, identity, admitted, purpose, result); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		} else {
-			return nil, domainError("连接器状态服务暂时不可用")
+			return nil, nil, domainError("连接器状态服务暂时不可用")
 		}
 		admitted.Sensitive = append(admitted.Sensitive, connectionSecrets(private)...)
 	}
 	if files != nil && !result.IsError {
 		if adapter, ok := files.(ArtifactFileCall); ok {
 			if err := adapter.Complete(result); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		metadata, fileErr := files.Finish()
 		if fileErr != nil {
-			return nil, fileErr
+			return nil, nil, fileErr
 		}
 		fileMetadata = metadata
 	}
@@ -586,13 +608,22 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 		status, _ := result.Meta[Namespace+"auth"].(map[string]any)
 		if status["status"] == "login_required" {
 			if err := d.authority.Expire(ctx, identity, admitted); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 	}
 	managedAuthorizationResult(ctx, result, admitted, name)
 	evidence := trustedEvidence(ctx, result, admitted, name)
+	// Only build the App-only copy on paths that actually consume App wire results.
+	var appMeta mcp.Meta
+	if includeAppResult {
+		appMeta = sanitizeAppMeta(result.Meta, admitted.Sensitive)
+	}
 	redactResult(result, admitted.Sensitive)
+	var appResult *mcp.CallToolResult
+	if includeAppResult {
+		appResult = cloneAppResult(result, appMeta)
+	}
 	trustedFileResult(result, fileMetadata)
 	if len(evidence) > 0 {
 		if result.Meta == nil {
@@ -600,10 +631,14 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 		}
 		result.Meta[Namespace+"evidence"] = evidence
 	}
-	return result, nil
+	return result, appResult, nil
 }
 
 func (d *Dispatcher) ReadResource(ctx context.Context, identity Identity, id, uri string) (*mcp.ReadResourceResult, error) {
+	return d.readResourceForPurpose(ctx, identity, id, uri, ResourcePurpose)
+}
+
+func (d *Dispatcher) readResourceForPurpose(ctx context.Context, identity Identity, id, uri string, purpose Purpose) (*mcp.ReadResourceResult, error) {
 	if uri == ConnectorGuideURI {
 		admitted, err := d.admitted(ctx, identity, id, AgentPurpose)
 		if err != nil {
@@ -614,7 +649,7 @@ func (d *Dispatcher) ReadResource(ctx context.Context, identity Identity, id, ur
 		}
 		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: uri, MIMEType: "text/markdown", Text: admitted.Guide.Content}}}, nil
 	}
-	admitted, err := d.admitted(ctx, identity, id, ResourcePurpose)
+	admitted, err := d.admitted(ctx, identity, id, purpose)
 	if err != nil {
 		return nil, err
 	}
@@ -705,7 +740,7 @@ func toolVisibleTo(tool *mcp.Tool, purpose Purpose) bool {
 		return false
 	}
 	audience := "model"
-	if purpose == WebPurpose {
+	if purpose == WebPurpose || purpose == AppWebPurpose {
 		audience = "app"
 	}
 	visible := false

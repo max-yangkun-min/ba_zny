@@ -37,6 +37,7 @@ import { Markdown } from './Markdown';
 import { SettingsPanel } from './SettingsPanel'
 import { api, describeError, login, request, setRequestAccount } from './api';
 import { BrowserCard, BrowserPanel, releaseReloadedBrowserControls } from './Browser';
+import { McpAppView } from './McpAppView';
 import { ConnectorAuthorizationCard } from './ConnectorAuthorizationCard';
 import { createRequestId } from './request-id';
 import { Avatar, type AvatarState } from './Avatar';
@@ -300,8 +301,22 @@ function WorkspaceContent({ user, assistantId, onSelectAssistant }: WorkspacePro
   // Settings asks the assistant on the user's behalf instead of editing fields by hand.
   useEffect(() => {
     const ask = (event: Event) => { const prompt = (event as CustomEvent<string>).detail; setShowSettings(false); openChat(); setText(prompt); requestAnimationFrame(() => textarea.current?.focus()); };
+    const appDraft = (event: Event) => {
+      const detail = (event as CustomEvent<{ label?: string; content?: string }>).detail;
+      const content = detail?.content?.trim();
+      if (!content) return;
+      const snippet = detail?.label ? `[${detail.label}] ${content}` : content;
+      setShowSettings(false);
+      openChat();
+      setText(previous => previous.trim() ? `${previous.trimEnd()}\n\n${snippet}` : snippet);
+      requestAnimationFrame(() => textarea.current?.focus());
+    };
     window.addEventListener('pa:ask', ask);
-    return () => window.removeEventListener('pa:ask', ask);
+    window.addEventListener('pa:mcp-app-draft', appDraft);
+    return () => {
+      window.removeEventListener('pa:ask', ask);
+      window.removeEventListener('pa:mcp-app-draft', appDraft);
+    };
   }, []);
   useEffect(() => {
     const saved = drafts.current[modViewKey(mod.current.current)];
@@ -443,6 +458,10 @@ function WorkspaceContent({ user, assistantId, onSelectAssistant }: WorkspacePro
         if (event.data.kind === 'mod-data') invalidate('modData');
         if (event.data.kind === 'mods') { invalidate('mods'); invalidate('modDrafts'); }
         if (event.data.kind === 'preferences') invalidate('uiPreferences');
+        if (event.data.kind.startsWith('mcp-app:')) {
+          window.dispatchEvent(new CustomEvent('pa:mcp-app-changed', { detail: event.data.kind.slice('mcp-app:'.length) }));
+          return;
+        }
         if (event.data.kind === 'rules') { invalidate('rules'); invalidate('connectorQuestionnaire'); invalidate('feishuForwarding'); }
         if (event.data.kind === 'feishu-bot') invalidate('feishuBot');
         if (event.data.kind === 'push') invalidate('pushTokens');
@@ -734,6 +753,10 @@ function WorkspaceContent({ user, assistantId, onSelectAssistant }: WorkspacePro
                 {message.replyTo && <button className="quoted-message" onClick={() => locateQuote(message.replyTo!)}>↩ {(quotedMessage?.askUserQuestion?.questions[0]?.question || quotedMessage?.content || quotedMessage?.confirmation?.title)?.slice(0, 80) || '引用的消息'}</button>}
                 {message.content && <div className="markdown"><Markdown>{message.content}</Markdown></div>}
               </div>{actions}</article>}
+              {message.mcpApp && <article className={`message mcp-app-message ${message.role}`}>
+                <McpAppView card={message.mcpApp} />
+                {!message.card && !message.content && !message.askUserQuestion && !message.confirmation && actions}
+              </article>}
               {documents.map(file => <article className={`message message-file ${message.role}`} key={file.id}><button className="attachment" onClick={() => openArtifact(file)}><div className="file-badge">{file.name.split('.').pop()?.slice(0, 5).toUpperCase() || 'FILE'}</div><div><strong title={file.name}>{file.name}</strong><small>{formatSize(file.size)} · 点击预览</small></div><ArrowUpRight size={17} /></button>{actions}</article>)}
               {message.role === 'user' && <div className="delivery-status" role="status">{message.delivery !== 'sent' && <>{message.delivery !== 'failed' && <LoaderCircle className="spin" size={11} />}{message.deliveryError ?? (message.delivery === 'pending' ? '发送中' : '发送未完成')}</>}</div>}
             </div>;

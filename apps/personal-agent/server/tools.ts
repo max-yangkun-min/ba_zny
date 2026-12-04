@@ -6,7 +6,7 @@ import { CARD_LAYOUTS, cardDataSchema, cardDefinition, type CardLayout } from '.
 import type { CardStore } from './cards.js';
 import { connectorCatalog, connectorName } from './connectors.js';
 import { scheduleInput, scheduleUpdateInput } from "./schedules.js";
-import { getTextContent, type ProviderTool, type ProviderToolResult } from '@blade-hq/agent-client';
+import { getTextContent, isMcpAppData, type ProviderTool, type ProviderToolResult } from '@blade-hq/agent-client';
 import { z } from 'zod';
 import { basename } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -34,7 +34,11 @@ const cardInput = z.object({
   type: z.string().trim().min(1).max(80).describe('卡片类型：card_list 返回的 id 或名称'),
   data: z.unknown().describe('按卡片类型的字段要求填写的数据；结构与 card_list 返回的 dataShape 一致。引用图片或文件时用已发出来的附件文件 id，不要写网址或路径'),
 });
-const message = z.object({ content: z.string().max(64000).default(''), attachments: z.array(attachment).max(10).default([]), card: cardInput.optional() });
+const mcpAppRefInput = z.object({
+  toolCallId: z.string().trim().min(1).max(128).optional().describe('产生该 MCP App 卡片的工具调用 ID'),
+  sourceId: z.string().trim().min(1).max(128).optional().describe('该 MCP App 卡片的留档 sourceId（直接传工具结果中的 mcpApp.sourceId）'),
+}).refine(v => Boolean(v.toolCallId || v.sourceId), 'toolCallId 或 sourceId 至少提供一项');
+const message = z.object({ content: z.string().max(64000).default(''), attachments: z.array(attachment).max(10).default([]), card: cardInput.optional(), mcpApp: mcpAppRefInput.optional() });
 const messageItem = z.union([z.string().min(1).max(64000), attachment, message]);
 export const mimeFor = (name: string) => ({ html: 'text/html', htm: 'text/html', md: 'text/markdown', txt: 'text/plain', json: 'application/json', pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', csv: 'text/csv', tsv: 'text/tab-separated-values', svg: 'image/svg+xml', gif: 'image/gif', avif: 'image/avif', bmp: 'image/bmp', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', ogv: 'video/ogg', m4v: 'video/mp4', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac' }[name.split('.').pop()!.toLowerCase()] ?? 'application/octet-stream');
 const executions = new WeakMap<Engine, Map<string, Promise<Record<string, unknown>>>>();
@@ -414,26 +418,59 @@ function buildTools(engine: Engine, role: ConversationRow['role'], currentConver
   })));
   registerTool('send_user_message', {
     annotations: { idempotentHint: true },
-    description: '聊天中通过本工具发布消息和附件；活动详情另外保留本次执行的最终回复。思考、工具原始结果和内部回执只用于调试。所有给用户的内容，包括问候、确认、澄清、进度、答案和最终交付，都必须通过本工具发送，普通回复不能替代。向用户发布不可编辑或撤回的消息。messages 按顺序分别显示正文和文件。示例：{"requestId":"deliver-001","messages":[{"content":"做好了，见附件"},{"attachments":[{"name":"汇报.html","path":"汇报.html"}]}]}。也接受 messages 中的纯字符串和直接文件对象。文件由本服务通过当前会话身份读取 path，调用 lazy_tool_run 时不要传 files/read/write（该会话 MCP 来源不使用 BA 插件文件授权）。与顶层 content/attachments 二选一。发布不表示任务完成，用户回复按消息来源交给管家。',
-    inputSchema: { requestId, notification: z.enum(['message','decision','completed']).default('message').describe('普通消息用 message；需要本人决定用 decision；任务完成交付用 completed，用于用户选择的飞书同步范围。'), content: z.string().max(64000).default(''), attachments: z.array(attachment).max(10).default([]), card: cardInput.optional(), messages: z.array(messageItem).min(1).max(20).optional().describe('按顺序发布的消息列表：{content,attachments,card}，也可使用纯字符串或{name,path}文件对象；与顶层 content/attachments 二选一') },
+    description: '聊天中通过本工具发布消息、附件、业务卡片或已生成的 MCP App 交互卡片引用；活动详情另外保留本次执行的最终回复。思考、工具原始结果和内部回执只用于调试。所有给用户的内容，包括问候、确认、澄清、进度、答案和最终交付，都必须通过本工具发送，普通回复不能替代。向用户发布不可编辑或撤回的消息。messages 按顺序分别显示正文和文件。示例：{"requestId":"deliver-001","messages":[{"content":"做好了，见附件"},{"attachments":[{"name":"汇报.html","path":"汇报.html"}]}]}。也接受 messages 中的纯字符串和直接文件对象。文件由本服务通过当前会话身份读取 path，调用 lazy_tool_run 时不要传 files/read/write（该会话 MCP 来源不使用 BA 插件文件授权）。与顶层 content/attachments 二选一。发布不表示任务完成，用户回复按消息来源交给管家。',
+    inputSchema: { requestId, notification: z.enum(['message','decision','completed']).default('message').describe('普通消息用 message；需要本人决定用 decision；任务完成交付用 completed，用于用户选择的飞书同步范围。'), content: z.string().max(64000).default(''), attachments: z.array(attachment).max(10).default([]), card: cardInput.optional(), mcpApp: mcpAppRefInput.optional().describe('显式附带当前会话已生成的标准 MCP App 卡片引用（原样传工具结果附带的 mcpApp.sourceId，或传 toolCallId），让用户在聊天时间线中直接交互'), messages: z.array(messageItem).min(1).max(20).optional().describe('按顺序发布的消息列表：{content,attachments,card,mcpApp}，也可使用纯字符串或{name,path}文件对象；与顶层 content/attachments 二选一') },
   }, (input, signal, current, context) => result(() => executeCurrent(current, 'send_user_message', input, signal, async () => {
-    if (input.messages && (input.content.trim() || input.attachments.length || input.card)) throw new Error('messages 与顶层 content/attachments/card 不能同时使用');
-    const messages = input.messages?.map(item => typeof item === 'string' ? { content: item, attachments: [] } : 'name' in item ? { content: '', attachments: [item] } : item) ?? [{ content: input.content, attachments: input.attachments, card: input.card }];
-    if (messages.some(m => !m.content.trim() && !m.attachments.length && !m.card)) throw new Error('消息与附件不能同时为空');
+    if (input.messages && (input.content.trim() || input.attachments.length || input.card || input.mcpApp)) throw new Error('messages 与顶层 content/attachments/card/mcpApp 不能同时使用');
+    const messages = input.messages?.map(item => typeof item === 'string' ? { content: item, attachments: [] } : 'name' in item ? { content: '', attachments: [item] } : item) ?? [{ content: input.content, attachments: input.attachments, card: input.card, mcpApp: input.mcpApp }];
+    if (messages.some(m => !m.content.trim() && !m.attachments.length && !m.card && !m.mcpApp)) throw new Error('消息与附件不能同时为空');
     if (messages.reduce((n, m) => n + m.attachments.length, 0) > 10) throw new Error('一次发布最多 10 个附件');
-    const bubbles: { content: string; files: Attachment[]; card?: ReturnType<CardStore['prepare']> & { ok: true } }[] = [];
+    const bubbles: { content: string; files: Attachment[]; card?: ReturnType<CardStore['prepare']> & { ok: true }; mcpAppCardId?: string }[] = [];
     const fileReferences: { name: string; session_id: string; path: string }[] = [];
     // A card that is missing, disabled or does not fit its data falls back to the
     // message text instead of failing the publication; the model sees why.
     const cardNotices: string[] = [];
+    const resolveMcpAppCard = async (selector: { toolCallId?: string; sourceId?: string }): Promise<string | undefined> => {
+      const local = engine.store.mcpAppCardForConversation(current.owner, current.id, selector);
+      if (local) return local.id;
+      if (!current.ba_id) return undefined;
+      type ToolUiHistoryEntry = { kind: string; data?: { tool_call_id?: string; ui?: Record<string, unknown> } };
+      const query = selector.toolCallId ? `?tool_call_id=${encodeURIComponent(selector.toolCallId)}` : '';
+      const path = `/api/sessions/${encodeURIComponent(current.ba_id)}/messages${query}`;
+      const entries = await engine.blade.client(current.owner).jsonFromInit<ToolUiHistoryEntry[]>(path, { signal });
+      guard(current, signal);
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const entry = entries[i];
+        if (entry.kind !== 'tool_ui') continue;
+        const ui = entry.data?.ui;
+        if (!ui || typeof ui !== 'object' || !isMcpAppData(ui.mcpApp)) continue;
+        if (selector.sourceId && ui.mcpApp.sourceId !== selector.sourceId) continue;
+        if (selector.toolCallId && entry.data?.tool_call_id !== selector.toolCallId) continue;
+        const saved = engine.store.upsertMcpAppCard(current.owner, {
+          conversationId: current.id,
+          baSessionId: current.ba_id,
+          toolCallId: entry.data?.tool_call_id ?? selector.toolCallId ?? '',
+          sourceId: ui.mcpApp.sourceId,
+          title: typeof ui.title === 'string' && ui.title.trim() ? ui.title.trim() : '应用卡片',
+          height: typeof ui.height === 'number' && ui.height > 0 ? ui.height : 320,
+        });
+        return saved.cardId;
+      }
+      return undefined;
+    };
     for (const message of messages) {
       let card: (ReturnType<CardStore['prepare']> & { ok: true }) | undefined;
       if (message.card) {
         const prepared = engine.store.cards.prepare(current.owner, message.card.type, message.card.data);
         if (prepared.ok) card = prepared; else cardNotices.push(prepared.reason);
       }
-      const text = card ? message.content : (message.card && !message.content.trim() ? '' : message.content);
-      if (text.trim() || card) bubbles.push({ content: text, files: [], card });
+      let mcpAppCardId: string | undefined;
+      if (message.mcpApp) {
+        mcpAppCardId = await resolveMcpAppCard(message.mcpApp);
+        if (!mcpAppCardId) cardNotices.push('未找到当前会话对应的 MCP App 卡片留档，已跳过附带卡片');
+      }
+      const text = card || mcpAppCardId ? message.content : ((message.card || message.mcpApp) && !message.content.trim() ? '' : message.content);
+      if (text.trim() || card || mcpAppCardId) bubbles.push({ content: text, files: [], card, mcpAppCardId });
       for (const file of message.attachments) {
         let stored: Attachment;
         if (file.fileId) {
@@ -447,11 +484,15 @@ function buildTools(engine: Engine, role: ConversationRow['role'], currentConver
         if (file.path && current.ba_id) fileReferences.push({ name: stored.name, session_id: current.ba_id, path: file.path });
       }
     }
+    if (!bubbles.length && messages.some(m => m.mcpApp)) {
+      throw new Error('未找到当前会话对应的 MCP App 卡片留档，请稍后重试');
+    }
     guard(current, signal);
     return () => {
       const messageIds = bubbles.map(bubble => {
         const messageId = engine.store.insertMessage(current.owner, 'assistant', bubble.content, bubble.files, { source: current.id, notification: input.notification });
         if (bubble.card) engine.store.cards.publish(messageId, bubble.card);
+        if (bubble.mcpAppCardId) engine.store.publishMcpAppCard(messageId, bubble.mcpAppCardId);
         return messageId;
       });
       engine.store.debug(current.owner, current.id, 'published_message', { messageIds, attachments: bubbles.flatMap(b => b.files.map(f => f.id)), fileReferences });

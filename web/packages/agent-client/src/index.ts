@@ -28,6 +28,16 @@ export type {
 } from "./session/state"
 export { parseAskUserQuestion, formatAskUserAnswer } from "./schemas/ask-user-question"
 export type { AskUserQuestionOption, AskUserQuestionItem, AskUserQuestionData } from "./schemas/ask-user-question"
+export { isMcpAppData } from "./schemas/mcp-app"
+export type {
+  McpAppArchive,
+  McpAppCallRequest,
+  McpAppCallResponse,
+  McpAppContextState,
+  McpAppContextUpdate,
+  McpAppData,
+  McpAppToolInfo,
+} from "./schemas/mcp-app"
 export { SessionSetupError } from "./session/definition"
 export type {
   SessionConfig,

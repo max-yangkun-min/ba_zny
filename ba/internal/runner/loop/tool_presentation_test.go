@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 )
 
 func TestToolPresentationNormalizesWrappersAndKeepsBusinessMetadata(t *testing.T) {
@@ -46,5 +48,48 @@ func TestToolPresentationLeavesNonJSONAndUnrecognizedReceiptsAlone(t *testing.T)
 	message["content"] = `{"mcp2cliCall":{"toolName":"business","arguments":{},"other":"keep"},"_meta":{"ui":{"height":1}}}`
 	if records := normalizeToolPresentation(message); len(records) != 0 || !strings.Contains(message["content"].(string), "mcp2cliCall") {
 		t.Fatal("removed unrecognized business metadata")
+	}
+}
+
+func TestTrustedPluginPresentationExposesMcpAppSourceIdInRuntimeContent(t *testing.T) {
+	presentation := &sessionmcp.Presentation{
+		ServerID:    "bi",
+		ToolName:    "chart",
+		DisplayName: "Sales Chart",
+		UI: map[string]any{
+			"resourceUri": "ui://bi/chart",
+			"mcpApp":      map[string]any{"sourceId": "src-abc123", "resourceUri": "ui://bi/chart"},
+		},
+	}
+
+	// 1. Plain string tool output stays unchanged for UI display, while modelMessage receives mcpApp.sourceId.
+	message := map[string]any{"role": "tool", "tool_call_id": "call-1", "content": "Chart rendered"}
+	records := trustedPluginPresentation(message, presentation)
+	if len(records) != 1 || records[0].Kind != "tool_ui" {
+		t.Fatalf("unexpected records: %+v", records)
+	}
+	if message["content"] != "Chart rendered" {
+		t.Fatalf("display content must stay clean, got %v", message["content"])
+	}
+	projected := modelMessage(message)
+	modelText, _ := projected["content"].(string)
+	if !strings.Contains(modelText, "Chart rendered") || !strings.Contains(modelText, `{"mcpApp":{"sourceId":"src-abc123"}}`) {
+		t.Fatalf("model message missing mcpApp reference: %q", modelText)
+	}
+
+	// 2. Preserves existing _runtime_content (e.g. from attachEvidence) and multimodal []any parts.
+	multimodal := map[string]any{
+		"role":         "tool",
+		"tool_call_id": "call-2",
+		"content":      []any{map[string]any{"type": "text", "text": "With image"}},
+	}
+	trustedPluginPresentation(multimodal, presentation)
+	projectedParts, ok := modelMessage(multimodal)["content"].([]any)
+	if !ok || len(projectedParts) != 2 {
+		t.Fatalf("expected 2 multimodal parts, got %#v", modelMessage(multimodal)["content"])
+	}
+	lastPart, _ := projectedParts[1].(map[string]any)
+	if text, _ := lastPart["text"].(string); !strings.Contains(text, `{"mcpApp":{"sourceId":"src-abc123"}}`) {
+		t.Fatalf("multimodal runtime part missing mcpApp reference: %#v", lastPart)
 	}
 }

@@ -703,11 +703,14 @@ func (h *RunHandle) ReadModelWindow(ctx context.Context) ([]sessions.Entry, stri
 }
 
 func (h *RunHandle) prepareEntry(entry sessions.Entry) (sessions.Entry, error) {
-	if entry.Kind == "message" && h.runID != "" {
+	if (entry.Kind == "message" || entry.Kind == "tool_ui") && h.runID != "" {
 		if entry.Extra == nil {
 			entry.Extra = map[string]json.RawMessage{}
 		}
 		entry.Extra["input_run_id"], _ = json.Marshal(h.runID)
+		if entry.Kind == "tool_ui" && h.requestID != "" && len(entry.Extra["input_request_id"]) == 0 {
+			entry.Extra["input_request_id"], _ = json.Marshal(h.requestID)
+		}
 	}
 	if entry.Kind == "message" && entry.LoopName == "root" && len(h.packEvent) > 0 {
 		var request string

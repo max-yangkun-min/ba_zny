@@ -36,6 +36,9 @@ export type { ChatCompletionTool, LlmChatOptions, LlmToolCall } from "./hooks/us
 export { MarkdownContent } from "./chat/markdown/MarkdownContent"
 export type { MarkdownContentProps } from "./chat/markdown/MarkdownContent"
 
+export { McpAppCard } from "./components/lazy-mcp-app-card"
+export type { McpAppCardProps, McpAppMessage, McpAppTransport } from "./components/mcp-app-types"
+
 export { TopicAssetSubmitDialog, useTopicAssetSubmissionAccess } from "./components/TopicAssetSubmitDialog"
 export type { TopicAssetSubmitDialogProps } from "./components/TopicAssetSubmitDialog"
 

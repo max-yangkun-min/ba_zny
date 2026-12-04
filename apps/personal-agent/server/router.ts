@@ -224,6 +224,47 @@ export function createRouter(engine: Engine) {
     }),
     connectorCard: authenticated.input(z.object({ messageId: z.uuid() })).query(({ ctx, input }) => readConnectorCard(engine, ctx.owner, input.messageId)),
     completeConnectorCard: authenticated.input(z.object({ messageId: z.uuid() })).mutation(({ ctx, input }) => completeConnectorCard(engine, ctx.owner, input.messageId)),
+    mcpApps: t.router({
+      get: authenticated.input(z.object({ cardId: z.uuid() })).query(async ({ ctx, input }) => {
+        const card = engine.store.mcpAppCard(ctx.owner, input.cardId);
+        if (!card) throw new TRPCError({ code: 'NOT_FOUND', message: '找不到对应的应用卡片' });
+        try {
+          return await engine.blade.client(ctx.owner).sessions.getMcpApp(card.ba_session_id, card.source_id);
+        } catch (error) {
+          if (error instanceof BladeApiError) {
+            if (error.status === 404) throw new TRPCError({ code: 'NOT_FOUND', message: error.message || '应用卡片留档不存在' });
+            if (error.status === 403) throw new TRPCError({ code: 'FORBIDDEN', message: error.message || '无权访问该应用卡片' });
+          }
+          throw new TRPCError({ code: 'BAD_GATEWAY', message: '暂时无法加载应用卡片，请稍后重试' });
+        }
+      }),
+      callTool: authenticated.input(z.object({
+        cardId: z.uuid(),
+        requestId: z.string().min(1).max(512),
+        name: z.string().min(1).max(256),
+        arguments: z.record(z.string(), z.unknown()).default({}),
+      })).mutation(async ({ ctx, input }) => {
+        const card = engine.store.mcpAppCard(ctx.owner, input.cardId);
+        if (!card) throw new TRPCError({ code: 'NOT_FOUND', message: '找不到对应的应用卡片' });
+        try {
+          const result = await engine.blade.client(ctx.owner).sessions.callMcpApp(card.ba_session_id, card.source_id, {
+            request_id: input.requestId,
+            name: input.name,
+            arguments: input.arguments,
+          });
+          if (!result.replayed) engine.store.event(ctx.owner, `mcp-app:${card.id}`);
+          return result;
+        } catch (error) {
+          if (error instanceof BladeApiError) {
+            if (error.status === 404) throw new TRPCError({ code: 'NOT_FOUND', message: error.message || '应用卡片留档不存在' });
+            if (error.status === 403) throw new TRPCError({ code: 'FORBIDDEN', message: error.message || '无权调用该应用工具' });
+            if (error.status === 409) throw new TRPCError({ code: 'CONFLICT', message: error.message || '应用请求冲突或插件权限已撤销' });
+            if (error.status === 422) throw new TRPCError({ code: 'BAD_REQUEST', message: error.message || '当前环境不支持该应用调用' });
+          }
+          throw new TRPCError({ code: 'BAD_GATEWAY', message: '应用工具调用未确认完成，请刷新后核对' });
+        }
+      }),
+    }),
     cancelConnectorAuthorization: authenticated.input(z.object({ authorizationId: z.uuid() })).mutation(async ({ ctx, input }) => {
       try { await cancelAuthorization(engine, ctx.owner, input.authorizationId); return { ok: true }; }
       catch { throw new TRPCError({ code: 'BAD_GATEWAY', message: '登录窗口尚未关闭，请重试。' }); }

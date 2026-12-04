@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 60 个公开声明。
+共 64 个公开声明。
 
 ## `AskUserQuestionData` (interface)
 
@@ -375,6 +375,41 @@ export type MarkdownContentProps = MarkdownRendererProps & {
    * 避免所有既有调用点都要跟着改。 */
   controls?: boolean | { table?: boolean; code?: boolean; mermaid?: boolean }
 }
+```
+
+## `McpAppCard` (const)
+
+```ts
+McpAppCard: LazyExoticComponent<ComponentType<McpAppCardProps>>
+```
+
+## `McpAppCardProps` (interface)
+
+```ts
+client: BladeClient | undefined
+onMessage: ((message: McpAppMessage) => void) | undefined
+sessionId: string | undefined
+sourceId: string
+transport: McpAppTransport | undefined
+```
+
+## `McpAppMessage` (interface)
+
+```ts
+content: string
+label: string
+sessionId: string
+sourceId: string
+```
+
+## `McpAppTransport` (interface)
+
+```ts
+callTool: (body: McpAppCallRequest, options?: { signal?: AbortSignal; }) => Promise<McpAppCallResponse>
+getArchive: (options?: { signal?: AbortSignal; }) => Promise<McpAppArchive>
+getContext: ((options?: { signal?: AbortSignal; }) => Promise<McpAppContextState | null>) | undefined
+subscribeChanged: ((listener: () => void) => () => void) | undefined
+updateContext: ((body: McpAppContextUpdate, options?: { signal?: AbortSignal; }) => Promise<{ revision: string; }>) | undefined
 ```
 
 ## `PlanAgentActions` (interface)

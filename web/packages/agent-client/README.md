@@ -298,6 +298,15 @@ const url = URL.createObjectURL(blob)
 用它"——那是会话接口 (`client.computers.list`) 的回答。两者混着说，用户就会把在线当成
 已授权。
 
+### MCP Apps 卡片与归档契约
+
+标准 MCP Apps 卡片通过 `tool_ui` 投影到消息中，使用 `isMcpAppData` 校验 `McpAppData`。
+
+会话留档、回调与上下文接口由 `client.sessions` 提供：
+- 归档响应类型为 `McpAppArchive`（含可选的 `McpAppToolInfo`）
+- 工具回调请求/响应类型为 `McpAppCallRequest`、`McpAppCallResponse`
+- 模型上下文读写类型为 `McpAppContextState`、`McpAppContextUpdate`
+
 插件可以在包内 `cn.com.bladeai.agent/config.schema.json` 用标准 JSON Schema
 （Draft 2020-12）声明账号、token 或任意业务配置。声明了配置的插件用
 `client.sessions.getSessionPluginConfig(id, name)` 读取声明与当前值，用

@@ -24,7 +24,7 @@ import { createCipheriv, createDecipheriv, randomBytes, randomUUID, createHash }
 import { EventEmitter } from 'node:events';
 import { messageText } from './message-content.js';
 import { effectiveForwardingMode } from './feishu-forwarding-mode.js';
-import type { Artifact, ArtifactCursor, Attachment, AskUserQuestionCard, ConfirmationCard, ConfirmationDefinition, Conversation, DebugEntry, ModelSettings, Profile, Snapshot, Task, TaskStatus, UserMessage } from '../shared/types.js';
+import type { Artifact, ArtifactCursor, Attachment, AskUserQuestionCard, ConfirmationCard, ConfirmationDefinition, Conversation, DebugEntry, McpAppCardItem, ModelSettings, Profile, Snapshot, Task, TaskStatus, UserMessage } from '../shared/types.js';
 import { storedEventRaw, storedEventReferences, type InboundEvent } from './event-payload.js';
 
 export class InvalidTextError extends Error {
@@ -179,6 +179,22 @@ export class Store {
         tool_call_id TEXT NOT NULL, definition TEXT NOT NULL,
         status TEXT NOT NULL, answer TEXT, reply_message_id TEXT,
         UNIQUE(conversation_id,tool_call_id));
+      CREATE TABLE IF NOT EXISTS mcp_app_cards(
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        ba_session_id TEXT NOT NULL,
+        tool_call_id TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        plugin TEXT NOT NULL DEFAULT '',
+        height INTEGER NOT NULL DEFAULT 320,
+        created_at TEXT NOT NULL,
+        UNIQUE(owner, ba_session_id, source_id));
+      CREATE INDEX IF NOT EXISTS mcp_app_cards_conversation_tool ON mcp_app_cards(owner, conversation_id, tool_call_id);
+      CREATE TABLE IF NOT EXISTS message_mcp_apps(
+        message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        card_id TEXT NOT NULL REFERENCES mcp_app_cards(id) ON DELETE CASCADE);
       CREATE UNIQUE INDEX IF NOT EXISTS message_dedupe ON messages(owner, source, dedupe) WHERE dedupe IS NOT NULL;
       CREATE INDEX IF NOT EXISTS messages_owner_role_sequence ON messages(owner, role, sequence DESC);
       CREATE TABLE IF NOT EXISTS commands(
@@ -498,7 +514,7 @@ export class Store {
       this.run('DELETE FROM tool_receipts WHERE conversation_id IN (SELECT id FROM conversations WHERE owner=?)', owner);
       this.run('UPDATE connector_authorizations SET expires=0 WHERE owner=?', owner);
       this.run('DELETE FROM schedule_messages WHERE message_id IN (SELECT id FROM messages WHERE owner=?)', owner);
-      for (const table of [ 'card_types', 'command_origins', 'ui_events', 'event_decisions', 'event_subscriptions', 'activity_steps', 'activity_publications', 'activity_runs', 'activity_threads', 'display_state', 'work_activities', 'work_records', 'schedule_runs', 'schedules', 'commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
+      for (const table of [ 'card_types', 'command_origins', 'ui_events', 'event_decisions', 'event_subscriptions', 'activity_steps', 'activity_publications', 'activity_runs', 'activity_threads', 'display_state', 'work_activities', 'work_records', 'schedule_runs', 'schedules', 'commands', 'debug', 'mcp_app_cards', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
       return this.main(owner);
     });
     await Promise.all(files.map(async file => {
@@ -548,13 +564,69 @@ export class Store {
     const scope = conversationId ? "m.source=?" : "NOT EXISTS(SELECT 1 FROM conversations a WHERE a.id=m.source AND a.role='assistant')";
     const rows = this.all<any>(`SELECT m.*,sm.schedule_id,sm.title schedule_title,sm.run_ids,ms.source mod_source,b.conversation_id,b.tab_id,b.title browser_title,b.host browser_host,c.status browser_status,b.preview_revision,k.name connector_name,k.label connector_label,k.completed connector_completed,t.target operation_target,q.definition confirmation_definition,q.response confirmation_response,a.definition question_definition,a.tool_call_id,a.status question_status,a.answer question_answer FROM messages m LEFT JOIN schedule_messages sm ON sm.message_id=m.id LEFT JOIN mod_message_sources ms ON ms.message_id=m.id LEFT JOIN message_operation_targets t ON t.message_id=m.id LEFT JOIN connector_cards k ON k.message_id=m.id LEFT JOIN browser_cards b ON b.message_id=m.id LEFT JOIN conversations c ON c.id=b.conversation_id LEFT JOIN confirmation_cards q ON q.message_id=m.id LEFT JOIN ask_user_questions a ON a.message_id=m.id WHERE m.owner=? AND ${scope} AND m.sequence<? ${scheduleMessageIds ? 'AND sm.message_id IS NOT NULL AND m.id IN (SELECT value FROM json_each(?))' : ''} ORDER BY m.sequence DESC LIMIT ?`, owner, ...(conversationId ? [conversationId] : []), before ?? Number.MAX_SAFE_INTEGER, ...(scheduleMessageIds ? [JSON.stringify(scheduleMessageIds)] : []), limit);
     const cards = new Map<string, MessageCard>();
+    const mcpApps = new Map<string, McpAppCardItem>();
     if (rows.length) {
       const ids = rows.map(r => r.id);
-      for (const row of this.all<{ message_id: string; definition: string; data: string; response: string | null; card_type_id: string | null }>(`SELECT message_id,definition,data,response,card_type_id FROM message_cards WHERE message_id IN (${ids.map(() => '?').join(',')})`, ...ids)) {
+      const placeholders = ids.map(() => '?').join(',');
+      for (const row of this.all<{ message_id: string; definition: string; data: string; response: string | null; card_type_id: string | null }>(`SELECT message_id,definition,data,response,card_type_id FROM message_cards WHERE message_id IN (${placeholders})`, ...ids)) {
         cards.set(row.message_id, readCard(row.definition, row.data, row.response, row.card_type_id).card);
       }
+      for (const row of this.all<{ message_id: string; id: string; source_id: string; title: string; plugin: string; height: number }>(`SELECT ma.message_id,a.id,a.source_id,a.title,a.plugin,a.height FROM message_mcp_apps ma JOIN mcp_app_cards a ON a.id=ma.card_id WHERE ma.message_id IN (${placeholders})`, ...ids)) {
+        mcpApps.set(row.message_id, { cardId: row.id, sourceId: row.source_id, title: row.title, plugin: row.plugin, height: row.height });
+      }
     }
-    return rows.reverse().map(r => ({ id: r.id, ...(r.schedule_id ? { scheduleRun: { scheduleId: r.schedule_id, title: r.schedule_title, runs: JSON.parse(r.run_ids).map((runId: string) => this.scheduleRun(owner, runId)) } } : {}), sequence: r.sequence, role: r.role, ...(r.mod_source && r.mod_source !== 'null' ? { sourceMod: JSON.parse(r.mod_source) } : {}), content: r.content, attachments: JSON.parse(r.attachments), ...(r.operation_target ? { operationTarget: JSON.parse(r.operation_target) } : {}), createdAt: r.created_at, replyTo: r.reply_to, delivery: r.delivery, ...(r.connector_name ? { connector: { name: r.connector_name, label: r.connector_label, completed: !!r.connector_completed } } : {}), ...(r.conversation_id ? { browser: { conversationId: r.conversation_id, tabId: r.tab_id, title: r.browser_title, host: r.browser_host, status: r.browser_status, previewRevision: r.preview_revision } } : {}), ...(r.confirmation_definition ? { confirmation: { ...JSON.parse(r.confirmation_definition), response: r.confirmation_response ? JSON.parse(r.confirmation_response) : null } } : {}), ...(r.question_definition ? { askUserQuestion: { ...JSON.parse(r.question_definition), toolCallId: r.tool_call_id, status: r.question_status, answer: r.question_answer ? JSON.parse(r.question_answer) : null } } : {}), ...(rows.length && cards.has(r.id) ? { card: cards.get(r.id)! } : {}) }));
+    return rows.reverse().map(r => ({ id: r.id, ...(r.schedule_id ? { scheduleRun: { scheduleId: r.schedule_id, title: r.schedule_title, runs: JSON.parse(r.run_ids).map((runId: string) => this.scheduleRun(owner, runId)) } } : {}), sequence: r.sequence, role: r.role, ...(r.mod_source && r.mod_source !== 'null' ? { sourceMod: JSON.parse(r.mod_source) } : {}), content: r.content, attachments: JSON.parse(r.attachments), ...(r.operation_target ? { operationTarget: JSON.parse(r.operation_target) } : {}), createdAt: r.created_at, replyTo: r.reply_to, delivery: r.delivery, ...(r.connector_name ? { connector: { name: r.connector_name, label: r.connector_label, completed: !!r.connector_completed } } : {}), ...(r.conversation_id ? { browser: { conversationId: r.conversation_id, tabId: r.tab_id, title: r.browser_title, host: r.browser_host, status: r.browser_status, previewRevision: r.preview_revision } } : {}), ...(r.confirmation_definition ? { confirmation: { ...JSON.parse(r.confirmation_definition), response: r.confirmation_response ? JSON.parse(r.confirmation_response) : null } } : {}), ...(r.question_definition ? { askUserQuestion: { ...JSON.parse(r.question_definition), toolCallId: r.tool_call_id, status: r.question_status, answer: r.question_answer ? JSON.parse(r.question_answer) : null } } : {}), ...(rows.length && cards.has(r.id) ? { card: cards.get(r.id)! } : {}), ...(rows.length && mcpApps.has(r.id) ? { mcpApp: mcpApps.get(r.id)! } : {}) }));
+  }
+  upsertMcpAppCard(owner: string, input: { conversationId: string; baSessionId: string; toolCallId: string; sourceId: string; title: string; plugin?: string; height?: number }): McpAppCardItem {
+    const height = Number.isFinite(input.height) && (input.height ?? 0) > 0 ? Math.round(input.height!) : 320;
+    const title = input.title.trim() || '应用卡片';
+    const plugin = (input.plugin ?? '').trim();
+    const existing = this.get<{ id: string; title: string; plugin: string; height: number }>(
+      'SELECT id,title,plugin,height FROM mcp_app_cards WHERE owner=? AND ba_session_id=? AND source_id=?',
+      owner, input.baSessionId, input.sourceId,
+    );
+    if (existing) {
+      if ((title && existing.title !== title) || (plugin && existing.plugin !== plugin) || existing.height !== height) {
+        this.run('UPDATE mcp_app_cards SET title=?,plugin=?,height=? WHERE id=?', title || existing.title, plugin || existing.plugin, height, existing.id);
+      }
+      return { cardId: existing.id, sourceId: input.sourceId, title: title || existing.title, plugin: plugin || existing.plugin, height };
+    }
+    const cardId = id();
+    this.run(
+      'INSERT INTO mcp_app_cards(id,owner,conversation_id,ba_session_id,tool_call_id,source_id,title,plugin,height,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+      cardId, owner, input.conversationId, input.baSessionId, input.toolCallId, input.sourceId, title, plugin, height, new Date().toISOString(),
+    );
+    return { cardId, sourceId: input.sourceId, title, plugin, height };
+  }
+  mcpAppCard(owner: string, cardId: string) {
+    return this.get<{ id: string; owner: string; conversation_id: string; ba_session_id: string; tool_call_id: string; source_id: string; title: string; plugin: string; height: number }>(
+      'SELECT a.* FROM mcp_app_cards a JOIN conversations c ON c.id=a.conversation_id AND c.archived=0 WHERE a.owner=? AND a.id=?',
+      owner, cardId,
+    );
+  }
+  mcpAppCardForConversation(owner: string, conversationId: string, selector: { toolCallId?: string; sourceId?: string }) {
+    if (selector.sourceId && selector.toolCallId) {
+      return this.get<{ id: string; source_id: string; title: string; plugin: string; height: number }>(
+        'SELECT id,source_id,title,plugin,height FROM mcp_app_cards WHERE owner=? AND conversation_id=? AND source_id=? AND tool_call_id=? LIMIT 1',
+        owner, conversationId, selector.sourceId, selector.toolCallId,
+      );
+    }
+    if (selector.sourceId) {
+      return this.get<{ id: string; source_id: string; title: string; plugin: string; height: number }>(
+        'SELECT id,source_id,title,plugin,height FROM mcp_app_cards WHERE owner=? AND conversation_id=? AND source_id=? LIMIT 1',
+        owner, conversationId, selector.sourceId,
+      );
+    }
+    if (selector.toolCallId) {
+      return this.get<{ id: string; source_id: string; title: string; plugin: string; height: number }>(
+        'SELECT id,source_id,title,plugin,height FROM mcp_app_cards WHERE owner=? AND conversation_id=? AND tool_call_id=? ORDER BY rowid DESC LIMIT 1',
+        owner, conversationId, selector.toolCallId,
+      );
+    }
+    return undefined;
+  }
+  publishMcpAppCard(messageId: string, cardId: string) {
+    this.run('INSERT OR REPLACE INTO message_mcp_apps(message_id,card_id) VALUES(?,?)', messageId, cardId);
   }
   scheduleRun(owner: string, runId: string) {
     const run = this.get<{id: string; scheduled_at: string; status: string; error: string | null; command_id: string | null; activity_id: string | null; execution_status: string | null; command_status: string | null; result: string | null}>(`SELECT r.id,r.scheduled_at,r.status,r.error,r.command_id,a.activity_id,a.status execution_status,c.status command_status,a.result FROM schedule_runs r LEFT JOIN activity_runs a ON a.command_id=r.command_id LEFT JOIN commands c ON c.id=r.command_id WHERE r.owner=? AND r.id=?`, owner, runId);

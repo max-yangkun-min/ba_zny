@@ -78,6 +78,128 @@ func redactResource(resource *mcp.ResourceContents, secrets []string) {
 	}
 }
 
+const (
+	maxAppMetaDepth   = 16
+	maxAppMetaNodes   = 4096
+	maxAppMetaBytes   = 512 << 10
+	maxAppResultBytes = 2 << 20
+)
+
+func isReservedAppMetaKey(key string) bool {
+	if key == "ui" || strings.HasPrefix(key, Namespace) || strings.HasPrefix(key, "blade.") {
+		return true
+	}
+	switch strings.ToLower(key) {
+	case "auth", "credentials", "authorization", "token", "secret", "secrets":
+		return true
+	default:
+		return false
+	}
+}
+
+func cloneBoundedValue(value any, secrets []string, depth int, nodes *int) (any, bool) {
+	if depth > maxAppMetaDepth {
+		return nil, false
+	}
+	*nodes++
+	if *nodes > maxAppMetaNodes {
+		return nil, false
+	}
+	switch v := value.(type) {
+	case nil:
+		return nil, true
+	case string:
+		return redactText(v, secrets), true
+	case bool, float64, float32, int, int64, int32, uint, uint64, uint32, json.Number:
+		return redactValue(v, secrets), true
+	case []any:
+		if len(v) > maxAppMetaNodes-*nodes {
+			return nil, false
+		}
+		out := make([]any, len(v))
+		for i, item := range v {
+			cleaned, ok := cloneBoundedValue(item, secrets, depth+1, nodes)
+			if !ok {
+				return nil, false
+			}
+			out[i] = cleaned
+		}
+		return out, true
+	case map[string]any:
+		if len(v) > maxAppMetaNodes-*nodes {
+			return nil, false
+		}
+		out := make(map[string]any, len(v))
+		for key, item := range v {
+			if isReservedAppMetaKey(key) {
+				continue
+			}
+			cleaned, ok := cloneBoundedValue(item, secrets, depth+1, nodes)
+			if !ok {
+				return nil, false
+			}
+			out[redactText(key, secrets)] = cleaned
+		}
+		return out, true
+	default:
+		// Reject non-JSON Go structs or custom containers so nested keys and
+		// values cannot bypass recursive key filtering, redaction, or budgets.
+		return nil, false
+	}
+}
+
+// sanitizeAppMeta keeps non-platform business metadata for the archived/live
+// MCP App view while stripping Blade internal namespaces, forged UI routing,
+// credential keys, known secrets, non-JSON values, and oversized/deeply nested payloads.
+func sanitizeAppMeta(raw mcp.Meta, secrets []string) mcp.Meta {
+	if len(raw) == 0 || len(raw) > maxAppMetaNodes {
+		return nil
+	}
+	nodes := 0
+	clean := make(mcp.Meta, len(raw))
+	for key, value := range raw {
+		if isReservedAppMetaKey(key) {
+			continue
+		}
+		cleaned, ok := cloneBoundedValue(value, secrets, 1, &nodes)
+		if !ok {
+			return nil
+		}
+		clean[redactText(key, secrets)] = cleaned
+	}
+	if len(clean) == 0 {
+		return nil
+	}
+	encoded, err := json.Marshal(clean)
+	if err != nil || len(encoded) > maxAppMetaBytes {
+		return nil
+	}
+	return clean
+}
+
+func cloneAppResult(redacted *mcp.CallToolResult, appMeta mcp.Meta) *mcp.CallToolResult {
+	if redacted == nil {
+		return nil
+	}
+	copyResult := *redacted
+	copyResult.Meta = appMeta
+	return &copyResult
+}
+
+func validateAppResultBudget(result *mcp.CallToolResult) error {
+	if result == nil {
+		return nil
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxAppResultBytes {
+		return fmt.Errorf("应用结果超过上限")
+	}
+	return nil
+}
+
 func redactResult(result *mcp.CallToolResult, secrets []string) {
 	result.Meta = nil
 	for _, content := range result.Content {

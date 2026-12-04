@@ -120,7 +120,9 @@ func connect(ctx context.Context, src source, maxResponse int64) (*mcp.ClientSes
 	if err != nil {
 		return nil, err
 	}
-	client := mcp.NewClient(&mcp.Implementation{Name: "blade-agent", Version: "1"}, nil)
+	client := mcp.NewClient(&mcp.Implementation{Name: "blade-agent", Version: "1"}, &mcp.ClientOptions{
+		Capabilities: mcpClientCapabilities(),
+	})
 	return client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint: src.URL,
 		HTTPClient: &http.Client{

@@ -140,7 +140,7 @@ func verifyRuleStore(t *testing.T, db *sql.DB, pg bool) {
 	// Actual stale-name dispatch is denied before any external connection is acquired.
 	d := NewDispatcher(nil, nil)
 	defer d.Close()
-	if _, err = d.dispatch(ctx, id, a, "merge_pull_request", map[string]any{}, AgentPurpose); err == nil || !strings.Contains(err.Error(), "用户已") {
+	if _, _, err = d.dispatch(ctx, id, a, "merge_pull_request", map[string]any{}, AgentPurpose, false); err == nil || !strings.Contains(err.Error(), "用户已") {
 		t.Fatal("stale direct call admitted", err)
 	}
 }
