@@ -146,7 +146,7 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 		if len(entries) > 0 {
 			seq = entries[len(entries)-1].LogSeq
 		}
-		if _, err := db.ExecContext(ctx, `INSERT INTO session_event_progress(session_id,log_seq,byte_offset,physical_line,file_id,consumed_at) VALUES(?,?,?,?,?,?)`, "pa-wait01", seq, offset, line, identity, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		if _, err := db.ExecContext(ctx, `INSERT INTO session_event_progress(session_id,log_seq,byte_offset,physical_line,file_id,consumed_at) VALUES($1,$2,$3,$4,$5,$6)`, "pa-wait01", seq, offset, line, identity, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -360,6 +360,9 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 				w.WriteHeader(204)
 			})
 		}
+		if os.Getenv("BLADE_PA_CREATE_FIXTURE") == "1" {
+			registerPublicSessionCreationFixture(t, ctx, db, pg, workspace, public, query, gateway, queue)
+		}
 		if os.Getenv("BLADE_PA_LATENCY_FIXTURE") == "1" {
 			business.notify = func(ctx context.Context, sid string) error {
 				return queue.Client.Publish(ctx, "runner:queue-pending", sid).Err()
@@ -449,7 +452,12 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 			http.Error(w, "missing", 404)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": row.ID, "status": row.Status, "replay_state": row.ReplayState, "viewer_role": "owner"})
+		if os.Getenv("BLADE_PA_CREATE_FIXTURE") == "1" {
+			detail := SessionHandler{workspace: workspace}
+			writeJSON(w, http.StatusOK, detail.sessionPayload(*row, derefString(row.UserID), true, "", nil))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": row.ID, "status": row.Status, "replay_state": row.ReplayState, "viewer_role": "owner", "chat_group_id": row.ChatGroupID, "runtime_kind": row.RuntimeKind})
 	})
 	historyLoader := NewFileHistoryLoader(workspace)
 	if paWaitFixture() {

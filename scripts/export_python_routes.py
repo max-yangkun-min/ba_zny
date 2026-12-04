@@ -200,8 +200,13 @@ def main() -> int:
 
         app = create_app(workspace=workspace)
         routes = collect(app)
+        # This contract is registered only on the export application. The
+        # live Python router never matches POST /api/sessions.
+        from blade_agent.server.routes.go_schema import export_only_router
+
+        _application_root(app).include_router(export_only_router)
         schemas = collect_schemas(app)
-        operations = collect_operations(app, routes)
+        operations = collect_operations(app, collect(app))
     json.dump(
         {"routes": routes, "schemas": schemas, "operations": operations},
         sys.stdout,

@@ -133,5 +133,27 @@ if len(sys.argv) > 4 and sys.argv[4] == "latency":
     patch.setattr(session_mcp, "httpx2", SimpleNamespace(AsyncClient=FixtureDiscoveryClient))
     app.include_router(session_configuration.router)
     app.include_router(runner_maintenance.router)
+    if os.environ.get("BLADE_PA_CREATE_FIXTURE") == "1":
+        from blade_agent.host.solutions import SolutionInitFailed
+        from blade_agent.server.routes import _go_session_creation, sessions
+
+        run_init = engine._run_solution_init_async
+
+        async def run_probe_init(session_id, solution, role_id, **kwargs):
+            if solution.id != "creation-init-probe":
+                return await run_init(session_id, solution, role_id, **kwargs)
+            assert solution.role(role_id).setup_dir.joinpath("init", "run.sh").is_file()
+            assert manager.index.get(session_id) is not None
+            from blade_agent.server.session_computer_store import SessionComputerStore
+
+            links = await asyncio.to_thread(SessionComputerStore(workspace / ".sessions.db").links, session_id)
+            assert links == {"fixture-computer-u": False}
+            (workspace.parent / "failed-init-session").write_text(session_id, encoding="utf-8")
+            raise SolutionInitFailed(exit_code=17, stdout_tail="fixture init failure", stderr_tail="")
+
+        patch.setattr(engine, "_run_solution_init_async", run_probe_init)
+        deps._user_db = UserDB(workspace / ".sessions.db")
+        patch.setattr(sessions, "get_engine", lambda: engine)
+        app.include_router(_go_session_creation.router)
 
 uvicorn.run(app, host="127.0.0.1", port=port, log_level="error", ws="none")

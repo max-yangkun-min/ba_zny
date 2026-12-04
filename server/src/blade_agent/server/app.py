@@ -97,6 +97,7 @@ from .routes import (
     gis,
     health,
     internal_runner,
+    _go_session_creation,
     internal_examples,
     lite_runner,
     market_publish,
@@ -972,6 +973,7 @@ def create_app(
     app.include_router(media.router)
     app.include_router(health.router)
     app.include_router(internal_runner.router)
+    app.include_router(_go_session_creation.router)
     from .routes import internal_sandbox_ports
 
     app.include_router(internal_sandbox_ports.router)

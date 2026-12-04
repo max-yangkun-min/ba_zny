@@ -2,12 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from pydantic import ValidationError
 
 from blade_agent.host.solutions import (
     BuiltinSolutionRef,
@@ -209,23 +207,6 @@ def test_reset_solution_test_keeps_snapshot_when_import_fails(
     assert resets == []
 
 
-def test_create_session_snapshot_source_is_explicit_and_exclusive() -> None:
-    request = sessions.CreateSessionRequest(
-        solution_snapshot_session_id="source-session",
-    )
-    assert request.solution_snapshot_session_id == "source-session"
-
-    for conflicting in (
-        {"solution_id": "org/demo"},
-        {"session_solution_asset_id": "asset-1"},
-    ):
-        with pytest.raises(ValidationError, match="同时填写"):
-            sessions.CreateSessionRequest(
-                solution_snapshot_session_id="source-session",
-                **conflicting,
-            )
-
-
 def test_import_solution_ref_uses_structured_hub_coordinate() -> None:
     assert (
         sessions_files._parse_import_solution_ref(
@@ -241,72 +222,19 @@ def test_import_solution_ref_uses_structured_hub_coordinate() -> None:
 
 
 @pytest.mark.asyncio
-async def test_create_session_uses_owned_session_runtime_snapshot(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def _broadcast_user_session_created(*_args: object) -> None:
-        return None
-
-    solution = SimpleNamespace(
-        id="temporary-draft",
-        roles=(SimpleNamespace(id="default"),),
+async def test_create_session_resolves_only_owned_runtime_snapshot() -> None:
+    snapshot = SimpleNamespace(solution=SimpleNamespace(roles=(SimpleNamespace(id="default"),)))
+    engine = SimpleNamespace(
+        get_session=lambda _: SimpleNamespace(user_id="user-1", biz_role_id="default"),
+        get_session_solution_snapshot=lambda _: snapshot,
     )
-    runtime_snapshot = SimpleNamespace(solution=solution)
-
-    class _Engine:
-        def __init__(self) -> None:
-            self.create_kwargs: dict[str, object] | None = None
-            self.resources = object()
-            self._workspace = Path("unused")
-
-        async def ensure_user_home_async(self, user_id: str) -> None:
-            del user_id
-
-        def get_session(self, session_id: str):
-            assert session_id == "source-session"
-            return SimpleNamespace(user_id="user-1", biz_role_id="default")
-
-        def get_session_solution_snapshot(self, session_id: str):
-            assert session_id == "source-session"
-            return runtime_snapshot
-
-        def create_session(self, intent: str, **kwargs):
-            self.create_kwargs = {"intent": intent, **kwargs}
-            return "copied-session"
-
-    engine = _Engine()
-    monkeypatch.setattr(
-        "blade_agent.host.resources.default_plugins.enable_default_plugins", AsyncMock(),
-    )
-    monkeypatch.setattr(sessions, "get_engine", lambda: engine)
-    monkeypatch.setattr(
-        sessions,
-        "get_user_db",
-        lambda: SimpleNamespace(get_preference=lambda *_args: None),
-    )
-    monkeypatch.setattr(
-        sessions,
-        "get_sandbox_port_pool",
-        lambda: SimpleNamespace(ensure_user_block=lambda _user_id: None),
-    )
-    monkeypatch.setattr(
-        sessions,
-        "broadcast_user_session_created",
-        _broadcast_user_session_created,
-    )
-
-    result = await sessions.create_session(
-        sessions.CreateSessionRequest(
-            intent="new project",
-            solution_snapshot_session_id="source-session",
-        ),
-        auth=_auth(),
-    )
-
-    assert result == {"session_id": "copied-session"}
-    assert engine.create_kwargs is not None
-    assert engine.create_kwargs["solution_input"] is runtime_snapshot
-    assert engine.create_kwargs["biz_role_id"] == "default"
+    request = sessions.CreateSessionRequest(solution_snapshot_session_id="source-session")
+    resolved = await sessions._resolve_session_solution_input(engine, request, "user-1", auth=_auth())
+    assert resolved.session_input is snapshot
+    assert resolved.biz_role_id == "default"
+    with pytest.raises(HTTPException) as exc:
+        await sessions._resolve_session_solution_input(engine, request, "other", auth=_auth("other"))
+    assert exc.value.status_code == 404
 
 
 @pytest.mark.asyncio

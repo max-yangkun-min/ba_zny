@@ -16,7 +16,7 @@ from blade_agent.server import chat_room_agents, deps, gis_analysis
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.routes import _agent_board_bootstrap as board
 from blade_agent.server.routes import _topic_task_bootstrap as topic
-from blade_agent.server.routes import extension_chat, sessions
+from blade_agent.server.routes import extension_chat
 
 
 def result(status: str = "completed", *, error: str | None = None) -> RunResult:
@@ -68,11 +68,15 @@ def topic_setup(monkeypatch):
     task = {"id": "task", "group_id": "group", "number": 1, "title": "Read report", "description": "Find facts"}
     store = SimpleNamespace(set_started_session=Mock())
     auth = AuthenticatedUser(user_id="u", username="u", avatar_url=None)
-    create = AsyncMock(return_value={"session_id": "s"})
+    create = AsyncMock(return_value="s")
     monkeypatch.setattr(topic, "get_engine", lambda: engine)
     monkeypatch.setattr(topic, "get_background_sessions", lambda: background)
-    monkeypatch.setattr(sessions, "create_session", create)
-    monkeypatch.setattr(sessions, "_registry_token", AsyncMock(return_value=None))
+    engine.resources, engine._workspace = object(), Path("/unused")
+    monkeypatch.setattr(topic, "_create_off_loop", create)
+    monkeypatch.setattr(topic, "record_sandbox_session", Mock())
+    monkeypatch.setattr(topic, "enable_default_plugins", AsyncMock())
+    monkeypatch.setattr(topic, "broadcast_user_session_created", AsyncMock())
+    monkeypatch.setattr(topic, "_registry_token", AsyncMock(return_value=None))
     return engine, background, task, store, auth, create
 
 

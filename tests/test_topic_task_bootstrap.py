@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -12,7 +14,6 @@ from blade_agent.host.sessions.index import SessionIndex
 from blade_agent.host.sessions.topic_tasks import TopicTaskStore
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.routes import _topic_task_bootstrap as bootstrap
-from blade_agent.server.routes import sessions
 
 
 @pytest.mark.asyncio
@@ -39,22 +40,15 @@ async def test_bootstrap_admission_owner_message_and_cleanup(
     calls, background = [], {}
     finished = asyncio.Event()
 
-    async def create(body, auth):
-        assert body.chat_group_id == group.id
-        assert body.initiator == "ui"
-        assert auth.user_id == "a"
+    def create(*, user_id, chat_group_id, memory_enabled, pre_init_hook):
+        assert chat_group_id == group.id
+        assert user_id == "a"
+        assert memory_enabled is False
         if failure == "create":
             raise ValueError("create failed")
-        index.create(
-            "private-session",
-            "",
-            user_id=auth.user_id,
-            chat_group_id=body.chat_group_id,
-        )
-        return {"session_id": "private-session"}
-
-    async def token(auth):
-        return None
+        index.create("private-session", "", user_id=user_id, chat_group_id=chat_group_id)
+        pre_init_hook("private-session", Path(tmp_path))
+        return "private-session"
 
     async def chat(sid, message, **kwargs):
         calls.append((sid, message, kwargs["display_message"]))
@@ -79,6 +73,10 @@ async def test_bootstrap_admission_owner_message_and_cleanup(
 
     engine = SimpleNamespace(
         chat=chat,
+        create_session=create,
+        _chat_group_store=groups,
+        _workspace=tmp_path,
+        resources=object(),
         delete_session_async=delete,
         take_pending_session_title=lambda _: None,
         take_pending_memory_extraction=lambda _: None,
@@ -89,8 +87,11 @@ async def test_bootstrap_admission_owner_message_and_cleanup(
     )
     monkeypatch.setattr(bootstrap, "get_engine", lambda: engine)
     monkeypatch.setattr(bootstrap, "get_background_sessions", lambda: background)
-    monkeypatch.setattr(sessions, "create_session", create)
-    monkeypatch.setattr(sessions, "_registry_token", token)
+    monkeypatch.setattr(bootstrap, "get_user_db", lambda: SimpleNamespace(get_preference=lambda *_: "false"))
+    activate, broadcast = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(bootstrap, "enable_default_plugins", activate)
+    monkeypatch.setattr(bootstrap, "broadcast_user_session_created", broadcast)
+    monkeypatch.setattr(bootstrap, "_registry_token", AsyncMock(return_value=None))
     if failure in {"delivery", "observation"}:
         error_type = RunDeliveryError if failure == "delivery" else RunObservationError
         with pytest.raises(error_type, match="暂时无法确认运行进度"):
@@ -111,6 +112,9 @@ async def test_bootstrap_admission_owner_message_and_cleanup(
         assert await bootstrap.start_topic_task(task, auth, tasks) == "private-session"
         await asyncio.wait_for(finished.wait(), 1)
         assert index.get("private-session").user_id == "a"
+        assert index.get("private-session").initiator == "ui"
+        activate.assert_awaited_once()
+        broadcast.assert_awaited_once_with("a", "private-session")
         assert calls == [
             (
                 "private-session",

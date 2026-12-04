@@ -99,8 +99,12 @@ func TestAPIDocumentPrefersGoForSharedPaths(t *testing.T) {
 		if get, _ := operations["get"].(map[string]any); get["x-served-by"] != "go" {
 			t.Fatalf("GET %s should be Go, got %v", path, get)
 		}
-		if post, _ := operations["post"].(map[string]any); post["x-served-by"] != "python" {
-			t.Fatalf("POST %s should be Python, got %v", path, post)
+		postOwner := "python"
+		if path == "/api/sessions" {
+			postOwner = "go"
+		}
+		if post, _ := operations["post"].(map[string]any); post["x-served-by"] != postOwner {
+			t.Fatalf("POST %s should be %s, got %v", path, postOwner, post)
 		}
 	}
 	path := agentBoardProjectSessionsPath + "/{session_id}"

@@ -163,8 +163,8 @@
     "name": "session-create",
     "method": "POST",
     "uri": "/api/sessions",
-    "development": "python",
-    "runtime": "python",
+    "development": "go",
+    "runtime": "go",
     "upgrade": false
   },
   {

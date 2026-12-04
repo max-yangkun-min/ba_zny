@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
@@ -35,6 +36,19 @@ func scheduleEconomicalCompaction(ctx context.Context, writes runner.HistoryWrit
 	history, err := writer.History()
 	if err != nil {
 		return err
+	}
+	// A newly created session can receive its application configuration before
+	// the first input. Retained preparation cannot summarize an empty branch.
+	if !slices.ContainsFunc(history.ActiveBranchEntries(), func(entry sessions.Entry) bool {
+		if entry.Kind != "message" {
+			return false
+		}
+		var message struct {
+			Role string `json:"role"`
+		}
+		return json.Unmarshal(entry.Message, &message) == nil && message.Role == "user"
+	}) {
+		return nil
 	}
 	if active := sessions.ActiveBusinessRun(history); active != nil && (active.Kind != "run_end" || sessions.BusinessRunStatus(*active) == "waiting_for_input") {
 		return nil

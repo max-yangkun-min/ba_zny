@@ -37,10 +37,11 @@ from blade_agent.host.tool_host.session_mcp import (
 )
 from blade_agent.server import deps
 from blade_agent.server.auth import AuthenticatedUser
+from blade_agent.server.deps import validate_model_selection
 from .sessions_helpers import ensure_session_user_home
 from .sessions import (
     BuiltinSolutionRefRequest,
-    CreateSessionRequest,
+    SessionSolutionSelection,
     HubSolutionRefRequest,
     McpSourceRequest,
     _get_session_or_404,
@@ -49,7 +50,6 @@ from .sessions import (
     _resolve_session_solution_input,
     _validate_session_env,
     _validate_formal_solution_role,
-    validate_model_selection,
 )
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
@@ -315,7 +315,7 @@ async def upgrade_configuration_owned(
             name in patch
             for name in ("solution_ref", "solution_id", "session_solution_asset_id", "session_solution_files")
         ):
-            request = CreateSessionRequest(
+            request = SessionSolutionSelection(
                 **{
                     name: patch[name]
                     for name in (

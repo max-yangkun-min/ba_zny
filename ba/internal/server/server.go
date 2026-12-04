@@ -65,6 +65,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/sandboxcluster"
 	"github.com/blade-hq/blade-agent/ba/internal/sessioncap"
 	"github.com/blade-hq/blade-agent/ba/internal/socketiogateway"
+	"github.com/blade-hq/blade-agent/ba/internal/userhome"
 	"github.com/blade-hq/blade-agent/ba/internal/visits"
 )
 
@@ -238,6 +239,11 @@ var routes = append(cloneRoutes(unitRoutes), []route{
 		name:    "sessions_list",
 		path:    sessionListPath,
 		methods: []string{http.MethodGet},
+	},
+	{
+		name:    "sessions_create",
+		path:    sessionListPath,
+		methods: []string{http.MethodPost},
 	},
 	{
 		name:    "sessions_detail",
@@ -1363,6 +1369,34 @@ func Run(args []string) error {
 		redis:    runnerQueue,
 	}
 	liteHandler := newLiteHandler(database, driver == sessions.PostgreSQL, configuration.Workspace, liteQueue, sessionHandler.authenticate, "http://127.0.0.1:"+pythonPort, serviceKey)
+	createHomeOptions := versionResolver.homeOptions()
+	createHomeOptions.HTTPClient = nil // Use the 5-second HOME admission budget.
+	createHomeOptions.RetryNotFound = true
+	createHomeOptions.RequireDirectory = true
+	createHomes, err := userhome.New(createHomeOptions)
+	if err != nil {
+		return err
+	}
+	createPlugins, err := loadCreateBuiltinPlugins(configuration.RepoRoot)
+	if err != nil {
+		return err
+	}
+	baVersion := strings.TrimPrefix(os.Getenv("BLADE_AGENT_VERSION"), "v")
+	if baVersion == "" {
+		baVersion = "development"
+	}
+	sandboxImage := strings.TrimSpace(os.Getenv("SANDBOX_IMAGE"))
+	sandboxVersion := "latest"
+	if sandboxImage != "" {
+		_, sandboxVersion, _ = strings.Cut(filepath.Base(sandboxImage), ":")
+	}
+	createSession := &createSessionHandler{
+		auth: authClient, sessions: sessionHandler, models: runtimeConfigHandler,
+		store: &createSessionStore{db: database, postgres: driver == sessions.PostgreSQL, workspace: configuration.Workspace, activity: runnerQueue},
+		homes: createHomes, sandboxConfigured: target != "" || sandboxcluster.Enabled(),
+		repo: configuration.RepoRoot, builtinPlugins: createPlugins, python: runnerQuery,
+		baVersion: baVersion, sandboxVersion: sandboxVersion,
+	}
 	activeRoutes := cloneRoutes(routes)
 	bindUnitRoutes(activeRoutes, unitHTTP)
 	frontendHandler := NewFrontendHandler(configuration.FrontendDist)
@@ -1449,7 +1483,11 @@ func Run(args []string) error {
 		case "/api/search":
 			activeRoutes[i].handler = NewSearchHandlerWithReader(sessionReader, authClient, configuration.Workspace)
 		case sessionListPath:
-			activeRoutes[i].handler = sessionListHandler
+			if activeRoutes[i].methods[0] == http.MethodPost {
+				activeRoutes[i].handler = createSession
+			} else {
+				activeRoutes[i].handler = sessionListHandler
+			}
 		case sessionDetailPath:
 			activeRoutes[i].handler = sessionHandler
 		case "/api/sessions/{session_id}/replay", "/api/sessions/{session_id}/replay/preview":
@@ -1617,6 +1655,7 @@ func Run(args []string) error {
 		}
 	}
 	defer socketGateway.Close()
+	createSession.broadcast = socketGateway.EmitRoom
 	packHTTP.notify = socketGateway.EmitRoom
 	unitHTTP.broadcast = socketGateway.EmitAll
 	packRecordHTTP.notify = socketGateway.EmitRoom

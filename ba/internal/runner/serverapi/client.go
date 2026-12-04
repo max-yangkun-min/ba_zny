@@ -1001,3 +1001,35 @@ func (c *Client) DeliverDaemonCapture(ctx context.Context, daemonID, userID stri
 		"daemon_id": daemonID, "user_id": userID, "event": event,
 	}, &result)
 }
+
+// PrepareSessionSolution materializes the package, skills and setup for a
+// reserved session directory. Go remains responsible for publishing the row.
+func (c *Client) PrepareSessionSolution(ctx context.Context, input, output any) error {
+	return c.post(ctx, "/internal/runner/session-creation/solution", input, output)
+}
+
+func (c *Client) InitializeSessionSolution(ctx context.Context, input any) error {
+	var result struct{ OK bool }
+	return c.post(ctx, "/internal/runner/session-creation/init", input, &result)
+}
+
+func (c *Client) DiscoverEagerSessionMCP(ctx context.Context, input any) (json.RawMessage, error) {
+	var catalog json.RawMessage
+	err := c.post(ctx, "/internal/runner/session-creation/eager-mcp", input, &catalog)
+	return catalog, err
+}
+
+func (c *Client) ActivateSessionResources(ctx context.Context, input any) error {
+	var result struct{ OK bool }
+	return c.post(ctx, "/internal/runner/session-creation/activation", input, &result)
+}
+
+func (c *Client) CheckAnonymousSessionModel(ctx context.Context, input any) error {
+	var result struct{ OK bool }
+	return c.post(ctx, "/internal/runner/session-creation/anonymous-model", input, &result)
+}
+
+func (c *Client) TeardownAnonymousSessionSandbox(ctx context.Context, input any) error {
+	var result struct{ OK bool }
+	return c.post(ctx, "/internal/runner/session-creation/anonymous-sandbox-teardown", input, &result)
+}

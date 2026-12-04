@@ -17781,7 +17781,9 @@
      "200": {
       "content": {
        "application/json": {
-        "schema": {}
+        "schema": {
+         "$ref": "#/components/schemas/ReplaySessionCreated"
+        }
        }
       },
       "description": "Successful Response"
@@ -27576,8 +27578,7 @@
    "DELETE"
   ],
   "/api/sessions": [
-   "GET",
-   "POST"
+   "GET"
   ],
   "/api/sessions/import": [
    "POST"

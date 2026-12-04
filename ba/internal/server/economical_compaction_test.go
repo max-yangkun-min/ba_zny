@@ -12,7 +12,7 @@ import (
 func TestConfigurationWakesOnlyIdleEconomicalSession(t *testing.T) {
 	for _, pg := range []bool{false, true} {
 		t.Run(map[bool]string{false: "SQLite", true: "PostgreSQL"}[pg], func(t *testing.T) {
-			for _, scenario := range []string{"idle", "default", "waiting", "pending"} {
+			for _, scenario := range []string{"idle", "empty", "default", "waiting", "pending"} {
 				t.Run(scenario, func(t *testing.T) {
 					c, writes := finalizationFixtureDB(t, pg)
 					ctx := context.Background()
@@ -39,6 +39,13 @@ func TestConfigurationWakesOnlyIdleEconomicalSession(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer writer.Close()
+					if scenario != "empty" {
+						_, err := writer.Append(ctx, sessions.Entry{Kind: "message", ID: "prior-user",
+							Message: json.RawMessage(`{"role":"user","content":"prior input"}`)})
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
 					if scenario == "waiting" {
 						start, _ := sessions.RunStartEntry("prior", json.RawMessage(`{"start_reason":"user"}`))
 						end, _ := sessions.RunEndEntry("prior", sessions.RunOutcome{Status: "waiting_for_input"})

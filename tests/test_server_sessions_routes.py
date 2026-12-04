@@ -1224,30 +1224,3 @@ def test_probe_cross_node_preview_uses_owning_bss(monkeypatch):
     result=sessions_routes.probe_session_url('session-1','https://agent.example.com/proxy/session-1/21020/docs/index.html?q=1',request,'user-1')
     assert result['reachable']
     assert seen == [('http://bss-node/api/preview/oauth-subject/21020/docs/index.html?q=1','Bearer node-secret')]
-
-
-@pytest.mark.asyncio
-async def test_explicit_available_model_bypasses_removed_saved_preference(monkeypatch):
-    from blade_agent.server.auth import AuthenticatedUser
-
-    class SelectionReached(Exception):
-        pass
-
-    def invalid_default(_user):
-        raise ValueError("saved preference was revoked")
-
-    selected = []
-    def validate(model, user):
-        selected.append((model, user))
-        return model
-    async def continue_creation(*args, **kwargs):
-        raise SelectionReached()
-    monkeypatch.setattr(sessions_routes, "get_engine", lambda: SimpleNamespace(resolve_default_model=invalid_default))
-    monkeypatch.setattr(sessions_routes, "validate_model_selection", validate)
-    monkeypatch.setattr(sessions_routes, "_resolve_session_solution_input", continue_creation)
-    with pytest.raises(SelectionReached):
-        await sessions_routes.create_session(
-            sessions_routes.CreateSessionRequest(intent="recover", model="available-model"),
-            AuthenticatedUser(user_id="alice", username="alice", avatar_url=None),
-        )
-    assert selected == [("available-model", "alice")]

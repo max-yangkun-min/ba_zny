@@ -10,7 +10,6 @@ from blade_agent.host.sessions import SessionIndex
 from blade_agent.host.sessions.anonymous import AnonymousSessionStore, OWNER_PREFIX, session_token
 from blade_agent.server import deps
 from blade_agent.server.anonymous_sessions import authenticate_anonymous_request
-from blade_agent.server.routes.sessions import CreateSessionRequest
 
 
 @pytest.fixture
@@ -85,10 +84,6 @@ def test_anonymous_home_bypasses_blade_os(anonymous, monkeypatch):
     monkeypatch.setenv("BLADE_SERVICE_OS_URL", "http://unreachable")
     assert _resolve_user_home_host_path(SimpleNamespace(user_id=owner)) is None
     assert UUID(sid).version == 4
-    CreateSessionRequest(anonymous=True)
-    for invalid in [{"runtime_type": "daemon"}, {"memory_enabled": True}, {"chat_group_id": "private"}]:
-        with pytest.raises(ValueError):
-            CreateSessionRequest(anonymous=True, **invalid)
 
 
 def test_anonymous_bss_runtime_uses_local_metadata_home(tmp_path, monkeypatch):
@@ -110,56 +105,6 @@ def test_anonymous_bss_runtime_uses_local_metadata_home(tmp_path, monkeypatch):
     assert home == runtime._session_manager.local_user_home(user_id)
     assert home.is_dir()
 
-
-
-def test_creation_requires_account_and_allocates_distinct_owners(tmp_path, monkeypatch, app, make_auth_headers):
-    from tests.test_create_session_solution import _FakeEngine, _client
-    from unittest.mock import AsyncMock
-    from blade_agent.server.routes import sessions
-    from blade_agent.host.sessions import SessionManager
-
-    index = SessionIndex(tmp_path)
-    manager = SessionManager(tmp_path)
-    class Engine(_FakeEngine):
-        _workspace = tmp_path
-        def resolve_model_profile(self, _model):
-            return SimpleNamespace(model_auth_mode="current_user")
-        def create_session(self, intent, *, user_id=None, **kwargs):
-            sid = kwargs["session_id"]
-            index.create(sid, intent, user_id=user_id, memory_enabled=False, is_persistent=True)
-            return super().create_session(intent, user_id=user_id, **kwargs)
-
-    from blade_agent.host.resources import default_plugins
-    defaults = AsyncMock()
-    monkeypatch.setattr(default_plugins, "enable_default_plugins", defaults)
-    model_auth = AsyncMock(return_value="creator-pat")
-    monkeypatch.setattr(sessions, "get_registry_pat_for_user_async", model_auth)
-    engine = Engine()
-    monkeypatch.setattr(deps, "_api_key_store", SimpleNamespace(first_active_v3_plaintext=lambda _: "creator-pat"))
-    client = _client(engine, monkeypatch)
-    client.app.dependency_overrides.clear()
-    monkeypatch.setattr(deps, "get_engine", lambda: engine)
-    store = AnonymousSessionStore(tmp_path / ".sessions.db")
-    with client:
-        assert client.post("/api/sessions", json={"anonymous": True}).status_code == 401
-        headers = make_auth_headers(sub="creator", username="creator")
-        ids = []
-        for _ in range(2):
-            response = client.post("/api/sessions", json={"anonymous": True}, headers=headers)
-            assert response.status_code == 200, response.text
-            defaults.assert_not_awaited()
-            sid = response.json()["session_id"]
-            ids.append(sid)
-            assert UUID(sid).version == 4
-            assert index.get(sid).user_id == OWNER_PREFIX + sid
-            assert store.creator(sid) != OWNER_PREFIX + sid
-        assert ids[0] != ids[1]
-        assert manager.local_user_home(OWNER_PREFIX + ids[0]) != manager.local_user_home(OWNER_PREFIX + ids[1])
-        assert all(call["memory_enabled"] is False for call in engine.calls)
-        assert client.post("/api/sessions", json={"anonymous": True}, headers={"Authorization": "Bearer " + session_token(ids[0])}).status_code == 403
-
-    assert model_auth.await_count == 2
-    assert all(call.kwargs["bearer_token"] == headers["Authorization"].removeprefix("Bearer ") for call in model_auth.await_args_list)
 
 
 def test_quota_serializes_concurrent_creates_and_delete_frees_slot(tmp_path):
@@ -284,13 +229,16 @@ async def test_owned_delete_preserves_registration_until_teardown(anonymous, fai
         await release.wait()
         if failure:
             raise RuntimeError("Docker unavailable")
-    engine._session_manager = SimpleNamespace(index=index, runtime_state_dir=lambda _: None)
+    engine._session_manager = SimpleNamespace(index=index, workspace=engine._workspace, runtime_state_dir=lambda _: None)
     engine._runtime_lifecycle = lambda: None
     engine._stop_native_provider_session = AsyncMock()
     engine._cleanup_session_state = lambda _: None
     engine._execution_runtime = SimpleNamespace(drop_session_async=AsyncMock())
     engine._payload_log_store = SimpleNamespace(close_session=AsyncMock())
     engine._delete_anonymous_computer_owned = teardown
+    engine._delete_session_under_resource_lock = (
+        EngineSessionStateMixin._delete_session_under_resource_lock.__get__(engine)
+    )
     engine._purge_deleted_session_files = lambda *_: None
     engine._delete_session_runtime_binding = lambda _: None
     task = asyncio.create_task(EngineSessionStateMixin._delete_session_owned(engine, sid))
@@ -327,41 +275,6 @@ async def test_creation_requires_durable_pat_only_for_account_models(monkeypatch
     registry.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("at_quota", [True, False], ids=["quota-rejected", "before-registration"])
-async def test_unregistered_creation_failure_removes_anonymous_home(tmp_path, at_quota):
-    from blade_agent.host.sessions import SessionManager
-    from blade_agent.host.sessions.anonymous import AnonymousSessionLimitError
-    from blade_agent.server.routes.sessions import _create_sandbox_with_cleanup
-    manager = SessionManager(tmp_path)
-    store = AnonymousSessionStore(tmp_path / ".sessions.db")
-    for _ in range(6):
-        retained = str(uuid4())
-        manager.index.create(retained, "retained", user_id=OWNER_PREFIX + retained)
-        store.register(retained, "creator")
-    sid = str(uuid4())
-    owner = OWNER_PREFIX + sid
-    home = manager.local_user_home(owner)
-    async def ensure_home(_owner):
-        home.mkdir(parents=True)
-        return home
-    engine = SimpleNamespace(_workspace=tmp_path, session_manager=manager, ensure_user_home_async=ensure_home)
-    def create():
-        (home / ".blade" / "runtime" / "skills").mkdir(parents=True)
-        if not at_quota:
-            raise ValueError("solution invalid")
-        manager.index.create(sid, "rejected", user_id=owner)
-        try:
-            store.register(sid, "creator")
-        finally:
-            manager.index.delete(sid)
-    with pytest.raises(AnonymousSessionLimitError if at_quota else ValueError):
-        await _create_sandbox_with_cleanup(engine, create, sid, owner)
-    assert not home.exists()
-    assert store.creator(sid) is None
-    assert len(store.list_for_creator("creator")) == 6
-
-
 def test_public_anonymous_detail_redacts_env_and_feedback_scope(anonymous, monkeypatch):
     from blade_agent.server.routes import sessions_helpers as helpers
     from blade_agent.host.sessions.anonymous import allows_http
@@ -387,64 +300,6 @@ def test_anonymous_app_dev_is_rejected_before_creation():
     assert error.value.status_code == 422
     assert "软件工厂" in error.value.detail
     _validate_anonymous_solution(_ResolvedSessionSolution(None, None))
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("running_count", [0, 2, 6], ids=["oldest-idle", "skip-running", "all-running"])
-async def test_anonymous_quota_recycles_only_oldest_idle(tmp_path, monkeypatch, running_count):
-    import threading
-    from unittest.mock import AsyncMock
-    from fastapi import HTTPException
-    from blade_agent.server.routes import sessions as routes
-
-    index = SessionIndex(tmp_path)
-    store = AnonymousSessionStore(tmp_path / ".sessions.db")
-    ids = [str(uuid4()) for _ in range(6)]
-    for sid in ids:
-        index.create(sid, "anonymous", user_id=OWNER_PREFIX + sid)
-        store.register(sid, "creator")
-    ordered = [item["id"] for item in reversed(store.list_for_creator("creator"))]
-    loop_thread = threading.get_ident()
-    original_list = AnonymousSessionStore.list_for_creator
-
-    def off_loop_list(self, creator):
-        assert threading.get_ident() != loop_thread
-        return original_list(self, creator)
-
-    monkeypatch.setattr(AnonymousSessionStore, "list_for_creator", off_loop_list)
-    state = AsyncMock(side_effect=lambda sid: SimpleNamespace(running=sid in ordered[:running_count], busy=False))
-    engine = SimpleNamespace(_workspace=tmp_path, runner=SimpleNamespace(state=state))
-    delete = AsyncMock(return_value={"deleted": True})
-    monkeypatch.setattr(routes, "delete_session_owned", delete)
-    if running_count == 6:
-        with pytest.raises(HTTPException, match="当前都在运行"):
-            await routes._make_anonymous_session_room(engine, "creator")
-        delete.assert_not_awaited()
-    else:
-        await routes._make_anonymous_session_room(engine, "creator")
-        sid = ordered[running_count]
-        delete.assert_awaited_once_with(sid, user_id=OWNER_PREFIX + sid, delete_workspace=False, require_idle=True)
-
-
-@pytest.mark.asyncio
-async def test_anonymous_quota_does_not_hide_cleanup_failure(tmp_path, monkeypatch):
-    from unittest.mock import AsyncMock
-    from fastapi import HTTPException
-    from blade_agent.server.routes import sessions as routes
-
-    index = SessionIndex(tmp_path)
-    store = AnonymousSessionStore(tmp_path / ".sessions.db")
-    for _ in range(6):
-        sid = str(uuid4())
-        index.create(sid, "anonymous", user_id=OWNER_PREFIX + sid)
-        store.register(sid, "creator")
-    engine = SimpleNamespace(_workspace=tmp_path, runner=SimpleNamespace(state=AsyncMock(return_value=SimpleNamespace(running=False, busy=False))))
-    delete = AsyncMock(side_effect=HTTPException(409, "cleanup failed"))
-    monkeypatch.setattr(routes, "delete_session_owned", delete)
-    with pytest.raises(HTTPException, match="cleanup failed"):
-        await routes._make_anonymous_session_room(engine, "creator")
-    assert delete.await_count == 1
-    assert len(store.list_for_creator("creator")) == 6
 
 
 @pytest.mark.asyncio

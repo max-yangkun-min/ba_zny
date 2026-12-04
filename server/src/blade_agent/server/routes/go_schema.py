@@ -18,7 +18,11 @@ from blade_agent.server.deps import (
 )
 
 
+from .sessions import CreateSessionRequest
+
+
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
+export_only_router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 search_router = APIRouter(tags=["search"])
 public_router = APIRouter(tags=["share"])
 browser_router = APIRouter(prefix="/api/sessions", tags=["session-browser"])
@@ -378,6 +382,11 @@ async def import_replay(
     name: str | None = Form(default=None),
     user_id: str = Depends(get_current_user_id),
 ):
+    _go_owned_route()
+
+
+@export_only_router.post("", response_model=ReplaySessionCreated)
+async def create_session(body: CreateSessionRequest):
     _go_owned_route()
 
 

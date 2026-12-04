@@ -112,13 +112,7 @@ def test_shared_topic_sessions_remain_private_and_removed_members_lose_context(
     client = _client(tmp_path)
     group = _topic(client)
     base = f"/api/chat-groups/{group['id']}"
-    own = client.post(
-        "/api/sessions",
-        headers=_auth("b"),
-        json={"chat_group_id": group["id"]},
-    )
-    assert own.status_code == 200, own.text
-    sid = own.json()["session_id"]
+    sid = get_engine().create_session(user_id="b", chat_group_id=group["id"])
     manager = get_engine().session_manager
     assert manager.group_workspace("b", group["id"]).is_dir()
     assert get_engine()._group_instruction_for_session(sid) == (group["id"], "主题介绍")
@@ -144,13 +138,7 @@ def test_shared_topic_sessions_remain_private_and_removed_members_lose_context(
 def test_viewer_can_create_own_session_and_topic_delete_preserves_it(tmp_path):
     client = _client(tmp_path)
     group = _topic(client)
-    result = client.post(
-        "/api/sessions",
-        headers=_auth("v"),
-        json={"chat_group_id": group["id"]},
-    )
-    assert result.status_code == 200, result.text
-    sid = result.json()["session_id"]
+    sid = get_engine().create_session(user_id="v", chat_group_id=group["id"])
     files = get_engine().session_manager.workspace / "topics" / group["id"] / "files"
     files.mkdir(parents=True)
     (files / "demo.txt").write_text("shared")

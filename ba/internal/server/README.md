@@ -24,7 +24,10 @@
 - 浏览器登录（`GET/POST /api/auth/login`）和 Casdoor 回调由 Go 处理。OAuth state 通过共享 Redis 保存 5 分钟，回调或登录表单提交时只能消费一次。登出、刷新、提供方列表和当前用户查询仍由 Python HTTP worker 处理。
 - `GET /api/version` 仍由 Python 公开提供，不在 Go 已接管路由表，也不加鉴权。
 - 会话列表（包括 `q` 搜索、URL 编码与重复参数）、详情、历史、`/turns`、
-  `/turn-index`、`/turn-commands` 与全局搜索由 Go 接管；会话写入仍交给 Python。
+  `/turn-index`、`/turn-commands` 与全局搜索由 Go 接管。Go 独占公开 `POST /api/sessions`，
+  创建会话目录、历史和索引，并广播列表事件。普通对话复用 Go 的模型目录缓存，目录首次加载或过期时由现有内部上游刷新。
+  定制 Solution、技能与初始化、eager MCP、插件激活和匿名沙盒清理按需调用已鉴权的内部能力。
+  原 Python 创建服务保留给进程内调用方。
 - 两个入口都由 Go 解码查询参数，重复标量参数取最后一个值。示例路径开启时，
   Go 只在用户尚未导入时调用已鉴权的 Python 内部导入端点，完成后不再调用。
 - `/api/internal` 和 `/internal` 的整段及子路径在公开 nginx 与开发 fallback
