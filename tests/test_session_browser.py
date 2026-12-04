@@ -378,32 +378,28 @@ async def test_self_heal_browserd_forces_warmup(monkeypatch) -> None:
     """自愈复用 wake_browser 同一套 warmup_user_sandbox，但必须 force=True——
     普通调用会被 10 分钟 ready-cache 短路，刚拿到 401/403 就是"最近 warmup
     过也没用"的现成证据。"""
-    import blade_agent.server.deps as deps
     import blade_agent.server.routes.session_browser as mod
+    from blade_agent.server import deps
 
     captured: dict[str, object] = {}
 
-    class _Pool:
-        def ensure_user_block(self, user_id):
-            captured["ensure_user_block"] = user_id
-            return ["binding-a"]
+    def unexpected_port_pool():
+        pytest.fail("browser recovery should not allocate preview ports")
+
+    monkeypatch.setattr(deps, "get_sandbox_port_pool", unexpected_port_pool)
 
     class _Engine:
-        async def warmup_user_sandbox(self, user_id, *, source, port_bindings=None, force=False):
+        async def warmup_user_sandbox(self, user_id, *, source, force=False):
             captured["user_id"] = user_id
             captured["source"] = source
-            captured["port_bindings"] = port_bindings
             captured["force"] = force
 
     original_get_engine = mod.get_engine
-    original_get_pool = deps.get_sandbox_port_pool
     mod.get_engine = lambda: _Engine()
-    deps.get_sandbox_port_pool = lambda: _Pool()
     try:
         outcome = await mod._self_heal_browserd("sess-a", "user-1")
     finally:
         mod.get_engine = original_get_engine
-        deps.get_sandbox_port_pool = original_get_pool
 
     assert outcome.healed is True
     assert outcome.timed_out is False
@@ -416,7 +412,6 @@ async def test_self_heal_browserd_forces_warmup(monkeypatch) -> None:
 async def test_self_heal_browserd_is_best_effort(monkeypatch) -> None:
     """自愈本身出错只返回 False，不往上抛——调用方据此决定不重试，原始错误
     正常返回，不阻断整个请求。"""
-    import blade_agent.server.deps as deps
     import blade_agent.server.routes.session_browser as mod
 
     class _Engine:
@@ -424,18 +419,12 @@ async def test_self_heal_browserd_is_best_effort(monkeypatch) -> None:
             del args, kwargs
             raise RuntimeError("docker boom")
 
-    def _raise_pool_error():
-        raise RuntimeError("pool boom")
-
     original_get_engine = mod.get_engine
-    original_get_pool = deps.get_sandbox_port_pool
     mod.get_engine = lambda: _Engine()
-    deps.get_sandbox_port_pool = _raise_pool_error
     try:
         outcome = await mod._self_heal_browserd("sess-a", "user-1")
     finally:
         mod.get_engine = original_get_engine
-        deps.get_sandbox_port_pool = original_get_pool
 
     assert outcome.healed is False
     assert outcome.timed_out is False
@@ -454,15 +443,9 @@ async def test_self_heal_browserd_bounded_by_timeout(monkeypatch) -> None:
     强引用这个 Task，超时后不取消它，不显式放行的话它会一直挂到事件循环关闭
     才被回收，共享事件循环下可能泄漏进后续测试、让清理时机不确定（Codex
     review 指出的真实问题）。"""
-    import blade_agent.server.deps as deps
     import blade_agent.server.routes.session_browser as mod
 
     release = asyncio.Event()
-
-    class _Pool:
-        def ensure_user_block(self, user_id):
-            del user_id
-            return []
 
     class _Engine:
         async def warmup_user_sandbox(self, *args, **kwargs):
@@ -470,10 +453,8 @@ async def test_self_heal_browserd_bounded_by_timeout(monkeypatch) -> None:
             await release.wait()
 
     original_get_engine = mod.get_engine
-    original_get_pool = deps.get_sandbox_port_pool
     original_timeout = mod._SELF_HEAL_TIMEOUT_SECONDS
     mod.get_engine = lambda: _Engine()
-    deps.get_sandbox_port_pool = lambda: _Pool()
     mod._SELF_HEAL_TIMEOUT_SECONDS = 0.05
     try:
         outcome = await mod._self_heal_browserd("sess-a", "user-1")
@@ -486,7 +467,6 @@ async def test_self_heal_browserd_bounded_by_timeout(monkeypatch) -> None:
                 break
             await asyncio.sleep(0.01)
         mod.get_engine = original_get_engine
-        deps.get_sandbox_port_pool = original_get_pool
         mod._SELF_HEAL_TIMEOUT_SECONDS = original_timeout
 
 
@@ -501,13 +481,7 @@ async def test_self_heal_browserd_timeout_does_not_cancel_shared_warmup(
     review 指出的真实问题。用 asyncio.shield 包一层后，自愈超时应该只影响自己
     这一路的等待，共享 Task 本身不受影响、继续跑完。"""
     del monkeypatch
-    import blade_agent.server.deps as deps
     import blade_agent.server.routes.session_browser as mod
-
-    class _Pool:
-        def ensure_user_block(self, user_id):
-            del user_id
-            return []
 
     state = {"task": None, "shared_cancelled": False}
     shared_done = asyncio.Event()
@@ -529,10 +503,8 @@ async def test_self_heal_browserd_timeout_does_not_cancel_shared_warmup(
             await state["task"]
 
     original_get_engine = mod.get_engine
-    original_get_pool = deps.get_sandbox_port_pool
     original_timeout = mod._SELF_HEAL_TIMEOUT_SECONDS
     mod.get_engine = lambda: _Engine()
-    deps.get_sandbox_port_pool = lambda: _Pool()
     mod._SELF_HEAL_TIMEOUT_SECONDS = 0.05
     try:
         other_waiter = asyncio.ensure_future(
@@ -544,7 +516,6 @@ async def test_self_heal_browserd_timeout_does_not_cancel_shared_warmup(
         await other_waiter
     finally:
         mod.get_engine = original_get_engine
-        deps.get_sandbox_port_pool = original_get_pool
         mod._SELF_HEAL_TIMEOUT_SECONDS = original_timeout
 
     assert outcome.healed is False
@@ -564,13 +535,7 @@ async def test_self_heal_browserd_retains_task_after_timeout_and_logs_late_failu
     retrieved"，看不出是哪次自愈请求的后续失败。这里验证：超时返回后任务
     仍然被 `_background_heal_tasks` 强引用着，真正跑完（这里是失败）之后会
     从集合里摘除、且失败会被记进日志，不会被静默吞掉。"""
-    import blade_agent.server.deps as deps
     import blade_agent.server.routes.session_browser as mod
-
-    class _Pool:
-        def ensure_user_block(self, user_id):
-            del user_id
-            return []
 
     release = asyncio.Event()
 
@@ -581,10 +546,8 @@ async def test_self_heal_browserd_retains_task_after_timeout_and_logs_late_failu
             raise RuntimeError("late docker failure")
 
     original_get_engine = mod.get_engine
-    original_get_pool = deps.get_sandbox_port_pool
     original_timeout = mod._SELF_HEAL_TIMEOUT_SECONDS
     mod.get_engine = lambda: _Engine()
-    deps.get_sandbox_port_pool = lambda: _Pool()
     mod._SELF_HEAL_TIMEOUT_SECONDS = 0.05
     try:
         with caplog.at_level("WARNING"):
@@ -604,7 +567,6 @@ async def test_self_heal_browserd_retains_task_after_timeout_and_logs_late_failu
         ), "后台任务的延迟失败应该被记进日志，不能被静默吞掉"
     finally:
         mod.get_engine = original_get_engine
-        deps.get_sandbox_port_pool = original_get_pool
         mod._SELF_HEAL_TIMEOUT_SECONDS = original_timeout
 
 

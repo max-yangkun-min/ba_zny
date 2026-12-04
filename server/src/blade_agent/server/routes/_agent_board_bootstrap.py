@@ -52,7 +52,6 @@ async def start_project_bootstrap(
     *,
     solution_id: str,
     biz_role_id: str,
-    pre_init_hook: Callable[[str, Path], None],
     resolve_dir_path: Callable[[str, Path], Path],
     get_user_home: Callable[[str], Path],
     uploaded_files: list[str] | None = None,
@@ -81,7 +80,6 @@ async def start_project_bootstrap(
         biz_role_id=biz_role_id,
         model=model,
         enable_thinking=enable_thinking,
-        pre_init_hook=pre_init_hook,
         workspace_path=workspace_path,
         materialize_workspace=materialize_workspace,
     )

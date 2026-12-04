@@ -22,13 +22,6 @@ from blade_agent.server.deps import (
 )
 from blade_agent.server.routes import agent_board as agent_board_routes
 from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
-from blade_agent.services.sandbox_port_pool import (
-    DEFAULT_USER_BLOCK_SIZE,
-    HOST_PORT_END,
-    HOST_PORT_START,
-    PortBinding,
-    SandboxPortPoolExhausted,
-)
 from auth_test_utils import get_current_auth_harness
 
 
@@ -57,19 +50,6 @@ def _auth(user_id: str = "u1") -> dict[str, str]:
         preferred_username=f"user-{user_id}",
     )
     return {"Authorization": f"Bearer {token}"}
-
-
-class _ExhaustedPortPool:
-    def ensure_user_block(self, _user_id: str) -> None:
-        raise SandboxPortPoolExhausted("端口池已耗尽")
-
-
-def _assert_user_port_block(bindings: list[PortBinding]) -> None:
-    assert len(bindings) == DEFAULT_USER_BLOCK_SIZE
-    assert all(binding.host_port == binding.container_port for binding in bindings)
-    assert all(
-        HOST_PORT_START <= binding.host_port <= HOST_PORT_END for binding in bindings
-    )
 
 
 def test_acquire_hands_out_a_different_port_every_time(
@@ -510,7 +490,7 @@ def test_concurrent_acquires_get_distinct_ports(tmp_path: Path) -> None:
     ) == 2
 
 
-def test_agent_board_project_bootstrap_uses_shared_user_ports(tmp_path: Path) -> None:
+def test_agent_board_project_bootstrap_does_not_reserve_ports(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
 
     response = client.post(
@@ -525,7 +505,7 @@ def test_agent_board_project_bootstrap_uses_shared_user_ports(tmp_path: Path) ->
     )
 
     assert response.status_code == 200
-    _assert_user_port_block(get_sandbox_port_pool().list_user_block("u1"))
+    assert get_sandbox_port_pool().list_user_block("u1") == []
 
 
 @pytest.mark.usefixtures("monkeypatch")
@@ -971,34 +951,6 @@ def test_task_events_endpoint_returns_only_active_run(
 
     assert response.status_code == 200
     assert [event["description"] for event in response.json()] == ["当前轮进展"]
-
-
-def test_agent_board_project_bootstrap_port_exhaustion_rolls_back_session(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    client = _make_client(tmp_path)
-    monkeypatch.setattr(
-        agent_board_routes,
-        "get_sandbox_port_pool",
-        lambda: _ExhaustedPortPool(),
-    )
-
-    response = client.post(
-        "/api/agent-board/projects",
-        headers=_auth(),
-        json={
-            "name": "Exhausted",
-            "description": "",
-            "workspace_path": "/root/exhausted-app",
-            "create_mode": "blank",
-        },
-    )
-
-    assert response.status_code == 409
-    assert response.json() == {"detail": "端口池已耗尽"}
-    assert get_engine().list_sessions(user_id="u1") == []
-    assert get_agent_board_store().list_for_user("u1") == []
 
 
 def test_taken_over_human_task_keeps_both_sessions_linked(

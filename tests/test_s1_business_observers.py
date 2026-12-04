@@ -248,7 +248,7 @@ async def test_board_bootstrap_cancel_does_not_invent_terminal(monkeypatch):
     monkeypatch.setattr(board, "build_project_initial_message", lambda *args, **kwargs: "start")
     await board.start_project_bootstrap(
         SimpleNamespace(id=1), "u", solution_id="solution", biz_role_id="role",
-        pre_init_hook=lambda *args: None, resolve_dir_path=lambda path, root: root,
+        resolve_dir_path=lambda path, root: root,
         get_user_home=lambda user: Path("/unused"),
     )
     await called.wait()

@@ -10,7 +10,7 @@ import pytest
 import sqlalchemy as sa
 
 from blade_agent.server.auth import UserDB
-from blade_agent.services.sandbox_port_pool import SandboxPortPool
+from blade_agent.services.sandbox_port_pool import DEFAULT_USER_BLOCK_SIZE, SandboxPortPool
 
 
 def _allocate_worker(path, barrier, results, user_id, offset):
@@ -35,7 +35,7 @@ def _allocate_worker(path, barrier, results, user_id, offset):
 
 
 @pytest.mark.process
-@pytest.mark.parametrize("second_offset", [0, 5], ids=["same-block", "partial-block"])
+@pytest.mark.parametrize("second_offset", [0, DEFAULT_USER_BLOCK_SIZE - 1], ids=["same-block", "partial-block"])
 def test_process_allocations_retry_lost_slots_without_partial_commit(tmp_path, monkeypatch, second_offset):
     monkeypatch.delenv("BLADE_AGENT_DATABASE_URL", raising=False)
     path = tmp_path / "ports.db"
@@ -54,7 +54,7 @@ def test_process_allocations_retry_lost_slots_without_partial_commit(tmp_path, m
         for process in processes:
             process.join(timeout=5)
             assert process.exitcode == 0
-        assert len(allocations["first"]) == len(allocations["second"]) == 10
+        assert len(allocations["first"]) == len(allocations["second"]) == DEFAULT_USER_BLOCK_SIZE
         assert set(allocations["first"]).isdisjoint(allocations["second"])
         for user_id, returned in allocations.items():
             assert [binding.host_port for binding in pool.list_user_block(user_id)] == returned
@@ -152,7 +152,7 @@ def test_postgresql_allocation_branches_keep_existing_advisory_locks(tmp_path, m
     pool = SandboxPortPool(tmp_path / "pg-branches.db", host_port_start=21000, host_port_end=21009)
     session = MagicMock()
     session.__enter__.return_value = session
-    session.execute.return_value.rowcount = 10
+    session.execute.return_value.rowcount = DEFAULT_USER_BLOCK_SIZE
     monkeypatch.setattr(auth.db, "is_postgresql", lambda _: True)
     monkeypatch.setattr(user_db, "_session", lambda: session)
     monkeypatch.setattr(user_db, "_is_admin", lambda *_: False)
@@ -169,7 +169,7 @@ def test_postgresql_allocation_branches_keep_existing_advisory_locks(tmp_path, m
     monkeypatch.setattr(pool, "_user_block", lambda *_, **_kw: [])
     monkeypatch.setattr(pool, "_free_candidates", lambda *_: list(range(21000, 21010)))
     monkeypatch.setattr(sandbox_port_pool, "_can_bind_port", lambda *_: True)
-    assert len(pool.ensure_user_block("u")) == 10
+    assert len(pool.ensure_user_block("u")) == DEFAULT_USER_BLOCK_SIZE
     statement, parameters = session.execute.call_args_list[0].args
     assert str(statement) == "SELECT pg_advisory_xact_lock(:k)"
     assert parameters == {"k": sandbox_port_pool.db.PG_PORT_POOL_LOCK_KEY}

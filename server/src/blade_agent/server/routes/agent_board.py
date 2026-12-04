@@ -42,7 +42,6 @@ from blade_agent.server.bridge import (
     broadcast_session_created,
     broadcast_user_session_created,
 )
-from blade_agent.services.sandbox_port_pool import SandboxPortPoolExhausted
 from ._agent_board_bootstrap import (
     UNNAMED_TITLE,
     resolve_bootstrap_model,
@@ -101,7 +100,6 @@ from ..deps import (
     get_engine,
     get_agent_board_store,
     get_publish_service,
-    get_sandbox_port_pool,
     get_socketio_server,
     get_user_db,
     get_registry_pat_for_user,
@@ -227,14 +225,6 @@ async def resolve_member_ids(
     return result
 
 
-def _ensure_user_sandbox_ports(session_id: str, workspace: Path) -> None:
-    """Ensure the user's shared sandbox port block for headless sessions."""
-    del workspace
-    session = get_engine().session_manager.index.get(session_id)
-    if session is not None:
-        get_sandbox_port_pool().ensure_user_block(session.user_id)
-
-
 def _resolve_user_home(user_id: str) -> Path:
     """Resolve and register the deployment's selected user home."""
     return get_engine()._ensure_user_home(user_id)
@@ -357,7 +347,6 @@ async def _start_project_bootstrap(
         user_id,
         solution_id=APP_DEV_SOLUTION_ID,
         biz_role_id=APP_DEV_DEFAULT_ROLE_ID,
-        pre_init_hook=_ensure_user_sandbox_ports,
         resolve_dir_path=_resolve_dir_path,
         get_user_home=_get_user_home_or_raise,
         uploaded_files=uploaded_files,
@@ -1100,14 +1089,12 @@ async def create_project(
             reasoning_level=req.reasoning_level or None,
             registry_token=await get_registry_pat_for_user_async(user_id, bearer_token=current_auth.token),
         )
-    except BaseException as exc:
+    except BaseException:
         await asyncio.to_thread(store.delete_for_user, project.id, user_id)
         assert resolved is not None
         await asyncio.to_thread(
             rollback_project_directory, resolved, created=created_project_dir
         )
-        if isinstance(exc, SandboxPortPoolExhausted):
-            raise HTTPException(409, str(exc)) from exc
         raise
     return {**asdict(project), "initialization_session_id": initialization_session_id}
 
@@ -2205,25 +2192,21 @@ async def start_board_task(
     _reject_platform_state_workspace(runtime, project.workspace_path)
 
 
-    try:
-        session_id = await asyncio.to_thread(
-            engine.create_session,
-            intent=task.title,
-            user_id=user_id,
-            solution_id=solution_id,
-            biz_role_id=biz_role_id,
-            registry_token=registry_token,
-            model=resolve_bootstrap_model(user_id),
-            is_headless=False,
-            pre_init_hook=_ensure_user_sandbox_ports,
-            workspace_path=project.workspace_path,
-            materialize_workspace=True,
-            **(
-                {}
-            ),
-        )
-    except SandboxPortPoolExhausted as exc:
-        raise HTTPException(409, str(exc)) from exc
+    session_id = await asyncio.to_thread(
+        engine.create_session,
+        intent=task.title,
+        user_id=user_id,
+        solution_id=solution_id,
+        biz_role_id=biz_role_id,
+        registry_token=registry_token,
+        model=resolve_bootstrap_model(user_id),
+        is_headless=False,
+        workspace_path=project.workspace_path,
+        materialize_workspace=True,
+        **(
+            {}
+        ),
+    )
 
     def persist_start():
         store.add_session(

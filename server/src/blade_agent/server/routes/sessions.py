@@ -417,7 +417,9 @@ def _require_app_dev_owner(session_id: str, user_id: str):
     return session
 
 
-async def _sandbox_listeners(session_id: str) -> tuple[PortListener, ...]:
+async def _sandbox_listeners(
+    session_id: str, *, prepare_preview: bool = False
+) -> tuple[PortListener, ...]:
     """Read listeners inside the user's shared sandbox.
 
     Host-side TCP probes are intentionally not used: Docker's published port
@@ -428,7 +430,11 @@ async def _sandbox_listeners(session_id: str) -> tuple[PortListener, ...]:
         runtime = await asyncio.to_thread(
             engine._execution_runtime.runtime_for_session, session_id
         )
-        state, result = await runtime.sandbox.provider.probe_existing_container(
+        provider = runtime.sandbox.provider
+        if prepare_preview:
+            # The listener probe is read-only; apply the preview block before leasing.
+            await provider._ensure_container()
+        state, result = await provider.probe_existing_container(
             LISTENER_PROBE_COMMAND,
             cwd=".",
             env={"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
@@ -981,14 +987,12 @@ async def create_session(
         create_kwargs["memory_enabled"] = memory_enabled
         if resolved_solution.biz_role_id is not None:
             create_kwargs["biz_role_id"] = resolved_solution.biz_role_id
-        port_pool = get_sandbox_port_pool()
 
         def _prepare_session_resources(sid: str, workspace: Path) -> None:
             del workspace
             engine.session_manager.index.record_initiator(sid, body.initiator)
             if anonymous_id:
                 AnonymousSessionStore(engine._workspace / ".sessions.db").register(sid, creator_id)
-            port_pool.ensure_user_block(user_id)
             if body.excluded_computers:
                 excluded = set(body.excluded_computers)
                 for computer in get_daemon_store().list_instances(user_id):
@@ -1036,8 +1040,6 @@ async def create_session(
     except SessionAssetError as exc:
         raise HTTPException(getattr(exc, "status_code", 400), str(exc)) from exc
     except AnonymousSessionLimitError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    except SandboxPortPoolExhausted as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -1315,11 +1317,8 @@ async def list_session_ports(
     user_id: str = Depends(get_current_user_id),
 ):
     session = await run_in_threadpool(_require_app_dev_owner, session_id, user_id)
-    await run_in_threadpool(
-        _ensure_session_port_bindings,
-        session_id,
-        session.user_id,
-    )
+    if not await run_in_threadpool(get_sandbox_port_pool().list_user_block, session.user_id):
+        return await run_in_threadpool(_session_port_payload, session_id, session.user_id, set())
     listeners = await _sandbox_listeners(session_id)
     await run_in_threadpool(
         _sync_port_observations,
@@ -1460,21 +1459,6 @@ async def reconcile_app_dev_port_leases() -> None:
             )
 
 
-def _ensure_session_port_bindings(
-    session_id: str,
-    runtime_user_id: str,
-):
-    port_pool = get_sandbox_port_pool()
-    bindings = port_pool.list_user_block(runtime_user_id)
-    if bindings:
-        return bindings
-    bindings = port_pool.ensure_user_block(runtime_user_id)
-    drop = getattr(get_engine()._execution_runtime, "drop_cached_runtime", None)
-    if callable(drop):
-        drop(session_id)
-    return bindings
-
-
 def _acquire_session_port_sync(
     session_id: str,
     runtime_user_id: str,
@@ -1482,7 +1466,7 @@ def _acquire_session_port_sync(
 ) -> Any:
     engine = get_engine()
     _get_owned_session(engine, session_id, runtime_user_id)
-    bindings = _ensure_session_port_bindings(session_id, runtime_user_id)
+    bindings = get_sandbox_port_pool().list_user_block(runtime_user_id)
     scope_kind, scope_id = _app_dev_port_scope(session_id)
     store = get_agent_board_store()
     listening_ports = {listener.port for listener in listeners}
@@ -1567,12 +1551,11 @@ async def acquire_session_port(
     user_id: str = Depends(get_current_user_id),
 ):
     session = await run_in_threadpool(_require_app_dev_owner, session_id, user_id)
-    await run_in_threadpool(
-        _ensure_session_port_bindings,
-        session_id,
-        session.user_id,
-    )
-    listeners = await _sandbox_listeners(session_id)
+    try:
+        await run_in_threadpool(get_sandbox_port_pool().ensure_user_block, session.user_id)
+    except SandboxPortPoolExhausted as exc:
+        raise HTTPException(409, str(exc)) from exc
+    listeners = await _sandbox_listeners(session_id, prepare_preview=True)
     await run_in_threadpool(
         _sync_port_observations,
         session_id,

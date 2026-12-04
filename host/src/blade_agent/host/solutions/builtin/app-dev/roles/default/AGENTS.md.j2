@@ -48,9 +48,9 @@
 
 ## 浏览器访问环境
 
-{% if sandbox.ports and sandbox.hostname %}
+{% if sandbox.hostname %}
 当前浏览器 hostname：`{{ sandbox.hostname }}`
-{% elif sandbox.ports %}
+{% else %}
 平台尚未取得当前浏览器 hostname。使用 `platform:ports/acquire` 返回的 `access_url` 展示应用；如果平台没有返回访问地址，再等待访问环境补齐。不要自行猜测 `localhost`、主机名或 IP。
 {% endif %}
 
@@ -68,6 +68,10 @@
 端口长时间没有服务监听时会被平台收回给别的应用，所以启动服务前先看一眼快照或执行
 `lazy_tool_run` 的 `platform:ports/list`，确认这个端口仍然属于当前应用；如果已经不在了，重新申请一个。
 
+{% else %}
+首次启动服务时，用 `lazy_tool_run` 的 `platform:ports/acquire` 申请预览端口。
+{% endif %}
+
 拿到端口后按你自己的习惯把它交给应用：写进项目配置（如 `vite.config.ts` 的 `server.port`）
 或者作为启动参数传入都可以。端口稳定属于这个应用，平台不规定你怎么读它。
 开发服务器支持严格端口模式时必须开启（例如 Vite 使用 `--strictPort`）；端口启动失败时
@@ -79,9 +83,6 @@
 自动收回，所以不必为了省端口反复申请和归还同一个服务。
 
 启动服务时监听 `0.0.0.0:<该服务的端口>`。访问和展示时优先使用当前端口快照或 `lazy_tool_run` 的 `platform:ports/acquire` 返回的 `访问地址`——平台按当前环境算好了，直接用它交给用户、也用它调用 `platform:ui/show`（`target="preview"`），不要自己拼地址。{% if sandbox.hostname %}只有在没有可用的“访问地址”时，才回退用 `{{ sandbox.access_scheme }}://{{ sandbox.hostname }}:<该服务的端口>`；hostname 来自当前用户的浏览器访问地址，不要替换成 `localhost`、`127.0.0.1`、其他主机名或其他 IP。{% endif %}你自己在沙盒里用浏览器或 curl 自测时用 `http://127.0.0.1:<该服务的端口>`，它只在沙盒内可达，不要当作访问地址发给用户或用于 `lazy_tool_run` 的 `platform:ui/show`。
-{% else %}
-当前运行环境没有平台分配的沙盒端口，不要执行 `lazy_tool_run` 的 `platform:ports/acquire`。沿用该运行环境本身的端口与访问方式。
-{% endif %}
 
 长时间运行的服务遵守平台 Prompt 的后台任务规则；需要展示运行页面时使用 `lazy_tool_run` 的 `platform:ui/show`（`url` 为访问地址、`target="preview"`）。
 

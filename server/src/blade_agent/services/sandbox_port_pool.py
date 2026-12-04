@@ -27,7 +27,7 @@ from blade_agent.host.db_models import (
 
 HOST_PORT_START = 21000
 HOST_PORT_END = 25000
-DEFAULT_USER_BLOCK_SIZE = 10
+DEFAULT_USER_BLOCK_SIZE = 2
 RECENT_ALLOCATION_SECONDS = 10 * 60
 RENEW_AFTER_SECONDS = RECENT_ALLOCATION_SECONDS / 2
 _MIN_PORT = 1024
@@ -132,11 +132,21 @@ class SandboxPortPool:
         unavailable_host_ports: set[int] | None = None,
         *,
         renew: bool = False,
+        allocate: bool = True,
     ) -> list[PortBinding]:
-        """Return a user's block, renewing its grace period when needed."""
+        """Return a user's block and renew its grace period. Allocate only if requested."""
         user_id = user_id.strip()
         if not user_id:
             raise ValueError("user_id is required")
+        if not allocate:
+            # Ordinary sandbox preparation must not queue behind cold allocations.
+            with self._sessionmaker() as s:
+                rows = self._user_block(s, user_id)
+            cutoff = time.time() - RENEW_AFTER_SECONDS
+            if not rows or (
+                not renew and all(ts is not None and ts > cutoff for _, ts in rows)
+            ):
+                return [PortBinding(port, port) for port, _ in rows]
         with self._lock:
             while True:
                 with self._sessionmaker() as s:
@@ -151,6 +161,8 @@ class SandboxPortPool:
                             return [PortBinding(port, port) for port, _ in block_rows]
                     block_rows = self._user_block(s, user_id, lock_rows=True)
                     if not block_rows:
+                        if not allocate:
+                            return []
                         s.rollback()
                         self._lock_pool(s)
                         block_rows = self._user_block(s, user_id, lock_rows=True)

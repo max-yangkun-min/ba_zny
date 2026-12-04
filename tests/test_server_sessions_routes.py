@@ -338,7 +338,7 @@ async def test_sandbox_listening_ports_fails_closed(
 
 
 @pytest.mark.asyncio
-async def test_list_session_ports_allocates_block_before_sandbox_probe(
+async def test_list_session_ports_without_block_does_not_probe_or_allocate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[str] = []
@@ -350,8 +350,8 @@ async def test_list_session_ports_allocates_block_before_sandbox_probe(
         lambda _session_id, _user_id: session,
     )
 
-    def ensure(_session_id: str, _runtime_user_id: str):
-        calls.append("ensure")
+    def list_block(_runtime_user_id: str):
+        calls.append("list")
         return []
 
     async def listening(_session_id: str) -> set[int]:
@@ -369,13 +369,13 @@ async def test_list_session_ports_allocates_block_before_sandbox_probe(
     def sync(_session_id: str, _runtime_user_id: str, _listeners) -> None:
         calls.append("sync")
 
-    monkeypatch.setattr(sessions_routes, "_ensure_session_port_bindings", ensure)
+    monkeypatch.setattr(sessions_routes, "get_sandbox_port_pool", lambda: SimpleNamespace(list_user_block=list_block))
     monkeypatch.setattr(sessions_routes, "_sandbox_listeners", listening)
     monkeypatch.setattr(sessions_routes, "_sync_port_observations", sync)
     monkeypatch.setattr(sessions_routes, "_session_port_payload", payload)
 
     assert await sessions_routes.list_session_ports("session-1", "user-1") == []
-    assert calls == ["ensure", "probe", "sync", "payload"]
+    assert calls == ["list", "payload"]
 
 
 def test_session_port_payload_marks_actual_gateway_url(
@@ -794,26 +794,42 @@ async def test_acquire_app_dev_port_returns_a_port_without_a_service_name(
         solution_id="app-dev",
     )
     engine = _FakeEngine(session)
-
+    bindings = []
+    prepared = False
 
     class Pool:
+        def ensure_user_block(self, _user_id: str):
+            bindings[:] = [SimpleNamespace(host_port=21000)]
+            return bindings
+
         def list_user_block(self, _user_id: str):
-            return [SimpleNamespace(host_port=21000)]
+            return bindings
+
+    class Provider:
+        async def _ensure_container(self):
+            nonlocal prepared
+            assert bindings
+            prepared = True
+
+        async def probe_existing_container(self, *_args, **_kwargs):
+            assert prepared
+            return "stopped", None
+
+    engine._execution_runtime = SimpleNamespace(
+        runtime_for_session=lambda _: SimpleNamespace(sandbox=SimpleNamespace(provider=Provider()))
+    )
 
     class Store(_PortLeaseStoreBase):
         def acquire_port_lease(self, **_kwargs):
+            assert prepared
             return SimpleNamespace(id=23, host_port=21000)
 
         def list_scope_port_leases(self, **_kwargs):
             return []
 
-    async def listening(_session_id: str):
-        return ()
-
     monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
     monkeypatch.setattr(sessions_routes, "get_sandbox_port_pool", Pool)
     monkeypatch.setattr(sessions_routes, "get_agent_board_store", Store)
-    monkeypatch.setattr(sessions_routes, "_sandbox_listeners", listening)
     monkeypatch.setattr(sessions_routes, "_sync_port_observations", lambda *_args: None)
     monkeypatch.setattr(
         sessions_routes,

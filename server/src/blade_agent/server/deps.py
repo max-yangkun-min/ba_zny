@@ -337,21 +337,6 @@ def _make_session_api_key_resolver(engine: Engine):
     return resolve
 
 
-def _ensure_session_user_ports(
-    engine: Engine,
-    port_pool: SandboxPortPool,
-    session_id: str,
-) -> None:
-    session = engine.session_manager.index.get(session_id)
-    if session is None:
-        return
-    previous = port_pool.list_user_block(session.user_id)
-    current = port_pool.ensure_user_block(session.user_id)
-    drop = getattr(engine._execution_runtime, "drop_cached_runtime", None)
-    if previous != current and callable(drop):
-        drop(session_id)
-
-
 def _resolve_engine_default_model(
     *,
     engine: Engine,
@@ -639,7 +624,7 @@ def init_deps(workspace: Path) -> None:
         return released
 
     engine.set_sandbox_port_resolver(
-        lambda user_id: get_sandbox_port_pool().ensure_user_block(user_id, renew=True),
+        lambda user_id: get_sandbox_port_pool().ensure_user_block(user_id, allocate=False),
         releaser=_release_user_ports_and_revoke_bss,
     )
     _analytics_store = AnalyticsStore(workspace / ".sessions.db")
@@ -699,11 +684,6 @@ def init_deps(workspace: Path) -> None:
     logger.info(
         "init_deps finished in %.1f ms", (time.perf_counter() - init_start) * 1000.0
     )
-
-    def _ensure_ports_and_refresh_runtime(sid: str) -> None:
-        _ensure_session_user_ports(engine, get_sandbox_port_pool(), sid)
-
-    engine._runner_port_allocator = _ensure_ports_and_refresh_runtime
 
 
 def get_runner_adapter() -> Any:

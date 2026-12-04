@@ -414,9 +414,11 @@ async def _run_sandbox_port_reclaimer(interval_seconds: float) -> None:
     while True:
         await asyncio.sleep(interval_seconds)
         try:
+            engine = get_engine()
             await reclaim_stale_sandbox_port_blocks(
                 get_sandbox_port_pool(),
-                get_engine()._workspace,
+                engine._workspace,
+                resolve_subject=engine._sandbox_subject_for_user,
             )
         except Exception:
             logger.debug(

@@ -183,7 +183,7 @@ def test_create_session_delegates_unspecified_top_level_to_engine(monkeypatch) -
     ]
 
 
-def test_create_session_ensures_user_port_block(monkeypatch) -> None:
+def test_create_session_does_not_reserve_user_port_block(monkeypatch) -> None:
     engine = _FakeEngine()
     port_pool = _FakeSandboxPortPool()
 
@@ -191,7 +191,7 @@ def test_create_session_ensures_user_port_block(monkeypatch) -> None:
         response = client.post("/api/sessions", json={"intent": "demo"})
 
     assert response.status_code == 200
-    assert port_pool.ensured_user_ids == ["user-1"]
+    assert port_pool.ensured_user_ids == []
 
 
 def test_create_session_checks_parent_off_loop(monkeypatch) -> None:
