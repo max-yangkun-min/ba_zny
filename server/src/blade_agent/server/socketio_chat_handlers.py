@@ -447,8 +447,9 @@ def register_chat_send_handler(sio: BusinessSocket):
         # assets and syncs a plugin registry, none of which a lite session has,
         # and the run it queued would be handed to a runner that cannot serve it.
         # The client is the same chat surface, so it keeps sending here.
+        engine = socketio_handlers.get_engine()
         lite_session = await asyncio.to_thread(
-            _lite_session_runtime_kind, get_engine(), session_id
+            _lite_session_runtime_kind, engine, session_id
         )
         if lite_session:
             delivered = await _send_lite_message(
