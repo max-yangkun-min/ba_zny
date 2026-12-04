@@ -26,13 +26,11 @@ const STATE_HINT: Record<PhoneState, string> = {
 
 export function PhonePickerPanel({
   sessionId,
-  onAddPhone,
   query = "",
   pendingSelection,
   onPendingSelectionChange,
 }: {
   sessionId: string | null
-  onAddPhone: () => void
   query?: string
   pendingSelection?: string[]
   onPendingSelectionChange?: (ids: string[]) => void
@@ -74,14 +72,17 @@ export function PhonePickerPanel({
 
   if (account.isPending) {
     return (
+      <div className="py-0.5">
       <PanelNote>
         <Loader2 size={12} className="mr-1 inline animate-spin" />
-        正在读取…
+        正在读取手机…
       </PanelNote>
+      </div>
     )
   }
   if (account.isError && !account.data) {
     return (
+      <div className="py-0.5">
       <PanelNote tone="error">
         <span>读取手机列表失败。</span>
         <button
@@ -94,23 +95,17 @@ export function PhonePickerPanel({
         >
           重试
         </button>
-        <AddPhoneButton onAddPhone={onAddPhone} />
       </PanelNote>
+      </div>
     )
   }
 
+  if (visible.length === 0) return null
+
   return (
     <div className="py-0.5">
-      {visible.length > 0 ? (
-        <div className="px-3 pb-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
-          {sessionId ? canToggleSession ? "勾选本次对话可以使用的手机" : "暂时无法调整本次对话的手机" : "勾选后，这段对话可以使用这些手机（发送时生效）"}
-        </div>
-      ) : null}
-      {visible.length === 0 ? (
-        <PanelNote>
-          {needle ? "没有匹配的手机。" : "还没有连接任何手机。"}
-          <AddPhoneButton onAddPhone={onAddPhone} />
-        </PanelNote>
+      {visible.length > 0 && sessionId && !canToggleSession ? (
+        <div className="px-3 pb-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">暂时无法调整本次对话的手机</div>
       ) : null}
       {visible.map((phone) => {
         const state = phoneState(phone)
@@ -177,7 +172,6 @@ export function PhonePickerPanel({
           </label>
         )
       })}
-      {visible.length > 0 ? <AddPhoneButton onAddPhone={onAddPhone} /> : null}
       {toggle.error ? (
         <div className="px-3 pt-0.5 text-[10px] text-[hsl(var(--destructive))]">没改成功，稍后再试。</div>
       ) : null}
@@ -185,18 +179,6 @@ export function PhonePickerPanel({
   )
 }
 
-function AddPhoneButton({ onAddPhone }: { onAddPhone: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onAddPhone}
-      className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-    >
-      <Plus size={12} aria-hidden="true" />
-      连接手机
-    </button>
-  )
-}
 
 function PanelNote({ children, tone }: { children: React.ReactNode; tone?: "error" }) {
   return (

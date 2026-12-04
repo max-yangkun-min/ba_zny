@@ -44,7 +44,6 @@ export type { TopicAssetSubmitDialogProps } from "./components/TopicAssetSubmitD
 
 export { DeviceConnection } from "./components/DeviceConnection"
 
-export type { ConnectorSections } from "./components/connector-panel-types"
 export { ConnectorConnection } from "./components/ConnectorConnection"
 
 export { ConnectorRulesPanel } from "./components/ConnectorRulesPanel"
@@ -56,7 +55,7 @@ export { ConfigConnection } from "./components/ConfigConnection"
 
 export { useCapabilities } from "./hooks/use-capabilities"
 
-export type { ComposerAction, ComposerControl, ComposerControlPresentation, ComposerPlacement } from "./rich-input/ComposerControls"
+export type { ComposerAction, ComposerMenuItem, ComposerMenuPlacement } from "./rich-input/ComposerAddMenu"
 
 export { CaseDemoPlayer } from "./components/CaseDemoPlayer"
 export type { CaseDemoEvent, CaseDemoPlayerProps } from "./components/CaseDemoPlayer"

@@ -50,7 +50,7 @@ describe("沙盒与内置连接器共用列表", () => {
     const updateRules=vi.fn().mockResolvedValue({groups:[{...rules.groups[0],current:"off"}]})
     const client={connectors:{list:vi.fn().mockResolvedValue({connectors:[item]}),listForSession:vi.fn().mockResolvedValue({connectors:[item]}),rules:readRules,updateRules,browserAuthorizationUrl:()=>"https://blade.example/connector-auth/crm",bindBrowserAuthorizationFrame:()=>()=>{}}} as unknown as BladeClient
     render(<AccountConnectors client={client} catalog={catalog} sessionId={catalog?null:"shared-chat"} />)
-    fireEvent.click(await screen.findByRole("button",{name:"管理连接"}))
+    fireEvent.click(await screen.findByRole("button",{name:"管理"}))
     fireEvent.click(await screen.findByRole("switch",{name:"发送消息：启用"}))
     await waitFor(()=>expect(updateRules).toHaveBeenCalledWith(item.name,{send:"off"}))
     expect(readRules).toHaveBeenCalledWith(item.name)
@@ -116,7 +116,7 @@ describe("沙盒与内置连接器共用列表", () => {
     fireEvent.click(screen.getByRole("button", { name: "确认删除" }))
     await waitFor(() => expect(remove).toHaveBeenCalledWith(items[1].name))
     await waitFor(() => expect(screen.queryByText("我的客户系统")).toBeNull())
-    fireEvent.click(screen.getByRole("button", { name: "管理连接" }))
+    fireEvent.click(screen.getByRole("button", { name: "管理" }))
     fireEvent.keyDown(await screen.findByRole("button", { name: "更多操作" }), { key: "ArrowDown" })
     fireEvent.click(await screen.findByRole("menuitem", { name: "断开连接" }))
     expect(disconnect).not.toHaveBeenCalled()
@@ -166,7 +166,7 @@ it.each([["qq-mail",true],["qq-mail",false],["netease-mail",true],["netease-mail
  const authorize=vi.fn().mockResolvedValue({provider:slug,phase:"connected",connected:true,enabled:true,label:slug==="qq-mail"?"alice@qq.com":"alice@163.com",user_authorized:false,delivery_bound:false})
  const client={connectors:{list:vi.fn().mockResolvedValue({connectors:[{...items[1],name,authorization:{type:"managed",url:""}}]}),authorization,authorize,read}} as unknown as BladeClient
  render(<AccountConnectors client={client} catalog={catalog} />)
- fireEvent.click(await screen.findByRole("button",{name:"管理授权"}))
+ fireEvent.click(await screen.findByRole("button",{name:"连接"}))
  await screen.findByLabelText("邮箱地址")
  expect(screen.getByLabelText("授权码")).toBeTruthy()
  expect(screen.queryByRole("link")).toBeNull()

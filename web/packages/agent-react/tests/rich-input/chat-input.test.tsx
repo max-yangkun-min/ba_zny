@@ -191,12 +191,9 @@ describe("富输入模型选择", () => {
       if (!button) throw new Error("按钮没找到")
       act(() => button.dispatchEvent(new MouseEvent("click", { bubbles: true })))
     }
-    clickButton((button) => button.getAttribute("aria-label") === "添加内容")
-    clickButton((button) => button.textContent?.includes("更多选项") === true)
     clickButton((button) => button.textContent?.includes("模型 A") === true)
     clickButton((button) => button.textContent?.includes("模型 B") === true)
     expect(setPreferredModel).toHaveBeenCalledWith("model-b")
-    clickButton((button) => button.getAttribute("aria-label") === "添加内容")
 
     await pressEnter()
     await vi.waitFor(() => expect(onSend).toHaveBeenCalledTimes(1))
@@ -518,7 +515,7 @@ describe("外部预填", () => {
 })
 
 describe("极简胶囊输入栏与加号菜单瘦身", () => {
-  it("外层只保留加号、消息占位、语音与主发送槽位，连接器收进加号内且不含会话级杂项", () => {
+  it("外层保留加号、模型、语音和发送，子菜单提供上传与引用", () => {
     render(
       <ChatInput
         onSend={() => true}
@@ -543,8 +540,12 @@ describe("极简胶囊输入栏与加号菜单瘦身", () => {
     })
 
     const bodyText = document.body.textContent ?? ""
-    expect(bodyText).toContain("上传文件")
-    expect(bodyText).toContain("上传文件夹")
+    expect(bodyText).toContain("添加文件")
+    const files = [...document.body.querySelectorAll("button")].find((button) => button.textContent === "添加文件")
+    act(() => files?.click())
+    expect(document.body.textContent).toContain("上传文件")
+    expect(document.body.textContent).toContain("上传文件夹")
+    expect(document.body.textContent).toContain("引用工作区文件")
     expect(bodyText).toContain("连接器")
     expect(bodyText).not.toContain("导出会话")
     expect(bodyText).not.toContain("消息脉络")
@@ -668,28 +669,68 @@ describe("极简胶囊输入栏与加号菜单瘦身", () => {
   })
 })
 
-it("the rich composer places model controls in more and retains its message field", async () => {
- render(<ChatInput onSend={() => true} onStop={() => {}} isStreaming={false} controlPlacement={{direct:["upload","reference","voice"],more:["model","mode","workspace"]}} />)
- expect(container.querySelector('[aria-label="上传"]')).not.toBeNull()
- expect(container.querySelector('[data-composer-control="model"]')).toBeNull()
- expect(container.querySelector('[data-testid="chat-message-input"]')).not.toBeNull()
- await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="更多"]')!.click())
- expect(document.body.querySelector('[data-composer-control="model"]')).not.toBeNull()
+it("hiding the model selector keeps the default model on send", async () => {
+  const onSend = vi.fn((_message: unknown, _options?: unknown) => true)
+  render(<ChatInput onSend={onSend} onStop={() => {}} isStreaming={false} initialDraft="你好"
+    controlPlacement={{ items: [], toolbar: { model: false, voice: false } }} />, {
+    useConnection: connected,
+    useModelCatalog: () => ({
+      models: [{ id: "model-a", label: "模型 A" }], defaultModel: "model-a",
+      thinkingAvailable: false, unavailableProviderIds: [], unavailableModelIds: [],
+      isLoading: false, isFetching: false, refresh: async () => {},
+    }),
+  })
+  expect(container.textContent).not.toContain("模型 A")
+  expect(container.querySelector('[aria-label="添加内容"]')).toBeNull()
+  await pressEnter()
+  await vi.waitFor(() => expect(onSend).toHaveBeenCalledTimes(1))
+  expect(onSend.mock.calls[0]?.[1]).toMatchObject({ model: "model-a" })
 })
 
-it("hiding controls keeps the compact add menu without the hidden entries", async () => {
- render(<ChatInput onSend={() => true} onStop={() => {}} isStreaming={false} controlPlacement={{direct:["reference","voice","model","mode"],more:[]}} />)
- expect(container.querySelector('[aria-label="更多"]')).toBeNull()
- expect(container.querySelector('[aria-label="上传"]')).toBeNull()
- await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="添加内容"]')!.click())
- expect(document.body.textContent).not.toContain("上传文件")
- expect(document.body.textContent).toContain("更多选项")
+it("recovers an existing conversation with a retired model while the toolbar model is hidden", async () => {
+  const onSend = vi.fn((_message: unknown, _options?: unknown) => true)
+  const selectModel = vi.fn(async () => true)
+  const fake = registerFakeSession("retired-model-session", {}, { selectModel })
+  setTestEnvironment({
+    useSessionDetail: () => ({
+      id: "retired-model-session", model: "model-a", intent: "", status: "completed",
+      created_at: "", updated_at: "",
+    }),
+    notify: vi.fn(),
+  })
+  try {
+    render(<ChatInput sessionId="retired-model-session" onSend={onSend} onStop={() => {}} isStreaming={false}
+      initialDraft="继续对话" controlPlacement={{ toolbar: { model: false, voice: true } }} />, {
+      useConnection: connected,
+      useModelCatalog: () => ({
+        models: [{ id: "model-b", label: "默认模型 B" }], defaultModel: "model-b",
+        thinkingAvailable: false, unavailableProviderIds: [], unavailableModelIds: ["model-a"],
+        isLoading: false, isFetching: false, refresh: async () => {},
+      }),
+      useModelPreferences: () => ({
+        preferredModel: null, setPreferredModel: vi.fn(), reasoningLevels: {}, setReasoningLevel: vi.fn(),
+      }),
+    })
+    await pressEnter()
+    expect(onSend).not.toHaveBeenCalled()
+    const chooser = container.querySelector<HTMLButtonElement>('button[aria-label="选择模型"]')
+    expect(chooser?.disabled).toBe(false)
+    await act(async () => chooser?.click())
+    const defaultOption = [...document.body.querySelectorAll("button")].find((button) => button.textContent?.includes("默认模型 B"))
+    expect(defaultOption).toBeDefined()
+    await act(async () => defaultOption?.click())
+    expect(selectModel).toHaveBeenCalledExactlyOnceWith("model-b")
+    await pressEnter()
+    expect(onSend).toHaveBeenCalledExactlyOnceWith("继续对话", expect.objectContaining({ model: "model-b" }))
+    expect(container.querySelector('button[aria-label="选择模型"]')).toBeNull()
+    expect(container.textContent).not.toContain("默认模型 B")
+  } finally {
+    fake.dispose()
+    resetTestEnvironment()
+  }
 })
 
-it.each([
-  { direct: ["upload", "reference", "voice"] as const, more: ["model", "mode", "workspace"] as const },
-  { direct: ["mode", "upload"] as const, more: [] as const },
-])("custom placement preserves background tasks and session status in more ($direct)", async ({ direct, more }) => {
+it("preserves background tasks and session status in the shared menu", async () => {
   const onCommand = vi.fn()
   const fake = registerFakeSession("s-composer-extras")
   try {
@@ -701,15 +742,19 @@ it.each([
         isStreaming={false}
         canCreateBoardTask
         onCommand={onCommand}
-        controlPlacement={{ direct: [...direct], more: [...more] }}
+        controlPlacement={{ items: ["files"] }}
         SkillStatusBarComponent={() => <button type="button">会话技能与状态</button>}
         composerHint="当前会话提示"
       />,
     )
     expect(document.body.textContent).not.toContain("会话技能与状态")
-    const moreButton = container.querySelector<HTMLButtonElement>('[aria-label="更多"]')
+    const moreButton = container.querySelector<HTMLButtonElement>('[aria-label="添加内容"]')
     expect(moreButton).not.toBeNull()
     await act(async () => moreButton?.click())
+    const status = Array.from(document.body.querySelectorAll("button")).find(
+      (button) => button.textContent === "本对话的技能与状态",
+    )
+    await act(async () => status?.click())
     expect(document.body.textContent).toContain("会话技能与状态")
     expect(document.body.textContent).toContain("当前会话提示")
     const createTask = Array.from(document.body.querySelectorAll("button")).find(
@@ -732,15 +777,4 @@ it("accepts a planning placeholder while preserving the SDK default", () => {
   render(<ChatInput {...props} planningPlaceholderText="已定制的规划提示" />)
   expect(container.textContent).toContain("已定制的规划提示")
   expect(container.textContent).not.toContain("规划进行中… 可输入补充需求或等待完成")
-})
-
-it("renders a host's native upload label and icon in the original control order", () => {
-  render(<ChatInput onSend={() => true} onStop={() => {}} isStreaming={false} controlPlacement={{
-    direct: ["upload", "reference", "voice", "model", "mode", "workspace"],
-    more: [],
-    presentation: { upload: { label: "添加材料", icon: <span data-testid="custom-upload-icon" /> } },
-  }} />)
-  const upload = container.querySelector('[aria-label="添加材料"]')
-  expect(upload?.textContent).toBe("添加材料")
-  expect(upload?.querySelector('[data-testid="custom-upload-icon"]')).not.toBeNull()
 })

@@ -83,33 +83,35 @@ func TestCleanAndFullLayouts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids := func(cs []Component) []string {
-		out := []string{}
-		for _, c := range cs {
-			out = append(out, c.ID)
-		}
-		return out
-	}
-	if !slices.Equal(ids(clean.Regions["nav"]), []string{"nav.connectors", "nav.skills", "nav.knowledge"}) {
+	if !slices.Equal(composerTestIDs(clean.Regions["nav"]), []string{"nav.connectors", "nav.skills", "nav.knowledge"}) {
 		t.Fatal(clean.Regions["nav"])
 	}
-	if !slices.Equal(ids(clean.Regions["settings"]), []string{"settings.style", "settings.profile", "settings.notify", "settings.models"}) || len(clean.Regions["settings.advanced"]) != 4 {
+	if !slices.Equal(composerTestIDs(clean.Regions["settings"]), []string{"settings.style", "settings.profile", "settings.notify", "settings.models"}) || len(clean.Regions["settings.advanced"]) != 4 {
 		t.Fatal(clean.Regions)
 	}
 	if len(clean.Regions["composer.more"]) != 0 || len(clean.Regions["sidebar.badges"]) != 0 {
 		t.Fatal(clean.Regions)
 	}
-	if !slices.Equal(clean.Hidden, []string{"nav.apps", "nav.factory", "nav.group-chat", "nav.store", "right.outline", "right.phone", "sidebar.version"}) || len(clean.Warnings) != 0 {
+	if !slices.Equal(clean.Hidden, []string{"composer.devices", "composer.mode", "nav.apps", "nav.factory", "nav.group-chat", "nav.store", "right.outline", "right.phone", "sidebar.version"}) || len(clean.Warnings) != 0 {
 		t.Fatal("clean differs from the design", clean.Hidden, clean.Warnings)
 	}
-	// Clean keeps the original composer order: any change there switches the
-	// input box from the compact "+" menu to spread-out buttons, which is busier.
-	if !slices.Equal(ids(clean.Regions["composer"]), []string{"composer.upload", "composer.reference", "composer.voice", "composer.model", "composer.mode", "composer.workspace", "composer.send"}) {
+	if !slices.Equal(composerTestIDs(clean.Regions["composer"]), []string{"composer.files", "composer.skills", "composer.connectors"}) {
 		t.Fatal(clean.Regions["composer"])
+	}
+	restored, err := s.ApplyLayout(ctx, "new-user", []Operation{
+		{Op: "show", Target: "composer.devices"},
+		{Op: "show", Target: "composer.mode"},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	full, err := s.SelectStyle(ctx, "new-user", "full")
 	if err != nil || len(full.Regions["settings"]) != 6 || len(full.Regions["settings.advanced"]) != 2 || len(full.Regions["composer.more"]) != 0 || len(full.Hidden) != 0 {
 		t.Fatal(err, full)
+	}
+	if !reflect.DeepEqual(restored.Regions["composer"], full.Regions["composer"]) ||
+		!reflect.DeepEqual(clean.Regions["composer.toolbar"], full.Regions["composer.toolbar"]) {
+		t.Fatal(clean.Regions, restored.Regions, full.Regions)
 	}
 }
 

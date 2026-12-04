@@ -8,9 +8,27 @@ import {
   FactoryTemplateDetailLoading,
   FactoryTemplatesLoading,
 } from "./factory-loading"
+import type { ComponentProps } from "react"
+import type { ChatInput } from "@/agent/chat-host/ChatInput"
 import { SoftwareFactoryTemplateCenter } from "./SoftwareFactoryTemplateCenter"
 
-vi.mock("@/agent/chat-host/ChatInput", () => ({ ChatInput: () => createElement("textarea", { "aria-label": "描述你想要的软件" }) }))
+let composer: ComponentProps<typeof ChatInput>
+const { createRequest } = vi.hoisted(() => ({ createRequest: vi.fn() }))
+vi.mock("@/agent/chat-host/ChatInput", () => ({
+  ChatInput: (props: ComponentProps<typeof ChatInput>) => {
+    composer = props
+    return createElement("textarea", { "aria-label": "描述你想要的软件" })
+  },
+}))
+vi.mock("@/agent", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/agent")>(),
+  apiFetchResponse: createRequest,
+}))
+vi.mock("./factory-session", () => ({ registerInitializingFactorySession: vi.fn() }))
+vi.mock("wouter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("wouter")>(),
+  useLocation: () => ["/projects", vi.fn()],
+}))
 vi.mock("@/agent/lib/pack-copy", () => ({ useCopy: () => "软件工厂首页标题" }))
 
 describe("软件工厂首页加载骨架", () => {
@@ -75,6 +93,24 @@ describe("软件工厂首页与模板中心的项目展示", () => {
     expect(html).not.toContain('aria-label="置顶项目"')
     expect(html.slice(recentSection)).toContain("普通示例")
     expect(html.slice(recentSection)).toContain("置顶示例")
+  })
+
+  it.each([false, true])("sends skill refs with the project creation request (prepare upload: %s)", async (prepareUpload) => {
+    createRequest.mockClear()
+    createRequest.mockResolvedValueOnce(Response.json({ id: 12, initialization_session_id: "factory-session" }))
+    renderCenter(true)
+    const refs = [{ provider: "skill" as const, id: "unit/report", label: "整理报告" }]
+    const text = "@整理报告 生成项目"
+
+    const target = prepareUpload ? await composer.ensureSession?.(text, { refs }) : undefined
+    expect(await composer.onSend(text, {
+      refs, targetSessionId: typeof target === "object" ? target.sessionId : undefined,
+    })).toBe(true)
+
+    expect(createRequest).toHaveBeenCalledTimes(1)
+    const body = createRequest.mock.calls[0][1].body as FormData
+    expect(body.get("original_requirement")).toBe(text)
+    expect(JSON.parse(String(body.get("refs")))).toEqual(refs)
   })
 
   it("模板中心只展示从模板开始区块", () => {

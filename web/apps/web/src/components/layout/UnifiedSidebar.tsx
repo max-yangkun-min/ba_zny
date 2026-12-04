@@ -19,6 +19,7 @@ import {
 import { queryKeys } from "@/lib/query-keys"
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
+  ChevronDown,
   ChevronRight,
   Import,
   ListTodo,
@@ -58,6 +59,7 @@ import { useSessionImport } from "../session/useSessionImport"
 import { HomeSessionItem } from "../home/HomeSessionItem"
 import { createSessionInGroupAndEnter } from "../home/use-create-session"
 import { SidebarUserFooter } from "./SidebarUserFooter"
+import { NewConversationMenu } from "./NewConversationMenu"
 import { SidebarViewMenu } from "./SidebarViewMenu"
 import { getSidebarView, useSidebarViewStore } from "@/stores/sidebar-view-store"
 import { StoreNavGroup } from "./StoreNavGroup"
@@ -599,9 +601,11 @@ export function UnifiedSidebar({
           />
         </button>
         <div className="flex w-full flex-col items-center gap-0.5">
-          <Link href="/chat" className={railButtonClass} title={newChatLabel} aria-label={newChatLabel}>
-            <MessageSquarePlus size={18} aria-hidden="true" />
-          </Link>
+          <NewConversationMenu label={newChatLabel} onNewChat={() => navigate("/chat")}
+            trigger={<button type="button" className={railButtonClass} title={newChatLabel} aria-label={newChatLabel}>
+              <MessageSquarePlus size={18} aria-hidden="true" />
+            </button>}
+          />
           <button
             type="button"
             onClick={openSearchDialog}
@@ -704,37 +708,45 @@ export function UnifiedSidebar({
       </div>
 
       <nav className="mb-2.5 space-y-0.5 px-1">
-        <div className="hover-row flex items-center rounded-[9px] text-foreground/92 transition-colors hover:bg-sidebar-item-hover hover:text-foreground hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]">
-          <Link
-            href="/chat"
-            className="flex min-w-0 flex-1 items-center gap-[11px] px-[9px] py-[9px] text-[14px] font-medium"
-          >
-            <MessageSquarePlus size={18} aria-hidden="true" />
-            <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">{newChatLabel}</span>
-            <kbd className="@max-[176px]:hidden shrink-0 rounded-[5px] bg-sidebar-item-active px-1.5 py-0.5 font-mono text-[10px] font-normal text-muted-foreground">
-              {isMacPlatform() ? "⌘K" : "Ctrl K"}
-            </kbd>
-          </Link>
-          <HoverRowActions
-            className="pr-1"
-            visible={sessionImport.importing || sessionImport.previewing}
-            inlineOnTouch
-          >
-            <button
-              type="button"
-              onClick={() => sessionImport.openImportFile()}
-              disabled={sessionImport.importing || sessionImport.previewing}
-              className="grid h-7 w-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-item-active hover:text-foreground disabled:opacity-50"
-              title="导入对话"
-              aria-label="导入对话"
+        <div className="flex items-center gap-0.5">
+          <div className="hover-row flex min-w-0 flex-1 items-center rounded-[9px] text-foreground/92 transition-colors hover:bg-sidebar-item-hover hover:text-foreground hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]">
+            <Link
+              href="/chat"
+              className="flex min-w-0 flex-1 items-center gap-[11px] px-[9px] py-[9px] text-[14px] font-medium"
             >
-              {sessionImport.importing || sessionImport.previewing ? (
-                <Loader2 size={14} className="animate-spin" />
-              ) : (
-                <Import size={14} />
-              )}
-            </button>
-          </HoverRowActions>
+              <MessageSquarePlus size={18} aria-hidden="true" />
+              <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">{newChatLabel}</span>
+              <kbd className="@max-[176px]:hidden shrink-0 rounded-[5px] bg-sidebar-item-active px-1.5 py-0.5 font-mono text-[10px] font-normal text-muted-foreground">
+                {isMacPlatform() ? "⌘K" : "Ctrl K"}
+              </kbd>
+            </Link>
+            <HoverRowActions
+              className="pr-1"
+              visible={sessionImport.importing || sessionImport.previewing}
+              inlineOnTouch
+            >
+              <button
+                type="button"
+                onClick={() => sessionImport.openImportFile()}
+                disabled={sessionImport.importing || sessionImport.previewing}
+                className="grid h-7 w-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-item-active hover:text-foreground disabled:opacity-50"
+                title="导入对话"
+                aria-label="导入对话"
+              >
+                {sessionImport.importing || sessionImport.previewing ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <Import size={14} />
+                )}
+              </button>
+            </HoverRowActions>
+          </div>
+          <NewConversationMenu label={newChatLabel} onNewChat={() => navigate("/chat")}
+            trigger={<button type="button" aria-label="新建对话选项" title="新建对话选项"
+              className="grid h-9 w-7 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-sidebar-item-hover hover:text-foreground">
+              <ChevronDown size={15} aria-hidden="true" />
+            </button>}
+          />
         </div>
         {navEntries.map((entry) =>
           entry.kind === "store" ? (

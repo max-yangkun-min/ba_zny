@@ -8,7 +8,6 @@ import type { ChatPresentationProps } from "../chat/customization"
 import type { FollowupInteractionEvent } from "../chat/followup-interaction"
 import { type ChatEnvironment, ChatEnvironmentProvider } from "../chat/runtime/environment"
 import { RichInputServicesProvider, useRichInputServices } from "../chat/runtime/input-services"
-import type { ConnectorSections } from "./connector-panel-types"
 import { SessionSourceProvider, useSingleSessionSource } from "../chat/runtime/session-source"
 import { BladeProvider, useBladeClient, useBladeHost } from "../context"
 import { useAgentSession } from "../hooks/use-agent-session"
@@ -18,8 +17,6 @@ import { ReplayMismatchPrompt } from "./ReplayMismatchPrompt"
 import { SessionPluginSelector } from "./SessionPluginSelector"
 
 export interface AgentChatProps extends ChatPresentationProps {
-  /** Controls sections of the composer connector panel in embedded chat. */
-  connectorSections?: ConnectorSections
   /** follow-up、成果和评分交互；SDK 不绑定任何分析厂商。 */
   onFollowupInteraction?: (event: FollowupInteractionEvent) => void
   /** 连接既有会话；不传则按 createOptions 自动新建。 */
@@ -123,14 +120,12 @@ function ChatSessionView({
   theme,
   onFollowupInteraction,
   sessionPluginControls,
-  connectorSections,
   planAgentActions,
   onUnauthorized,
 }: AgentChatProps & { onUnauthorized: () => void }) {
   const client = useBladeClient()
   const host = useBladeHost()
-  const inputServices = useRichInputServices()
-  const services = useMemo(() => connectorSections ? { ...inputServices, connectorSections } : inputServices, [inputServices, connectorSections])
+  const services = useRichInputServices()
   const { session, state, error } = useAgentSession(sessionId, {
     createOptions,
     onSessionCreated,

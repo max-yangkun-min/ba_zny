@@ -171,7 +171,7 @@ it.each([
 it("saves the visit badge and skin edits together through the shared save bar", async () => {
   await mount()
   expect(container.textContent).toContain("左侧导航")
-  expect(container.textContent).toContain("输入框「更多」")
+  expect(container.textContent).toContain("输入框快捷操作")
   expect(container.textContent).toContain("侧栏角标")
   const visits = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="访问统计"]')!
   expect(visits.getAttribute("aria-checked")).toBe("false")
@@ -204,8 +204,8 @@ it("adds a navigation shortcut and a composer shortcut in the same draft", async
   expect(container.querySelector('textarea[aria-label="快捷按钮内容"]')).toBeNull()
   await click(container.querySelector<HTMLButtonElement>('button[aria-label="编辑「写日报」"]')!)
   writeText(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="快捷按钮内容"]')!, "帮我写日报")
-  await click(button("添加更多快捷按钮"))
-  writeText(container.querySelector<HTMLInputElement>('[aria-label="更多快捷按钮名称"]')!, "润色")
+  await click(button("添加快捷按钮"))
+  writeText(container.querySelector<HTMLInputElement>('[aria-label="快捷按钮名称"]')!, "润色")
   expect(container.querySelectorAll('textarea[aria-label="快捷按钮内容"]')).toHaveLength(1)
   await click(container.querySelector<HTMLButtonElement>('button[aria-label="编辑「润色」"]')!)
   const prompts = container.querySelectorAll<HTMLTextAreaElement>('textarea[aria-label="快捷按钮内容"]')

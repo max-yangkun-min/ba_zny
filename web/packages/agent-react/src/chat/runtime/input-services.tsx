@@ -1,8 +1,7 @@
-import type { ConnectorSections } from "../../components/connector-panel-types"
 /**
  * 富输入（`@blade-hq/agent-react/rich-input`）可替换的数据来源与宿主部件。富输入对每一项都有基于
  * BladeClient 的默认实现（插件侧栏直接用默认）；内置 Web 只在要和自己的 React Query 缓存、
- * 全局 store 打通的地方覆盖，或补上只有它有的部件（远程电脑、外部账号）。
+ * 全局 store 打通的地方覆盖，或补上只有它有的部件（电脑和手机选择器）。
  *
  * 这个上下文放在 internal 入口：内置 Web 在应用根部提供它，不必为此引入富输入的依赖。
  * hook 形式的注入点必须是稳定引用（模块常量），输入框无条件调用。
@@ -88,21 +87,19 @@ export interface InputDataState<T> {
   error: unknown
 }
 
-export interface ConnectorComputerSectionProps {
+/**
+ * 「＋ → 设备」子菜单的内容：这段对话允许智能体去操作的电脑和手机（多选，叠加在沙盒之上）。
+ * 宿主负责列表、勾选、空状态和「添加设备…」入口。
+ */
+export interface ConnectorDevicesSectionProps {
   sessionId: string | null
-  query: string
-  excludedSelection?: string[]
-  onExcludedSelectionChange?: (ids: string[]) => void
-  /** 收起连接器面板（打开设置之类的动作前调用）。 */
-  closePanel: () => void
-}
-
-export interface ConnectorPhoneSectionProps {
-  sessionId: string | null
-  query: string
-  pendingSelection?: string[]
-  onPendingSelectionChange?: (ids: string[]) => void
-  /** 收起连接器面板（打开设置之类的动作前调用）。 */
+  /** 首页：取消勾选、不参与新对话的电脑。 */
+  excludedComputers?: string[]
+  onExcludedComputersChange?: (ids: string[]) => void
+  /** 首页：勾选、参与新对话的手机。 */
+  pendingPhones?: string[]
+  onPendingPhonesChange?: (ids: string[]) => void
+  /** 收起菜单（打开设置之类的动作前调用）。 */
   closePanel: () => void
 }
 
@@ -125,13 +122,10 @@ export interface RichInputServices {
     filesUploaded: (sessionId: string) => void
     pluginsChanged: (sessionId: string) => void
   }
-  connectorSections?: ConnectorSections
-  /** 连接器面板里的「电脑」分区；不提供时不显示。 */
-  ConnectorComputerSection?: ComponentType<ConnectorComputerSectionProps>
-  /** 连接器面板里的「手机」分区，渲染在「电脑」下面；不提供时不显示。 */
-  ConnectorPhoneSection?: ComponentType<ConnectorPhoneSectionProps>
-  /** 连接器面板里的「外部账号」分区；不提供时不显示。 */
-  ConnectorAccountsSection?: ComponentType<{ query: string; closePanel: () => void }>
+  /** 「＋ → 设备」子菜单；不提供时不显示「设备」（I4）。 */
+  ConnectorDevicesSection?: ComponentType<ConnectorDevicesSectionProps>
+  /** 返回宿主的连接器管理入口。 */
+  useManageConnectors?: () => () => void
 }
 
 const RichInputServicesContext = createContext<RichInputServices>({})

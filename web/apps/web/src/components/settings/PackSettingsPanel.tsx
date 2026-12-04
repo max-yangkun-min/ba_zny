@@ -8,6 +8,7 @@ import { useConfirmDialog } from "@blade-hq/ui/composites/confirm-dialog"
 import { getClient } from "@/agent/api/client"
 import { useAuthStore } from "@/agent/stores/auth-store"
 import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
+import { useRuntimeFeaturesStore } from "@/agent/stores/runtime-features-store"
 import { toast } from "sonner"
 import { NAV_TAB_ICONS } from "@/lib/nav-tabs"
 import { SkinThumbnail } from "./SkinThumbnail"
@@ -46,6 +47,7 @@ export function PackSettingsPanel() {
     ["导航", "nav"], ["右侧栏", "right"], ["输入框", "composer"], ["首页", "home"], ["侧栏信息", "sidebar"], ["对话", "chat"], ["设置", "settings"],
   ] as const
   const adjustments = profile?.adjustments ?? []
+  const asrEnabled = useRuntimeFeaturesStore((state) => state.asrEnabled)
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col">
     {dialog}
     <div className="min-h-0 flex-1 space-y-5 overflow-auto p-4 sm:p-5">
@@ -85,15 +87,25 @@ export function PackSettingsPanel() {
         </div>
         {adjustments.length === 0 && <p className="text-sm text-foreground/80">当前没有可以调整的入口。</p>}
         {adjustmentGroups.map(([title, region]) => {
-          const items = adjustments.filter((item) => item.region.split(".")[0] === region)
+          const items = adjustments.filter((item) => {
+            const group = item.id.startsWith("composer.") ? "composer" : item.region.split(".")[0]
+            return group === region
+          })
           return items.length ? <div key={region} className="space-y-2 border-t border-border pt-3">
             <h4 className="text-xs font-semibold text-foreground/80">{title}</h4>
             <div className="grid gap-x-5 gap-y-3 md:grid-cols-2">
-              {items.map((item) => <label key={item.id} htmlFor={`style-item-${item.id}`} className="flex min-w-0 items-center justify-between gap-3 text-sm">
-                <span className="truncate" title={item.title}>{item.title}</span>
-                <Switch id={`style-item-${item.id}`} aria-label={`显示${item.title}`} className={packSwitchTrackClass} checked={item.visible} disabled={busy}
+              {items.map((item) => {
+                // 语音按钮只在部署配好语音识别时出现；没配好时开关打开也看不到，直接说明原因。
+                const unavailable = item.id === "composer.voice" && !asrEnabled
+                return <label key={item.id} htmlFor={`style-item-${item.id}`} className="flex min-w-0 items-center justify-between gap-3 text-sm">
+                <span className="min-w-0">
+                  <span className="block truncate" title={item.title}>{item.title}</span>
+                  {unavailable && <span className="block text-xs text-foreground/60">管理员尚未配置语音识别</span>}
+                </span>
+                <Switch id={`style-item-${item.id}`} aria-label={`显示${item.title}`} className={packSwitchTrackClass} checked={item.visible && !unavailable} disabled={busy || unavailable}
                   onCheckedChange={(visible) => void change(() => getClient().packs.applyLayout([{ op: visible ? "show" : "hide", target: item.id }]), "小改动已保存")} />
-              </label>)}
+              </label>
+              })}
             </div>
           </div> : null
         })}

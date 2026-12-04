@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 64 个公开声明。
+共 62 个公开声明。
 
 ## `AskUserQuestionData` (interface)
 
@@ -125,7 +125,6 @@ export type ChatViewClassNames = Partial<{
 ```ts
 classNames: Partial<{ root: string; viewerBanner: string; messageListRoot: string; messageListViewport: string; messageListContent: string; messageListInner: string; emptyState: string; userMessage: string; errorMessage: string; assistantTurn: string; assistantText: string; toolCall: string; chatInputRoot: string; chatInputInner: string; queuePanelRoot: string; skillStatusBarRoot: string; skillStatusBarInner: string; }> | undefined
 commands: Record<string, (data: unknown) => void> | undefined
-connectorSections: Partial<Record<"plugins" | "computers" | "accounts", boolean>> | undefined
 createOptions: CreateSessionRequest | undefined
 llm: (LlmChatOptions & { advanced?: boolean | LlmAdvancedSettings; onOverrideChange?: (override: LlmOverride) => void; }) | undefined
 mode: "agent" | "llm" | undefined
@@ -166,32 +165,22 @@ header: ReactNode
 ```ts
 icon: ReactNode
 id: string
-index: number | undefined
 onSelect: () => void
-region: "direct" | "more"
 title: string
 ```
 
-## `ComposerControl` (type)
+## `ComposerMenuItem` (type)
 
 ```ts
-export type ComposerControl = "upload" | "reference" | "voice" | "model" | "mode" | "workspace"
+export type ComposerMenuItem = typeof composerMenuItems[number]
 ```
 
-## `ComposerControlPresentation` (interface)
+## `ComposerMenuPlacement` (interface)
 
 ```ts
-icon: ReactNode
-label: string | undefined
-```
-
-## `ComposerPlacement` (interface)
-
-```ts
-direct: ComposerControl[]
-extra: ComposerAction[] | undefined
-more: ComposerControl[]
-presentation: Partial<Record<ComposerControl, ComposerControlPresentation>> | undefined
+actions: readonly ComposerAction[] | undefined
+items: readonly ("files" | "mode" | "skills" | "connectors" | "devices")[] | undefined
+toolbar: { model: boolean; voice: boolean; } | undefined
 ```
 
 ## `ConfigConnection` (function)
@@ -242,12 +231,6 @@ title: string
 
 ```ts
 ConnectorRulesPanel: ({ read, update, onCountChange, refresh, className, compact }: { compact?: boolean; read: () => Promise<ConnectorRules>; update: (set: Record<string, ConnectorRuleValue>) => Promise<ConnectorRules>; onCountChange?: (count: number, operations?: number) => void; refresh?: number; className?: string; }) => JSX.Element
-```
-
-## `ConnectorSections` (type)
-
-```ts
-export type ConnectorSections = Partial<Record<"plugins" | "computers" | "accounts", boolean>>
 ```
 
 ## `DeviceConnection` (function)

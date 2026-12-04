@@ -415,32 +415,83 @@ func TestUnitHomeSettingsAndSkinVisibility(t *testing.T) {
 	}
 }
 
-func TestUnitConnectorSectionsKeepOneVisible(t *testing.T) {
+func TestUnitPatchWithObsoleteComposerLayout(t *testing.T) {
 	ctx := context.Background()
 	s := styleStore(t, false)
-	all := json.RawMessage(`{"hidden":["composer.connector.plugins","composer.connector.computers","composer.connector.accounts"]}`)
-	if err := s.PatchUnit(ctx, "0", map[string]json.RawMessage{"locks": all}); err == nil {
-		t.Fatal("accepted hiding all connector sections")
+	legacy := map[string]json.RawMessage{
+		"layout": json.RawMessage(`[
+			{"op":"move","target":"composer.model","region":"composer.more"},
+			{"op":"hide","target":"composer.upload"},
+			{"op":"hide","target":"composer.connector.accounts"}
+		]`),
+		"locks": json.RawMessage(`{"hidden":["composer.connector.accounts"]}`),
 	}
-	locks := json.RawMessage(`{"hidden":["chat.groups","composer.connector.computers","composer.connector.accounts"]}`)
-	if err := s.PatchUnit(ctx, "0", map[string]json.RawMessage{"locks": locks}); err != nil {
+	if err := s.PatchUnit(ctx, "0", legacy); err != nil {
 		t.Fatal(err)
 	}
-	unit, err := s.UnitOverview(ctx, "alice")
+	profile, err := s.Profile(ctx, "alice")
+	if err != nil || len(profile.Warnings) != 4 || len(profile.Regions["composer.more"]) != 0 ||
+		slices.Contains(profile.Hidden, "composer.connector.accounts") || len(profile.Regions["composer.toolbar"]) != 3 {
+		t.Fatal(err, profile.Regions, profile.Warnings, profile.Hidden)
+	}
+	if err := s.PatchUnit(ctx, "1", map[string]json.RawMessage{"default_style": json.RawMessage(`"clean"`)}); err != nil {
+		t.Fatal(err)
+	}
+	profile, err = s.Profile(ctx, "alice")
+	if err != nil || profile.Style.Name != "clean" || len(profile.Warnings) != 4 {
+		t.Fatal(err, profile.Style, profile.Warnings)
+	}
+}
+
+func TestUnitPatchRejectsShortcutsOutsideInputMenu(t *testing.T) {
+	for _, region := range []string{"composer.toolbar", "home"} {
+		t.Run(region, func(t *testing.T) {
+			for _, declared := range []string{region, "composer.more"} {
+				s := styleStore(t, false)
+				fields := map[string]json.RawMessage{
+					"components": json.RawMessage(fmt.Sprintf(`[{"id":"unit.report","title":"写报告","kind":"action","action":{"type":"new_chat"},"regions":[%q]}]`, declared)),
+					"layout":     json.RawMessage(fmt.Sprintf(`[{"op":"add","component":"unit.report","region":%q}]`, region)),
+				}
+				err := s.PatchUnit(context.Background(), "0", fields)
+				if err == nil || !strings.Contains(err.Error(), "输入框的「快捷操作」") {
+					t.Fatalf("PatchUnit with declared region %s returned %v", declared, err)
+				}
+			}
+		})
+	}
+}
+
+// Quick actions saved before the "+" menu redesign could sit in the retired composer
+// region. They are read as the menu's quick-action group so later saves keep working (I5).
+func TestUnitPatchKeepsRetiredComposerShortcutsUsable(t *testing.T) {
+	ctx := context.Background()
+	s := styleStore(t, false)
+	legacy := map[string]json.RawMessage{
+		"components": json.RawMessage(`[{"id":"unit.report","title":"写报告","kind":"action","action":{"type":"new_chat"},"regions":["nav","composer","composer.more"]}]`),
+		"layout":     json.RawMessage(`[{"op":"add","component":"unit.report","region":"composer"}]`),
+	}
+	if err := s.PatchUnit(ctx, "", legacy); err != nil {
+		t.Fatalf("legacy shortcut was rejected: %v", err)
+	}
+	if err := s.PatchUnit(ctx, "", map[string]json.RawMessage{"strings": json.RawMessage(`{"a":"b"}`)}); err != nil {
+		t.Fatalf("unrelated save after legacy shortcut failed: %v", err)
+	}
+	p, err := s.Profile(ctx, "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
-	style := Manifest{Layout: []Operation{
-		{Op: "show", Target: "chat.groups"},
-		{Op: "show", Target: "composer.connector.computers"},
-		{Op: "hide", Target: "composer.connector.plugins"},
-	}}
-	profile := Resolve(s.Original, []Package{
-		{Manifest: unit.Settings, Source: "unit", Enabled: true},
-		{Manifest: style, Source: "style", Enabled: true},
-	})
-	if !slices.Contains(profile.Hidden, "chat.groups") || !slices.Contains(profile.Hidden, "composer.connector.computers") ||
-		len(profile.Regions[connectorRegion]) != 1 || profile.Regions[connectorRegion][0].ID != "composer.connector.plugins" {
-		t.Fatal(profile.Hidden, profile.Regions[connectorRegion])
+	if ids := regionIDs(p.Regions["composer.more"]); !slices.Contains(ids, "unit.report") {
+		t.Fatalf("legacy shortcut not in quick actions: %v", ids)
 	}
+	if ids := regionIDs(p.Regions["composer"]); slices.Contains(ids, "unit.report") {
+		t.Fatalf("legacy shortcut leaked into the menu items: %v", ids)
+	}
+}
+
+func regionIDs(entries []Component) []string {
+	ids := make([]string, 0, len(entries))
+	for _, e := range entries {
+		ids = append(ids, e.ID)
+	}
+	return ids
 }

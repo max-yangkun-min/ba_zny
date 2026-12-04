@@ -61,27 +61,22 @@
       "settings.api-keys"
     ],
     "composer": [
-      "composer.upload",
-      "composer.reference",
-      "composer.voice",
-      "composer.model",
+      "composer.files",
       "composer.mode",
-      "composer.workspace",
-      "composer.send"
+      "composer.skills",
+      "composer.connectors",
+      "composer.devices"
     ],
+    "composer.toolbar": ["composer.model", "composer.voice", "composer.send"],
     "composer.more": [],
-    "home": ["home.suggestions"],
+    "home": ["home.suggestions", "composer.workspace"],
     "chat": ["chat.groups"],
-    "composer.connectors": ["composer.connector.plugins", "composer.connector.computers", "composer.connector.accounts"],
     "sidebar.badges": [
       "sidebar.version"
     ]
   },
   "components": [
     {"id": "chat.groups", "title": "对话分组", "regions": ["chat"]},
-    {"id": "composer.connector.plugins", "title": "插件", "regions": ["composer.connectors"]},
-    {"id": "composer.connector.computers", "title": "电脑和手机", "regions": ["composer.connectors"]},
-    {"id": "composer.connector.accounts", "title": "外部账号", "regions": ["composer.connectors"]},
     {"id": "home.suggestions", "title": "输入框下方内容", "regions": ["home"]},
     {
       "id": "nav.home",
@@ -351,63 +346,15 @@
         "settings.advanced"
       ]
     },
-    {
-      "id": "composer.upload",
-      "title": "上传",
-      "regions": [
-        "composer",
-        "composer.more"
-      ]
-    },
-    {
-      "id": "composer.reference",
-      "title": "引用与技能",
-      "regions": [
-        "composer",
-        "composer.more"
-      ]
-    },
-    {
-      "id": "composer.voice",
-      "title": "语音",
-      "regions": [
-        "composer",
-        "composer.more"
-      ]
-    },
-    {
-      "id": "composer.model",
-      "title": "模型",
-      "regions": [
-        "composer",
-        "composer.more"
-      ]
-    },
-    {
-      "id": "composer.mode",
-      "title": "模式",
-      "regions": [
-        "composer",
-        "composer.more"
-      ]
-    },
-    {
-      "id": "composer.workspace",
-      "title": "工作空间",
-      "regions": [
-        "composer",
-        "composer.more"
-      ]
-    },
-    {
-      "id": "composer.send",
-      "title": "发送",
-      "regions": [
-        "composer",
-        "composer.more"
-      ],
-      "reserved": true
-    },
+    {"id": "composer.files", "title": "添加文件", "regions": ["composer"]},
+    {"id": "composer.mode", "title": "模式", "regions": ["composer"]},
+    {"id": "composer.skills", "title": "技能", "regions": ["composer"]},
+    {"id": "composer.connectors", "title": "连接器", "regions": ["composer"]},
+    {"id": "composer.devices", "title": "设备", "regions": ["composer"]},
+    {"id": "composer.model", "title": "模型", "regions": ["composer.toolbar"]},
+    {"id": "composer.voice", "title": "语音", "regions": ["composer.toolbar"]},
+    {"id": "composer.send", "title": "发送", "regions": ["composer.toolbar"], "reserved": true},
+    {"id": "composer.workspace", "title": "工作空间", "regions": ["home"]},
     {
       "id": "sidebar.version",
       "title": "版本号",

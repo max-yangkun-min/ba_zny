@@ -9,7 +9,7 @@ import {
   type SessionComputer,
 } from "@blade-hq/agent-client/internal"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Loader2, Plus } from "lucide-react"
+import { Loader2 } from "lucide-react"
 import { queryKeys } from "@/lib/query-keys"
 import { OSIcon } from "./OSIcon"
 import { getClient } from "../../api/client"
@@ -27,7 +27,7 @@ const STATE_HINT: Record<ComputerState, string> = {
   idle: "",
 }
 
-function isDesktopComputer(computer: AccountComputer): boolean {
+export function isDesktopComputer(computer: AccountComputer): boolean {
   return !String(computer.os ?? "").toLowerCase().startsWith("android")
 }
 
@@ -53,13 +53,11 @@ function asSessionComputer(computer: AccountComputer): SessionComputer {
 
 export function ComputerPickerPanel({
   sessionId,
-  onConnectComputer,
   query = "",
   excludedSelection,
   onExcludedSelectionChange,
 }: {
   sessionId: string | null
-  onConnectComputer: () => void
   query?: string
   excludedSelection?: string[]
   onExcludedSelectionChange?: (ids: string[]) => void
@@ -100,14 +98,17 @@ export function ComputerPickerPanel({
 
   if (account.isPending) {
     return (
+      <div className="py-0.5">
       <PanelNote>
         <Loader2 size={12} className="mr-1 inline animate-spin" />
-        正在读取…
+        正在读取电脑…
       </PanelNote>
+      </div>
     )
   }
   if (account.isError && !account.data) {
     return (
+      <div className="py-0.5">
       <PanelNote tone="error">
         <span>读取电脑列表失败。</span>
         <button
@@ -120,23 +121,17 @@ export function ComputerPickerPanel({
         >
           重试
         </button>
-        <ConnectComputerButton onConnectComputer={onConnectComputer} />
       </PanelNote>
+      </div>
     )
   }
 
+  if (visible.length === 0) return null
+
   return (
     <div className="py-0.5">
-      {visible.length > 0 ? (
-        <div className="px-3 pb-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
-          {sessionId ? canToggleSession ? "勾选本次对话可以使用的电脑" : "暂时无法调整本次对话的电脑" : "默认可用，取消勾选的电脑不会参与这段对话（发送时生效）"}
-        </div>
-      ) : null}
-      {visible.length === 0 ? (
-        <PanelNote>
-          {needle ? "没有匹配的电脑。" : "还没有连接任何电脑。"}
-          <ConnectComputerButton onConnectComputer={onConnectComputer} />
-        </PanelNote>
+      {visible.length > 0 && sessionId && !canToggleSession ? (
+        <div className="px-3 pb-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">暂时无法调整本次对话的电脑</div>
       ) : null}
       {visible.map((computer) => {
         const state = computerState(computer)
@@ -192,7 +187,6 @@ export function ComputerPickerPanel({
           </label>
         )
       })}
-      {visible.length > 0 ? <ConnectComputerButton onConnectComputer={onConnectComputer} /> : null}
       {toggle.error ? (
         <div className="px-3 pt-0.5 text-[10px] text-[hsl(var(--destructive))]">没改成功，稍后再试。</div>
       ) : null}
@@ -200,18 +194,6 @@ export function ComputerPickerPanel({
   )
 }
 
-function ConnectComputerButton({ onConnectComputer }: { onConnectComputer: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onConnectComputer}
-      className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-    >
-      <Plus size={12} aria-hidden="true" />
-      连接电脑
-    </button>
-  )
-}
 
 function PanelNote({ children, tone }: { children: React.ReactNode; tone?: "error" }) {
   return (

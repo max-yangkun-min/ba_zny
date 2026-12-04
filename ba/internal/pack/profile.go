@@ -334,9 +334,6 @@ func Parse(raw []byte, files map[string]string, trust Trust) (Manifest, error) {
 			}
 		}
 	}
-	if err := m.validateConnectorSections(); err != nil {
-		return m, err
-	}
 	if err := m.validateHTTP(); err != nil {
 		return m, err
 	}
@@ -377,12 +374,13 @@ func Parse(raw []byte, files map[string]string, trust Trust) (Manifest, error) {
 	if len(m.Components) > 0 && personalLayout {
 		return m, fmt.Errorf("个人布局不能声明页面")
 	}
-	ids := map[string]bool{}
+	normalizeRetiredActionRegions(&m)
+	componentKinds := map[string]string{}
 	for _, c := range m.Components {
-		if c.ID == "" || ids[c.ID] {
+		if _, duplicate := componentKinds[c.ID]; c.ID == "" || duplicate {
 			return m, fmt.Errorf("组件名称为空或重复")
 		}
-		ids[c.ID] = true
+		componentKinds[c.ID] = c.Kind
 		legacyLink := m.Kind == "unit" && m.Name == UnitName && trust == TrustPlatform &&
 			c.Kind == "link" && isLegacyLinkID(c.ID) && c.ID != legacyLinkPrefix
 		if m.Name != "original" && (c.Reserved || (isLegacyLinkID(c.ID) && !legacyLink) ||
@@ -423,8 +421,17 @@ func Parse(raw []byte, files map[string]string, trust Trust) (Manifest, error) {
 		if (op.Op == "hide" || op.Op == "show") && op.Target == "" {
 			return m, fmt.Errorf("请指定要调整的组件")
 		}
-		if (op.Op == "add" || op.Op == "move") && (op.Region == "" || (op.Component == "" && op.Target == "")) {
-			return m, fmt.Errorf("请指定组件及区域")
+		if op.Op == "add" || op.Op == "move" {
+			id := op.Target
+			if id == "" {
+				id = op.Component
+			}
+			if op.Region == "" || id == "" {
+				return m, fmt.Errorf("请指定组件及区域")
+			}
+			if componentKinds[id] == "action" && !validActionRegion(op.Region) {
+				return m, errActionPlacement
+			}
 		}
 	}
 	count := 0
@@ -885,10 +892,6 @@ func resolve(original Manifest, packages []Package) Profile {
 					op.After = ""
 				}
 			}
-			if pkg.Source != "unit" && op.Op == "hide" && lastConnectorSection(p, id) {
-				warn("连接器弹层至少保留一个分区")
-				continue
-			}
 			for r, cs := range p.Regions {
 				p.Regions[r] = slices.DeleteFunc(cs, func(v Component) bool { return v.ID == id })
 			}
@@ -907,6 +910,17 @@ func resolve(original Manifest, packages []Package) Profile {
 			at := len(cs)
 			if op.First {
 				at = 0
+			}
+			if region == "composer" && op.Op == "show" && !op.First && op.After == "" {
+				order := original.Regions[region]
+				if index := slices.Index(order, id); index >= 0 {
+					for _, next := range order[index+1:] {
+						if position := slices.IndexFunc(cs, func(c Component) bool { return c.ID == next }); position >= 0 {
+							at = position
+							break
+						}
+					}
+				}
 			}
 			if id == "nav.store" && op.Op == "show" && op.After == "" {
 				for i, v := range cs {
@@ -935,10 +949,9 @@ func resolve(original Manifest, packages []Package) Profile {
 				}
 				if !ok {
 					p.Warnings = append(p.Warnings, m.Name+": 锁定的入口当前不存在 ("+id+")")
-				}
-				if lastConnectorSection(p, id) {
-					p.Warnings = append(p.Warnings, m.Name+": 连接器弹层至少保留一个分区")
-					continue
+					if strings.HasPrefix(id, "composer.") {
+						continue
+					}
 				}
 				unitHidden[id], hidden[id] = true, true
 				for r, cs := range p.Regions {

@@ -56,5 +56,3 @@ export function triggerSummary(
     total: items.length,
   }
 }
-
-export type ConnectorSections = Partial<Record<"plugins" | "computers" | "accounts", boolean>>

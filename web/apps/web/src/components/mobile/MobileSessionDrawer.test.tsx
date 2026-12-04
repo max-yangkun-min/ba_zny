@@ -26,6 +26,7 @@ vi.hoisted(() => {
 const sortRequests = vi.hoisted(() => vi.fn())
 const navigate = vi.hoisted(() => vi.fn())
 const location = vi.hoisted(() => ({ path: "/chat" }))
+const createAnonymous = vi.hoisted(() => vi.fn(() => new Promise(() => {})))
 const createSessionInGroupAndEnter = vi.hoisted(() =>
   vi.fn(async (_groupId: string, enter: (sessionId: string) => void) => {
     enter("s-new")
@@ -48,7 +49,7 @@ vi.mock("@/agent", () => ({
     selector({ activeSessionId: null }),
   useSessionDetail: () => undefined,
   patchSessionCaches: vi.fn(),
-  sessionsApi: { listSessionsPaginated: async (params: { chat_group_id?: string; sort?: string }) => {
+  sessionsApi: { createSessionWithRequest: createAnonymous, listSessionsPaginated: async (params: { chat_group_id?: string; sort?: string }) => {
     sortRequests(params.sort)
     if (params.sort === "activity") return { items: [{ id: "old-grouped", intent: "已有分组对话", chat_group_id: "g1" }], total: 1 }
     return { items: params.chat_group_id === "g1" ? [
@@ -239,4 +240,19 @@ it("hides groups and lists grouped sessions by activity when switching to flat",
   expect(button("移动对话")).toBeUndefined()
   await act(async () => usePackProfileStore.setState({ profile: originalProfile() }))
   expect(button("新建工作空间")).toBeDefined()
+})
+
+
+it("从新建对话下拉发起匿名对话", async () => {
+  await renderDrawer()
+  const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="新建对话选项"]')
+  expect(trigger).not.toBeNull()
+  await act(async () => trigger?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
+  const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+  expect(items.some((item) => item.textContent?.trim() === "新建对话")).toBe(true)
+  const anonymous = items.find((item) => item.textContent?.includes("新建匿名对话"))
+  expect(anonymous?.textContent).toContain("不进入历史列表")
+  await act(async () => anonymous?.click())
+  expect(createAnonymous).toHaveBeenCalledExactlyOnceWith({ anonymous: true })
+  expect(navigate).not.toHaveBeenCalled()
 })

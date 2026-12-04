@@ -12,6 +12,14 @@
   "layout": [
     {
       "op": "hide",
+      "target": "composer.devices"
+    },
+    {
+      "op": "hide",
+      "target": "composer.mode"
+    },
+    {
+      "op": "hide",
       "target": "nav.apps"
     },
     {

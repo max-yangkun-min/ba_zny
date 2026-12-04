@@ -26,6 +26,7 @@ vi.hoisted(() => {
 const navigate = vi.hoisted(() => vi.fn())
 const locationRef = vi.hoisted(() => ({ value: "/chat" }))
 const listSessions = vi.hoisted(() => vi.fn(async () => ({ items: [], total: 0 })))
+const createAnonymous = vi.hoisted(() => vi.fn(() => new Promise(() => {})))
 const createSessionInGroupAndEnter = vi.hoisted(() =>
   vi.fn(async (_groupId: string, enter: (sessionId: string) => void) => {
     enter("s-new")
@@ -58,6 +59,7 @@ vi.mock("@/agent", () => ({
   deleteSessionEverywhere: vi.fn(),
   sessionsApi: {
     listSessionsPaginated: listSessions,
+    createSessionWithRequest: createAnonymous,
   },
   chatGroupsApi: { listChatGroups: async () => groups },
   reconcileSidebarSessionPage: (page: unknown) => page,
@@ -216,4 +218,19 @@ describe("侧栏工作空间行新建会话", () => {
     expect(navigate).toHaveBeenCalledWith("/chat/s-new")
     expect(newSessionButton("营销推广")?.hasAttribute("disabled")).toBe(false)
   })
+})
+
+
+it("从新建对话下拉发起匿名对话", async () => {
+  await renderSidebar()
+  const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="新建对话选项"]')
+  expect(trigger).not.toBeNull()
+  await act(async () => trigger?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
+  const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+  expect(items.some((item) => item.textContent?.trim() === "新建对话")).toBe(true)
+  const anonymous = items.find((item) => item.textContent?.includes("新建匿名对话"))
+  expect(anonymous?.textContent).toContain("不进入历史列表")
+  await act(async () => anonymous?.click())
+  expect(createAnonymous).toHaveBeenCalledExactlyOnceWith({ anonymous: true })
+  expect(navigate).not.toHaveBeenCalled()
 })

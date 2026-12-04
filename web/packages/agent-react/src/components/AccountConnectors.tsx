@@ -88,7 +88,8 @@ function ConnectionDialog({ client, connector, onConnected, onChanged, onClose }
   </DialogContent></Dialog>
 }
 
-export function AccountConnectors({ client, query = "", sessionId = null, pending, onUse, onSelectedChange, disabledReason, catalog = false, manage = false, onEdit }: {
+export function AccountConnectors({ client, query = "", sessionId = null, pending, onUse, onSelectedChange, disabledReason, catalog = false, manage = false, onEdit,
+  sectionLabel = "连接器", onSearchEmptyChange }: {
   client: BladeClient
   query?: string
   sessionId?: string | null
@@ -99,6 +100,8 @@ export function AccountConnectors({ client, query = "", sessionId = null, pendin
   manage?: boolean
   onEdit?: (item: AccountConnector) => void
   catalog?: boolean
+  sectionLabel?: string
+  onSearchEmptyChange?: (empty: boolean) => void
 }) {
   const [items, setItems] = useState<AccountConnector[]>([])
   const [editing, setEditing] = useState<AccountConnector | null>(null)
@@ -147,9 +150,16 @@ export function AccountConnectors({ client, query = "", sessionId = null, pendin
   useEffect(() => { selected.current?.(visible.filter((item) => item.active)) }, [visible])
   const matching = visible.filter((item) => `${item.display_name} ${item.description}`.toLowerCase().includes(query.trim().toLowerCase()))
 
+  const empty = !loading && !failure && matching.length === 0
+  const groupEmpty = Boolean(onSearchEmptyChange && query.trim() && empty)
+  useEffect(() => { onSearchEmptyChange?.(empty) }, [onSearchEmptyChange, empty])
+
+
+  if (groupEmpty && !editing) return null
+
   return (
     <div className={catalog ? "grid gap-4 sm:grid-cols-2 xl:grid-cols-3" : undefined}>
-      {!catalog ? <div className="px-3 pt-1 pb-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">连接器</div> : null}
+      {!catalog ? <div className="px-3 pt-1 pb-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">{sectionLabel}</div> : null}
       {loading ? <p className="px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">正在读取连接器…</p> : null}
       {!loading && !failure && matching.length === 0 ? <p className="px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">{query.trim() ? "没有匹配的连接器" : "暂无连接器"}</p> : null}
       {matching.map((item) => {
@@ -161,7 +171,7 @@ export function AccountConnectors({ client, query = "", sessionId = null, pendin
           ? `${actionClass} border-transparent bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] hover:bg-[hsl(var(--primary)/0.9)]`
           : `${compactActionBaseClass} border-[hsl(var(--primary)/0.3)] bg-[hsl(var(--primary)/0.1)] text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary)/0.16)]`
         const connectAction = (
-          <button type="button" disabled={busy || item.available === false} className={connectionClass} onClick={() => { setFailure(null); setEditing(item) }}><ConnectIcon size={catalog ? 14 : 12} aria-hidden="true" />{["device", "managed"].includes(item.authorization?.type ?? "") ? "管理授权" : connected ? "管理连接" : "连接"}</button>
+          <button type="button" disabled={busy || item.available === false} className={connectionClass} onClick={() => { setFailure(null); setEditing(item) }}><ConnectIcon size={catalog ? 14 : 12} aria-hidden="true" />{connected ? "管理" : "连接"}</button>
         )
         const useAction = onUse && (item.active || connected && item.operations > 0) ? (
           <button type="button" disabled={busy || Boolean(disabledReason)} title={disabledReason ?? undefined} className={rowActionClass} onClick={async () => {
@@ -178,19 +188,25 @@ export function AccountConnectors({ client, query = "", sessionId = null, pendin
             finally { if (scope === lifetime.current && !scope?.signal.aborted) setBusy(false) }
           }}>{item.active ? <Check size={catalog ? 14 : 12} aria-hidden="true" /> : null}{item.active ? "已启用" : "使用"}</button>
         ) : null
+        const statusText = connected ? `已连接${item.connection.account_label ? ` · ${item.connection.account_label}` : ""}${item.name === "connector.builtin.feishu" ? "，按已开通能力提供操作" : item.operations === 0 ? "，尚未配置业务操作" : ""}` : item.connection.status === "auth_required" ? "需要重新认证" : "未连接"
+        const shortStatus = connected ? "已连接" : item.connection.status === "auth_required" ? "需要重新认证" : "未连接"
         return (
           <div key={item.name} className={catalog ? "flex flex-col rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5" : "px-3 py-1.5"}>
             <div className={`flex items-center gap-2 ${catalog ? "text-sm" : "text-[11px]"}`}>
               <SessionPluginIcon client={client} sessionId={null} plugin={{ name: item.name, icon: item.icon ?? null }} size={catalog ? 32 : 20} />
-              <span className="min-w-0 flex-1 truncate font-medium" title={label}>{label}</span>
+              <span className={`min-w-0 truncate font-medium ${catalog ? "flex-1" : ""}`} title={label}>{label}</span>
+              {!catalog ? <span className="flex min-w-0 flex-1 items-center gap-1 text-[10px] text-[hsl(var(--muted-foreground))]" title={statusText}>
+                <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${connected ? "bg-emerald-500" : "bg-[hsl(var(--muted-foreground)/0.4)]"}`} />
+                <span className="truncate">{shortStatus}</span>
+              </span> : null}
               {catalog || item.source !== "builtin" ? <span className="shrink-0 rounded-md bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">{item.source === "builtin" ? "内置" : "我创建的"}</span> : null}
               {!catalog ? <>{connectAction}{useAction}</> : null}
             </div>
             {catalog ? <p className="mt-2 flex-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">{item.description}</p> : null}
-            <div className={`flex items-center gap-1.5 text-[hsl(var(--muted-foreground))] ${catalog ? "mt-3 text-[11px]" : "mt-1 text-[10px]"}`}>
+            {catalog ? <div className="mt-3 flex items-center gap-1.5 text-[11px] text-[hsl(var(--muted-foreground))]">
               <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${connected ? "bg-emerald-500" : "bg-[hsl(var(--muted-foreground)/0.4)]"}`} />
-              {connected ? `已连接${item.connection.account_label ? ` · ${item.connection.account_label}` : ""}${item.name === "connector.builtin.feishu" ? "，按已开通能力提供操作" : item.operations === 0 ? "，尚未配置业务操作" : ""}` : item.connection.status === "auth_required" ? "需要重新认证" : "未连接"}
-            </div>
+              {statusText}
+            </div> : null}
             {catalog ? <div className="mt-4 flex items-center gap-2 border-t border-[hsl(var(--border))] pt-4">
               {connectAction}{useAction}
               {manage ? <div className="ml-auto flex items-center gap-1.5">

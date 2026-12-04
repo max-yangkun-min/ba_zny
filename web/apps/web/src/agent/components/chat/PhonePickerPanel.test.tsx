@@ -24,16 +24,17 @@ it.each([false, true])("账号是否有手机：%s，会话查询不可用时仍
   try {
     await act(async () => {
       root.render(<QueryClientProvider client={queryClient}>
-        <PhonePickerPanel sessionId="shared-chat" onAddPhone={() => {}} />
+        <PhonePickerPanel sessionId="shared-chat" />
       </QueryClientProvider>)
     })
     await vi.waitFor(async () => {
       await act(async () => {})
-      expect(container.textContent).toContain(hasPhone ? "Pixel" : "还没有连接任何手机。")
+      if (hasPhone) expect(container.textContent).toContain("Pixel")
+      else expect(container.textContent).toBe("")
       expect(phones.listForSession).toHaveBeenCalledTimes(hasPhone ? 1 : 0)
     })
     expect(container.textContent).not.toContain("读取手机列表失败")
-    expect(container.textContent).toContain("连接手机")
+    if (hasPhone) expect(container.textContent).toContain("暂时无法调整本次对话的手机")
     if (hasPhone) expect(container.querySelector("input")?.disabled).toBe(true)
   } finally {
     await act(async () => root.unmount())

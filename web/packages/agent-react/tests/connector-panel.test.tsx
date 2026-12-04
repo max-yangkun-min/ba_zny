@@ -1,4 +1,4 @@
-import { BladeClient, type PluginCatalogEntry, type SessionPlugin } from "@blade-hq/agent-client/internal"
+import { type AccountConnector, BladeClient, type PluginCatalogEntry, type SessionPlugin } from "@blade-hq/agent-client/internal"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { ConnectorPanel } from "../src/components/ConnectorPanel"
@@ -138,7 +138,7 @@ describe("ConnectorPanel 会话内", () => {
     const onChange = vi.fn()
     render(<ConnectorPanel client={client} sessionId={null} pendingPlugins={[]} onPendingPluginsChange={onChange} />)
 
-    const search = await screen.findByLabelText("搜索连接器")
+    const search = await screen.findByLabelText("搜索连接器和插件")
     fireEvent.change(search, { target: { value: "泽" } })
     await act(async () => {})
     expect(screen.getByRole("switch", { name: "泽塔 待选" })).toBeTruthy()
@@ -184,20 +184,34 @@ it("mounted panel follows the current server and ignores late catalog responses"
   expect(screen.queryByRole("switch", { name: "示例登录 待选" })).toBeNull()
 })
 
-it.each([null, "s1"])("honors host connector sections for session %s", async (sessionId) => {
-  const client = clientWith({})
-  render(<ConnectorPanel
-    client={client}
-    sessionId={sessionId}
-    visibleSections={{ computers: false, accounts: false }}
-    renderComputerSection={() => "测试电脑"}
-    renderPhoneSection={() => "测试手机"}
-    renderExternalAccounts={() => "测试外部账号"}
-  />)
-  await screen.findByText("插件")
-  expect(screen.queryByText("测试电脑")).toBeNull()
-  expect(screen.queryByText("测试手机")).toBeNull()
-  expect(screen.queryByText("测试外部账号")).toBeNull()
-  expect(client.connectors.list).not.toHaveBeenCalled()
-  expect(client.connectors.listForSession).not.toHaveBeenCalled()
+it("only searches services and plugins, and reports one empty result", async () => {
+  const client = clientWith({}, async () => ({
+    plugins: [{ name: "doc-review", display_name: "公文校对", icon: null, installed: true }],
+  }))
+  const feishu: AccountConnector = {
+    name: "connector.builtin.feishu", display_name: "飞书", description: "协作办公",
+    source: "builtin", operations: 1, available: true, active: false,
+    connection: { status: "disconnected", revision: 0, account_label: "", verified_at: "" },
+  }
+  vi.mocked(client.connectors.list).mockResolvedValue({ connectors: [feishu] })
+  const manage = vi.fn()
+  render(<ConnectorPanel client={client} sessionId={null} onManageConnectors={manage} />)
+  expect(await screen.findByRole("switch", { name: "公文校对 待选" })).toBeTruthy()
+  expect(await screen.findAllByText("飞书")).toHaveLength(1)
+  expect(screen.queryByText("电脑")).toBeNull()
+  expect(screen.queryByText("手机")).toBeNull()
+  expect(screen.queryByText("外部账号")).toBeNull()
+  const search = screen.getByRole("textbox", { name: "搜索连接器和插件" })
+  fireEvent.change(search, { target: { value: "公文" } })
+  expect(screen.getByText("公文校对")).toBeTruthy()
+  expect(screen.queryByText("飞书")).toBeNull()
+  fireEvent.change(search, { target: { value: "飞书" } })
+  expect(screen.getByText("飞书")).toBeTruthy()
+  expect(screen.queryByText("公文校对")).toBeNull()
+  fireEvent.change(search, { target: { value: "无此条目" } })
+  expect(screen.getByText("没有匹配的连接器或插件")).toBeTruthy()
+  expect(screen.queryByText("没有匹配的连接器")).toBeNull()
+  expect(screen.queryByText("没有匹配的插件")).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "管理连接器" }))
+  expect(manage).toHaveBeenCalledOnce()
 })

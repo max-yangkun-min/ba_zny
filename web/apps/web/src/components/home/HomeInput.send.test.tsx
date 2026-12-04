@@ -284,32 +284,26 @@ it("默认启用的插件需要配置时打开弹窗并保留首条消息", asyn
   expect(editor.textContent).toBe("帮我整理本周的报销单")
 })
 
-it("places workspace, model and mode in the shared more menu", async () => {
- const { originalProfile } = await import("@/agent/test/pack-profile-fixture")
- const { usePackProfileStore } = await import("@/agent/stores/pack-profile-store")
- const profile = originalProfile()
- const controls = profile.regions.composer
- profile.regions.composer = controls.filter((c) => ["composer.upload","composer.reference","composer.voice","composer.send"].includes(c.id))
- profile.regions["composer.more"] = controls.filter((c) => ["composer.model","composer.mode","composer.workspace"].includes(c.id))
- usePackProfileStore.setState({ profile })
- await renderInput(vi.fn())
- expect(container.querySelector('[aria-label="选择工作空间"]')).toBeNull()
- await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="更多"]')!.click())
- expect(document.body.querySelector('[aria-label="选择工作空间"]')).not.toBeNull()
- expect(document.body.querySelector('[data-composer-control="model"]')).not.toBeNull()
-})
-
-it("renders the profile's label and icon on the native upload control", async () => {
+it("uses the shared menu and leaves the workspace below the composer", async () => {
   const { originalProfile } = await import("@/agent/test/pack-profile-fixture")
   const { usePackProfileStore } = await import("@/agent/stores/pack-profile-store")
   const profile = originalProfile()
-  profile.regions.composer = profile.regions.composer.map((component) => component.id === "composer.upload"
-    ? { ...component, title: "添加材料", title_override: true, icon: "folder" } : component)
+  profile.regions.composer = profile.regions.composer.filter((c) => c.id === "composer.files")
+  profile.regions["composer.toolbar"] = profile.regions["composer.toolbar"].filter((c) => c.id !== "composer.model")
   usePackProfileStore.setState({ profile })
   try {
     await renderInput(vi.fn())
-    const upload = container.querySelector('[aria-label="添加材料"]')
-    expect(upload?.querySelector("svg.lucide-folder-kanban")).not.toBeNull()
+    expect(container.querySelector('[aria-label="选择工作空间"]')).not.toBeNull()
+    expect(container.textContent).not.toContain("测试模型")
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="添加内容"]')!.click())
+    expect(document.querySelector('[role="dialog"][aria-label="添加内容"]')?.textContent).toContain("添加文件")
+    const menu = document.querySelector('[role="dialog"][aria-label="添加内容"]')
+    expect(menu?.textContent).not.toContain("连接器")
+    expect(menu?.textContent).not.toContain("新建匿名对话")
+    await act(async () => usePackProfileStore.setState({
+      profile: { ...profile, regions: { ...profile.regions, composer: [] } },
+    }))
+    expect(container.querySelector('[aria-label="添加内容"]')).toBeNull()
   } finally {
     await act(async () => usePackProfileStore.setState({ profile: null }))
   }
@@ -319,7 +313,7 @@ it("replaces the folder icon inside the workspace selector", async () => {
   const { originalProfile } = await import("@/agent/test/pack-profile-fixture")
   const { usePackProfileStore } = await import("@/agent/stores/pack-profile-store")
   const profile = originalProfile()
-  profile.regions.composer = profile.regions.composer.map((component) => component.id === "composer.workspace"
+  profile.regions.home = profile.regions.home.map((component) => component.id === "composer.workspace"
     ? { ...component, title: "业务空间", title_override: true, icon: "rocket" } : component)
   usePackProfileStore.setState({ profile })
   try {

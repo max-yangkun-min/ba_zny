@@ -73,7 +73,7 @@ export function SoftwareFactoryTemplateCenter({
   const ensureFactoryProject = useCallback(
     async (
       draftText: string,
-      options?: Pick<ChatSendOptions, "model" | "thinkingOverride" | "reasoningLevel">,
+      options?: Pick<ChatSendOptions, "model" | "thinkingOverride" | "reasoningLevel" | "refs">,
     ) => {
       const prepared = preparedTargetRef.current
       if (prepared) return prepared
@@ -88,6 +88,7 @@ export function SoftwareFactoryTemplateCenter({
           enable_thinking: options?.thinkingOverride,
           original_requirement: draftText,
           reasoning_level: options?.reasoningLevel,
+          refs: options?.refs,
         },
         pendingFiles.length > 0 ? pendingFiles : undefined,
       )
@@ -131,7 +132,7 @@ export function SoftwareFactoryTemplateCenter({
   const ensureFactoryUploadSession = useCallback(
     async (
       draftText: string,
-      options?: Pick<ChatSendOptions, "model" | "thinkingOverride" | "reasoningLevel">,
+      options?: Pick<ChatSendOptions, "model" | "thinkingOverride" | "reasoningLevel" | "refs">,
     ) => {
       const target = await ensureFactoryProject(draftText, options)
       return { sessionId: target.sessionId, pendingFilesHandled: true }

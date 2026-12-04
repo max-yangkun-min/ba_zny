@@ -1,6 +1,7 @@
 package pack
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -13,6 +14,51 @@ import (
 
 const MaxUnitNavEntries = 64
 const legacyLinkPrefix = "admin-link."
+
+var errActionPlacement = errors.New("快捷按钮只能放在左侧导航或输入框的「快捷操作」中")
+
+// retiredActionRegion is where quick actions could be placed before the "+" menu
+// redesign. They now live in the menu's quick-action group (composer.more), so stored
+// unit settings are read with that meaning instead of blocking every later save (I5).
+const retiredActionRegion = "composer"
+
+func normalizeRetiredActionRegions(m *Manifest) {
+	actions := map[string]bool{}
+	for i := range m.Components {
+		c := &m.Components[i]
+		if c.Kind != "action" || !slices.Contains(c.Regions, retiredActionRegion) {
+			if c.Kind == "action" {
+				actions[c.ID] = true
+			}
+			continue
+		}
+		actions[c.ID] = true
+		regions := make([]string, 0, len(c.Regions))
+		for _, region := range c.Regions {
+			if region == retiredActionRegion {
+				region = "composer.more"
+			}
+			if !slices.Contains(regions, region) {
+				regions = append(regions, region)
+			}
+		}
+		c.Regions = regions
+	}
+	for i := range m.Layout {
+		op := &m.Layout[i]
+		id := op.Target
+		if id == "" {
+			id = op.Component
+		}
+		if (op.Op == "add" || op.Op == "move") && op.Region == retiredActionRegion && actions[id] {
+			op.Region = "composer.more"
+		}
+	}
+}
+
+func validActionRegion(region string) bool {
+	return region == "nav" || region == "composer.more"
+}
 
 func isLegacyLinkID(id string) bool {
 	return strings.HasPrefix(id, legacyLinkPrefix)
@@ -71,12 +117,12 @@ func validatePackEntry(c Component, components []Component, need func(string) bo
 			return fmt.Errorf("外链只能在新标签页打开")
 		}
 	case "action":
-		if len(c.Regions) == 0 || len(c.Regions) > 3 {
-			return fmt.Errorf("请指定快捷按钮的位置")
+		if len(c.Regions) == 0 {
+			return errActionPlacement
 		}
 		for i, region := range c.Regions {
-			if !slices.Contains([]string{"nav", "composer", "composer.more"}, region) || slices.Contains(c.Regions[:i], region) {
-				return fmt.Errorf("快捷按钮的位置无效: %s", region)
+			if !validActionRegion(region) || slices.Contains(c.Regions[:i], region) {
+				return errActionPlacement
 			}
 		}
 		return validateAction(c.Action, components)

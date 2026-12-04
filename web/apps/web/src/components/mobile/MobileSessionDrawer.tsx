@@ -43,6 +43,7 @@ import {
 } from "../session/session-list-utils"
 import { MiniappSessionSection, splitMiniappSessions } from "../session/miniapp-session-groups"
 import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
+import { NewConversationMenu } from "../layout/NewConversationMenu"
 import { useAccountMenuActions } from "../layout/use-account-menu-actions"
 import { useSettingsDialog } from "../settings/settings-dialog-store"
 import { CreateChatGroupDialog } from "../chat-groups/create-chat-group"
@@ -298,14 +299,18 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => go("/")}
-            className="mx-3 mt-3 flex min-h-11 items-center gap-2 rounded-lg border border-border px-3 text-[13px] font-medium text-foreground"
-          >
-            <MessageSquarePlus size={14} />
-            {newChatLabel}
-          </button>
+          <div className="mx-3 mt-3 flex min-h-11 items-stretch rounded-lg border border-border text-foreground">
+            <button type="button" onClick={() => go("/")} className="flex min-w-0 flex-1 items-center gap-2 px-3 text-[13px] font-medium">
+              <MessageSquarePlus size={14} aria-hidden="true" />
+              {newChatLabel}
+            </button>
+            <NewConversationMenu label={newChatLabel} onNewChat={() => go("/")}
+              trigger={<button type="button" aria-label="新建对话选项"
+                className="grid w-11 shrink-0 place-items-center border-l border-border active:bg-accent">
+                <ChevronDown size={16} aria-hidden="true" />
+              </button>}
+            />
+          </div>
 
           {navEntries.map((entry) =>
             "tabs" in entry ? (

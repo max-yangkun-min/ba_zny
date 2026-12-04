@@ -24,7 +24,7 @@ it("enables account computers by default and records explicit exclusions", async
   try {
     await act(async () => {
       root.render(<QueryClientProvider client={queryClient}>
-        <ComputerPickerPanel sessionId={null} excludedSelection={[]} onExcludedSelectionChange={onChange} onConnectComputer={() => {}} />
+        <ComputerPickerPanel sessionId={null} excludedSelection={[]} onExcludedSelectionChange={onChange} />
       </QueryClientProvider>)
     })
     await vi.waitFor(async () => {

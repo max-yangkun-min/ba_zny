@@ -1,7 +1,9 @@
+import { NAV_TAB_ICONS } from "@/lib/nav-tabs"
+import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
 import { useChatGroupsEnabled } from "@/agent/hooks/use-chat-groups-enabled"
 import { useCopy } from "@/agent/lib/pack-copy"
 import { useAgentAppearance } from "@/agent/api/public-config"
-import { ComposerControls, ComposerControlMenu, hasCustomComposerPlacement, isComposerControlShown } from "@blade-hq/agent-react/rich-input"
+import { ComposerAddMenu } from "@blade-hq/agent-react/rich-input"
 import { useComposerPlacement } from "@/agent/hooks/use-composer-placement"
 import { PluginMention, isPluginSuggestionItem, getPluginSuggestionItems, collectMessageMentions } from "@blade-hq/agent-react/rich-input"
 import type { TopicAssetRef } from "@blade-hq/agent-client"
@@ -14,7 +16,6 @@ import {
   FileSizeLimitDialog,
   ModelSelector,
   ReasoningModeSelect,
-  PlanningToggle,
   SkillCompletionMenu,
   SkillMention,
   fileMentionSuggestionKey,
@@ -54,7 +55,6 @@ import {
 } from "@blade-hq/ui/composites/select"
 import { EditorContent, type Editor as TiptapEditor, type JSONContent, useEditor } from "@tiptap/react"
 import StarterKit from "@tiptap/starter-kit"
-import { Popover as PopoverPrimitive } from "radix-ui"
 import {
   type SuggestionKeyDownProps,
   type SuggestionProps,
@@ -63,14 +63,10 @@ import {
 import {
   ArrowUp,
   Code2,
-  FolderUp,
   Folder,
   Loader2,
-  Settings2,
   Mic,
-  Paperclip,
   Plus,
-  Sparkles,
   X,
 } from "lucide-react"
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
@@ -79,9 +75,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import {
   ComposerAttachmentViewport,
-  ConnectButton,
-  InputActionSubmenu,
-  SkillActionMenu,
   gateSendWhileModelLoading,
   useReferenceCandidates,
   useDismissSkillSuggestionsOnModeChange,
@@ -90,7 +83,6 @@ import { isLocalConnectorName } from "@blade-hq/agent-client/internal"
 import { SessionPluginConfigDialog, type PluginConnectorSelection } from "@blade-hq/agent-react/internal"
 import { useAuthStore } from "@/agent/stores/auth-store"
 import { CreateChatGroupDialog } from "../chat-groups/create-chat-group"
-import { CreateAnonymousSessionButton } from "./CreateAnonymousSessionButton"
 import type { CreateSessionOutcome } from "./use-create-session"
 import { useLocation, useRouter } from "wouter"
 import { SKILL_DRAFT_BLANK } from "@/lib/skills-catalog"
@@ -206,8 +198,10 @@ export function HomeInput({
   const groupsEnabled = useChatGroupsEnabled()
   const { softwareFactoryTitle } = useAgentAppearance()
   const controlPlacement = useComposerPlacement()
-  const customPlacement = hasCustomComposerPlacement(controlPlacement)
-  const shown = (control: Parameters<typeof isComposerControlShown>[1]) => isComposerControlShown(controlPlacement, control)
+  const workspace = usePackProfileStore((state) => state.profile?.regions.home?.find((component) => component.id === "composer.workspace"))
+  const workspaceHidden = usePackProfileStore((state) => state.profile?.hidden.includes("composer.workspace") ?? false)
+  const workspaceLabel = workspace?.title_override ? workspace.title : undefined
+  const WorkspaceIcon = NAV_TAB_ICONS[workspace?.icon ?? ""] ?? Folder
   const disabledPluginHint = `${softwareFactoryTitle}会先启动项目，本次用不了待选插件`
   const [uncontrolledValue, setUncontrolledValue] = useState("")
   const [attachments, setAttachments] = useState<HomeAttachment[]>([])
@@ -825,10 +819,6 @@ export function HomeInput({
 
   const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {}
   const asrEnabled = useRuntimeFeaturesStore((s) => s.asrEnabled)
-  const [actionSubmenu, setActionSubmenu] = useState<string | null>(null)
-  const setSubmenuOpen = (name: string, open: boolean) => {
-    setActionSubmenu((current) => open ? name : current === name ? null : current)
-  }
   const voice = useTiptapVoiceInput({
     editorRef,
     workletUrl: `${viteEnv.BASE_URL ?? "/"}asr/pcm-worklet.js`,
@@ -963,66 +953,24 @@ export function HomeInput({
   const selectedTopicName = selectedTopicId
     ? visibleTopics.find((topic) => topic.id === selectedTopicId)?.name
     : undefined
-  const uploadControls = (<><button
-                      type="button"
-                      onClick={() => {
-                        setActionMenuOpen(false)
-                        fileInputRef.current?.click()
-                      }}
-                      disabled={isSubmitting}
-                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <Paperclip size={16} aria-hidden="true" className="text-muted-foreground" />
-                      上传文件
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActionMenuOpen(false)
-                        folderInputRef.current?.click()
-                      }}
-                      disabled={isSubmitting}
-                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <FolderUp size={16} aria-hidden="true" className="text-muted-foreground" />
-                      上传文件夹
-                    </button></>)
-  const modeControls = (<><PlanningToggle
-                            enabled={isPlanningMode}
-                            onChange={(next) => setIsPlanningMode(next)}
-                            disabled={isSubmitting}
-                          />
-                          {thinkingAvailable && reasoningLevels.length > 0 ? (
-                            <ReasoningModeSelect
-                              level={selectedReasoningLevel}
-                              levels={reasoningLevels}
-                              disabled={isSubmitting}
-                              disabledReason="发送完成后可调整"
-                              onChange={setReasoningLevelPreference}
-                            />
-                          ) : null}</>)
-  const presentation = controlPlacement?.presentation
-  const modelControl = (<><div className="flex items-center gap-2 px-3 py-2">
-                            {presentation?.model?.icon ?? <Sparkles size={14} className="shrink-0" aria-hidden="true" />}
-                            <span className="shrink-0">{presentation?.model?.label ?? "模型"}</span>
-                            <ModelSelector
-                              value={selectedModel}
-                              onValueChange={(model) => {
-                                setPreferredModel(model)
-                              }}
-                              disabled={isSubmitting}
-                              compact
-                              placement="top"
-                            />
-                          </div></>)
+  const showModel = controlPlacement?.toolbar?.model ?? true
+  const reasoningControl = thinkingAvailable && reasoningLevels.length > 0 ? (
+    <ReasoningModeSelect
+      level={selectedReasoningLevel}
+      levels={reasoningLevels}
+      disabled={isSubmitting}
+      disabledReason="发送完成后可调整"
+      onChange={setReasoningLevelPreference}
+    />
+  ) : null
   const voiceControl = (asrEnabled && !isSubmitting ? (
                 <button
                   type="button"
                   onClick={voice.toggle}
                   disabled={isSubmitting}
-                  aria-label={isRecording ? "停止语音输入" : presentation?.voice?.label ?? "开始语音输入"}
-                  title={isRecording ? "停止语音输入" : presentation?.voice?.label ?? "语音输入"}
-                  className={`flex h-8 ${presentation?.voice?.label ? "gap-1 px-2 text-xs" : "w-8"} items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                  aria-label={isRecording ? "停止语音输入" : "开始语音输入"}
+                  title={isRecording ? "停止语音输入" : "语音输入"}
+                  className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                     isRecording
                       ? "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
                       : "text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -1031,14 +979,13 @@ export function HomeInput({
                   {isRecording ? (
                     <VoiceWaveform level={voiceLevel} size={17} />
                   ) : (
-                    presentation?.voice?.icon ?? <Mic size={17} aria-hidden="true" />
+                    <Mic size={17} aria-hidden="true" />
                   )}
-                  {presentation?.voice?.label}
                 </button>
               ) : null)
   const workspaceControl = (showWorkspaceTray ? (
           <div className="flex min-h-7 flex-wrap items-center gap-2 px-2.5 pt-1 pb-0.5 text-xs text-muted-foreground">
-            {presentation?.workspace?.label ? <span>{presentation.workspace.label}</span> : null}
+            {workspaceLabel ? <span>{workspaceLabel}</span> : null}
             <Select
               value={selectedTopicId || "none"}
               disabled={isSubmitting || topics.isLoading}
@@ -1052,7 +999,7 @@ export function HomeInput({
             >
               <SelectTrigger
                 id="home-topic-select"
-                aria-label={presentation?.workspace?.label ?? "选择工作空间"}
+                aria-label={workspaceLabel ?? "选择工作空间"}
                 size="sm"
                 className={`h-6 max-w-64 gap-1.5 rounded-full border-0 bg-transparent px-2 text-xs shadow-none hover:bg-foreground/[0.06] dark:bg-transparent dark:hover:bg-foreground/[0.08] [&>svg:last-child]:size-3.5 [&>svg:last-child]:opacity-70 ${
                   selectedTopicId
@@ -1060,7 +1007,7 @@ export function HomeInput({
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                {presentation?.workspace?.icon ?? <Folder className="size-3.5 shrink-0 opacity-75" aria-hidden="true" />}
+                <WorkspaceIcon className="size-3.5 shrink-0 opacity-75" aria-hidden="true" />
                 <SelectValue>
                   {selectedTopicId ? (selectedTopicName ?? "工作空间") : "工作空间"}
                 </SelectValue>
@@ -1268,172 +1215,34 @@ export function HomeInput({
                 // biome-ignore lint/suspicious/noExplicitAny: webkitdirectory is a non-standard HTML attribute
                 {...({ webkitdirectory: "" } as any)}
               />
-              <ComposerControls placement={controlPlacement} controls={{
-                upload: <ComposerControlMenu label={presentation?.upload?.label ?? "上传"} icon={presentation?.upload?.icon ?? <Paperclip size={16} />}>                    {uploadControls}
-</ComposerControlMenu>,
-                reference: <ComposerControlMenu label={presentation?.reference?.label ?? "引用与技能"} icon={presentation?.reference?.icon ?? <Sparkles size={16} />}>                    <ConnectButton
-                      variant="submenu"
-                      sessionId={null}
-                      open={actionSubmenu === "connectors"}
-                      onOpenChange={(open) => {
-                        setSubmenuOpen("connectors", open)
-                      }}
-                      pendingPlugins={pendingPlugins}
-                      onPendingPluginsChange={(next) => void selectPlugins(next)}
-                      pendingPluginsDisabledReason={
-                        isAppDevMode
-                          ? disabledPluginHint
-                          : checkingPlugin || configuringPlugin
-                            ? "正在检查插件配置"
-                            : null
-                      }
-                      excludedComputers={excludedComputers}
-                      onExcludedComputersChange={setExcludedComputers}
-                    />
-                    <SkillActionMenu
-                      open={actionSubmenu === "skills"}
-                      onOpenChange={(open) => setSubmenuOpen("skills", open)}
-                      renderMode={resolveSkillVisibilityMode(useRenderModeStore.getState())}
-                      disabled={isSubmitting}
-                      onManage={() => {
-                        setActionMenuOpen(false)
-                        navigate("/skills")
-                      }}
-                      onSelect={(item) => {
-                        if (item.type !== "skill") return
-                        setActionMenuOpen(false)
-                        editorRef.current
-                          ?.chain()
-                          .insertContent([
-                            {
-                              type: "skillMention",
-                              attrs: {
-                                skillId: item.skillId,
-                                displayName: skillDisplayName(item),
-                                description: item.description,
-                                local: item.local !== false,
-                                installed: item.installed !== false,
-                              },
-                            },
-                            { type: "text", text: " " },
-                          ])
-                          .run()
-                      }}
-                    />
-
-                  <button type="button" onClick={() => editorRef.current?.chain().focus().insertContent("@").run()} className="block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-accent">引用文件</button>
-                </ComposerControlMenu>,
-                  mode: <ComposerControlMenu label={presentation?.mode?.label ?? "模式"} icon={presentation?.mode?.icon ?? <Settings2 size={16} />}>{modeControls}</ComposerControlMenu>,
-                model: modelControl,
-                workspace: workspaceControl,
-                voice: (voiceControl),
-              }}>
-              {shown("upload") || shown("reference") || shown("mode") || shown("model") || fixedTopicId === undefined ? <PopoverPrimitive.Root
-                open={actionMenuOpen}
-                onOpenChange={(open) => {
-                  setActionMenuOpen(open)
-                  if (!open) setActionSubmenu(null)
+              <ComposerAddMenu
+                placement={controlPlacement}
+                editor={editor}
+                onUploadFiles={() => fileInputRef.current?.click()}
+                onUploadFolder={() => folderInputRef.current?.click()}
+                mode={{ planning: isPlanningMode, onChange: setIsPlanningMode, disabled: isSubmitting }}
+                renderMode={resolveSkillVisibilityMode(useRenderModeStore.getState())}
+                onManageSkills={() => navigate("/skills")}
+                connector={{
+                  sessionId: null,
+                  pendingPlugins,
+                  onPendingPluginsChange: (next) => void selectPlugins(next),
+                  pendingPluginsDisabledReason: isAppDevMode ? disabledPluginHint :
+                    checkingPlugin || configuringPlugin ? "正在检查插件配置" : null,
                 }}
-              >
-                <PopoverPrimitive.Trigger asChild>
-                  <button
-                    type="button"
-                    aria-label="添加内容"
-                    title="添加内容"
-                    className="-ml-1 flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                  >
-                    <Plus size={19} aria-hidden="true" />
-                  </button>
-                </PopoverPrimitive.Trigger>
-                <PopoverPrimitive.Portal>
-                  <PopoverPrimitive.Content
-                    side="top"
-                    align="start"
-                    sideOffset={8}
-                    onCloseAutoFocus={(event) => {
-                      event.preventDefault()
-                      editorRef.current?.commands.focus()
-                    }}
-                    className="z-30 w-[min(240px,calc(100vw-2rem))] origin-(--radix-popover-content-transform-origin) overflow-visible rounded-2xl border border-border bg-popover p-1.5 text-sm text-popover-foreground shadow-[var(--swf-shadow-overlay)] outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95"
-                  >
-                    {shown("upload") ? uploadControls : null}
-                    {shown("reference") ? (<>
-                    <ConnectButton
-                      variant="submenu"
-                      sessionId={null}
-                      open={actionSubmenu === "connectors"}
-                      onOpenChange={(open) => {
-                        setSubmenuOpen("connectors", open)
-                      }}
-                      pendingPlugins={pendingPlugins}
-                      onPendingPluginsChange={(next) => void selectPlugins(next)}
-                      pendingPluginsDisabledReason={
-                        isAppDevMode
-                          ? disabledPluginHint
-                          : checkingPlugin || configuringPlugin
-                            ? "正在检查插件配置"
-                            : null
-                      }
-                      excludedComputers={excludedComputers}
-                      onExcludedComputersChange={setExcludedComputers}
-                    />
-                    <SkillActionMenu
-                      open={actionSubmenu === "skills"}
-                      onOpenChange={(open) => setSubmenuOpen("skills", open)}
-                      renderMode={resolveSkillVisibilityMode(useRenderModeStore.getState())}
-                      disabled={isSubmitting}
-                      onManage={() => {
-                        setActionMenuOpen(false)
-                        navigate("/skills")
-                      }}
-                      onSelect={(item) => {
-                        if (item.type !== "skill") return
-                        setActionMenuOpen(false)
-                        editorRef.current
-                          ?.chain()
-                          .insertContent([
-                            {
-                              type: "skillMention",
-                              attrs: {
-                                skillId: item.skillId,
-                                displayName: skillDisplayName(item),
-                                description: item.description,
-                                local: item.local !== false,
-                                installed: item.installed !== false,
-                              },
-                            },
-                            { type: "text", text: " " },
-                          ])
-                          .run()
-                      }}
-                    />
-                    </>) : null}
-                    {shown("mode") || shown("model") ? <InputActionSubmenu
-                      label="更多选项"
-                      icon={<Settings2 size={16} aria-hidden="true" />}
-                      open={actionSubmenu === "mode"}
-                      onOpenChange={(open) => setSubmenuOpen("mode", open)}
-                      disabled={isSubmitting}
-                    >
-                      <div className="flex flex-col gap-0.5 py-0.5 text-xs">
-                        {shown("mode") ? modeControls : null}
-                        {shown("model") ? modelControl : null}
-                      </div>
-                    </InputActionSubmenu> : null}
-                    {fixedTopicId === undefined ? (
-                      <>
-                        {shown("upload") || shown("reference") || shown("mode") || shown("model") ? <div className="my-1 border-t border-border" /> : null}
-                        <CreateAnonymousSessionButton />
-                      </>
-                    ) : null}
-                  </PopoverPrimitive.Content>
-                </PopoverPrimitive.Portal>
-              </PopoverPrimitive.Root> : null}
-              </ComposerControls>
+                devices={{ excludedComputers, onExcludedComputersChange: setExcludedComputers }}
+                disabled={isSubmitting}
+                open={actionMenuOpen}
+                onOpenChange={setActionMenuOpen}
+              />
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
-              {!customPlacement && shown("voice") ? (voiceControl) : null}
+              {showModel ? <div className="max-w-32 sm:max-w-48">
+                <ModelSelector value={selectedModel} onValueChange={setPreferredModel} disabled={isSubmitting}
+                  compact placement="top" reasoningControl={reasoningControl} />
+              </div> : null}
+              {controlPlacement?.toolbar?.voice !== false ? voiceControl : null}
               <button
                 type="button"
                 onClick={() => void handleSend()}
@@ -1466,7 +1275,7 @@ export function HomeInput({
           </div>
         </div>
 
-        {!customPlacement && shown("workspace") ? workspaceControl : null}
+        {!workspaceHidden ? workspaceControl : null}
       </div>
       {configuringPlugin ? (
         <SessionPluginConfigDialog

@@ -1,3 +1,4 @@
+import { usePortalContainer } from "@blade-hq/ui/lib/overlay-container"
 import { InputActionSubmenu } from "./InputActionSubmenu"
 import { Plug } from "lucide-react"
 import { Popover as PopoverPrimitive } from "radix-ui"
@@ -11,16 +12,9 @@ import { useBladeClient } from "../context"
 import { invalidateSlashSuggestions } from "./lib/skill-suggestions"
 import { useSessionDataInvalidation } from "./services"
 
-/**
- * 输入框工具条的「连接器」入口。
- *
- * 一处入口、一个面板：电脑 / 插件 / 外部账号分区，底部是添加与管理。插件列表与
- * 启用判定来自 `@blade-hq/agent-react` 的共享组件，内置 Web 不各写一份。
- *
- * 需要宿主能力的动作（打开设置、跳市场与技能页）一律走回调。
- *
- * 手机端不再隐藏：窄屏下面板宽度受视口约束，入口本身照常可用。
- */
+const useNoManageConnectors = () => undefined
+
+/** Shared connector entry for the composer and SDK hosts. */
 export function ConnectButton({
   sessionId,
   open,
@@ -28,10 +22,6 @@ export function ConnectButton({
   pendingPlugins,
   onPendingPluginsChange,
   pendingPluginsDisabledReason,
-  excludedComputers,
-  onExcludedComputersChange,
-  pendingPhones,
-  onPendingPhonesChange,
   onPluginsChanged,
   variant = "icon",
 }: {
@@ -43,14 +33,12 @@ export function ConnectButton({
   pendingPlugins?: PluginConnectorSelection[]
   onPendingPluginsChange?: (next: PluginConnectorSelection[]) => void
   pendingPluginsDisabledReason?: string | null
-  excludedComputers?: string[]
-  onExcludedComputersChange?: (ids: string[]) => void
-  pendingPhones?: string[]
-  onPendingPhonesChange?: (ids: string[]) => void
   onPluginsChanged?: () => void
 }) {
+  const portalContainer = usePortalContainer()
   const client = useBladeClient()
-  const { ConnectorComputerSection, ConnectorPhoneSection, ConnectorAccountsSection, connectorSections } = useRichInputServices()
+  const { useManageConnectors = useNoManageConnectors } = useRichInputServices()
+  const onManageConnectors = useManageConnectors()
   const invalidation = useSessionDataInvalidation()
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const isOpen = open ?? uncontrolledOpen
@@ -75,7 +63,6 @@ export function ConnectButton({
   const panel = (
     <ConnectorPanel
       client={client}
-      visibleSections={connectorSections}
       sessionId={sessionId}
       pendingPlugins={pendingPlugins}
       onPendingPluginsChange={onPendingPluginsChange}
@@ -88,27 +75,10 @@ export function ConnectButton({
         onPluginsChanged?.()
       }}
       onSelectedChange={setSelectedItems}
-      renderComputerSection={ConnectorComputerSection ? (query) => (
-        <ConnectorComputerSection
-          sessionId={sessionId}
-          query={query}
-          excludedSelection={excludedComputers}
-          onExcludedSelectionChange={onExcludedComputersChange}
-          closePanel={() => setOpen(false)}
-        />
-      ) : undefined}
-      renderPhoneSection={ConnectorPhoneSection ? (query) => (
-        <ConnectorPhoneSection
-          sessionId={sessionId}
-          query={query}
-          pendingSelection={pendingPhones}
-          onPendingSelectionChange={onPendingPhonesChange}
-          closePanel={() => setOpen(false)}
-        />
-      ) : undefined}
-      renderExternalAccounts={ConnectorAccountsSection ? (query) => (
-        <ConnectorAccountsSection query={query} closePanel={() => setOpen(false)} />
-      ) : undefined}
+      onManageConnectors={onManageConnectors ? () => {
+        setOpen(false)
+        onManageConnectors()
+      } : undefined}
     />
   )
 
@@ -142,7 +112,7 @@ export function ConnectButton({
         </button>
       </PopoverPrimitive.Trigger>
 
-      <PopoverPrimitive.Portal>
+      <PopoverPrimitive.Portal container={portalContainer}>
         <PopoverPrimitive.Content
           side="top"
           align="start"
