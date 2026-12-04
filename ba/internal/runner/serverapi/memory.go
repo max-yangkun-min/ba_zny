@@ -18,6 +18,15 @@ type memoryRecallInput struct {
 	Prior    *ContextValue `json:"prior_value"`
 }
 
+// MemoryRecallInput is emitted by the Python memory loader when root recall is
+// delegated to Go.
+type MemoryRecallInput = memoryRecallInput
+
+// RecallMemory completes a deferred root memory atom via the Go gateway.
+func (c *Client) RecallMemory(ctx context.Context, user string, input MemoryRecallInput, atom Atom) Atom {
+	return c.recallMemory(ctx, user, input, atom)
+}
+
 func (c *Client) recallMemory(ctx context.Context, user string, input memoryRecallInput, atom Atom) Atom {
 	defer observeAtomStage("complete_atoms_memory")()
 	// Match the Python Context assembler's existing memory load budget.

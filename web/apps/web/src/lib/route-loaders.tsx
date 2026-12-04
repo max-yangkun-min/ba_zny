@@ -130,6 +130,9 @@ export const planDevPageRoute = createRouteLoader(["/plan-dev"], () => import("@
 export const chatDevPageRoute = createRouteLoader(["/chat-dev"], () => import("@/pages/ChatDevPage"), "ChatDevPage",
 )
 
+export const liteChatPageRoute = createRouteLoader(["/lite-chat"], () => import("@/pages/LiteChatPage"), "LiteChatPage",
+)
+
 export const sessionsConsolePageRoute = createRouteLoader(["/sessions"], () => import("@/pages/SessionsConsolePage"), "SessionsConsolePage",
 )
 

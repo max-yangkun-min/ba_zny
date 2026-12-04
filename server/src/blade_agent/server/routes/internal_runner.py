@@ -9,6 +9,8 @@ import json
 import logging
 import inspect
 import sys
+import threading
+import time
 from collections.abc import Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, replace
@@ -101,13 +103,61 @@ def _owned_session(engine: Any, lookup: RunLookup) -> Any:
 
 @runner_read
 def _read_owned_session(engine: Any, session_id: str, user_id: str) -> Any:
-    session = engine.get_session(session_id)
+    session = _session_cache_get(engine, session_id)
     if session is None or session.user_id != user_id:
         raise HTTPException(404, "找不到会话")
     from .sessions_helpers import ensure_session_user_home
 
     ensure_session_user_home(engine, session)
     return session
+
+
+# Session records are read several times per run: _read_owned_session,
+# _read_run_input and _assemble_context each call engine.get_session, and under
+# 256 concurrent lite runs that turned into 1.6s per /internal/lite/context call
+# while the worker spent no CPU at all — it was queueing on the session table.
+# The record only changes when the caller writes it, so a short TTL with
+# identity check is enough:
+#   - SessionInfo is immutable, so the cached object can be shared.
+#   - A cache miss falls back to the database; a write that bypasses this cache
+#     shows up within _SESSION_CACHE_TTL.
+#   - Keyed by engine identity so two engines in one process never mix records.
+_SESSION_CACHE_TTL = 15.0
+_SESSION_CACHE_MAX = 8192
+_session_cache: dict[tuple[int, str], tuple[float, Any]] = {}
+_session_cache_lock = threading.Lock()
+
+
+def _session_cache_get(engine: Any, session_id: str) -> Any:
+    key = (id(engine), session_id)
+    now = time.monotonic()
+    with _session_cache_lock:
+        entry = _session_cache.get(key)
+        if entry is not None:
+            expires_at, session = entry
+            if expires_at > now:
+                return session
+            _session_cache.pop(key, None)
+    session = engine.get_session(session_id)
+    if session is not None:
+        with _session_cache_lock:
+            if len(_session_cache) >= _SESSION_CACHE_MAX:
+                cutoff = now
+                stale = [k for k, (exp, _) in _session_cache.items() if exp <= cutoff]
+                for k in stale or list(_session_cache)[: _SESSION_CACHE_MAX // 4]:
+                    _session_cache.pop(k, None)
+            _session_cache[key] = (now + _SESSION_CACHE_TTL, session)
+    return session
+
+
+def _session_cache_invalidate(session_id: str | None = None) -> None:
+    """Drop cached records, for callers that just wrote the session row."""
+    with _session_cache_lock:
+        if session_id is None:
+            _session_cache.clear()
+        else:
+            for key in [k for k in _session_cache if k[1] == session_id]:
+                _session_cache.pop(key, None)
 
 
 class ModelsConfigLookup(BaseModel):
@@ -394,10 +444,21 @@ def _read_model_profile(engine: Any, model: str | None, user_id: str) -> LLMProf
 def _run_spec_and_prompt(
     engine: Any, lookup: RunLookup, resolved_input: ChatInput | None = None,
     *, capabilities: dict[str, Any] | None = None,
+    disable_tools_override: tuple[str, ...] | None = None,
+    timing: list | None = None,
 ) -> tuple[dict[str, Any], Any]:
+    import time as _time
+
+    def _mark(name: str) -> None:
+        # 调用方传入 timing 时只记录分段耗时，不改变行为。
+        if timing is not None:
+            timing.append((name, _time.perf_counter()))
+
     session = _owned_session(engine, lookup)
     manager = engine.session_manager
+    _mark("session")
     input = resolved_input or _resolve_run_input(engine, lookup)
+    _mark("run_input")
     message = input.message
     stored_message = None
     if message is None:
@@ -424,7 +485,15 @@ def _run_spec_and_prompt(
     runtime_services = engine.runtime_services
     headless = input.headless
     solution = engine.get_session_solution(lookup.session_id)
-    session_disabled = tuple(getattr(session, "disable_tools", ()) or ())
+    # A caller that owns the tool policy can pass it explicitly. The lite runtime
+    # does, because its tool set is the reason the session exists: deriving it
+    # from the record a second time is how the prompt and the tool list ended up
+    # disagreeing, with the model calling a tool that was never sent.
+    session_disabled = (
+        disable_tools_override
+        if disable_tools_override is not None
+        else tuple(getattr(session, "disable_tools", ()) or ())
+    )
     if mode_id == "executing" and USER_HIDDEN_TODO_TOOL in session_disabled:
         session_disabled += ("builtin:plan_set", "builtin:plan_mark")
     subagent_name = getattr(session, "subagent_name", None)
@@ -484,6 +553,7 @@ def _run_spec_and_prompt(
             topic_asset_note = TopicAssetSelection().to_dict()
     branch_tip = (input.branch_tip if input.branch_tip is not None
                   else _prepare_history(engine, lookup.session_id).active_branch)
+    _mark("branch_tip")
     prompt = runtime_services._build_prompt(
         message=message, solution=solution,
         session_id=lookup.session_id,
@@ -498,6 +568,7 @@ def _run_spec_and_prompt(
         builtin_skills=runtime_services._builtin_skills,
         defer_context=True, render_system=build_prefix, capabilities=capabilities,
     )
+    _mark("build_prompt")
     if context_only:
         return {
             "session_id": lookup.session_id, "user_id": lookup.user_id,
@@ -520,6 +591,7 @@ def _run_spec_and_prompt(
         multimodal = build_multimodal_policy(profile=profile, llm_config=LLMRequestConfig(model=model, api_key=profile.api_key))
         profile = replace(profile, supports_vision=multimodal.supports_image_input)
         provider = _runner_provider(profile)
+    _mark("model_profile")
     prefix: dict[str, Any] = {}
     if build_prefix:
         tool_schemas = [
@@ -751,6 +823,7 @@ async def _assemble_context(
     resolved_input: ChatInput | None = None,
     recommendation: dict[str, Any] | None = None,
     root_memory_in_go: bool = False,
+    drop_services: frozenset[str] | None = None,
 ) -> tuple[Any, ContextBuilder | None]:
     snapshot = getattr(prompt, "assemble_context", None)
     runtime_services = await asyncio.to_thread(lambda: engine.runtime_services)
@@ -835,6 +908,14 @@ async def _assemble_context(
         async def run_environment_keys(_ctx: ContextLoadContext) -> list[str]:
             return ["__FULL_BASELINE__", *sorted(set(lookup.environment_keys or []))]
         services = replace(services, environment_keys=run_environment_keys)
+    if drop_services:
+        # A runtime without an environment for a source clears that fetcher
+        # instead of branching inside the loader. None already means "the host
+        # did not wire this", which the loaders answer with Absent, so the
+        # projection keeps one code path for both runtimes.
+        services = replace(
+            services, **{name: None for name in drop_services if hasattr(services, name)}
+        )
     if loop_name != "root":
         memory_store = getattr(runtime_services, "_memory_store", None)
 

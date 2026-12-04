@@ -145,6 +145,7 @@ class EngineSessionCreateMixin:
         subagent_create_request_id: str | None = None,
         subagent_isolation: str | None = None,
         subagent_readonly: bool = False,
+        runtime_kind: str = "sandbox",
     ) -> str:
         legacy_solution_inputs = sum(
             value is not None for value in (solution_ref, solution_id, session_solution)
@@ -295,6 +296,7 @@ class EngineSessionCreateMixin:
                         subagent_create_request_id=subagent_create_request_id,
                         subagent_isolation=subagent_isolation,
                         subagent_readonly=subagent_readonly,
+                        runtime_kind=runtime_kind,
                     )
                 except IntegrityError as exc:
                     if session_id is not None or attempt == attempts - 1:

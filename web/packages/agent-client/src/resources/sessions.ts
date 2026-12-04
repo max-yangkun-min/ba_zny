@@ -160,7 +160,19 @@ export interface CreateSessionRequest {
   enabled_plugin_ids?: string[]
   disabled_plugin_ids?: string[]
   excluded_computers?: string[]
+  /**
+   * 会话运行环境。sandbox 拥有可执行代码的沙盒；lite 只能读写文件。
+   * 省略等价于 sandbox，因此现有调用方无需改动。
+   */
+  runtime_kind?: SessionRuntimeKind
 }
+
+/**
+ * 会话运行环境。
+ * - sandbox：沙盒容器，可执行命令、起服务。
+ * - lite：只有文件读写，没有命令执行。
+ */
+export type SessionRuntimeKind = "sandbox" | "lite"
 
 export interface McpSourceConfig {
   /** Source summary shown before lazy tool discovery. */
@@ -497,6 +509,12 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     compaction_ratio: request.compaction_ratio ?? null,
     compaction_preference: request.compaction_preference === "default" ? undefined : request.compaction_preference,
     ...(request.chat_group_id ? { chat_group_id: request.chat_group_id } : {}),
+    // Omitted rather than defaulted: the server's default is sandbox, and
+    // sending an explicit value would make every existing caller's payload
+    // differ from what it sent before.
+    ...(request.runtime_kind && request.runtime_kind !== "sandbox"
+      ? { runtime_kind: request.runtime_kind }
+      : {}),
   }
 }
 

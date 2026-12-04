@@ -127,25 +127,31 @@ func (c *Client) CanCompactIdle(ctx context.Context, lookup Lookup, runID, consu
 }
 
 type RunSpec struct {
-	Subagent               bool                `json:"subagent,omitempty"`
-	CompactionPreference   string              `json:"compaction_preference,omitempty"`
-	DisableTools           []string            `json:"disable_tools,omitempty"`
-	SandboxServiceSpec     *SandboxServiceSpec `json:"sandbox_service_spec,omitempty"`
-	FileCheckpointsEnabled bool                `json:"file_checkpoints_enabled"`
-	ClientRequestID        string              `json:"client_request_id"`
-	StartReason            string              `json:"start_reason"`
-	InputKind              string              `json:"input_kind,omitempty"`
-	ReceivedAt             string              `json:"received_at,omitempty"`
-	TimeZone               string              `json:"time_zone,omitempty"`
-	SessionID              string              `json:"session_id"`
-	UserID                 string              `json:"user_id"`
-	Message                json.RawMessage     `json:"message"`
-	Model                  string              `json:"model"`
-	Provider               Provider            `json:"provider"`
-	SystemPrompt           string              `json:"system_prompt"`
-	Tools                  []json.RawMessage   `json:"tools"`
-	ToolNames              map[string]string   `json:"tool_names"`
-	ToolIntentOnly         map[string]bool     `json:"tool_intent_only,omitempty"`
+	Subagent             bool                `json:"subagent,omitempty"`
+	CompactionPreference string              `json:"compaction_preference,omitempty"`
+	DisableTools         []string            `json:"disable_tools,omitempty"`
+	SandboxServiceSpec   *SandboxServiceSpec `json:"sandbox_service_spec,omitempty"`
+	// FileServiceSpec selects the lite runtime: files from the file service,
+	// no container, no command execution. Exactly one of it and
+	// SandboxServiceSpec is set; both absent is a programming error, not a
+	// default, because silently picking one would run the session in the wrong
+	// environment.
+	FileServiceSpec        *FileServiceSpec  `json:"file_service_spec,omitempty"`
+	FileCheckpointsEnabled bool              `json:"file_checkpoints_enabled"`
+	ClientRequestID        string            `json:"client_request_id"`
+	StartReason            string            `json:"start_reason"`
+	InputKind              string            `json:"input_kind,omitempty"`
+	ReceivedAt             string            `json:"received_at,omitempty"`
+	TimeZone               string            `json:"time_zone,omitempty"`
+	SessionID              string            `json:"session_id"`
+	UserID                 string            `json:"user_id"`
+	Message                json.RawMessage   `json:"message"`
+	Model                  string            `json:"model"`
+	Provider               Provider          `json:"provider"`
+	SystemPrompt           string            `json:"system_prompt"`
+	Tools                  []json.RawMessage `json:"tools"`
+	ToolNames              map[string]string `json:"tool_names"`
+	ToolIntentOnly         map[string]bool   `json:"tool_intent_only,omitempty"`
 
 	CWD         string `json:"cwd"`
 	RuntimeHome string `json:"runtime_home"`
@@ -183,6 +189,16 @@ type SandboxServiceSpec struct {
 	ImageTag        string `json:"image_tag,omitempty"`
 	SandboxType     string `json:"sandbox_type,omitempty"`
 	TemporaryTaskID string `json:"temporary_task_id,omitempty"`
+}
+
+// FileServiceSpec names the file service backing a lite session. It carries the
+// user whose root the files belong to and the logical root the tools work in;
+// the service address and credential come from the runner's own environment so
+// an address never travels through a session record.
+type FileServiceSpec struct {
+	UserID string `json:"user_id"`
+	// Root is the logical root handed to the file service, normally "/".
+	Root string `json:"root,omitempty"`
 }
 
 type ChildSpec struct {

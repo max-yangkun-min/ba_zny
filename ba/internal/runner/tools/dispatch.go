@@ -311,7 +311,6 @@ func environmentError(err error) loop.ToolResult {
 	}
 	return toolError(err.Error())
 }
-
 func fileMutationError(err error) loop.ToolResult {
 	result := environmentError(err)
 	if !result.Interrupted && !errors.Is(err, execution.ErrDisconnected) && errors.Is(err, execution.ErrResultUnknown) {

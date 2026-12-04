@@ -35,6 +35,12 @@ const statusConfig: Record<string, { className: string; label: string }> = {
     className: "bg-muted text-muted-foreground",
     label: "示例",
   },
+  // The runtime a session runs in, not its progress. A lite conversation has no
+  // workspace or terminal, and the label says why before the user looks for one.
+  lite: {
+    className: "bg-muted text-muted-foreground",
+    label: "轻量",
+  },
 }
 
 const defaultConfig = {

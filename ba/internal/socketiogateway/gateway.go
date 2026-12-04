@@ -114,7 +114,7 @@ func New(ctx context.Context, options *redis.Options, workers []string, key []by
 	readerOptions := *options
 	readerOptions.PoolSize = 1
 	readerOptions.MinIdleConns = 0
-	g := &Gateway{ctx: ctx, cancel: cancel, redis: redis.NewClient(options), reader: redis.NewClient(&readerOptions), http: &http.Client{Transport: &http.Transport{MaxIdleConns: 64, MaxIdleConnsPerHost: 16, IdleConnTimeout: 60 * time.Second}}, auth: authenticate, roomMembers: roomMembers, key: key, workers: workers, instance: hex.EncodeToString(id), peers: map[string]*peer{}, applications: map[*applicationConnection]bool{}, authSlots: make(chan struct{}, 20), jobs: make(chan struct{}, 128), controls: make(chan struct{}, 8), userJobs: map[string]int{}}
+	g := &Gateway{ctx: ctx, cancel: cancel, redis: redis.NewClient(options), reader: redis.NewClient(&readerOptions), http: &http.Client{Transport: &http.Transport{MaxIdleConns: 64, MaxIdleConnsPerHost: 16, IdleConnTimeout: 60 * time.Second}}, auth: authenticate, roomMembers: roomMembers, key: key, workers: workers, instance: hex.EncodeToString(id), peers: map[string]*peer{}, applications: map[*applicationConnection]bool{}, authSlots: make(chan struct{}, 64), jobs: make(chan struct{}, 128), controls: make(chan struct{}, 8), userJobs: map[string]int{}}
 	g.io = newSocketServer()
 	after, err := g.redis.Get(ctx, prefix+"tail").Result()
 	if err != nil && err != redis.Nil {
@@ -178,6 +178,7 @@ func (g *Gateway) call(ctx context.Context, worker, op string, body any, out any
 }
 func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError)) {
 	fail := func(err error) {
+		log.Printf("socketio authenticate failed: %v", err)
 		code := "auth_busy"
 		status := 429
 		message := "服务正在恢复，请稍后重试。"
@@ -192,7 +193,7 @@ func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError
 	select {
 	case g.authSlots <- struct{}{}:
 		defer func() { <-g.authSlots }()
-	default:
+	case <-time.After(20 * time.Second):
 		fail(errors.New("authentication busy"))
 		return
 	}

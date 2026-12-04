@@ -300,6 +300,11 @@ export function HomeSessionItem({
                   临时
                 </span>
               ) : null}
+              {session.runtime_kind === "lite" ? (
+                <span className="shrink-0">
+                  <StatusBadge status="lite" />
+                </span>
+              ) : null}
               {session.is_example ? (
                 <span className="shrink-0">
                   <StatusBadge status="example" />

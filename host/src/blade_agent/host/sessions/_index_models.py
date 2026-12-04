@@ -55,6 +55,8 @@ class SessionInfo:
     subagent_create_request_id: str | None = None
     subagent_isolation: str | None = None
     subagent_readonly: bool = False
+    # "sandbox" runs in a container; "lite" has files but no command execution.
+    runtime_kind: str = "sandbox"
 
     @property
     def solution_id(self) -> str | None:

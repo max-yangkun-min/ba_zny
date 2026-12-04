@@ -75,9 +75,14 @@ async def prepare_run_delivery(
     engine: Any, transport: Any, *, session_id: str, user_id: str,
     input: ChatInput, runtime_env: dict[str, str] | None = None, run_id: str | None = None,
     registry_token: str | None = None, expected_admission_log_seq: int | None = None,
-) -> tuple[RunTicket, str]:
-    """Build the immutable envelope before registering a business waiter."""
-    def prepare() -> tuple[RunTicket, str]:
+) -> tuple[RunTicket, str, str]:
+    """Build the immutable envelope before registering a business waiter.
+
+    The queue is decided here, while the session is already loaded, so every
+    caller delivers to the stream its runtime owns without reading the session
+    a second time and disagreeing about which queue to use.
+    """
+    def prepare() -> tuple[RunTicket, str, str]:
         session = engine.get_session(session_id)
         if session is None or session.user_id != user_id:
             raise HTTPException(404, "找不到会话")
@@ -94,15 +99,32 @@ async def prepare_run_delivery(
         )
         if session.status in (SessionStatus.COMPLETED, SessionStatus.FAILED, SessionStatus.INTERRUPTED):
             engine.session_manager.index.touch(session_id)
-        return ticket, json.dumps(payload, ensure_ascii=False)
+        stream = pending_runs_stream(getattr(session, "runtime_kind", None))
+        return ticket, json.dumps(payload, ensure_ascii=False), stream
 
     return await asyncio.to_thread(prepare)
 
 
-async def deliver_run(transport: Any, ticket: RunTicket, payload: str) -> RunTicket:
+# The queue a run belongs to is decided by the session's runtime. A lite
+# session needs files but no container, so it is consumed by a different
+# process; putting it on the shared stream would let either runner claim work it
+# cannot finish, and a claimed run that fails costs far more than a queue nobody
+# reads.
+PENDING_RUNS_STREAM = "runs:pending"
+LITE_PENDING_RUNS_STREAM = "runs:pending:lite"
+
+
+def pending_runs_stream(runtime_kind: str | None) -> str:
+    """Return the run stream for a session's runtime kind."""
+    return LITE_PENDING_RUNS_STREAM if runtime_kind == "lite" else PENDING_RUNS_STREAM
+
+
+async def deliver_run(
+    transport: Any, ticket: RunTicket, payload: str, *, stream: str = PENDING_RUNS_STREAM,
+) -> RunTicket:
     """A cancelled/lost Redis reply is uncertain, never a rejected delivery."""
     try:
-        accepted = await transport.eval(_ADD_PENDING, 1, "runs:pending", payload)
+        accepted = await transport.eval(_ADD_PENDING, 1, stream, payload)
     except Exception as error:
         raise RunDeliveryError(ticket, error) from error
     if accepted is None:
@@ -116,12 +138,12 @@ async def submit_run(
     registry_token: str | None = None, expected_admission_log_seq: int | None = None,
 ) -> RunTicket:
     """Only a successfully queued delivery is accepted; it is not a run_start."""
-    ticket, payload = await prepare_run_delivery(
+    ticket, payload, stream = await prepare_run_delivery(
         engine, transport, session_id=session_id, user_id=user_id, input=input,
         runtime_env=runtime_env, run_id=run_id, registry_token=registry_token,
         expected_admission_log_seq=expected_admission_log_seq,
     )
-    return await deliver_run(transport, ticket, payload)
+    return await deliver_run(transport, ticket, payload, stream=stream)
 
 
 STOP_DELIVERY_TIMEOUT = 5.0

@@ -176,7 +176,10 @@ class MemoryInjectionCoordinator:
             scope=scope,
             owner=owner,
             status="active",
-            limit=100,
+            # Retain the same candidate window that search_memory ranked
+            # (max(limit * 8, 40)) so highly relevant older memories are not
+            # dropped from rows_by_id.
+            limit=max(limit * 8, 40),
         )
         rows_by_id = {str(row["id"]): row for row in rows}
         return [

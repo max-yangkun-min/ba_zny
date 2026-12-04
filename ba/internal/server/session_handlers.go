@@ -654,7 +654,11 @@ func (h *SessionHandler) sessionPayload(session sessions.Session, viewerID strin
 		"ba_version":       stringPtrAny(session.BAVersion),
 		"sandbox_version":  stringPtrAny(session.SandboxVersion),
 		"chat_group_id":    stringPtrAny(session.ChatGroupID),
-		"viewer_role":      map[bool]string{true: "owner", false: "viewer"}[isOwner],
+		// The client shows lite sessions differently: they cannot run commands,
+		// so offering the same workspace and terminal affordances would promise
+		// something the session will refuse to do.
+		"runtime_kind": session.RuntimeKind,
+		"viewer_role":  map[bool]string{true: "owner", false: "viewer"}[isOwner],
 	}
 	if session.UserID != nil && sessioncap.SessionID(*session.UserID) != "" {
 		payload["anonymous"] = true

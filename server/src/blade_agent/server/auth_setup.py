@@ -94,6 +94,28 @@ _PROVISION_CACHE_TTL_SECONDS = 300.0
 _PROVISION_CACHE_MAX_ENTRIES = 4096
 _POSTGRES_PROVISION_BUDGET_SECONDS = 3.0
 
+
+def _provision_concurrency() -> int:
+    """Concurrent first-request authentications allowed per worker process.
+
+    Every cold page load misses ProvisionCache and lands here, so the ceiling
+    decides how many new users can be admitted at once instead of queueing
+    until the request budget above expires. Admission that times out surfaces
+    as 503 "user database is busy", which reads like a database problem but is
+    really queue depth: the pool has never been the limit (a busy pool reports
+    "user database connection pool is busy" and never appeared in that run).
+
+    Set high enough that a full cold start of the expected user count fits.
+    Lower it with BLADE_AGENT_PROVISION_CONCURRENCY when the database is shared.
+    """
+    raw = os.environ.get("BLADE_AGENT_PROVISION_CONCURRENCY", "").strip()
+    if raw.isdigit() and int(raw) > 0:
+        return int(raw)
+    return 1024
+
+
+_PROVISION_CONCURRENCY = _provision_concurrency()
+
 ProvisionFingerprint = tuple[str, str, str | None, str | None]
 
 
@@ -199,7 +221,12 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
         self._is_mock_mode = is_mock_mode
         self._postgres = user_db._sessionmaker.kw["bind"].dialect.name == "postgresql"
         self._provision_lock = asyncio.Lock()
-        workers = 4 if self._postgres else 1
+        # One slot per concurrent first-request auth. The old value of 4 assumed
+        # steady traffic, where ProvisionCache absorbs almost everything; it
+        # collapsed on a cold start because every user misses the cache at the
+        # same moment. Sized against the connection pool below (each slot holds
+        # at most one connection), not against CPU.
+        workers = _PROVISION_CONCURRENCY if self._postgres else 1
         self._pg_slots = asyncio.Semaphore(workers)
         self._pg_work: dict[str, tuple[ProvisionFingerprint | None, asyncio.Task[User]]] = {}
         self._executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="auth-provision")

@@ -97,7 +97,7 @@ func TestEconomicalSIGKILLReclaimsToOneInterruptedTerminal(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	pending, err := queue.Client.XPending(ctx, pendingRuns, runnerGroup).Result()
+	pending, err := queue.Client.XPending(ctx, defaultPendingRuns, runnerGroup).Result()
 	if err != nil || pending.Count != 1 {
 		t.Fatalf("maintenance ACKed before terminal: %+v %v", pending, err)
 	}
@@ -158,7 +158,7 @@ func TestEconomicalSIGKILLReclaimsToOneInterruptedTerminal(t *testing.T) {
 	if starts != 1 || ends != 1 {
 		t.Fatalf("starts=%d ends=%d", starts, ends)
 	}
-	pending, err = queue.Client.XPending(ctx, pendingRuns, runnerGroup).Result()
+	pending, err = queue.Client.XPending(ctx, defaultPendingRuns, runnerGroup).Result()
 	if err != nil || pending.Count != 0 {
 		t.Fatalf("terminal did not ACK: %+v %v", pending, err)
 	}
@@ -207,7 +207,7 @@ func TestEconomicalCloseWithoutTerminalKeepsPendingClaim(t *testing.T) {
 	if err = handle.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
-	pending, err := queue.Client.XPending(ctx, pendingRuns, runnerGroup).Result()
+	pending, err := queue.Client.XPending(ctx, defaultPendingRuns, runnerGroup).Result()
 	if err != nil || pending.Count != 1 {
 		t.Fatalf("Close discarded unfinished maintenance: %+v %v", pending, err)
 	}

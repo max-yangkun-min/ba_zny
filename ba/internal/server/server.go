@@ -204,6 +204,16 @@ var routes = append(cloneRoutes(unitRoutes), []route{
 	{path: adminRuntimeOpsQueuesResumePath, methods: []string{http.MethodPost}},
 	{path: adminRuntimeOpsSessionKillPath, methods: []string{http.MethodPost}},
 	{path: adminRuntimeOpsRetriesClearPath, methods: []string{http.MethodPost}},
+	// Lite chat owns its own create-and-send entry. It does not reuse
+	// /api/sessions because that path prepares a sandbox the lite runtime has no
+	// container for, and because the queue has to be chosen where the session row
+	// is written rather than after a runner has already claimed the work.
+	// POST is the only supported method, but the route lists the others so a
+	// wrong-method request reaches the handler and gets a 405. Declaring only
+	// POST leaves the router to answer 404, which reads as "this endpoint does
+	// not exist" and hides a client bug.
+	{path: "/api/lite/sessions", methods: []string{http.MethodPost, http.MethodGet, http.MethodHead}},
+	{path: "/api/lite/sessions/{rest...}", methods: []string{http.MethodPost, http.MethodGet, http.MethodHead}},
 	{path: "/api/sessions/console", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/console/sandboxes", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/console/users", methods: []string{http.MethodGet}},
@@ -905,6 +915,10 @@ func Run(args []string) error {
 	stateOptions.MaxRetries = -1
 	stateRedis := redis.NewClient(&stateOptions)
 	defer stateRedis.Close()
+	// The lite router queues runs itself, so the queue has to exist before the
+	// route table is assembled rather than alongside the runner wiring below.
+	liteQueue := runner.NewRedisClient(*redisOptions)
+	defer liteQueue.Client.Close()
 	login := &oauthLogin{config: oauthConfig, chain: chain, redis: stateRedis}
 	if !oauthConfig.OAuth.Mock {
 		login.oidc = bladeauth.NewOIDCClient(oauthConfig.OAuth)
@@ -1182,6 +1196,11 @@ func Run(args []string) error {
 		bssLifecycle = bsspb.NewLifecycleServiceClient(connection)
 	}
 	workspaceOptions.DaemonSession = func(ctx context.Context, id, ownerID string) (DaemonFileDelegate, bool, error) {
+		if sessionReader != nil {
+			if s, err := sessionReader.Get(ctx, id); err == nil && s.RuntimeKind == liteRuntimeKind {
+				return nil, false, nil
+			}
+		}
 		if bssClient != nil || sandboxcluster.Enabled() {
 			sandboxUserID, identityErr := resolveBSSSandboxUserID(ctx, database, driver == sessions.PostgreSQL, ownerID)
 			if identityErr != nil {
@@ -1343,6 +1362,7 @@ func Run(args []string) error {
 		postgres: driver == sessions.PostgreSQL,
 		redis:    runnerQueue,
 	}
+	liteHandler := newLiteHandler(database, driver == sessions.PostgreSQL, configuration.Workspace, liteQueue, sessionHandler.authenticate, "http://127.0.0.1:"+pythonPort, serviceKey)
 	activeRoutes := cloneRoutes(routes)
 	bindUnitRoutes(activeRoutes, unitHTTP)
 	frontendHandler := NewFrontendHandler(configuration.FrontendDist)
@@ -1499,6 +1519,8 @@ func Run(args []string) error {
 			activeRoutes[i].handler = preferenceHandlers.PersistentDefaultHandler()
 		case envBucketsPath:
 			activeRoutes[i].handler = envHandlers.ListHandler()
+		case "/api/lite/sessions", "/api/lite/sessions/{rest...}":
+			activeRoutes[i].handler = liteHandler
 		case envBucketPath:
 			activeRoutes[i].handler = envHandlers.BucketHandler()
 		case "/openapi.json":

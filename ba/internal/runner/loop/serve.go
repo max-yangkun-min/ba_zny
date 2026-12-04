@@ -138,6 +138,34 @@ func (e *Engine) Serve(ctx context.Context) error {
 			}()
 		}
 	}
+	// Stale runs are reclaimed on their own loop.
+	//
+	// This used to sit inside the claim loop's select with a default branch, so
+	// it ran only when a tick happened to be ready at the moment the loop came
+	// around. The claim loop blocks for one second per pass, so most passes took
+	// the default and skipped reclamation entirely; a run whose owner stopped
+	// heartbeating could then stay pending indefinitely, and no other instance
+	// had a way to take it.
+	var reclaiming sync.WaitGroup
+	reclaiming.Add(1)
+	go func() {
+		defer reclaiming.Done()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-reclaim.C:
+				stale, err := e.Redis.ClaimStale(ctx, e.RunnerID, 30*time.Second, 10)
+				if err != nil {
+					if ctx.Err() == nil {
+						logger.Error("reclaim failed", "error_type", fmt.Sprintf("%T", err))
+					}
+					continue
+				}
+				start(stale)
+			}
+		}
+	}()
 	for ctx.Err() == nil {
 		claims, err := e.Redis.ClaimNew(ctx, e.RunnerID, 10)
 		if err != nil {
@@ -159,21 +187,16 @@ func (e *Engine) Serve(ctx context.Context) error {
 			break
 		}
 		start(claims)
-		select {
-		case <-reclaim.C:
-			stale, err := e.Redis.ClaimStale(ctx, e.RunnerID, 30*time.Second, 10)
-			if err != nil {
-				logger.Error("reclaim failed", "error_type", fmt.Sprintf("%T", err))
-			} else {
-				start(stale)
-			}
-		default:
-		}
 	}
 	e.BeginDrain()
 	runs.Wait()
 	stopLife()
 	<-heartbeatDone
+	// The reclaim loop stops on the same context the claim loop does, but a
+	// reclaimed run may already be starting, so wait before unregistering: an
+	// unregistered runner's pending entries become claimable by others, and this
+	// instance must not still be starting one.
+	reclaiming.Wait()
 	_ = e.Redis.UnregisterRunner(context.Background(), e.RunnerID)
 	return nil
 }
@@ -217,7 +240,10 @@ func logRunFailure(logger *slog.Logger, sessionID, runID string, err error) {
 }
 
 func logRunError(logger *slog.Logger, sessionID, runID string, err error, category, message string, extra ...any) {
-	fields := []any{"session_id", sessionID, "run_id", runID, "error_type", fmt.Sprintf("%T", err)}
+	// The type alone is not enough to act on: a PermanentError wraps the real
+	// reason, and without it preparation failures only ever show up as
+	// "invalid_request" in history with nothing explaining why.
+	fields := []any{"session_id", sessionID, "run_id", runID, "error_type", fmt.Sprintf("%T", err), "error", err.Error()}
 	if category != "" {
 		fields = append(fields, "error_category", category)
 	}

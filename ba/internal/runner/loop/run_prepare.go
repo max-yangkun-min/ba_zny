@@ -158,6 +158,11 @@ func (r *runState) prepareSpec() (bool, error) {
 		r.spec.BgHostRoot, r.spec.BgContainerRoot = fresh.BgHostRoot, fresh.BgContainerRoot
 		r.spec.BgWrapperPath = fresh.BgWrapperPath
 		r.spec.SandboxServiceSpec = fresh.SandboxServiceSpec
+		// The file service binding travels with the spec for the same reason the
+		// sandbox binding does: a resumed run must keep the environment it
+		// started in, and dropping it would send a lite session looking for a
+		// container that was never created.
+		r.spec.FileServiceSpec = fresh.FileServiceSpec
 		if _, ok := e.Server.(modelSource); ok {
 			r.spec.Model, r.spec.Provider = fresh.Model, fresh.Provider
 		}

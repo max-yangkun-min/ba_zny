@@ -45,7 +45,7 @@ async def submit_waited_run(
     """
     if not owner:
         raise ValueError("business record owner is required")
-    ticket, payload = await prepare_run_delivery(
+    ticket, payload, stream = await prepare_run_delivery(
         engine, transport, session_id=session_id, user_id=user_id, input=input,
         runtime_env=runtime_env, run_id=run_id, registry_token=registry_token,
         expected_admission_log_seq=expected_admission_log_seq,
@@ -70,7 +70,7 @@ async def submit_waited_run(
     try:
         if delivery_started is not None:
             delivery_started(ticket)
-        return await deliver_run(transport, ticket, payload)
+        return await deliver_run(transport, ticket, payload, stream=stream)
     except RunDeliveryRejected:
         if created and not_delivered is not None:
             not_delivered(ticket)

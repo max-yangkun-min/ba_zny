@@ -7,6 +7,8 @@ import { useHomeCaseDraft } from "./use-case-draft"
 import { QuickScenarioCards } from "./QuickScenarioCards"
 
 interface HomeContentProps {
+  /** 品牌标记，例如轻量入口的运行时标识。 */
+  brandBadge?: string
   onSendMessage: (
     text: string,
     attachments: HomeAttachment[],
@@ -20,7 +22,7 @@ interface HomeContentProps {
   ) => Promise<CreateSessionOutcome | undefined> | undefined
 }
 
-export function HomeContent({ onSendMessage }: HomeContentProps) {
+export function HomeContent({ onSendMessage, brandBadge }: HomeContentProps) {
   const [suggestionDraft, setSuggestionDraft] = useState<HomeSuggestionDraft | null>(null)
   const [draft, setDraft] = useState("")
   const [isAppDevMode, setIsAppDevMode] = useState(false)
@@ -33,7 +35,7 @@ export function HomeContent({ onSendMessage }: HomeContentProps) {
 
   return (
     <div className="my-auto flex w-full max-w-[810px] flex-col gap-7">
-      <GreetingHeader />
+      <GreetingHeader badge={brandBadge} />
       <HomeInput
         value={draft}
         suggestionDraft={suggestionDraft}

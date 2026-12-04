@@ -210,6 +210,10 @@ class CreateSessionRequest(BaseModel):
     enabled_plugin_ids: list[str] = Field(default_factory=list)
     disabled_plugin_ids: list[str] = Field(default_factory=list)
     excluded_computers: list[str] = Field(default_factory=list)
+    # Which runtime the session runs in. "sandbox" is a container with command
+    # execution; "lite" has files only. The default keeps every existing caller
+    # on the sandbox runtime.
+    runtime_kind: Literal["sandbox", "lite"] = "sandbox"
 
     @model_validator(mode="before")
     @classmethod
@@ -822,6 +826,7 @@ def _base_create_kwargs(body: CreateSessionRequest, user_id: str, model: Any) ->
         "compaction_ratio": body.compaction_ratio,
         "compaction_preference": body.compaction_preference,
         "chat_group_id": body.chat_group_id,
+        "runtime_kind": body.runtime_kind,
     }
 
 

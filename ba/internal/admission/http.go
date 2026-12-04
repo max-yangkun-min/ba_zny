@@ -20,7 +20,7 @@ const BusyDetail = "request capacity is busy; retry later"
 
 const (
 	ordinaryTotal  = 128
-	ordinaryUser   = 20
+	ordinaryUser   = 256
 	controlTotal   = 8
 	controlUser    = 2
 	transportTotal = 64

@@ -97,6 +97,7 @@ _SELECT_COLUMNS = (
     SessionRow.subagent_create_request_id,
     SessionRow.subagent_isolation,
     SessionRow.subagent_readonly,
+    SessionRow.runtime_kind,
 )
 
 _SEQUENCE_BLOCK_SIZE = 512
@@ -158,6 +159,7 @@ class SessionIndex:
         subagent_create_request_id: str | None = None,
         subagent_isolation: str | None = None,
         subagent_readonly: bool = False,
+        runtime_kind: str = "sandbox",
     ) -> SessionInfo:
         now = _now()
         now_str = now.isoformat()
@@ -239,6 +241,7 @@ class SessionIndex:
                     subagent_create_request_id=subagent_create_request_id,
                     subagent_isolation=subagent_isolation,
                     subagent_readonly=subagent_readonly,
+                    runtime_kind=runtime_kind,
                     plugin_selection=json.dumps(enabled_plugin_ids, ensure_ascii=False),
                 )
             )
@@ -278,6 +281,7 @@ class SessionIndex:
             subagent_create_request_id=subagent_create_request_id,
             subagent_isolation=subagent_isolation,
             subagent_readonly=subagent_readonly,
+            runtime_kind=runtime_kind,
         )
         return info
 

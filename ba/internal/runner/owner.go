@@ -606,7 +606,7 @@ func (h *RunHandle) finishLeaseLost(ctx context.Context, requirePending bool) er
 			return nil
 		}
 		pending, err := h.lease.Redis.Client.XPendingExt(ctx, &redis.XPendingExtArgs{
-			Stream: pendingRuns, Group: runnerGroup, Start: h.claimID, End: h.claimID,
+			Stream: h.lease.Redis.pendingRuns(), Group: runnerGroup, Start: h.claimID, End: h.claimID,
 			Count: 1, Consumer: h.lease.RunnerID,
 		}).Result()
 		if err != nil || len(pending) == 0 {
@@ -631,7 +631,7 @@ func (h *RunHandle) finishLeaseLost(ctx context.Context, requirePending bool) er
 		if err := h.lease.Redis.touchBeforeAck(ctx, h.lease.SessionID); err != nil {
 			return err
 		}
-		err = ackPendingForConsumer.Run(ctx, h.lease.Redis.Client, []string{pendingRuns}, runnerGroup, h.claimID, h.lease.RunnerID).Err()
+		err = ackPendingForConsumer.Run(ctx, h.lease.Redis.Client, []string{h.lease.Redis.pendingRuns()}, runnerGroup, h.claimID, h.lease.RunnerID).Err()
 		if err == nil {
 			h.claimID = ""
 		}

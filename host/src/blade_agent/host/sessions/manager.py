@@ -913,6 +913,7 @@ class SessionManager:
         subagent_create_request_id: str | None = None,
         subagent_isolation: str | None = None,
         subagent_readonly: bool = False,
+        runtime_kind: str = "sandbox",
     ) -> tuple[SessionInfo, JsonlHistoryStore]:
         self.user_workspace(session_id).mkdir(parents=True, exist_ok=True)
         self.blade_meta_dir(session_id).mkdir(parents=True, exist_ok=True)
@@ -949,6 +950,7 @@ class SessionManager:
             subagent_create_request_id=subagent_create_request_id,
             subagent_isolation=subagent_isolation,
             subagent_readonly=subagent_readonly,
+            runtime_kind=runtime_kind,
         )
         self.heal_session_layout(session_id)
         if materialize_workspace:

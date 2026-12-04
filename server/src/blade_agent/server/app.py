@@ -7,6 +7,7 @@ from blade_agent.host.asyncio_windows import configure_windows_subprocess_asynci
 configure_windows_subprocess_asyncio()
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
 import time
@@ -97,6 +98,7 @@ from .routes import (
     health,
     internal_runner,
     internal_examples,
+    lite_runner,
     market_publish,
     memories,
     observability,
@@ -580,6 +582,23 @@ def create_app(
 
     @asynccontextmanager
     async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # Every blocking read on a request path is wrapped in asyncio.to_thread,
+        # and the default executor only has min(32, cpu+4) threads — 28 on a
+        # 24-core host. With 8 uvicorn workers and 256 concurrent runs, the
+        # /internal/lite/context calls alone queue on those 28 slots: the worker
+        # spent no measurable CPU while each call took 1.6s, which is a queue,
+        # not work. Size the pool from the worker count instead, so a worker's
+        # blocking reads are bounded by real concurrency rather than by the
+        # CPython default tuned for scraper scripts.
+        _executor_workers = int(os.environ.get("BLADE_SERVER_IO_THREADS", "0") or 0)
+        if _executor_workers <= 0:
+            _executor_workers = min(256, max(32, (os.cpu_count() or 4) * 8))
+        asyncio.get_running_loop().set_default_executor(
+            ThreadPoolExecutor(
+                max_workers=_executor_workers, thread_name_prefix="ba-io"
+            )
+        )
+        logger.info("io thread pool sized at %d threads", _executor_workers)
         await sio.start()
         lifespan_start = time.perf_counter()
         lifespan_last_stage = lifespan_start
@@ -955,6 +974,7 @@ def create_app(
     from .routes import internal_sandbox_ports
 
     app.include_router(internal_sandbox_ports.router)
+    app.include_router(lite_runner.router)
     from .runner_input import router as runner_input_router
     app.include_router(runner_input_router)
     app.include_router(internal_examples.router)

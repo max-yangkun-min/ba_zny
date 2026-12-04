@@ -45,6 +45,7 @@ import {
   historyPageRoute,
   knowledgeBasesPageRoute,
   knowledgeBaseDetailPageRoute,
+  liteChatPageRoute,
   llmObservationPageRoute,
   memoriesPageRoute,
   openSolutionRoute,
@@ -95,6 +96,7 @@ const LEGACY_PROJECT_TAB_PATHS: Record<string, string> = {
 const SHELL_PAGE_ROUTES = [
   planDevPageRoute,
   chatDevPageRoute,
+  liteChatPageRoute,
   projectEliteDesignStudioPageRoute,
   eliteDesignStudioPageRoute,
   solutionEliteDesignStudioPageRoute,
@@ -158,7 +160,7 @@ export function App() {
   const user = useAuthStore((s) => s.user)
 
   const gateMainRoutes = Boolean(user) && !isEmbed
-  const styleEnabled = gateMainRoutes && !/^\/(share|anonymous|debug|admin|studio|projects|p|elite-design|plan-dev|chat-dev)(\/|$)/.test(pathname)
+  const styleEnabled = gateMainRoutes && !/^\/(share|anonymous|debug|admin|studio|projects|p|elite-design|plan-dev|chat-dev|lite-chat)(\/|$)/.test(pathname)
   const routeLoaders = gateMainRoutes ? PAGE_ROUTES : [anonymousSessionPageRoute, ...SHELL_PAGE_ROUTES]
 
   usePageViewTracking()

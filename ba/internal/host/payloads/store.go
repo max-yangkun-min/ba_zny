@@ -355,6 +355,13 @@ func (s *Store) writeObservation(o Observation) error {
 	var oldID string
 	var saved bool
 	err := s.transaction(s.ctx, o.SessionID, func(q queryer) error {
+		if s.Postgres {
+			// Payload and call metrics are observability records; avoid blocking on
+			// synchronous WAL fsync under high concurrency.
+			if _, err := q.ExecContext(s.ctx, "SET LOCAL synchronous_commit = off"); err != nil {
+				return err
+			}
+		}
 		var owner string
 		err := q.QueryRowContext(s.ctx, s.query("SELECT user_id FROM sessions WHERE id=?"), o.SessionID).Scan(&owner)
 		if errors.Is(err, sql.ErrNoRows) {

@@ -31167,6 +31167,15 @@
      ],
      "title": "Parent Session Id"
     },
+    "runtime_kind": {
+     "default": "sandbox",
+     "enum": [
+      "sandbox",
+      "lite"
+     ],
+     "title": "Runtime Kind",
+     "type": "string"
+    },
     "session_solution_asset_id": {
      "anyOf": [
       {

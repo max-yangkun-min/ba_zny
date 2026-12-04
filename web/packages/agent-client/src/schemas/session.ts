@@ -106,6 +106,9 @@ export const SessionInfo = type({
   "sandbox_version?": "string | null",
   "pack?": "string",
   "chat_group_id?": "string | null",
+  // Which runtime the session runs in. Absent on deployments that predate it,
+  // which is the same meaning as "sandbox".
+  "runtime_kind?": "'sandbox' | 'lite'",
   "match?": "unknown",
 })
 export type SessionInfo = Omit<
@@ -117,6 +120,7 @@ export type SessionInfo = Omit<
   is_persistent?: boolean
   is_headless?: boolean
   viewer_role?: "owner" | "viewer"
+  runtime_kind?: "sandbox" | "lite"
   model?: string | null
   enable_thinking?: boolean | null
   solution_id?: string | null

@@ -54,6 +54,11 @@ func TestListSearchPythonFixture(t *testing.T) {
 					if col == "subagent_readonly" && values[i] == nil {
 						values[i] = false
 					}
+					// The column is NOT NULL, and a fixture row describes a
+					// sandbox session unless it says otherwise.
+					if col == "runtime_kind" && values[i] == nil {
+						values[i] = RuntimeSandbox
+					}
 				}
 				if _, err := db.Exec("INSERT INTO sessions("+sessionColumns+") VALUES("+strings.Join(holders, ",")+")", values...); err != nil {
 					t.Fatal(err)
