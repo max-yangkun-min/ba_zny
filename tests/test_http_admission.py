@@ -5,7 +5,7 @@ import asyncio
 import httpx
 import pytest
 from fastapi import Depends, FastAPI
-from starlette.responses import JSONResponse, StreamingResponse
+from starlette.responses import StreamingResponse
 
 from blade_agent.server import app as app_module, api_key_middleware, auth_setup, deps
 from blade_agent.server.auth import UserDB
@@ -28,7 +28,6 @@ def build_app(tmp_path, monkeypatch):
             "ordinary": Limits(3, 1),
             "control": Limits(1, 1),
             "auth": Limits(1, None),
-            "transport": Limits(1, None),
         }
     )
     monkeypatch.setattr(app_module, "HTTPBudgets", lambda: pools)
@@ -180,47 +179,6 @@ async def test_streaming_body_holds_user_slot_until_completion(
         finally:
             finish_body.set()
             await asyncio.gather(first, return_exceptions=True)
-
-
-@pytest.mark.asyncio
-async def test_socketio_http_is_bounded_but_real_websocket_is_not_http_in_flight():
-    started, release = asyncio.Event(), asyncio.Event()
-    websocket_calls = 0
-
-    async def downstream(scope, receive, send):
-        nonlocal websocket_calls
-        if scope["type"] == "websocket":
-            websocket_calls += 1
-            return
-        started.set()
-        await release.wait()
-        await JSONResponse({"ok": True})(scope, receive, send)
-
-    pools = HTTPBudgets({"transport": Limits(1, None)})
-    app = HTTPAdmission(
-        downstream,
-        budgets=pools,
-        rejection_app=overload_response(),
-        socketio_only=True,
-    )
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    ) as client:
-        first = asyncio.create_task(client.get("/socket.io/?transport=polling"))
-        try:
-            await asyncio.wait_for(started.wait(), 2)
-            assert (
-                await client.get(
-                    "/socket.io/?transport=polling", headers={"Upgrade": "websocket"}
-                )
-            ).status_code == 429
-            await app({"type": "websocket", "path": "/socket.io/"}, None, None)
-            assert websocket_calls == 1
-            assert pools.active == {"transport": 1}
-        finally:
-            release.set()
-            await first
-        assert pools.active == {"transport": 0}
 
 
 @pytest.mark.asyncio

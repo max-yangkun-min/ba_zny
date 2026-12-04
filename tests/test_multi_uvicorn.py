@@ -38,7 +38,6 @@ def test_limits_are_unchanged_for_a_single_worker(monkeypatch: pytest.MonkeyPatc
         "ordinary": Limits(512, 32),
         "control": Limits(8, 2),
         "auth": Limits(20, None),
-        "transport": Limits(64, None),
         "finalization": Limits(4, None),
     }
     assert HTTPBudgets().limits["ordinary"] == Limits(512, 32)
@@ -50,7 +49,6 @@ def test_pool_totals_are_divided_across_workers(monkeypatch: pytest.MonkeyPatch)
     limits = scaled_limits()
     assert limits["ordinary"].total == 128
     assert limits["auth"].total == 5
-    assert limits["transport"].total == 16
     assert limits["control"].total == 8
 
 
@@ -67,7 +65,6 @@ def test_per_user_limits_survive_the_split(monkeypatch: pytest.MonkeyPatch) -> N
     assert limits["ordinary"].per_user == _DEFAULT_LIMITS["ordinary"].per_user == 32
     assert limits["control"].per_user == _DEFAULT_LIMITS["control"].per_user == 2
     assert limits["auth"].per_user is None
-    assert limits["transport"].per_user is None
 
 
 def test_pool_totals_never_scale_to_zero(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -87,17 +84,21 @@ def test_invalid_worker_count_falls_back_to_single(monkeypatch: pytest.MonkeyPat
 
 def test_admission_limits_env_overrides_pool_totals(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """部署可用 env 调池总量，不设即用默认值。"""
     monkeypatch.delenv("BLADE_AGENT_PYTHON_WORKERS", raising=False)
-    monkeypatch.setenv("BLADE_AGENT_HTTP_ADMISSION_LIMITS", "ordinary=1024,control=16")
+    monkeypatch.setenv(
+        "BLADE_AGENT_HTTP_ADMISSION_LIMITS", "ordinary=1024,control=16,transport=128"
+    )
 
     limits = scaled_limits()
 
     assert limits["ordinary"].total == 1024
     assert limits["control"].total == 16
     assert limits["auth"].total == 20
-    assert limits["transport"].total == 64
+    assert "transport" not in limits
+    assert not caplog.records
     assert limits["ordinary"].per_user == 32
     assert limits["control"].per_user == 2
 
@@ -109,14 +110,13 @@ def test_admission_limits_env_ignores_unusable_entries(
     monkeypatch.delenv("BLADE_AGENT_PYTHON_WORKERS", raising=False)
     monkeypatch.setenv(
         "BLADE_AGENT_HTTP_ADMISSION_LIMITS",
-        "ordinary=abc,control=0,nope=5,transport=-1",
+        "ordinary=abc,control=0,nope=5",
     )
 
     limits = scaled_limits()
 
     assert limits["ordinary"].total == 512
     assert limits["control"].total == 8
-    assert limits["transport"].total == 64
 
 
 @pytest.mark.parametrize(

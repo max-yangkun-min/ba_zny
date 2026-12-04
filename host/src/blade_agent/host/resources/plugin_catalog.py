@@ -203,9 +203,7 @@ class PluginCatalog:
         item = next((item for item in items if item.name == name), None)
         if item is None:
             raise PackageError("插件不在安装列表中")
-        package = await self._materialize(
-            self._store_for(user_id), item, token, asyncio.Semaphore(self._max_downloads)
-        )
+        package = await self._materialize(self._store_for(user_id), item, token)
         if self._publisher is not None:
             identity = "user:" + user_id
             await self._publisher.installed(identity, items)
@@ -272,7 +270,8 @@ class PluginCatalog:
             package = await asyncio.to_thread(store.cached, "plugins", item.name, item.digest)
             installing = package is None
             if installing:
-                package = await self._materialize(store, item, token, semaphore)
+                async with semaphore:
+                    package = await self._materialize(store, item, token)
             if self._publisher is not None:
                 try:
                     await self._publisher.package(identity, item.name, item.digest, package)
@@ -290,19 +289,17 @@ class PluginCatalog:
         store: ResourceStore,
         item: InstalledItem,
         token: str | None,
-        semaphore: asyncio.Semaphore,
     ) -> Path:
-        """Download (bounded) and cache one missing package, then return it."""
-        async with semaphore:
-            cached = await asyncio.to_thread(store.cached, "plugins", item.name, item.digest)
-            if cached is not None:
-                return cached
-            if not token:
-                raise HubError("请先登录插件商店")
-            raw = await self._client_factory(token).download("plugins", item.name)
-            return await asyncio.to_thread(
-                store.cache_put, "plugins", item.name, item.digest, raw
-            )
+        """Download and cache one missing package, then return it."""
+        cached = await asyncio.to_thread(store.cached, "plugins", item.name, item.digest)
+        if cached is not None:
+            return cached
+        if not token:
+            raise HubError("请先登录插件商店")
+        raw = await self._client_factory(token).download("plugins", item.name)
+        return await asyncio.to_thread(
+            store.cache_put, "plugins", item.name, item.digest, raw
+        )
 
     @staticmethod
     def _cached_package(store: ResourceStore, name: str) -> Path | None:

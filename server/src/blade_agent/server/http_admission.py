@@ -32,7 +32,6 @@ _DEFAULT_LIMITS = {
     "ordinary": Limits(512, 32),
     "control": Limits(8, 2),
     "auth": Limits(20, None),
-    "transport": Limits(64, None),
     # Model-backed finalization can outlive its caller. Keep its bounded
     # backlog from consuming the pool used by sessions, files and browsers.
     "finalization": Limits(4, None),
@@ -50,6 +49,8 @@ def _env_limit_overrides() -> dict[str, int]:
     for item in raw.split(","):
         name, _, value = item.partition("=")
         name = name.strip()
+        if name == "transport":  # Used by the Go gateway.
+            continue
         if name not in _DEFAULT_LIMITS:
             logger.warning("ignoring unknown admission pool %r", name)
             continue
@@ -157,10 +158,6 @@ def overload_response() -> JSONResponse:
     return JSONResponse({"detail": _DETAIL}, status_code=429, headers=_HEADERS)
 
 
-def _is_socketio_path(path: str) -> bool:
-    return path == "/socket.io" or path.startswith("/socket.io/")
-
-
 def is_metrics_scrape(scope: Scope) -> bool:
     return scope.get("path") == "/metrics" and scope.get("method") in {"GET", "HEAD"}
 
@@ -169,6 +166,8 @@ def request_class(scope: Scope) -> str | None:
     if is_metrics_scrape(scope):
         return None
     path = scope.get("path", "").rstrip("/")
+    if path == "/socket.io" or path.startswith("/socket.io/"):
+        return None
     method = scope.get("method", "")
     if method == "OPTIONS":
         return "control"
@@ -178,8 +177,6 @@ def request_class(scope: Scope) -> str | None:
         return None
     if path == PLATFORM_CONFIG_RELOAD_PATH:
         return None
-    if _is_socketio_path(path):
-        return "transport"
     if path == "/api/auth" or path.startswith("/api/auth/"):
         return "auth"
     if (method == "GET" and path == "/api/health") or path in {
@@ -413,12 +410,10 @@ class HTTPAdmission:
         *,
         budgets: HTTPBudgets,
         rejection_app: ASGIApp,
-        socketio_only: bool = False,
     ) -> None:
         self.app = app
         self.budgets = budgets
         self.rejection_app = rejection_app
-        self.socketio_only = socketio_only
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
@@ -428,12 +423,7 @@ class HTTPAdmission:
                 self.budgets.flush_rejections()
             return
         group = request_class(scope) if scope["type"] == "http" else None
-        # Socket.IO is dispatched outside FastAPI. Ownership follows its path,
-        # even when an OPTIONS request belongs to the control pool.
-        if (
-            group is None
-            or _is_socketio_path(scope.get("path", "")) != self.socketio_only
-        ):
+        if group is None:
             await self.app(scope, receive, send)
             return
         lease = self.budgets.begin(group, request_route_family(scope))

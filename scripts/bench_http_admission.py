@@ -82,9 +82,8 @@ async def sample(
         limits = {
             "ordinary": Limits(64, 20),
             "control": Limits(8, 2),
-            "transport": Limits(64, None),
         }
-        limits[group] = Limits(total, None if group == "transport" else per_user)
+        limits[group] = Limits(total, per_user)
         pools = HTTPBudgets(limits)
         app = FastAPI()
         release = asyncio.Event()
@@ -106,18 +105,10 @@ async def sample(
         ):
             return await work(request, user_id)
 
-        @app.get("/socket.io/")
-        async def polling(request: Request):
-            return await work(request, "transport")
-
         gate = HTTPAdmission(app, budgets=pools, rejection_app=overload_response())
-        gate = HTTPAdmission(
-            gate, budgets=pools, rejection_app=overload_response(), socketio_only=True
-        )
         method, path = {
             "ordinary": ("GET", "/api/work"),
             "control": ("POST", "/api/sessions/test/stop"),
-            "transport": ("GET", "/socket.io/"),
         }[group]
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=gate), base_url="http://test"
@@ -198,13 +189,6 @@ async def main() -> None:
         subjects = [f"operator-{user}" for user in range(4) for _ in range(2)]
         print(
             json.dumps(await sample(total, 2, subjects, "control-burst", "control")),
-            flush=True,
-        )
-    for total in (32, 64, 128):
-        print(
-            json.dumps(
-                await sample(total, 0, ["transport"] * 64, "polling-http", "transport")
-            ),
             flush=True,
         )
 

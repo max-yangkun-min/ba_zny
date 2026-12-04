@@ -881,6 +881,7 @@ def create_app(
     app.add_middleware(CORSMiddleware, **cors_options)
     http_budgets = HTTPBudgets()
     admission_rejection = CORSMiddleware(overload_response(), **cors_options)
+    # The Go gateway owns Socket.IO transport admission.
     app.add_middleware(
         HTTPAdmission, budgets=http_budgets, rejection_app=admission_rejection
     )
