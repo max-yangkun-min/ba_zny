@@ -216,10 +216,6 @@ func TestQueueReadAndEditThroughPublicSocketNeverCallRetiredOwner(t *testing.T) 
 	}
 	draft := snapshot.Items[1]
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/internal/socket/connect" {
-			json.NewEncoder(w).Encode(map[string]any{"generation": "test", "session": map[string]any{"user_id": "owner"}})
-			return
-		}
 		if r.URL.Path != "/api/internal/socket/call" && r.URL.Path != "/api/internal/socket/heartbeat" {
 			t.Errorf("queue event reached Python: %s", r.URL.Path)
 		}

@@ -158,10 +158,6 @@ func TestGoChatPreparationCanBeStoppedOnTheSamePublicSocket(t *testing.T) {
 	entered := make(chan struct{})
 	c.prepare = func(ctx context.Context, _, _ any) error { close(entered); <-ctx.Done(); return ctx.Err() }
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/internal/socket/connect" {
-			json.NewEncoder(w).Encode(map[string]any{"generation": "fixture", "session": map[string]any{"user_id": "u"}})
-			return
-		}
 		if r.URL.Path != "/api/internal/socket/call" && r.URL.Path != "/api/internal/socket/heartbeat" {
 			t.Errorf("Go chat reached Python: %s", r.URL.Path)
 		}

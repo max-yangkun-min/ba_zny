@@ -11,6 +11,7 @@ import sys
 import httpx
 import pytest
 import socketio
+from redis.asyncio import Redis
 
 from blade_agent.host.sessions import SessionManager
 from blade_agent.server.session_message_queue import SessionMessageQueueStore
@@ -45,7 +46,7 @@ async def test_old_session_survives_worker_topology_changes(tmp_path, replay_pub
     for listener in listeners:
         listener.close()
     workers = {}
-    go = wire = None
+    go = wire = redis = None
     async with httpx.AsyncClient(timeout=2) as http:
         async def wait_until(check):
             async with asyncio.timeout(30):
@@ -79,6 +80,8 @@ async def test_old_session_survives_worker_topology_changes(tmp_path, replay_pub
                 return ready.exists()
             await wait_until(ready_check)
             config = json.loads(ready.read_text())
+            redis_url = config["redis"]
+            redis = Redis.from_url(redis_url if "://" in redis_url else "redis://" + redis_url)
             for index in workers:
                 await wait_until(lambda i=index: attached(i))
             headers = {"Authorization": "Bearer " + service_auth._load_or_create_key().hex()}
@@ -104,8 +107,12 @@ async def test_old_session_survives_worker_topology_changes(tmp_path, replay_pub
                 wire = socketio.AsyncClient()
                 wire.on("turn:events", lambda data: events.extend(data.get("events", [])))
                 await wire.connect(config["socket"], transports=["polling"])
+                sid = wire.get_sid("/")
+                assert await redis.exists(f"blade:socket:sid:{sid}") == 1
+                assert await redis.exists(f"blade:socket:workers:{sid}") == 0
                 result = await wire.call("session:subscribe", {"session_id": "oldsession"}, timeout=5)
                 assert result.get("ok") is not False, result
+                assert await redis.scard(f"blade:socket:workers:{sid}") == 1
             requests = []
             async def send(stage, transition=None, active_transition=None):
                 await connect()
@@ -185,6 +192,8 @@ async def test_old_session_survives_worker_topology_changes(tmp_path, replay_pub
                 await http.post(config["socket"] + "/fixture/release")
             if wire is not None:
                 await wire.disconnect()
+            if redis is not None:
+                await redis.aclose()
             for index in tuple(workers):
                 await stop(index)
             if go is not None:

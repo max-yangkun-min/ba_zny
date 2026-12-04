@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
+	"sync"
+	"time"
+
 	"github.com/redis/go-redis/v9"
 	"github.com/zishang520/socket.io/servers/socket/v3"
-	"log"
-	"time"
 )
 
 var snapshot = redis.NewScript(`return {redis.call('XRANGE', KEYS[1], '(' .. ARGV[1], '+', 'COUNT', 256), redis.call('GET', KEYS[2]) or '0-0'}`)
@@ -186,7 +188,7 @@ func (g *Gateway) deliver(r record) {
 	localRooms := make(map[string]roomAccess)
 	g.mu.RLock()
 	for sid, p := range g.peers {
-		if skip[sid] {
+		if skip[sid] || !p.receivesRelay() {
 			continue
 		}
 		c := candidate{peer: p, direct: r.To == nil || to[sid]}
@@ -222,7 +224,7 @@ func (g *Gateway) deliver(r record) {
 			}
 			match = match || access.members == nil || access.members[p.user]
 		}
-		if !match {
+		if !match || !p.receivesRelay() {
 			continue
 		}
 		send := append([]any(nil), args...)
@@ -290,8 +292,8 @@ func (g *Gateway) control(r record) {
 		members := []map[string]string{}
 		g.mu.RLock()
 		for sid, p := range g.peers {
-			if p.hasRoom(r.Room) {
-				members = append(members, map[string]string{"sid": sid, "user_id": p.user, "worker": p.worker})
+			if p.receivesRelay() && p.hasRoom(r.Room) {
+				members = append(members, map[string]string{"sid": sid, "user_id": p.user, "worker": p.pythonWorker()})
 			}
 		}
 		g.mu.RUnlock()
@@ -366,6 +368,23 @@ func (g *Gateway) replyControl(r record, ok bool, data any) {
 		_, _ = pipe.Exec(ctx)
 	}
 }
+
+// Existing leases are extended in place. A snapshot taken before detach must
+// never recreate a sid or extend another owner's lease.
+const renewLease = `
+if redis.call("GET", KEYS[1]) ~= ARGV[1] then
+    return 0
+end
+redis.call("EXPIRE", KEYS[1], ARGV[2])
+if ARGV[3] ~= "" then
+    if redis.call("SISMEMBER", KEYS[2], ARGV[3]) == 0 then
+        return -1
+    end
+    redis.call("EXPIRE", KEYS[2], ARGV[2])
+end
+return 1
+`
+
 func (g *Gateway) heartbeat() {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
@@ -374,72 +393,73 @@ func (g *Gateway) heartbeat() {
 		case <-g.ctx.Done():
 			return
 		case <-ticker.C:
+			g.renewPeers()
 		}
-		ctx, cancel := context.WithTimeout(g.ctx, 4*time.Second)
-		_ = g.redis.Set(ctx, prefix+"instance:"+g.instance, "1", lease).Err()
-		g.mu.RLock()
-		peers := make(map[string]*peer, len(g.peers))
-		for sid, p := range g.peers {
-			peers[sid] = p
-		}
-		g.mu.RUnlock()
-		byWorker := map[string][]string{}
-		for sid, p := range peers {
-			if p.generation.Load() == nil {
-				continue
-			}
+	}
+}
 
-			if exists, err := g.redis.Exists(ctx, prefix+"sid:"+sid).Result(); err == nil && exists == 0 {
-				p.close()
-				continue
-			}
-			if err := g.register(ctx, sid, p); err != nil {
-				continue
-			}
-			workers, err := g.redis.SMembers(ctx, prefix+"workers:"+sid).Result()
-			if err != nil {
-				continue
-			}
-			if len(workers) == 0 {
-				p.close()
-				continue
-			}
-			_ = g.redis.Expire(ctx, prefix+"workers:"+sid, lease).Err()
-			for _, worker := range workers {
-				byWorker[worker] = append(byWorker[worker], sid)
-			}
+func (g *Gateway) renewPeers() {
+	type renewal struct {
+		peer    *peer
+		binding *pythonBinding
+		result  *redis.Cmd
+	}
+	ctx, cancel := context.WithTimeout(g.ctx, 4*time.Second)
+	pipe := g.redis.Pipeline()
+	pipe.Set(ctx, prefix+"instance:"+g.instance, "1", lease)
+	g.mu.RLock()
+	peers := make(map[string]renewal, len(g.peers))
+	for sid, p := range g.peers {
+		binding := p.python.Load()
+		worker := ""
+		if binding != nil && binding.generation != "" {
+			worker = binding.worker
 		}
-		cancel()
-		for worker, sids := range byWorker {
-			ctx, cancel := context.WithTimeout(g.ctx, 2*time.Second)
+		result := pipe.Eval(ctx, renewLease, []string{prefix + "sid:" + sid, prefix + "workers:" + sid}, p.leaseValue, int(lease.Seconds()), worker)
+		peers[sid] = renewal{p, binding, result}
+	}
+	g.mu.RUnlock()
+	_, _ = pipe.Exec(ctx)
+	cancel()
+
+	byWorker := map[string][]string{}
+	for sid, entry := range peers {
+		status, err := entry.result.Int()
+		if err != nil {
+			continue
+		}
+		if status <= 0 {
+			entry.peer.close()
+			continue
+		}
+		if entry.binding != nil && entry.binding.generation != "" {
+			byWorker[entry.binding.worker] = append(byWorker[entry.binding.worker], sid)
+		}
+	}
+	ctx, cancel = context.WithTimeout(g.ctx, 2*time.Second)
+	defer cancel()
+	var checks sync.WaitGroup
+	for worker, sids := range byWorker {
+		checks.Go(func() {
 			var response struct {
 				Generation string   `json:"generation"`
 				Missing    []string `json:"missing"`
 			}
 			err := g.call(ctx, worker, "heartbeat", map[string]any{"sids": sids}, &response)
-			cancel()
-			if err != nil {
-				if workerDialFailed(err) {
-					for _, sid := range sids {
-						if p := peers[sid]; p != nil {
-							p.close()
-						}
-					}
-				}
-				continue
+			if err != nil && !workerDialFailed(err) {
+				return
+			}
+			missing := make(map[string]bool, len(response.Missing))
+			for _, sid := range response.Missing {
+				missing[sid] = true
 			}
 			for _, sid := range sids {
-				if p := peers[sid]; p != nil {
-					if generation := p.generation.Load(); p.worker == worker && generation != nil && generation != response.Generation {
-						p.close()
-					}
+				entry := peers[sid]
+				if err != nil || missing[sid] || entry.binding.generation != response.Generation {
+					entry.peer.close()
 				}
 			}
-			for _, sid := range response.Missing {
-				if p := peers[sid]; p != nil {
-					p.close()
-				}
-			}
-		}
+		})
 	}
+	checks.Wait()
 }

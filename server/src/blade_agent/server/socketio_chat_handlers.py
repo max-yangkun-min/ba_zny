@@ -28,6 +28,7 @@ from blade_agent.server.bridge import (
 from blade_agent.server.deps import (
     get_engine,
     get_runner_adapter,
+    resolve_interactive_registry_pat,
     get_runtime_env_store,
     get_runner_redis,
     get_session_message_queue,
@@ -776,15 +777,17 @@ def register_chat_send_handler(sio: BusinessSocket):
                     ) * 1000.0
 
 
-                socket_session = await sio.get_session(sid) if sid is not None else {}
+                socket_session = (await sio.get_session(sid) or {}) if sid is not None else {}
 
                 chat_kwargs = {
                     "askuser_answer": askuser_answer if has_resume_payload else None,
                     "event_handler": None,
                     "model_override": model_override,
-                    "registry_token": socket_session.get("registry_token")
-                    if socket_session
-                    else None,
+                    "registry_token": await resolve_interactive_registry_pat(
+                        socket_session.get("user_id"),
+                        socket_session.get("auth_token"),
+                        socket_session.get("registry_token"),
+                    ),
                     "headless": headless,
                     "output_schema": output_schema if isinstance(output_schema, dict) else None,
                 }

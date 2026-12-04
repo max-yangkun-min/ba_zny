@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -38,9 +39,7 @@ type Identity struct {
 	SocketID           string                      `json:"-"`
 	UserID             string                      `json:"user_id"`
 	Username           string                      `json:"username"`
-	Name               string                      `json:"name"`
 	Token              string                      `json:"token"`
-	RegistryToken      string                      `json:"-"`
 	AccessHost         json.RawMessage             `json:"-"`
 }
 type Authenticate func(context.Context, *http.Request) (Identity, error)
@@ -51,9 +50,14 @@ type peer struct {
 	login           *browserLogin
 	socket          *socket.Socket
 	transport       peerTransport
-	worker, user    string
+	user            string
 	identity        Identity
-	generation      atomic.Value
+	ctx             context.Context
+	cancel          context.CancelFunc
+	ready           atomic.Bool
+	leaseValue      string
+	bindSlot        chan struct{}
+	python          atomic.Pointer[pythonBinding]
 	deliveryPending sync.Map
 	runnerWrite     sync.Mutex
 	rawWarning      bool
@@ -102,19 +106,18 @@ func newSocketServer() *socket.Server {
 }
 
 func New(ctx context.Context, options *redis.Options, workers []string, key []byte, authenticate Authenticate, roomMembers RoomMembers) (*Gateway, error) {
-	if len(workers) == 0 {
-		return nil, errors.New("socket business workers missing")
-	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	id := make([]byte, 16)
 	if _, err := rand.Read(id); err != nil {
 		cancel()
 		return nil, err
 	}
+	leaseOptions := *options
+	leaseOptions.ContextTimeoutEnabled = true
 	readerOptions := *options
 	readerOptions.PoolSize = 1
 	readerOptions.MinIdleConns = 0
-	g := &Gateway{ctx: ctx, cancel: cancel, redis: redis.NewClient(options), reader: redis.NewClient(&readerOptions), http: &http.Client{Transport: &http.Transport{MaxIdleConns: 64, MaxIdleConnsPerHost: 16, IdleConnTimeout: 60 * time.Second}}, auth: authenticate, roomMembers: roomMembers, key: key, workers: workers, instance: hex.EncodeToString(id), peers: map[string]*peer{}, applications: map[*applicationConnection]bool{}, authSlots: make(chan struct{}, 64), jobs: make(chan struct{}, 128), controls: make(chan struct{}, 8), userJobs: map[string]int{}}
+	g := &Gateway{ctx: ctx, cancel: cancel, redis: redis.NewClient(&leaseOptions), reader: redis.NewClient(&readerOptions), http: &http.Client{Transport: &http.Transport{MaxIdleConns: 64, MaxIdleConnsPerHost: 16, IdleConnTimeout: 60 * time.Second}}, auth: authenticate, roomMembers: roomMembers, key: key, workers: workers, instance: hex.EncodeToString(id), peers: map[string]*peer{}, applications: map[*applicationConnection]bool{}, authSlots: make(chan struct{}, 64), jobs: make(chan struct{}, 128), controls: make(chan struct{}, 8), userJobs: map[string]int{}}
 	g.io = newSocketServer()
 	after, err := g.redis.Get(ctx, prefix+"tail").Result()
 	if err != nil && err != redis.Nil {
@@ -177,8 +180,8 @@ func (g *Gateway) call(ctx context.Context, worker, op string, body any, out any
 	return json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(out)
 }
 func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError)) {
-	fail := func(err error) {
-		log.Printf("socketio authenticate failed: %v", err)
+	started := time.Now()
+	fail := func(stage string, err error) {
 		code := "auth_busy"
 		status := 429
 		message := "服务正在恢复，请稍后重试。"
@@ -188,22 +191,18 @@ func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError
 			status = upstream.Status
 			message = "登录状态已失效，请重新登录。"
 		}
+		slog.Warn("socket_handshake_failed", "stage", stage, "status", status,
+			"kind", failureKind(err), "error_type", fmt.Sprintf("%T", err),
+			"elapsed_ms", time.Since(started).Milliseconds())
 		next(socket.NewExtendedError(message, map[string]any{"code": code, "status": status, "retry_after": 1}))
 	}
-	select {
-	case g.authSlots <- struct{}{}:
-		defer func() { <-g.authSlots }()
-	case <-time.After(20 * time.Second):
-		fail(errors.New("authentication busy"))
-		return
-	}
 	if g.stopping.Load() {
-		fail(errors.New("gateway stopping"))
+		fail("stopping", errors.New("gateway stopping"))
 		return
 	}
 	req := s.Request().Request()
 	if req == nil {
-		fail(errors.New("missing handshake"))
+		fail("handshake", errors.New("missing handshake"))
 		return
 	}
 	req = req.Clone(g.ctx)
@@ -215,11 +214,24 @@ func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError
 			req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(text))
 		}
 	}
+	wait := time.NewTimer(20 * time.Second)
+	select {
+	case g.authSlots <- struct{}{}:
+		wait.Stop()
+	case <-g.ctx.Done():
+		wait.Stop()
+		fail("stopping", g.ctx.Err())
+		return
+	case <-wait.C:
+		fail("slot_full", errors.New("authentication busy"))
+		return
+	}
 	ctx, cancel := context.WithTimeout(g.ctx, auth.AuthenticationBudget)
 	identity, err := g.auth(ctx, req)
+	<-g.authSlots
 	cancel()
 	if err != nil {
-		fail(err)
+		fail("auth", err)
 		return
 	}
 	sid := string(s.Id())
@@ -244,65 +256,72 @@ func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError
 	if identity.VerifyBrowserLogin != nil {
 		p.login = &browserLogin{verify: identity.VerifyBrowserLogin, next: time.Now().Add(time.Second)}
 	}
+	p.ctx, p.cancel = context.WithCancel(g.ctx)
+	onClose := func(args ...any) {
+		g.detachPeer(sid, p)
+		if !p.ready.Load() {
+			return
+		}
+		reason, description := "", any(nil)
+		if len(args) > 0 {
+			reason = fmt.Sprint(args[0])
+		}
+		if len(args) > 1 {
+			description = args[1]
+		}
+		logSocketClosed(sid, p, reason, description)
+	}
+	// The namespace can abort after middleware without emitting disconnect.
+	s.Conn().Once("close", onClose)
+	s.On("disconnect", func(...any) { g.detachPeer(sid, p) })
+	if s.Conn().ReadyState() != "open" {
+		p.cancel()
+	}
 	if err := g.attachPeer(req, identity, p, sid); err != nil {
-		fail(err)
+		s.Conn().RemoveListener("close", onClose)
+		fail("attach_peer", err)
 		return
 	}
 	s.SetData(p)
 	next(nil)
 }
+
 func (g *Gateway) attachPeer(req *http.Request, identity Identity, p *peer, sid string) error {
 	identity.SocketID = sid
-	firstWorker := int((g.nextWorker.Add(1) - 1) % uint64(len(g.workers)))
-	worker := g.workers[firstWorker]
-	p.worker = worker
+	identity.AccessHost = sessionAccessHost(req)
 	p.user = identity.UserID
 	p.identity = identity
-	g.mu.Lock()
-	g.peers[sid] = p
-	g.mu.Unlock()
-	cleanup := func() {
-		g.mu.Lock()
-		delete(g.peers, sid)
-		g.mu.Unlock()
-		g.redis.Del(context.Background(), prefix+"sid:"+sid, prefix+"workers:"+sid)
-	}
-	if err := g.register(g.ctx, sid, p); err != nil {
-		cleanup()
+	p.bindSlot = make(chan struct{}, 1)
+	record, _ := json.Marshal(map[string]string{"instance": g.instance, "user_id": p.user})
+	p.leaseValue = string(record)
+
+	if err := p.ctx.Err(); err != nil {
 		return err
 	}
-	body := map[string]any{"sid": sid, "event": "connect", "args": encode([]any{map[string]any{"blade_identity": map[string]any{"user_id": identity.UserID, "username": identity.Username, "name": identity.Name, "token": identity.Token}, "HTTP_HOST": req.Host, "HTTP_X_FORWARDED_HOST": req.Header.Get("X-Forwarded-Host"), "HTTP_X_FORWARDED_PROTO": req.Header.Get("X-Forwarded-Proto")}, nil})}
-	ctx, cancel := context.WithTimeout(g.ctx, 5*time.Second)
-	var result struct {
-		Generation string         `json:"generation"`
-		Session    map[string]any `json:"session"`
-	}
-	var err error
-	for offset := range g.workers {
-		worker = g.workers[(firstWorker+offset)%len(g.workers)]
-		p.worker = worker
-		err = g.call(ctx, worker, "connect", body, &result)
-		if err == nil || !workerDialFailed(err) {
-			break
-		}
-	}
+	// Teardown cancels the peer before taking g.mu. Keep the SET's own
+	// deadline so a close during SET is followed by DEL, in that order.
+	ctx, cancel := context.WithTimeout(g.ctx, 2*time.Second)
+	err := g.redis.Set(ctx, prefix+"sid:"+sid, p.leaseValue, lease).Err()
 	cancel()
+	g.mu.Lock()
+	if err == nil {
+		err = p.ctx.Err()
+	}
+	if err == nil && !g.stopping.Load() {
+		p.join("user:" + p.user)
+		g.peers[sid] = p
+		g.mu.Unlock()
+		return nil
+	}
+	g.mu.Unlock()
+	p.cancel()
+	g.releaseLease(sid)
 	if err != nil {
-		cleanup()
-		go g.disconnectBusiness(sid, worker)
 		return err
 	}
-	p.generation.Store(result.Generation)
-	p.identity.RegistryToken, _ = result.Session["registry_token"].(string)
-	if host := result.Session["access_host"]; host != nil {
-		p.identity.AccessHost, _ = json.Marshal(host)
-	}
-	return nil
+	return errors.New("gateway stopping")
 }
-func (g *Gateway) register(ctx context.Context, sid string, p *peer) error {
-	record, _ := json.Marshal(map[string]string{"instance": g.instance, "user_id": p.user, "worker": p.worker})
-	return g.redis.Set(ctx, prefix+"sid:"+sid, record, lease).Err()
-}
+
 func (g *Gateway) connection(a ...any) {
 	s := a[0].(*socket.Socket)
 	p := s.Data().(*peer)
@@ -320,20 +339,6 @@ func (g *Gateway) connection(a ...any) {
 			g.dispatch(p, sid, event, args, ack)
 		})
 	}
-	s.On("disconnect", func(...any) { g.detachPeer(sid, p) })
-	// Transport teardown carries the reason the client never reports back. The
-	// engine socket outlives the namespace socket, so the listener must read the
-	// shared counters instead of the namespace events.
-	s.Conn().On("close", func(args ...any) {
-		reason, description := "", any(nil)
-		if len(args) > 0 {
-			reason = fmt.Sprint(args[0])
-		}
-		if len(args) > 1 {
-			description = args[1]
-		}
-		logSocketClosed(sid, p, reason, description)
-	})
 	s.Conn().On("packetCreate", func(args ...any) {
 		if len(args) == 0 {
 			return
@@ -375,6 +380,8 @@ func (g *Gateway) connection(a ...any) {
 		}
 		p.counters.observeFlushed(total)
 	})
+	// The fork queues CONNECT before calling this listener.
+	p.ready.Store(true)
 }
 
 // frameSize includes the engine.io type byte so a logged size matches the
@@ -482,11 +489,9 @@ func (g *Gateway) dispatch(p *peer, sid, event string, args []any, ack socket.Ac
 		}
 	}
 	body := map[string]any{"sid": sid, "event": event, "args": encode(args), "request_id": fmt.Sprintf("%s-%d", g.instance, g.sequence.Add(1)), "budget": budget.Seconds()}
-	finish := func(op string, b any) {
+	finish := func(result wireValue, err error) {
 		defer cancel()
 		defer release()
-		var result wireValue
-		err := g.call(ctx, p.worker, op, b, &result)
 		if err != nil {
 			reply(nil, err)
 			return
@@ -506,32 +511,54 @@ func (g *Gateway) dispatch(p *peer, sid, event string, args []any, ack socket.Ac
 		reply(values, nil)
 	}
 	if event == "asr:audio" {
-		finish("call", body)
+		stage = "worker_call"
+		_, response, err := g.callBusiness(ctx, p, "call", body)
+		finish(response.Result, err)
 		return
 	}
 	stage = "worker_begin"
-	var accepted map[string]any
-	if err := g.call(ctx, p.worker, "begin", body, &accepted); err != nil {
-		cancel()
-		release()
-		reply(nil, err)
+	worker, _, err := g.callBusiness(ctx, p, "begin", body)
+	if err != nil {
+		finish(wireValue{}, err)
 		return
 	}
 	g.wg.Add(1)
-	go func() { defer g.wg.Done(); finish("result", map[string]any{"request_id": body["request_id"]}) }()
+	go func() {
+		defer g.wg.Done()
+		var result wireValue
+		err := g.call(ctx, worker, "result", map[string]any{"request_id": body["request_id"]}, &result)
+		finish(result, err)
+	}()
 }
+
 func (g *Gateway) detachPeer(sid string, p *peer) {
+	if p.cancel != nil {
+		p.cancel()
+	}
 	g.mu.Lock()
+	if g.peers[sid] != p {
+		g.mu.Unlock()
+		return
+	}
 	delete(g.peers, sid)
 	g.mu.Unlock()
 	if g.runner != nil {
 		g.runner.Unsubscribe(sid, "")
 	}
 	go func() {
-		g.redis.Del(context.Background(), prefix+"sid:"+sid, prefix+"workers:"+sid)
-		g.disconnectBusiness(sid, p.worker)
+		g.releaseLease(sid)
+		if binding := p.python.Load(); binding != nil {
+			g.disconnectBusiness(sid, binding.worker)
+		}
 	}()
 }
+
+func (g *Gateway) releaseLease(sid string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = g.redis.Del(ctx, prefix+"sid:"+sid, prefix+"workers:"+sid).Err()
+}
+
 func (g *Gateway) disconnectBusiness(sid, worker string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

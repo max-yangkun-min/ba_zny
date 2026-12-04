@@ -38,15 +38,13 @@ from blade_agent.server.agent_board_socket import register_agent_board_socket_ha
 from blade_agent.server.chat_room_socket import (
     register_chat_room_socket_handlers,
 )
-from blade_agent.server.api_keys import KEY_V3_PREFIX as API_KEY_V3_PREFIX
-from blade_agent.server._socketio_common import socket_trace, validate_socket_payload
+from blade_agent.server._socketio_common import validate_socket_payload
 from blade_agent.services.license_client import LicenseCheckFailed, get_license_client
 from blade_agent.server.bridge import (
     shared_viewer_room,
     shared_viewer_token_room,
     status_room,
     token_room,
-    user_room,
 )
 from blade_agent.server.gis_analysis import (
     gis_analysis_session_lock as _gis_analysis_session_lock,
@@ -61,14 +59,12 @@ from blade_agent.server.deps import (
     get_agent_board_store_optional,
     get_background_sessions,
     get_engine,
-    get_registry_pat_for_user,
     get_runner_adapter,
     get_session_access_host_store,
     get_session_message_queue,
     get_user_db,
 )
 from blade_agent.server.env_validation import coerce_runtime_env
-from blade_agent.server.session_access import extract_session_access_host
 from blade_agent.server.routes.sessions_helpers import (
     _is_session_project_member,
     ensure_session_user_home,
@@ -419,62 +415,7 @@ def register_handlers(sio: BusinessSocket) -> None:
             await workspace_watchers.unsubscribe(sid, session_id)
 
     @sio.event
-    async def connect(sid: str, environ: dict, auth: dict | None = None) -> bool | None:
-        """Authenticate on connect via shared auth token or auth cookie."""
-        started = time.monotonic()
-        identity = environ["blade_identity"]
-        token = identity["token"]
-        user_id = identity["user_id"]
-        username = identity["username"]
-        engine = get_engine()
-        engine.remember_git_user_name(user_id, identity.get("name"))
-        anonymous_id = anonymous_session_id(user_id)
-        registry_token = None if anonymous_id else await asyncio.to_thread(
-            get_registry_pat_for_user, user_id, bearer_token=token
-        )
-        if registry_token is None and token.startswith(API_KEY_V3_PREFIX):
-            registry_token = token
-        access_host = extract_session_access_host(environ)
-        await sio.save_session(
-            sid,
-            {
-                "user_id": user_id,
-                "username": username,
-                "registry_token": registry_token,
-                "access_host": access_host,
-                "auth_token": None if anonymous_id else token,
-                "connected_at_monotonic": started,
-            },
-        )
-        await sio.enter_room(sid, user_room(user_id))
-        log.info("authenticated user=%s sid=%s", username, sid)
-        socket_trace(
-            _SOCKET_TRACE_ENABLED,
-            "socket trace connect sid=%s user=%s auth_ms=%.3f",
-            sid,
-            username,
-            (time.monotonic() - started) * 1000.0,
-        )
-
-    @sio.event
     async def disconnect(sid: str) -> None:
-        socket_session = await sio.get_session(sid)
-        connected_at = (
-            socket_session.get("connected_at_monotonic")
-            if isinstance(socket_session, dict)
-            else None
-        )
-        lifetime_ms = (
-            (time.monotonic() - float(connected_at)) * 1000.0
-            if isinstance(connected_at, (int, float))
-            else None
-        )
-        socket_trace(
-            _SOCKET_TRACE_ENABLED,
-            "socket trace disconnect sid=%s lifetime_ms=%s",
-            sid,
-            None if lifetime_ms is None else round(lifetime_ms, 3),
-        )
         for key in tuple(log_subscription_generations):
             if key[0] == sid:
                 log_subscription_generations.pop(key, None)

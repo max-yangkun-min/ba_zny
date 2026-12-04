@@ -23,16 +23,6 @@ func TestRelayChecksOnlyLocallyTargetedRoomsAcrossTransports(t *testing.T) {
 	ctx := context.Background()
 	acks := make(chan string, 2)
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/internal/socket/connect" {
-			var body struct {
-				UserID string `json:"user_id"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				t.Error(err)
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"generation": "worker", "session": map[string]string{"user_id": body.UserID}})
-			return
-		}
 		if r.URL.Path == "/api/internal/socket/ack" {
 			var body struct{ Correlation string }
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {

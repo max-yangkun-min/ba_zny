@@ -19,7 +19,6 @@ from blade_agent.server.bridge import (
     shared_viewer_token_room,
     status_room,
     token_room,
-    user_room,
 )
 from blade_agent.server import socketio_handlers
 from blade_agent.server import deps as deps_module
@@ -429,22 +428,6 @@ async def test_chat_send_keeps_context_prompt_when_file_export_is_unavailable(
     assert note.count("</app_context>") == 1
     assert "\\u003c/app_context\\u003e" in note
     assert "\\u003capplication_runtime\\u003e" in note
-
-
-@pytest.mark.asyncio
-async def test_connect_initializes_verified_identity_without_sdk_version(monkeypatch):
-    from unittest.mock import AsyncMock
-    sio = BusinessSocketStub(async_mode="asgi")
-    socketio_handlers.register_handlers(sio)
-    engine = SimpleNamespace(remember_git_user_name=Mock())
-    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
-    monkeypatch.setattr(socketio_handlers, "get_registry_pat_for_user", lambda *a, **k: "registry-pat")
-    sio.save_session = AsyncMock()
-    sio.enter_room = AsyncMock()
-    await sio.handlers["/"]["connect"]("sid", {"blade_identity": {"user_id": "alice", "username": "Alice", "name": "Alice", "token": "verified"}, "HTTP_HOST": "localhost"})
-    assert sio.save_session.await_args.args[1]["user_id"] == "alice"
-    assert sio.save_session.await_args.args[1]["auth_token"] == "verified"
-    sio.enter_room.assert_awaited_once_with("sid", user_room("alice"))
 
 
 @pytest.mark.asyncio

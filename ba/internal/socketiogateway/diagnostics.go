@@ -102,7 +102,7 @@ func logSocketClosed(sid string, p *peer, reason string, description any) {
 	}
 	log.Printf(
 		"socket_closed sid=%q user=%q worker=%q reason=%q detail=%q elapsed_ms=%d received_frames=%d received_bytes=%d received_largest=%d flushed_frames=%d flushed_bytes=%d flushed_largest=%d queued_frames=%d queued_largest=%d",
-		sid, p.user, p.worker, reason, detail,
+		sid, p.user, p.pythonWorker(), reason, detail,
 		time.Since(p.lifetime).Milliseconds(),
 		c.received.Load(), c.receivedBytes.Load(), c.receivedLargest.Load(),
 		c.flushed.Load(), c.flushedBytes.Load(), c.flushedLargest.Load(),

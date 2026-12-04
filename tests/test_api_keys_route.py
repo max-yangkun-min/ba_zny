@@ -7,6 +7,7 @@ import concurrent.futures
 import threading
 import time
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 import sqlalchemy as sa
@@ -478,7 +479,15 @@ def test_authenticated_request_replaces_stale_runtime_pat_for_background_tasks(
         deps.get_registry_pat_for_user("user-1", bearer_token="current-login-token")
         == fresh
     )
-    assert deps.get_registry_pat_for_user("user-1") == fresh
+    with monkeypatch.context() as warm:
+        read_store = Mock(side_effect=AssertionError("warm PAT queried the database"))
+        fetch_pat = Mock(side_effect=AssertionError("warm PAT called OAuth"))
+        warm.setattr(store, "first_active_v3_plaintext", read_store)
+        warm.setattr(deps, "_fetch_runtime_pat", fetch_pat)
+        assert deps.get_registry_pat_for_user("user-1", bearer_token="current-login-token") == fresh
+        assert deps.get_registry_pat_for_user("user-1") == fresh
+        read_store.assert_not_called()
+        fetch_pat.assert_not_called()
     assert store.lookup_by_plaintext(stale) is None
     assert not store.is_revoked_plaintext(stale)
 

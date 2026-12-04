@@ -48,9 +48,20 @@ async def test_ordered_begin_keeps_stop_and_binary_ack_available(monkeypatch):
     redis = AsyncMock()
     monkeypatch.setattr(deps, "get_runner_redis", lambda: redis)
     bridge = BusinessSocket()
-    bridge.sessions["sid"] = {"user_id": "alice"}
+    bridge.worker = "http://worker"
     started, stop = asyncio.Event(), asyncio.Event()
+    binding, register = asyncio.Event(), asyncio.Event()
     received = []
+
+    async def bind(*args):
+        assert args[2:] == (
+            PREFIX + "sid:sid", PREFIX + "workers:sid", "instance", "alice", bridge.worker, 30,
+        )
+        binding.set()
+        await register.wait()
+        return 1
+
+    redis.eval.side_effect = bind
 
     @bridge.on("asr:start")
     async def start(sid, payload):
@@ -71,13 +82,27 @@ async def test_ordered_begin_keeps_stop_and_binary_ack_available(monkeypatch):
     app.include_router(bridge.router())
     app.dependency_overrides[require_service_auth] = lambda: None
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://worker") as client:
-        response = await client.post("/api/internal/socket/begin", json={"sid": "sid", "event": "asr:start", "request_id": "one", "args": encode([{}])})
-        assert response.json() == {"accepted": True}
+        identity = {
+            "instance": "instance", "username": "Alice", "user_id": "alice",
+            "auth_token": "private", "access_host": {"host": "example.net", "scheme": "https", "port": 443},
+        }
+        first = {"sid": "sid", "event": "asr:start", "request_id": "one", "args": encode([{}]), "identity": identity}
+        pending = asyncio.create_task(client.post("/api/internal/socket/begin", json=first))
+        await asyncio.wait_for(binding.wait(), timeout=1)
+        retry = asyncio.create_task(client.post("/api/internal/socket/begin", json=first))
+        register.set()
+        for response in await asyncio.gather(pending, retry):
+            assert response.json() == {"generation": bridge.generation}
+        assert redis.eval.await_count == 2
+        assert len(bridge.sessions) == 1
         assert started.is_set()
+        session = await bridge.get_session("sid")
+        assert session["auth_token"] == "private" and session["access_host"].origin == "https://example.net:443"
+
         for pcm in [b"\x00\xff", b"\x01\x00"]:
-            response = await client.post("/api/internal/socket/call", json={"sid": "sid", "event": "asr:audio", "args": encode([{"pcm": pcm, "request_id": "recording"}])})
-            assert decode(response.json())[0]["pcm"] == pcm
-        await client.post("/api/internal/socket/call", json={"sid": "sid", "event": "asr:stop", "args": encode([])})
+            response = await client.post("/api/internal/socket/call", json={"sid": "sid", "event": "asr:audio", "generation": bridge.generation, "args": encode([{"pcm": pcm, "request_id": "recording"}])})
+            assert decode(response.json()["result"])[0]["pcm"] == pcm
+        await client.post("/api/internal/socket/call", json={"sid": "sid", "event": "asr:stop", "generation": bridge.generation, "args": encode([])})
         response = await client.post("/api/internal/socket/result", json={"request_id": "one"})
         assert decode(response.json()) == [{"stopped": True}, b"\x00\xff"]
         assert received == [b"\x00\xff", b"\x01\x00"]
@@ -210,19 +235,19 @@ async def test_begin_retry_keeps_original_task_and_result(monkeypatch):
     app = FastAPI()
     app.include_router(bridge.router())
     app.dependency_overrides[require_service_auth] = lambda: None
-    body = {"sid": "sid", "event": "chat:send", "request_id": "one", "args": encode([{"text": "hello"}])}
+    body = {"sid": "sid", "event": "chat:send", "generation": bridge.generation, "request_id": "one", "args": encode([{"text": "hello"}])}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://worker") as client:
         first = await client.post("/api/internal/socket/begin", json=body)
-        assert first.json() == {"accepted": True}
+        assert first.json() == {"generation": bridge.generation}
         original = bridge.jobs["one"][1]
         bridge.stopping = True
         bridge.jobs.update({f"other-{i}": ("other", original) for i in range(511)})
         repeated = await client.post("/api/internal/socket/begin", json=body)
-        assert repeated.json() == {"accepted": True}
+        assert repeated.json() == {"generation": bridge.generation}
         finish.set()
         await original
         completed = await client.post("/api/internal/socket/begin", json=body)
-        assert completed.json() == {"accepted": True}
+        assert completed.json() == {"generation": bridge.generation}
         assert bridge.jobs["one"][1] is original
         result = await client.post("/api/internal/socket/result", json={"request_id": "one"})
         assert decode(result.json()) == [{"ok": True, "run_id": "original"}]

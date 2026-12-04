@@ -98,12 +98,10 @@ async def replay_public(tmp_path, monkeypatch, replay_public_binary, request):
 
     sio = BusinessSocket()
     handlers.register_handlers(sio)
+    from blade_agent.server.session_access import SessionAccessHostStore
 
-    @sio.on("connect")
-    async def connect(sid, environ, auth):
-        await sio.save_session(sid, {"user_id": "u"})
-        return True
-
+    access_hosts = SessionAccessHostStore(manager.workspace)
+    monkeypatch.setattr(handlers, "get_session_access_host_store", lambda: access_hosts)
     sio.on("disconnect", AsyncMock())
     app = FastAPI()
     app.include_router(sio.router())

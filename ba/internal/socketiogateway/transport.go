@@ -75,3 +75,7 @@ func (p *peer) leave(room string) {
 		p.socket.Leave(socket.Room(room))
 	}
 }
+
+func (p *peer) receivesRelay() bool {
+	return p.ctx == nil || (p.ready.Load() && p.ctx.Err() == nil)
+}

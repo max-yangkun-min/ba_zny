@@ -1351,17 +1351,17 @@ def get_registry_pat_for_user(
     store = _api_key_store
     with _pat_sync_lock(user_id):
         synced = _pat_synced_tokens.get(user_id)
-        stored = store.first_active_v3_plaintext(user_id) if store is not None else None
         synced_at = _pat_synced_at.get(user_id)
         recently_synced = (
             synced is not None
             and synced_at is not None
             and time.monotonic() - synced_at < _PAT_SYNC_TTL_SECONDS
         )
-        if bearer_token is None and (synced is not None or stored is not None):
-            return synced or stored
         if recently_synced:
             return synced
+        stored = store.first_active_v3_plaintext(user_id) if store is not None else None
+        if bearer_token is None and (synced is not None or stored is not None):
+            return synced or stored
 
         plaintext = _fetch_runtime_pat(user_id, bearer_token=bearer_token)
         if plaintext is None or store is None:
@@ -1393,6 +1393,23 @@ async def get_registry_pat_for_user_async(
         user_id,
         bearer_token=bearer_token,
     )
+
+
+async def resolve_interactive_registry_pat(
+    user_id: str | None, bearer_token: str | None, registry_token: str | None = None
+) -> str | None:
+    from blade_agent.host.sessions.anonymous import anonymous_session_id
+
+    from .api_keys import KEY_V3_PREFIX
+
+    if user_id and anonymous_session_id(user_id):
+        return None
+    if registry_token or not user_id:
+        return registry_token
+    token = await get_registry_pat_for_user_async(user_id, bearer_token=bearer_token)
+    if token is None and bearer_token and bearer_token.startswith(KEY_V3_PREFIX):
+        return bearer_token
+    return token
 
 
 def build_registry_auth_headers(auth_user: AuthenticatedUser) -> dict[str, str] | None:

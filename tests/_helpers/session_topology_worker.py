@@ -23,7 +23,7 @@ from blade_agent.server.routes import app_cli
 from blade_agent.server.runner_adapter import RunnerAdapter
 from blade_agent.server.runner_client import RunnerInternalClient
 from blade_agent.server.socketio_bridge import BusinessSocket
-from blade_agent.server.session_access import extract_session_access_host, SessionAccessHostStore
+from blade_agent.server.session_access import SessionAccessHostStore
 from blade_agent.server.session_message_queue import SessionMessageQueueService, SessionMessageQueueStore
 from tests._helpers.history import bind_offline_history
 from tests._helpers.replay import make_context_engine
@@ -49,12 +49,6 @@ app_cli.reconcile_app_background_refs = AsyncMock()
 app_cli._session_paths = lambda _, sid: (manager.runtime_state_dir(sid), str(manager.runtime_state_display_path(sid)))
 app_cli.get_app_cli_runtime = lambda _, sid, **kwargs: ({"BLADE_APP_CONTEXT_FILE": f"{manager.runtime_state_display_path(sid)}/app-cli/contexts/{kwargs['context_snapshot_id']}.json"} if "context_snapshot_id" in kwargs else {})
 handlers.register_handlers(sio)
-
-@sio.on("connect")
-async def connect(sid, environ, auth):
-    await sio.save_session(sid, {"user_id": "u", "access_host": extract_session_access_host(environ)})
-    return True
-
 sio.on("disconnect", AsyncMock())
 
 @asynccontextmanager

@@ -34,14 +34,6 @@ func main() {
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/api/internal/socket/connect":
-			var input struct {
-				Args struct {
-					Value any `json:"value"`
-				} `json:"args"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&input)
-			_ = json.NewEncoder(w).Encode(map[string]any{"generation": "fixture", "session": map[string]any{"registry_token": "fixture"}})
 		case "/api/internal/socket/heartbeat":
 			_ = json.NewEncoder(w).Encode(map[string]any{"generation": "fixture", "missing": []string{}})
 		case "/api/internal/socket/call":

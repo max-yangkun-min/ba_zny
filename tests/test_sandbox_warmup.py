@@ -103,7 +103,6 @@ async def test_user_warmup_is_singleflight_and_ready_cached(
 
     _patch_provider(monkeypatch, _Provider)
     engine = _WarmupEngine(tmp_path)
-    engine.remember_git_user_name("u1", "张三")
 
     first = asyncio.create_task(engine.warmup_user_sandbox("u1", source="connect"))
     await _wait_provider_started(first, started)

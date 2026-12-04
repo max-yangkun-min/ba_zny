@@ -227,19 +227,6 @@ class EngineRuntimeMixin:
             "urls": list(dict.fromkeys(urls)),
         }
 
-    def remember_git_user_name(self, user_id: str, user_name: str | None) -> None:
-        """Cache only a display name explicitly confirmed by authentication claims."""
-        if not user_id or not isinstance(user_name, str) or not user_name.strip():
-            return
-        names = getattr(self, "_git_user_names", None)
-        if names is None:
-            names = self._git_user_names = {}
-        names[user_id] = user_name.strip()
-
-    def _resolve_git_user_name(self, user_id: str) -> str | None:
-        names = getattr(self, "_git_user_names", None)
-        return names.get(user_id) if isinstance(names, dict) else None
-
     def _runtime_user_home(self, user_id: str) -> Path:
         if not optional_service_url("os") and not optional_service_url("sandbox"):
             return self._session_manager.local_user_home(user_id)

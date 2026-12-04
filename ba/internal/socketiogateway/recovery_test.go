@@ -101,8 +101,8 @@ func TestPublicSubscriptionACKAfterBeginResponseLoss(t *testing.T) {
 	var begins atomic.Int32
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/internal/socket/connect":
-			_, _ = w.Write([]byte(`{"generation":"worker","session":{"user_id":"owner"}}`))
+		case "/api/internal/socket/heartbeat":
+			_, _ = w.Write([]byte(`{"generation":"worker"}`))
 		case "/api/internal/socket/begin":
 			if begins.Add(1) == 1 {
 				conn, _, err := w.(http.Hijacker).Hijack()
@@ -114,7 +114,7 @@ func TestPublicSubscriptionACKAfterBeginResponseLoss(t *testing.T) {
 				_ = conn.Close()
 				return
 			}
-			_, _ = w.Write([]byte(`{"accepted":true}`))
+			_, _ = w.Write([]byte(`{"generation":"worker"}`))
 		default:
 			_ = json.NewEncoder(w).Encode(encode([]any{map[string]any{"ok": true, "session_id": "session", "is_running": false}}))
 		}
@@ -127,6 +127,11 @@ func TestPublicSubscriptionACKAfterBeginResponseLoss(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer g.Close()
+	// Prime the HTTP connection to exercise Transport's same-worker retry.
+	var heartbeat map[string]any
+	if err := g.call(context.Background(), worker.URL, "heartbeat", map[string]any{}, &heartbeat); err != nil {
+		t.Fatal(err)
+	}
 	server := httptest.NewServer(g.Handler())
 	defer server.Close()
 	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/socket.io/?EIO=4&transport=websocket", nil)
