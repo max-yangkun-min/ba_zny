@@ -61,21 +61,6 @@
       "op": "move",
       "target": "settings.about",
       "region": "settings.advanced"
-    },
-    {
-      "op": "move",
-      "target": "composer.model",
-      "region": "composer.more"
-    },
-    {
-      "op": "move",
-      "target": "composer.mode",
-      "region": "composer.more"
-    },
-    {
-      "op": "move",
-      "target": "composer.workspace",
-      "region": "composer.more"
     }
   ]
 }

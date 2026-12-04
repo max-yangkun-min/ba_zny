@@ -1,7 +1,7 @@
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
-import { ComposerControls, type ComposerPlacement } from "../../src/rich-input/ComposerControls"
+import { ComposerControls, hasCustomComposerPlacement, isComposerControlShown, type ComposerPlacement } from "../../src/rich-input/ComposerControls"
 let container: HTMLDivElement
 let root: Root
 beforeEach(() => { container = document.createElement("div"); document.body.append(container); root = createRoot(container) })
@@ -14,6 +14,15 @@ describe("host composer placement", () => {
     render(); expect(container.textContent).toBe("原有入口")
     render({direct: ["upload", "reference", "voice", "model", "mode", "workspace"], more: []})
     expect(container.textContent).toBe("原有入口")
+  })
+  it("keeps the compact menu when controls are only hidden", () => {
+    const hidden = { direct: ["upload", "reference", "voice", "model", "mode"], more: [] } as ComposerPlacement
+    render(hidden)
+    expect(container.textContent).toBe("原有入口")
+    expect(isComposerControlShown(hidden, "workspace")).toBe(false)
+    expect(isComposerControlShown(hidden, "model")).toBe(true)
+    expect(isComposerControlShown(undefined, "workspace")).toBe(true)
+    expect(hasCustomComposerPlacement({ direct: ["reference", "upload"], more: [] })).toBe(true)
   })
   it("orders direct controls, hides removed entries and opens more with actual controls", async () => {
     render({ direct: ["mode"], more: ["model"] })

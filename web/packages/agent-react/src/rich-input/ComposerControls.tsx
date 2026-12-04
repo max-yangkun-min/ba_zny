@@ -23,9 +23,20 @@ export interface ComposerPlacement {
   extra?: ComposerAction[]
 }
 const originalOrder: ComposerControl[] = ["upload", "reference", "voice", "model", "mode", "workspace"]
-/** The unchanged original arrangement keeps the existing compact controls. */
+/**
+ * Only real rearrangement (moves, reordering, renamed controls or extra actions) switches to
+ * spread-out buttons. Hiding controls keeps the compact "+" menu; callers skip hidden controls.
+ */
 export function hasCustomComposerPlacement(placement?: ComposerPlacement): placement is ComposerPlacement {
-  return Boolean(placement && (Object.keys(placement.presentation ?? {}).length || placement.extra?.length || placement.more.length || placement.direct.length !== originalOrder.length || placement.direct.some((id, index) => id !== originalOrder[index])))
+  if (!placement) return false
+  if (Object.keys(placement.presentation ?? {}).length || placement.extra?.length || placement.more.length) return true
+  const positions = placement.direct.map((id) => originalOrder.indexOf(id))
+  return positions.some((position, index) => position < 0 || (index > 0 && position <= positions[index - 1]))
+}
+
+/** Whether a control stays visible in the compact layout. No placement means everything is shown. */
+export function isComposerControlShown(placement: ComposerPlacement | undefined, control: ComposerControl): boolean {
+  return !placement || placement.direct.includes(control) || placement.more.includes(control)
 }
 
 export function ComposerControlMenu({ label, icon, children }: { label: string; icon: ReactNode; children: ReactNode }) {

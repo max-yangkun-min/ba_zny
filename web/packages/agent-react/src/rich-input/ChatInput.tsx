@@ -1,5 +1,5 @@
 import { BladeApiError } from "@blade-hq/agent-client"
-import { ComposerControls, ComposerControlMenu, hasCustomComposerPlacement, type ComposerPlacement } from "./ComposerControls"
+import { ComposerControls, ComposerControlMenu, hasCustomComposerPlacement, isComposerControlShown, type ComposerPlacement } from "./ComposerControls"
 import { isQueueShortcut, queueShortcutLabel } from "../lib/message-shortcuts"
 import { PluginMention, isPluginSuggestionItem } from "./extensions/plugin-mention"
 import { getPluginSuggestionItems, pluginRefsForSend } from "./lib/plugin-suggestions"
@@ -2089,6 +2089,10 @@ export function ChatInput({
                   </button>
                 ) : null)
   const customPlacement = hasCustomComposerPlacement(controlPlacement)
+  const shown = (control: Parameters<typeof isComposerControlShown>[1]) => isComposerControlShown(controlPlacement, control)
+  const boardTaskAvailable = Boolean(onCommand && canCreateBoardTask)
+  const moreOptionsAboveStatus = boardTaskAvailable || shown("mode") || shown("model")
+  const showMoreOptions = moreOptionsAboveStatus || Boolean(activeSessionId)
 
   const isWaitingForInput = useSessionState(activeSessionId ?? "", (state) => state.status === "waiting_for_input")
   const showQueueShortcut = (isStreaming || isWaitingForInput) && queueWhileRunning &&
@@ -2381,8 +2385,8 @@ export function ChatInput({
                     align="start"
                     sideOffset={8}
                     className="z-30 w-[min(240px,calc(100vw-2rem))] origin-(--radix-popover-content-transform-origin) overflow-visible rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-1.5 text-sm text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)] outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95">
-                    {uploadControls}
-                    <ConnectButton
+                    {shown("upload") ? uploadControls : null}
+                    {shown("reference") ? <ConnectButton
                       variant="submenu"
                       sessionId={activeSessionId}
                       open={connectMenuOpen}
@@ -2390,9 +2394,9 @@ export function ChatInput({
                         setConnectMenuOpen(open)
                         if (open) setMoreOptionsOpen(false)
                       }}
-                    />
-                    <div className="my-1 h-px bg-[hsl(var(--border)/0.75)]" />
-                    <InputActionSubmenu
+                    /> : null}
+                    {(shown("upload") || shown("reference")) && showMoreOptions ? <div className="my-1 h-px bg-[hsl(var(--border)/0.75)]" /> : null}
+                    {showMoreOptions ? <InputActionSubmenu
                       label="更多选项"
                       icon={<SlidersHorizontal size={16} aria-hidden="true" />}
                       open={moreOptionsOpen}
@@ -2416,10 +2420,10 @@ export function ChatInput({
                             <span>创建后台任务</span>
                           </button>
                         ) : null}
-                        {modeControls}
-                        {modelControl}
+                        {shown("mode") ? modeControls : null}
+                        {shown("model") ? modelControl : null}
                         {activeSessionId && moreOptionsOpen ? (
-                          <div className="border-t border-[hsl(var(--border))] px-3 py-2.5">
+                          <div className={`${moreOptionsAboveStatus ? "border-t border-[hsl(var(--border))] " : ""}px-3 py-2.5`}>
                             <SkillStatusBarComponent
                               sessionId={activeSessionId}
                               onOpenSkills={onOpenSkills}
@@ -2435,7 +2439,7 @@ export function ChatInput({
                           </div>
                         ) : null}
                       </div>
-                    </InputActionSubmenu>
+                    </InputActionSubmenu> : null}
                   </PopoverPrimitive.Content>
                   </PopoverPrimitive.Portal>
                 </PopoverPrimitive.Root>
@@ -2456,7 +2460,7 @@ export function ChatInput({
                   </span>
                 )}
                 {slotBeforeSend}
-                {!customPlacement ? (voiceControl) : null}
+                {!customPlacement && shown("voice") ? (voiceControl) : null}
                 {isStreaming ? (
                   <>
                     {submitWhileRunning && hasComposerContent && !isSendDisabled && !isRecording ? (

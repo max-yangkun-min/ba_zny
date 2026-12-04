@@ -1,7 +1,7 @@
 import { useChatGroupsEnabled } from "@/agent/hooks/use-chat-groups-enabled"
 import { useCopy } from "@/agent/lib/pack-copy"
 import { useAgentAppearance } from "@/agent/api/public-config"
-import { ComposerControls, ComposerControlMenu, hasCustomComposerPlacement } from "@blade-hq/agent-react/rich-input"
+import { ComposerControls, ComposerControlMenu, hasCustomComposerPlacement, isComposerControlShown } from "@blade-hq/agent-react/rich-input"
 import { useComposerPlacement } from "@/agent/hooks/use-composer-placement"
 import { PluginMention, isPluginSuggestionItem, getPluginSuggestionItems, collectMessageMentions } from "@blade-hq/agent-react/rich-input"
 import type { TopicAssetRef } from "@blade-hq/agent-client"
@@ -207,6 +207,7 @@ export function HomeInput({
   const { softwareFactoryTitle } = useAgentAppearance()
   const controlPlacement = useComposerPlacement()
   const customPlacement = hasCustomComposerPlacement(controlPlacement)
+  const shown = (control: Parameters<typeof isComposerControlShown>[1]) => isComposerControlShown(controlPlacement, control)
   const disabledPluginHint = `${softwareFactoryTitle}会先启动项目，本次用不了待选插件`
   const [uncontrolledValue, setUncontrolledValue] = useState("")
   const [attachments, setAttachments] = useState<HomeAttachment[]>([])
@@ -1327,7 +1328,7 @@ export function HomeInput({
                 workspace: workspaceControl,
                 voice: (voiceControl),
               }}>
-              <PopoverPrimitive.Root
+              {shown("upload") || shown("reference") || shown("mode") || shown("model") || fixedTopicId === undefined ? <PopoverPrimitive.Root
                 open={actionMenuOpen}
                 onOpenChange={(open) => {
                   setActionMenuOpen(open)
@@ -1355,7 +1356,8 @@ export function HomeInput({
                     }}
                     className="z-30 w-[min(240px,calc(100vw-2rem))] origin-(--radix-popover-content-transform-origin) overflow-visible rounded-2xl border border-border bg-popover p-1.5 text-sm text-popover-foreground shadow-[var(--swf-shadow-overlay)] outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95"
                   >
-                    {uploadControls}
+                    {shown("upload") ? uploadControls : null}
+                    {shown("reference") ? (<>
                     <ConnectButton
                       variant="submenu"
                       sessionId={null}
@@ -1405,7 +1407,8 @@ export function HomeInput({
                           .run()
                       }}
                     />
-                    <InputActionSubmenu
+                    </>) : null}
+                    {shown("mode") || shown("model") ? <InputActionSubmenu
                       label="更多选项"
                       icon={<Settings2 size={16} aria-hidden="true" />}
                       open={actionSubmenu === "mode"}
@@ -1413,24 +1416,24 @@ export function HomeInput({
                       disabled={isSubmitting}
                     >
                       <div className="flex flex-col gap-0.5 py-0.5 text-xs">
-                        {modeControls}
-                        {modelControl}
+                        {shown("mode") ? modeControls : null}
+                        {shown("model") ? modelControl : null}
                       </div>
-                    </InputActionSubmenu>
+                    </InputActionSubmenu> : null}
                     {fixedTopicId === undefined ? (
                       <>
-                        <div className="my-1 border-t border-border" />
+                        {shown("upload") || shown("reference") || shown("mode") || shown("model") ? <div className="my-1 border-t border-border" /> : null}
                         <CreateAnonymousSessionButton />
                       </>
                     ) : null}
                   </PopoverPrimitive.Content>
                 </PopoverPrimitive.Portal>
-              </PopoverPrimitive.Root>
+              </PopoverPrimitive.Root> : null}
               </ComposerControls>
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
-              {!customPlacement ? (voiceControl) : null}
+              {!customPlacement && shown("voice") ? (voiceControl) : null}
               <button
                 type="button"
                 onClick={() => void handleSend()}
@@ -1463,7 +1466,7 @@ export function HomeInput({
           </div>
         </div>
 
-        {!customPlacement ? workspaceControl : null}
+        {!customPlacement && shown("workspace") ? workspaceControl : null}
       </div>
       {configuringPlugin ? (
         <SessionPluginConfigDialog

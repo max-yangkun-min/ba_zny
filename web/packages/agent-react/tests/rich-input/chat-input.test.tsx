@@ -677,9 +677,18 @@ it("the rich composer places model controls in more and retains its message fiel
  expect(document.body.querySelector('[data-composer-control="model"]')).not.toBeNull()
 })
 
+it("hiding controls keeps the compact add menu without the hidden entries", async () => {
+ render(<ChatInput onSend={() => true} onStop={() => {}} isStreaming={false} controlPlacement={{direct:["reference","voice","model","mode"],more:[]}} />)
+ expect(container.querySelector('[aria-label="更多"]')).toBeNull()
+ expect(container.querySelector('[aria-label="上传"]')).toBeNull()
+ await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="添加内容"]')!.click())
+ expect(document.body.textContent).not.toContain("上传文件")
+ expect(document.body.textContent).toContain("更多选项")
+})
+
 it.each([
   { direct: ["upload", "reference", "voice"] as const, more: ["model", "mode", "workspace"] as const },
-  { direct: ["upload"] as const, more: [] as const },
+  { direct: ["mode", "upload"] as const, more: [] as const },
 ])("custom placement preserves background tasks and session status in more ($direct)", async ({ direct, more }) => {
   const onCommand = vi.fn()
   const fake = registerFakeSession("s-composer-extras")
