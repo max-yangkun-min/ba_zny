@@ -1,3 +1,4 @@
+import { usePackProfileStore } from "../stores/pack-profile-store"
 /**
  * 内置 Web 给富输入的覆盖：模型目录与偏好、知识库、会话技能与统计、后台任务都用内置 Web 的
  * React Query 缓存（设置页、事件桥的失效共用一份），连接状态用全局连接 store，语音按部署开关，
@@ -70,5 +71,14 @@ const staticServices: Omit<RichInputServices, "voiceEnabled"> = {
 
 export function useBuiltinInputServices(): RichInputServices {
   const voiceEnabled = useRuntimeFeaturesStore((state) => state.asrEnabled)
-  return useMemo(() => ({ ...staticServices, voiceEnabled }), [voiceEnabled])
+  const hidden = usePackProfileStore((state) => state.profile?.hidden)
+  return useMemo(() => ({
+    ...staticServices,
+    voiceEnabled,
+    connectorSections: {
+      plugins: !hidden?.includes("composer.connector.plugins"),
+      computers: !hidden?.includes("composer.connector.computers"),
+      accounts: !hidden?.includes("composer.connector.accounts"),
+    },
+  }), [voiceEnabled, hidden])
 }

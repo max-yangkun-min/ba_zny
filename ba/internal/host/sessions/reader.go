@@ -172,6 +172,8 @@ func (r *Reader) List(ctx context.Context, o ListOptions) ([]Session, error) {
 			placeholders[i] = r.bind(len(args))
 		}
 		q += ` ORDER BY CASE WHEN id IN (` + strings.Join(placeholders, ",") + `) AND status IN ('created','running') THEN 0 ELSE 1 END, updated_at DESC, is_pinned DESC, pinned_at DESC, created_at DESC, id ASC`
+	} else if o.SortByActivity {
+		q += ` ORDER BY is_pinned DESC, pinned_at DESC, updated_at DESC, created_at DESC, id ASC`
 	} else {
 		q += ` ORDER BY is_pinned DESC, pinned_at DESC, created_at DESC, id ASC`
 	}

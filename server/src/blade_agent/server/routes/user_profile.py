@@ -12,7 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from blade_agent.host.user_profile import UserProfileProvider
 from blade_agent.host.questionnaire import Questionnaire
 from blade_agent.server import deps
-from blade_agent.server.customization import CustomizationSource, CustomizationUnavailable
+from blade_agent.server.onboarding_settings import QuestionnaireSettingsStore
 from blade_agent.server.auth import AuthenticatedUser, UserDB, UserProfileRecord
 
 router = APIRouter(prefix="/api/users/me/profile", tags=["user-profile"])
@@ -143,9 +143,9 @@ def _require_web_user(auth: AuthenticatedUser = Depends(deps.get_current_auth)) 
 def get_my_profile(
     user_id: str = Depends(_require_web_user),
     user_db: UserDB = Depends(deps.get_user_db),
-    source: CustomizationSource = Depends(deps.get_customization_source),
+    store: QuestionnaireSettingsStore = Depends(deps.get_questionnaire_settings_store),
 ) -> UserProfileResponse:
-    return _as_response(user_db.get_user_profile(user_id), source.questionnaire())
+    return _as_response(user_db.get_user_profile(user_id), store.questionnaire())
 
 
 @router.put("")
@@ -153,14 +153,11 @@ def save_my_profile(
     body: SaveUserProfileRequest,
     user_id: str = Depends(_require_web_user),
     user_db: UserDB = Depends(deps.get_user_db),
-    source: CustomizationSource = Depends(deps.get_customization_source),
+    store: QuestionnaireSettingsStore = Depends(deps.get_questionnaire_settings_store),
     provider: UserProfileProvider = Depends(deps.get_user_profile_provider),
 ) -> UserProfileResponse:
     try:
-        try:
-            questionnaire = source.questionnaire(force=True)
-        except CustomizationUnavailable:
-            raise HTTPException(503, "问卷暂时无法读取，请稍后重试") from None
+        questionnaire = store.questionnaire()
         if body.answers is not None:
             if questionnaire is None:
                 raise HTTPException(409, "问卷已更新，请刷新后重新填写；已保存的资料仍然保留")
@@ -183,27 +180,27 @@ def save_my_profile(
     except SQLAlchemyError:
         raise _profile_write_failed() from None
     provider.invalidate(user_id)
-    return _as_response(record, source.questionnaire())
+    return _as_response(record, questionnaire)
 
 
 @router.post("/skip")
 def skip_my_profile(
     user_id: str = Depends(_require_web_user),
     user_db: UserDB = Depends(deps.get_user_db),
-    source: CustomizationSource = Depends(deps.get_customization_source),
+    store: QuestionnaireSettingsStore = Depends(deps.get_questionnaire_settings_store),
 ) -> UserProfileResponse:
     try:
         record = user_db.skip_user_profile(user_id)
     except SQLAlchemyError:
         raise _profile_write_failed() from None
-    return _as_response(record, source.questionnaire())
+    return _as_response(record, store.questionnaire())
 
 
 @router.post("/clear")
 def clear_my_profile(
     user_id: str = Depends(_require_web_user),
     user_db: UserDB = Depends(deps.get_user_db),
-    source: CustomizationSource = Depends(deps.get_customization_source),
+    store: QuestionnaireSettingsStore = Depends(deps.get_questionnaire_settings_store),
     provider: UserProfileProvider = Depends(deps.get_user_profile_provider),
 ) -> UserProfileResponse:
     try:
@@ -211,4 +208,4 @@ def clear_my_profile(
     except SQLAlchemyError:
         raise _profile_write_failed() from None
     provider.invalidate(user_id)
-    return _as_response(record, source.questionnaire())
+    return _as_response(record, store.questionnaire())

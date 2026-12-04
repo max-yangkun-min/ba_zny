@@ -1,3 +1,5 @@
+import { FEEDBACK_KINDS, feedbackKindLabel, type FeedbackKind } from "@/lib/feedback-kinds"
+import { FeedbackConversationDialog } from "@/components/admin/FeedbackConversationDialog"
 import { getAuthedUrl, apiFetch } from "@/agent/api/client"
 import { Button } from "@blade-hq/ui/components/button"
 import { Input } from "@blade-hq/ui/components/input"
@@ -50,6 +52,8 @@ export interface FeedbackThread {
   updated_at: string
   /** 出问题的页面地址，选填；没填时是空串。 */
   page_url: string
+  kind?: FeedbackKind | null
+  session_id?: string | null
 }
 
 export interface FeedbackThreadDetail extends FeedbackThread {
@@ -62,6 +66,7 @@ interface FeedbackList {
   total: number
   page: number
   page_size: number
+  kind_counts?: Partial<Record<FeedbackKind, number>>
 }
 
 //: 一页多少条。与后端默认值一致；分页在服务端做，所以这个数字改了不会截断数据。
@@ -227,10 +232,18 @@ function feedbackForm(body: string, files: File[], pageUrl = "") {
   return form
 }
 
-export async function createFeedback(body: string, files: File[], pageUrl = "") {
+export async function createFeedback(
+  body: string,
+  files: File[],
+  pageUrl = "",
+  options?: { kind: FeedbackKind; sessionId?: string },
+) {
+  const form = feedbackForm(body, files, pageUrl)
+  if (options?.kind) form.append("kind", options.kind)
+  if (options?.sessionId) form.append("session_id", options.sessionId)
   return apiFetch<{ thread_id: string; message_id: string }>("/api/feedback", {
     method: "POST",
-    body: feedbackForm(body, files, pageUrl),
+    body: form,
   })
 }
 
@@ -330,20 +343,22 @@ export function ImagePicker({
  * 用户页和运营中心用的是同一份布局，差别只有取数地址、状态筛选和回复身份。
  * 窄屏没有第二栏的余地，退回"列表 → 详情（带返回）"的单栏流。
  */
-export function FeedbackWorkspace({ admin = false }: { admin?: boolean }) {
+export function FeedbackWorkspace({ admin = false, sessionId }: { admin?: boolean; sessionId?: string }) {
   const client = useQueryClient()
   const isMobile = useIsMobile()
   const [page, setPage] = useState(1)
+  const [kind, setKind] = useState<FeedbackKind | "">("")
   const [status, setStatus] = useState<"" | "open" | "closed">("")
   const [selected, setSelected] = useState<string | null>(() => threadFromUrl())
   const [composing, setComposing] = useState(false)
 
   const listQuery = useQuery({
-    queryKey: [...feedbackListKey(admin), ...(admin ? [status] : []), page],
+    queryKey: [...feedbackListKey(admin), ...(admin ? [status, kind] : []), page],
     queryFn: () => {
       if (!admin) return apiFetch<FeedbackList>(`/api/feedback?page=${page}&page_size=${PAGE_SIZE}`)
       const query = new URLSearchParams({ page: String(page), page_size: String(PAGE_SIZE) })
       if (status) query.set("status", status)
+      if (kind) query.set("kind", kind)
       return apiFetch<FeedbackList>(`/api/admin/feedback?${query.toString()}`)
     },
   })
@@ -369,7 +384,7 @@ export function FeedbackWorkspace({ admin = false }: { admin?: boolean }) {
       <header className="flex shrink-0 items-start justify-between gap-2">
         <div className="min-w-0">
           <h1 className="flex items-center gap-2 text-base font-semibold">
-            {admin ? "用户反馈" : "问题反馈"}
+            {admin ? "用户反馈" : "意见反馈"}
             {unread > 0 ? (
               <span
                 className="rounded-full bg-[hsl(var(--destructive))] px-1.5 py-0.5 text-[10px] font-medium leading-none text-white"
@@ -427,6 +442,25 @@ export function FeedbackWorkspace({ admin = false }: { admin?: boolean }) {
         </div>
       ) : null}
 
+      {admin && (
+        <fieldset className="flex shrink-0 flex-wrap gap-1" aria-label="按类型筛选">
+          {([["", "全部类型"], ...FEEDBACK_KINDS] as const).map(([category, label]) => (
+              <Button
+                key={category}
+                type="button"
+                size="sm"
+                variant={kind === category ? "secondary" : "ghost"}
+                aria-pressed={kind === category}
+                onClick={() => { setKind(category); setPage(1) }}
+              >
+                {label}{category && listQuery.data?.kind_counts
+                  ? ` ${listQuery.data.kind_counts[category] ?? 0}`
+                  : ""}
+              </Button>
+          ))}
+        </fieldset>
+      )}
+
       <div className="min-h-0 flex-1 overflow-y-auto">
         {listQuery.isPending ? (
           <p className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
@@ -470,6 +504,7 @@ export function FeedbackWorkspace({ admin = false }: { admin?: boolean }) {
   const detailPane = composing ? (
     <div className={isMobile ? "min-h-0 flex-1 overflow-y-auto" : "min-w-0 flex-1 overflow-y-auto"}>
       <NewFeedbackForm
+        sessionId={sessionId}
         onCancel={() => setComposing(false)}
         onCreated={(threadId) => {
           setComposing(false)
@@ -558,6 +593,7 @@ function FeedbackListRow({
         </span>
         <span className="mt-0.5 block truncate text-xs text-muted-foreground">
           {admin ? `${thread.user_name || thread.user_id} · ` : ""}
+          {feedbackKindLabel(thread.kind) ? `${feedbackKindLabel(thread.kind)} · ` : ""}
           {thread.message_count} 条 · 最近 {formatTime(thread.last_message_at)}
         </span>
       </span>
@@ -566,25 +602,34 @@ function FeedbackListRow({
 }
 
 export function FeedbackPage() {
+  const sessionId = typeof window !== "undefined" && typeof window.history.state?.feedbackSessionId === "string"
+    ? window.history.state.feedbackSessionId as string
+    : undefined
   return (
     <div className="h-[calc(100vh-var(--desktop-titlebar-height))] min-h-0 w-full px-4 py-4 sm:px-6">
-      <FeedbackWorkspace />
+      <FeedbackWorkspace sessionId={sessionId} />
     </div>
   )
 }
 
 function NewFeedbackForm({
+  sessionId,
   onCancel,
   onCreated,
 }: {
+  sessionId?: string
   onCancel: () => void
   onCreated: (threadId: string) => void
 }) {
   const [body, setBody] = useState("")
   const [files, setFiles] = useState<File[]>([])
   const [pageUrl, setPageUrl] = useState("")
+  const [kind, setKind] = useState<FeedbackKind>("error")
+  const [includeConversation, setIncludeConversation] = useState(false)
   const create = useMutation({
-    mutationFn: () => createFeedback(body.trim(), files, pageUrl.trim()),
+    mutationFn: () => createFeedback(body.trim(), files, pageUrl.trim(), {
+      kind, sessionId: includeConversation ? sessionId : undefined,
+    }),
     onSuccess: (result) => onCreated(result.thread_id),
   })
   const canSubmit = (body.trim().length > 0 || files.length > 0) && !create.isPending
@@ -599,6 +644,16 @@ function NewFeedbackForm({
         if (canSubmit && !pageUrlInvalid) create.mutate()
       }}
     >
+      <fieldset className="flex flex-wrap gap-3 text-sm" disabled={create.isPending}>
+        <legend className="mb-2 font-medium">反馈类型</legend>
+        {FEEDBACK_KINDS.map(([value, label]) => (
+          <label key={value} className="flex items-center gap-1.5">
+            <input type="radio" name="feedback-kind" value={value} checked={kind === value}
+              onChange={() => setKind(value)} />
+            {label}
+          </label>
+        ))}
+      </fieldset>
       <label className="text-sm font-medium" htmlFor="feedback-body">
         问题是什么
       </label>
@@ -629,6 +684,13 @@ function NewFeedbackForm({
           页面地址需要以 http:// 或 https:// 开头
         </p>
       ) : null}
+      {sessionId && (
+        <label className="flex items-center gap-2 py-1 text-sm">
+          <input type="checkbox" checked={includeConversation} disabled={create.isPending}
+            onChange={(event) => setIncludeConversation(event.target.checked)} />
+          附上当前对话，运营管理员可以查看提交前的消息
+        </label>
+      )}
       <ImagePicker files={files} onChange={setFiles} disabled={create.isPending} />
       {create.error ? (
         <p className="text-sm text-[hsl(var(--destructive))]" role="alert">
@@ -669,6 +731,7 @@ export function FeedbackThreadView({
   const client = useQueryClient()
   const [body, setBody] = useState("")
   const [files, setFiles] = useState<File[]>([])
+  const [showConversation, setShowConversation] = useState(false)
   const base = admin ? "/api/admin/feedback" : "/api/feedback"
   const detail = useQuery({
     queryKey: [...feedbackDetailKey(admin), threadId],
@@ -798,6 +861,19 @@ export function FeedbackThreadView({
         ) : null}
       </header>
 
+      {(detail.data?.kind || (admin && detail.data?.session_id)) && (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          {feedbackKindLabel(detail.data.kind)}
+          {admin && detail.data.session_id && (
+            <Button type="button" variant="outline" size="sm" onClick={() => setShowConversation(true)}>
+              查看附带对话
+            </Button>
+          )}
+        </div>
+      )}
+      {showConversation && (
+        <FeedbackConversationDialog threadId={threadId} onClose={() => setShowConversation(false)} />
+      )}
       {detail.data?.page_url ? (
         <p className="flex shrink-0 items-center gap-1.5 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
           <Link2 size={13} aria-hidden="true" className="shrink-0" />

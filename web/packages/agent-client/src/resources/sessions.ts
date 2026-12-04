@@ -296,6 +296,7 @@ export interface GlobalSearchResult {
 }
 
 interface ListSessionsPageParams {
+  sort?: "created" | "activity"
   limit: number
   offset: number
   solution_id?: string
@@ -781,6 +782,7 @@ export class SessionsResource {
     solution_registry_id,
     q,
     chat_group_id,
+    sort,
   }: ListSessionsPageParams): Promise<PaginatedSessionsResult> {
     const searchParams = new URLSearchParams()
     searchParams.set("limit", String(limit))
@@ -793,6 +795,7 @@ export class SessionsResource {
     const trimmedQuery = q?.trim()
     if (trimmedQuery) searchParams.set("q", trimmedQuery)
     if (chat_group_id) searchParams.set("chat_group_id", chat_group_id)
+    if (sort) searchParams.set("sort", sort)
     return this.client.json("GET", `/api/sessions?${searchParams.toString()}`)
   }
 
@@ -808,14 +811,7 @@ export class SessionsResource {
     }
   }
 
-  listSessionsPaginated(params: {
-    limit: number
-    offset: number
-    solution_id?: string
-    solution_registry_id?: string
-    q?: string
-    chat_group_id?: string
-  }): Promise<PaginatedSessionsResult> {
+  listSessionsPaginated(params: ListSessionsPageParams): Promise<PaginatedSessionsResult> {
     return this.fetchSessionsPage(params)
   }
 

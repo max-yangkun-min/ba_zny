@@ -1,3 +1,4 @@
+import { useChatGroupsEnabled } from "@/agent/hooks/use-chat-groups-enabled"
 import { useCopy } from "@/agent/lib/pack-copy"
 import { sessionListQueryOptions } from "@/lib/session-list-query"
 import { HoverRowActions } from "@/components/common/HoverRowActions"
@@ -44,6 +45,8 @@ import {
   getPersonalAgentRole,
   getSessionTitleWithoutInternalId,
   groupSessionsByTime,
+  groupFlatSessions,
+  mergeActivitySessionPages,
   sortPersonalAgentSessions,
   withCurrentSession,
   withPersonalAgentIntentPrefix,
@@ -213,7 +216,10 @@ export function UnifiedSidebar({
   const user = useAuthStore((state) => state.user)
   const isAdmin = Boolean(user?.is_admin)
   const savedView = useSidebarViewStore((state) => state.views[user?.id ?? "anonymous"])
-  const view = savedView ?? getSidebarView(user?.id ?? "anonymous")
+  const groupsEnabled = useChatGroupsEnabled()
+  const storedView = savedView ?? getSidebarView(user?.id ?? "anonymous")
+  const view = !groupsEnabled && storedView.display === "groups" ? { ...storedView, display: "time" as const } : storedView
+  const activity = !groupsEnabled && view.display === "flat"
   const updateView = (change: Partial<typeof view>) => useSidebarViewStore.getState().update(user?.id ?? "anonymous", change)
   const navEntries = useNavEntries()
   const runPackAction = usePackAction()
@@ -230,9 +236,9 @@ export function UnifiedSidebar({
     queryKey: ["chat-groups"],
     refetchOnWindowFocus: true,
     queryFn: chatGroupsApi.listChatGroups,
-    enabled: Boolean(user),
+    enabled: Boolean(user) && groupsEnabled,
   })
-  const chatGroups = (chatGroupsData ?? []).filter((group) => view.showSdk || group.initiator !== "sdk")
+  const chatGroups = (groupsEnabled ? chatGroupsData ?? [] : []).filter((group) => view.showSdk || group.initiator !== "sdk")
   const [internalExpandedGroupIds, setInternalExpandedGroupIds] = useState<Set<string>>(() =>
     readExpandedGroupIds(getBrowserLocalStorage()),
   )
@@ -252,12 +258,13 @@ export function UnifiedSidebar({
   const { data, isError, isFetching, refetch, isFetchingNextPage, isPending, hasNextPage, fetchNextPage } =
     useInfiniteQuery({
       ...sessionListQueryOptions,
-      queryKey: ["sessions", "home-sidebar", user?.id ?? "anonymous", "general_chat", "all-groups"],
+      queryKey: ["sessions", "home-sidebar", user?.id ?? "anonymous", "general_chat", "all-groups", ...(activity ? ["activity"] : [])],
       queryFn: async ({ pageParam }) =>
         reconcileSidebarSessionPage(sessionsApi.listSessionsPaginated({
           limit: SESSION_PAGE_SIZE,
           offset: pageParam,
           solution_registry_id: "general_chat",
+          ...(activity ? { sort: "activity" } as const : {}),
         })),
       initialPageParam: 0,
       getNextPageParam: (lastPage, allPages) => {
@@ -284,8 +291,10 @@ export function UnifiedSidebar({
       : null
   const routedSession = useSessionDetail(routedSessionId)
   const allLoadedSessions = useMemo(
-    () => withCurrentSession(data?.pages.flatMap((page) => page.items) ?? [], routedSession),
-    [data?.pages, routedSession],
+    () => activity
+      ? mergeActivitySessionPages(data?.pages ?? [])
+      : withCurrentSession(data?.pages.flatMap((page) => page.items) ?? [], routedSession),
+    [data?.pages, routedSession, activity],
   )
   const sessions = useMemo(
     () => filterSessionsBySelectedSolution(allLoadedSessions, null).filter((session) => view.showSdk || session.initiator !== "sdk"),
@@ -295,6 +304,7 @@ export function UnifiedSidebar({
   const { regular, miniappGroups } = useMemo(() => splitMiniappSessions(sessions, miniapps), [sessions, miniapps])
   const groupedSessions = useMemo(
     () => {
+      if (activity) return groupFlatSessions(regular)
       const buckets = groupSessionsByTime(regular, { includePinned: true, monthGroupOlder: true })
       if (view.display === "time") return buckets
       const pinned = buckets.filter((group) => group.key === "pinned")
@@ -302,7 +312,7 @@ export function UnifiedSidebar({
         .filter((session) => view.display !== "groups" || !session.chat_group_id)
       return [...pinned, ...(recent.length ? [{ key: "recent", label: view.display === "groups" ? "最近对话" : "", sessions: recent }] : [])]
     },
-    [regular, view.display],
+    [regular, view.display, activity],
   )
   const hasVisibleSessions = miniappGroups.length > 0 || groupedSessions.some((group) => group.sessions.length > 0)
   useEffect(() => {
@@ -396,7 +406,7 @@ export function UnifiedSidebar({
     return <HomeSessionItem
       compact
       showInitiator
-      topicLabel={chatGroupsData?.find((group) => group.id === displaySession.chat_group_id)?.name}
+      topicLabel={chatGroups.find((group) => group.id === displaySession.chat_group_id)?.name}
       key={session.id}
       session={displaySession}
       isActive={location === `/chat/${session.id}`}
@@ -421,7 +431,7 @@ export function UnifiedSidebar({
     return <HomeSessionItem
       compact
       showInitiator
-      topicLabel={chatGroupsData?.find((group) => group.id === session.chat_group_id)?.name}
+      topicLabel={chatGroups.find((group) => group.id === session.chat_group_id)?.name}
       key={session.id}
       session={session}
       personalAgentRole={getPersonalAgentRole(session)}
@@ -468,7 +478,7 @@ export function UnifiedSidebar({
           {view.display === "groups" ? <button type="button" aria-expanded={!view.groupsCollapsed} aria-label={view.groupsCollapsed ? "展开工作空间列表" : "收起工作空间列表"} onClick={() => updateView({ groupsCollapsed: !view.groupsCollapsed })} className="flex items-center gap-1 text-muted-foreground hover:text-sidebar-foreground"><ChevronRight size={12} aria-hidden="true" className={cn("transition-transform", !view.groupsCollapsed && "rotate-90")} />工作空间</button> : <span>最近对话</span>}
           {isVisible ? <div className="flex items-center gap-0.5">
             {view.display === "groups" ? <button type="button" aria-label="新建工作空间" title="新建工作空间" onClick={() => setCreateGroupOpen(true)} className="rounded-md p-1.5 text-muted-foreground hover:bg-sidebar-item-hover hover:text-sidebar-foreground"><Plus size={14} aria-hidden="true" /></button> : null}
-            <SidebarViewMenu view={view} onChange={updateView}
+            <SidebarViewMenu groupsEnabled={groupsEnabled} view={view} onChange={updateView}
             allExpanded={!view.groupsCollapsed && chatGroups.length > 0 && chatGroups.every((group) => expandedGroupIds.has(group.id))}
             onToggleGroups={() => {
               const allExpanded = !view.groupsCollapsed && chatGroups.length > 0 && chatGroups.every((group) => expandedGroupIds.has(group.id))
@@ -657,7 +667,7 @@ export function UnifiedSidebar({
         </Popover>
         <div className="flex-1" />
         <SidebarUserFooter variant="rail" />
-        <CreateChatGroupDialog open={createGroupOpen} onOpenChange={setCreateGroupOpen} onCreated={() => queryClient.invalidateQueries({ queryKey: ["chat-groups"] })} />
+        <CreateChatGroupDialog open={groupsEnabled && createGroupOpen} onOpenChange={setCreateGroupOpen} onCreated={() => queryClient.invalidateQueries({ queryKey: ["chat-groups"] })} />
         <SessionSearchDialog open={searchDialogOpen} onClose={() => setSearchDialogOpen(false)} />
       </aside>
     )
@@ -776,7 +786,7 @@ export function UnifiedSidebar({
       </nav>
 
       <CreateChatGroupDialog
-        open={createGroupOpen}
+        open={groupsEnabled && createGroupOpen}
         onOpenChange={setCreateGroupOpen}
         onCreated={() => queryClient.invalidateQueries({ queryKey: ["chat-groups"] })}
       />

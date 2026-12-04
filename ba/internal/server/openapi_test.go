@@ -314,7 +314,7 @@ func TestAPIDocumentKeepsGoTypedDeclarations(t *testing.T) {
 			names[name] = true
 		}
 	}
-	for _, want := range []string{"limit", "offset", "q"} {
+	for _, want := range []string{"limit", "offset", "q", "sort"} {
 		if !names[want] {
 			t.Fatalf("parameter %q missing, got %v", want, names)
 		}

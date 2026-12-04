@@ -379,13 +379,11 @@ def test_hub_search_hit_for_a_local_flow_skill_keeps_the_badge(tmp_path: Path):
     (skill_dir / "SKILL.md").write_text("---\nname: org/demo\ndescription: 演示\n---\n", "utf-8")
     local = _builtin_meta(skill_dir)
     hub = SkillMeta(skill_id=local.skill_id, description="Hub 上的新描述", local=False)
-    engine = SimpleNamespace(
-        _builtin_skills=[local],
-        _skill_registry=SimpleNamespace(search_hub=lambda *_a, **_k: [hub]),
-    )
-    engine._local_skill_candidates = lambda: EngineSkillMixin._local_skill_candidates(engine)
+    engine = EngineSkillMixin()
+    engine._builtin_skills = [local]
+    engine._skill_registry = SimpleNamespace(search_hub=lambda *_a, **_k: [hub])
     engine._skill_search_result = lambda meta: {"skill_id": meta.skill_id, "has_flow": meta.has_flow}
-    hits = EngineSkillMixin.search_skills(engine, "新描述")
+    hits = engine.search_skills("新描述")
     hit = next(item for item in hits if item["skill_id"] == local.skill_id)
     assert hit["has_flow"] is True
 

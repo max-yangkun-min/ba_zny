@@ -78,7 +78,9 @@ it("human takeover releases an offline SDK submission without disposing the next
   const entered = new Promise<void>(resolve => { enter = resolve })
   let calls = 0
   const runtime = { ensureConnected() {}, onDispose: () => true,
-    emitWithAck: async () => {
+    emitWithAck: async (event: string) => {
+      if (event === "session:subscribe") return { ok: true, is_running: false }
+      expect(event).toBe("chat:append")
       if (++calls === 1) { enter(); return new Promise(() => {}) }
       return { status: "ok", delivery: {status:"accepted", item_id:"next"} }
     },

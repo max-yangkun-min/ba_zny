@@ -95,8 +95,8 @@ func compareSkinVisibility(before, after Profile) ([]string, []SkinHiddenGroup) 
 	}{
 		{"nav", []string{"nav"}},
 		{"right", []string{"right"}},
-		{"composer", []string{"composer", "composer.more"}},
-		{"sidebar", []string{"sidebar.badges"}},
+		{"composer", []string{"composer", "composer.more", "home", connectorRegion}},
+		{"sidebar", []string{"sidebar.badges", "chat"}},
 	} {
 		group := SkinHiddenGroup{Region: area.name}
 		for _, region := range area.regions {

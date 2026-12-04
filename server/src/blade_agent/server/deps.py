@@ -49,6 +49,7 @@ from .daemon_registry import DaemonRegistry
 from .session_computer_store import SessionComputerStore, build_views
 from .auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from .customization import CustomizationSource
+from .onboarding_settings import QuestionnaireSettingsStore
 from .auth_setup import authenticate_request, init_auth, get_auth
 from .scheduled_tasks import ScheduledTaskStore
 from .scheduler import SchedulerService
@@ -733,6 +734,12 @@ def get_user_db() -> UserDB:
 
 def get_customization_source() -> CustomizationSource:
     return _customization_source
+
+
+def get_questionnaire_settings_store() -> QuestionnaireSettingsStore:
+    return QuestionnaireSettingsStore(
+        get_user_db(), get_customization_source().read_legacy_questionnaire
+    )
 
 
 def get_user_profile_provider() -> UserProfileProvider:

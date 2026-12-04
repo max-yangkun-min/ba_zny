@@ -407,8 +407,14 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	sortOrder := r.URL.Query().Get("sort")
+	if sortOrder != "" && sortOrder != "created" && sortOrder != "activity" {
+		writeProblem(w, http.StatusUnprocessableEntity, "sort must be created or activity")
+		return
+	}
 	viewer := userID
 	options := sessions.ListOptions{
+		SortByActivity:       sortOrder == "activity",
 		ViewerUserID:         &viewer,
 		ChatGroupID:          chatGroupID,
 		SolutionID:           solutionID,

@@ -11,6 +11,7 @@ export type { ReplayBarProps } from "./components/ReplayBar"
 export { ReplayMismatchPrompt } from "./components/ReplayMismatchPrompt"
 export type { ReplayMismatchPromptProps } from "./components/ReplayMismatchPrompt"
 
+export { UserMessageText } from "./components/UserMessageText"
 export { ChatView } from "./components/ChatView"
 export type { ChatViewProps } from "./components/ChatView"
 export type {
@@ -40,6 +41,7 @@ export type { TopicAssetSubmitDialogProps } from "./components/TopicAssetSubmitD
 
 export { DeviceConnection } from "./components/DeviceConnection"
 
+export type { ConnectorSections } from "./components/connector-panel-types"
 export { ConnectorConnection } from "./components/ConnectorConnection"
 
 export { ConnectorRulesPanel } from "./components/ConnectorRulesPanel"
@@ -52,3 +54,6 @@ export { ConfigConnection } from "./components/ConfigConnection"
 export { useCapabilities } from "./hooks/use-capabilities"
 
 export type { ComposerAction, ComposerControl, ComposerControlPresentation, ComposerPlacement } from "./rich-input/ComposerControls"
+
+export { CaseDemoPlayer } from "./components/CaseDemoPlayer"
+export type { CaseDemoEvent, CaseDemoPlayerProps } from "./components/CaseDemoPlayer"

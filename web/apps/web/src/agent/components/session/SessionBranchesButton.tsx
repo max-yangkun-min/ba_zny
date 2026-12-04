@@ -1,3 +1,4 @@
+import { useChatGroupsEnabled } from "@/agent/hooks/use-chat-groups-enabled"
 import type { SessionInfo } from "../../schemas/session"
 import { isSkillEditorSession } from "./session-utils"
 import { GitBranch } from "lucide-react"
@@ -14,8 +15,9 @@ export function SessionBranchesButton({
   session: Pick<SessionInfo, "solution_id">
   onCheckout?: () => void
 }) {
+  const groupsEnabled = useChatGroupsEnabled()
   const [open, setOpen] = useState(false)
-  if (isSkillEditorSession(session)) return null
+  if (!groupsEnabled || isSkillEditorSession(session)) return null
   return (
     <>
       <button

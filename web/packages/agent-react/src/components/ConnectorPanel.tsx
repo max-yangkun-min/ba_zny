@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { PluginConnectorList } from "./PluginConnectorList"
 import { useSessionPluginActivation } from "./use-session-plugin-activation"
 import { catalogToConnectorItems, filterConnectorItems, type PluginConnectorItem } from "./plugin-connector"
-import { selectionFromItem, type PluginConnectorSelection } from "./connector-panel-types"
+import { selectionFromItem, type PluginConnectorSelection, type ConnectorSections } from "./connector-panel-types"
 import { AccountConnectors } from "./AccountConnectors"
 
 export interface ConnectorPanelProps {
@@ -30,6 +30,7 @@ export interface ConnectorPanelProps {
    */
   onSelectedChange?: (items: PluginConnectorItem[]) => void
   /** 宿主注入：电脑分区。参数是搜索词，宿主自己决定怎么过滤。 */
+  visibleSections?: ConnectorSections
   renderComputerSection?: (query: string) => ReactNode
   /** 宿主注入：手机分区，渲染在电脑下面。参数是搜索词。 */
   renderPhoneSection?: (query: string) => ReactNode
@@ -67,12 +68,16 @@ export function ConnectorPanel({
   pendingDisabledReason,
   onPluginsChanged,
   onSelectedChange,
+  visibleSections,
   renderComputerSection,
   renderPhoneSection,
   renderExternalAccounts,
   renderFooterActions,
   className,
 }: ConnectorPanelProps) {
+  const showPlugins = visibleSections?.plugins !== false
+  const showComputers = visibleSections?.computers !== false
+  const showAccounts = visibleSections?.accounts !== false
   const [query, setQuery] = useState("")
   const [selectedConnectors, setSelectedConnectors] = useState<AccountConnector[]>([])
   const [pendingLoading, setPendingLoading] = useState(false)
@@ -80,14 +85,14 @@ export function ConnectorPanel({
 
   const activation = useSessionPluginActivation({
     client,
-    sessionId: sessionId ?? "",
+    sessionId: showPlugins ? (sessionId ?? "") : "",
     onChange: onPluginsChanged,
   })
   const { reload, items: sessionItems, catalog: pendingCatalog, catalogScope } = activation
 
   useEffect(() => {
-    if (sessionId) reload()
-  }, [reload, sessionId])
+    if (showPlugins && sessionId) reload()
+  }, [reload, sessionId, showPlugins])
 
   const loadPendingCatalog = useCallback(async () => {
     const scope = catalogScope
@@ -103,9 +108,9 @@ export function ConnectorPanel({
   }, [client, catalogScope])
 
   useEffect(() => {
-    if (sessionId) return
+    if (!showPlugins || sessionId) return
     void loadPendingCatalog()
-  }, [loadPendingCatalog, sessionId])
+  }, [loadPendingCatalog, sessionId, showPlugins])
 
   const selected = useMemo(
     () => new Set((pendingPlugins ?? []).map((item) => item.name)),
@@ -137,14 +142,14 @@ export function ConnectorPanel({
 
   const selectedItems = useMemo(
     () => [
-      ...items.filter((item) => item.active && !isLocalConnectorName(item.name)),
-      ...selectedConnectors.map((item) => ({
+      ...(showPlugins ? items.filter((item) => item.active && !isLocalConnectorName(item.name)) : []),
+      ...(showAccounts ? selectedConnectors : []).map((item) => ({
         name: item.name, display_name: item.display_name, icon: item.icon ?? null,
         iconSource: "account" as const, installed: true, active: true,
         status: "valid", projected: false, connector: true,
       })),
     ],
-    [items, selectedConnectors],
+    [items, selectedConnectors, showPlugins, showAccounts],
   )
   const onSelectedChangeRef = useRef(onSelectedChange)
   onSelectedChangeRef.current = onSelectedChange
@@ -173,77 +178,81 @@ export function ConnectorPanel({
         />
       </div>
 
-      {renderComputerSection ? (
+      {showComputers && renderComputerSection ? (
         <>
           <PanelTitle>电脑</PanelTitle>
           {renderComputerSection(query)}
         </>
       ) : null}
 
-      {renderPhoneSection ? renderPhoneSection(query) : null}
+      {showComputers && renderPhoneSection ? renderPhoneSection(query) : null}
 
-      <PanelDivider />
-      <AccountConnectors
-        client={client} query={query} sessionId={sessionId} pending={selected}
-        onSelectedChange={setSelectedConnectors} disabledReason={pendingDisabledReason}
-        onUse={async (name, label, enabled, icon) => {
-          if (sessionId) {
-            const result = await client.sessions.setSessionPluginActivation(sessionId, name, enabled)
-            onPluginsChanged?.(result.plugin)
-          } else {
-            const kept = (pendingPlugins ?? []).filter((item) => item.name !== name)
-            onPendingPluginsChange?.(enabled ? [...kept, { name, displayName: label, icon: icon ?? null, iconSource: "account" }] : kept)
+      {showAccounts && <>
+        <PanelDivider />
+        <AccountConnectors
+          client={client} query={query} sessionId={sessionId} pending={selected}
+          onSelectedChange={setSelectedConnectors} disabledReason={pendingDisabledReason}
+          onUse={async (name, label, enabled, icon) => {
+            if (sessionId) {
+              const result = await client.sessions.setSessionPluginActivation(sessionId, name, enabled)
+              onPluginsChanged?.(result.plugin)
+            } else {
+              const kept = (pendingPlugins ?? []).filter((item) => item.name !== name)
+              onPendingPluginsChange?.(enabled ? [...kept, { name, displayName: label, icon: icon ?? null, iconSource: "account" }] : kept)
+            }
+          }}
+        />
+      </>}
+      {showPlugins && <>
+        <PanelDivider />
+        <PanelTitle>插件</PanelTitle>
+        {!sessionId ? (
+          <div className="px-3 pb-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
+            先选中，发送这条消息时会一并启用
+          </div>
+        ) : null}
+        {(sessionId ? activation.loading : pendingLoading) && visibleItems.length === 0 ? (
+          <div className="px-3 py-1.5 text-[11px] text-[hsl(var(--muted-foreground))]">
+            <Loader2 size={12} className="mr-1 inline animate-spin" />
+            正在获取插件…
+          </div>
+        ) : null}
+        {failed ? (
+          <button
+            type="button"
+            onClick={() => (sessionId ? reload() : void loadPendingCatalog())}
+            className="px-3 py-1.5 text-left text-[11px] text-[hsl(var(--muted-foreground))] underline"
+          >
+            插件列表暂不可用，点击重试
+          </button>
+        ) : null}
+        <PluginConnectorList
+          client={client}
+          sessionId={sessionId}
+          items={visibleItems.filter((item) => !isLocalConnectorName(item.name))}
+          inFlight={activation.inFlight}
+          busy={sessionId ? activation.busy : pendingLoading}
+          mutationError={sessionId ? activation.mutationError : false}
+          onToggle={toggle}
+          onRetry={activation.retry}
+          onEditConfig={activation.editConfig}
+          configuring={sessionId ? activation.configuring : null}
+          onConfigSaved={activation.onConfigSaved}
+          onConfigClose={activation.onConfigClose}
+          disabledReason={sessionId ? null : pendingDisabledReason}
+          unavailableText={
+            failed
+              ? null
+              : query.trim()
+                ? "没有匹配的插件"
+                : null
           }
-        }}
-      />
-      <PanelDivider />
-      <PanelTitle>插件</PanelTitle>
-      {!sessionId ? (
-        <div className="px-3 pb-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
-          先选中，发送这条消息时会一并启用
-        </div>
-      ) : null}
-      {(sessionId ? activation.loading : pendingLoading) && visibleItems.length === 0 ? (
-        <div className="px-3 py-1.5 text-[11px] text-[hsl(var(--muted-foreground))]">
-          <Loader2 size={12} className="mr-1 inline animate-spin" />
-          正在获取插件…
-        </div>
-      ) : null}
-      {failed ? (
-        <button
-          type="button"
-          onClick={() => (sessionId ? reload() : void loadPendingCatalog())}
-          className="px-3 py-1.5 text-left text-[11px] text-[hsl(var(--muted-foreground))] underline"
-        >
-          插件列表暂不可用，点击重试
-        </button>
-      ) : null}
-      <PluginConnectorList
-        client={client}
-        sessionId={sessionId}
-        items={visibleItems.filter((item) => !isLocalConnectorName(item.name))}
-        inFlight={activation.inFlight}
-        busy={sessionId ? activation.busy : pendingLoading}
-        mutationError={sessionId ? activation.mutationError : false}
-        onToggle={toggle}
-        onRetry={activation.retry}
-        onEditConfig={activation.editConfig}
-        configuring={sessionId ? activation.configuring : null}
-        onConfigSaved={activation.onConfigSaved}
-        onConfigClose={activation.onConfigClose}
-        disabledReason={sessionId ? null : pendingDisabledReason}
-        unavailableText={
-          failed
-            ? null
-            : query.trim()
-              ? "没有匹配的插件"
-              : null
-        }
-        emptyText={sessionId ? "尚未安装插件" : "尚未安装插件，去应用市场添加一个"}
-        draft={!sessionId}
-      />
+          emptyText={sessionId ? "尚未安装插件" : "尚未安装插件，去应用市场添加一个"}
+          draft={!sessionId}
+        />
+      </>}
 
-      {renderExternalAccounts ? (
+      {showAccounts && renderExternalAccounts ? (
         <>
           <PanelDivider />
           <PanelTitle>外部账号</PanelTitle>

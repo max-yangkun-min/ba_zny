@@ -388,6 +388,7 @@ async def list_sessions(
     solution_id: str | None = None,
     solution_registry_id: str | None = None,
     chat_group_id: str | None = None,
+    sort: Literal["created", "activity"] = Query(default="created", description="Ordering for the session list without a search query."),
     q: str = Query(default="", description="Title/content search; cannot combine with chat_group_id or solution_registry_id. Truncated to 200 characters."),
     user_id: str = Depends(get_current_user_id),
 ):

@@ -1,7 +1,9 @@
-import { useState } from "react"
+import { useCallback, useState } from "react"
 import { GreetingHeader } from "./GreetingHeader"
-import { HomeInput, type HomeAttachment, type HomeSendExtras } from "./HomeInput"
+import { HomeInput, type HomeAttachment, type HomeSendExtras, type HomeSuggestionDraft } from "./HomeInput"
 import type { CreateSessionOutcome } from "./use-create-session"
+import { HomeSuggestions } from "./HomeSuggestions"
+import { useHomeCaseDraft } from "./use-case-draft"
 import { QuickScenarioCards } from "./QuickScenarioCards"
 
 interface HomeContentProps {
@@ -19,27 +21,41 @@ interface HomeContentProps {
 }
 
 export function HomeContent({ onSendMessage }: HomeContentProps) {
+  const [suggestionDraft, setSuggestionDraft] = useState<HomeSuggestionDraft | null>(null)
   const [draft, setDraft] = useState("")
   const [isAppDevMode, setIsAppDevMode] = useState(false)
+  const [casePreview, setCasePreview] = useState<string | null>(null)
+  const applySuggestion = useCallback((suggestion: HomeSuggestionDraft) => {
+    setIsAppDevMode(false)
+    setSuggestionDraft(suggestion)
+  }, [])
+  const useCase = useHomeCaseDraft(applySuggestion)
 
   return (
     <div className="my-auto flex w-full max-w-[810px] flex-col gap-7">
       <GreetingHeader />
       <HomeInput
         value={draft}
+        suggestionDraft={suggestionDraft}
+        suggestionPreview={casePreview}
         onValueChange={setDraft}
         onSend={onSendMessage}
         isAppDevMode={isAppDevMode}
         onClearAppDevMode={() => setIsAppDevMode(false)}
       />
-      <QuickScenarioCards
-        onSelectScenarioPrompt={(prompt) => {
-          setDraft(prompt)
-          setIsAppDevMode(false)
-        }}
-        onSelectAppDev={() => {
-          setIsAppDevMode(true)
-        }}
+      <HomeSuggestions
+        onSelectSkill={(skill) => applySuggestion({ skill })}
+        onUseCase={useCase}
+        onPreviewCase={setCasePreview}
+        scenarios={
+          <QuickScenarioCards
+            onSelectScenarioPrompt={(prompt) => {
+              setDraft(prompt)
+              setIsAppDevMode(false)
+            }}
+            onSelectAppDev={() => setIsAppDevMode(true)}
+          />
+        }
       />
     </div>
   )

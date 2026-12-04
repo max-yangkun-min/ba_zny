@@ -21,8 +21,8 @@ import (
 )
 
 var (
-	ErrOutsideRoot = errors.New("workspace path is outside root")
-	ErrSymlink     = errors.New("workspace path contains a symbolic link")
+	ErrOutsideRoot     = errors.New("workspace path is outside root")
+	ErrSymlink         = errors.New("workspace path contains a symbolic link")
 	errDanglingSymlink = &danglingSymlinkError{}
 	ErrNotRegular      = errors.New("workspace target is not a regular file")
 	ErrNotDirectory    = errors.New("workspace target is not a directory")
@@ -374,6 +374,7 @@ type ListEntry struct {
 	Name      string   `json:"name"`
 	Path      string   `json:"path"`
 	IsDir     bool     `json:"is_dir"`
+	Size      int64    `json:"-"`
 	CreatedAt float64  `json:"created_at"`
 	Tags      []string `json:"tags"`
 }
@@ -460,7 +461,7 @@ func (r Resolver) ListForUserWithHidden(ctx context.Context, userID, sessionID, 
 		created := fileCreatedAt(info)
 		result = append(result, ListEntry{
 			Name: entry.Name(), Path: displayEntryPath(resolved.root, displayTarget, resolved.userHome),
-			IsDir: mode.IsDir() && !isSymlink, CreatedAt: created,
+			IsDir: mode.IsDir() && !isSymlink, Size: linkedInfo.Size(), CreatedAt: created,
 			Tags: func() []string {
 				if mode.IsDir() || (isSymlink && linkedInfo.Mode().IsDir()) {
 					return []string{}

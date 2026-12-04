@@ -70,11 +70,19 @@
       "composer.send"
     ],
     "composer.more": [],
+    "home": ["home.suggestions"],
+    "chat": ["chat.groups"],
+    "composer.connectors": ["composer.connector.plugins", "composer.connector.computers", "composer.connector.accounts"],
     "sidebar.badges": [
       "sidebar.version"
     ]
   },
   "components": [
+    {"id": "chat.groups", "title": "对话分组", "regions": ["chat"]},
+    {"id": "composer.connector.plugins", "title": "插件", "regions": ["composer.connectors"]},
+    {"id": "composer.connector.computers", "title": "电脑和手机", "regions": ["composer.connectors"]},
+    {"id": "composer.connector.accounts", "title": "外部账号", "regions": ["composer.connectors"]},
+    {"id": "home.suggestions", "title": "输入框下方内容", "regions": ["home"]},
     {
       "id": "nav.home",
       "title": "首页",

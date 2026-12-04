@@ -218,6 +218,28 @@ export function findNextSessionForSelectedSolution(
   )
 }
 
+// Offset pages can overlap when sessions are updated between requests.
+export function mergeActivitySessionPages(pages: readonly { items: SessionInfo[] }[]): SessionInfo[] {
+  const byId = new Map<string, SessionInfo>()
+  for (const { items } of pages) {
+    for (const session of items) {
+      const previous = byId.get(session.id)
+      if (!previous || getSessionTimestamp(session) > getSessionTimestamp(previous)) {
+        byId.set(session.id, session)
+      }
+    }
+  }
+  return [...byId.values()].sort((left, right) => getSessionTimestamp(right) - getSessionTimestamp(left))
+}
+export function groupFlatSessions(sessions: SessionInfo[]): SessionGroupView[] {
+  const pinned = sessions.filter((session) => session.is_pinned)
+  const recent = sessions.filter((session) => !session.is_pinned)
+  return [
+    ...(pinned.length ? [{ key: "pinned", label: "置顶", sessions: pinned }] : []),
+    ...(recent.length ? [{ key: "recent", label: "", sessions: recent }] : []),
+  ]
+}
+
 export function groupSessionsByTime(
   sessions: SessionInfo[],
   options: { includePinned?: boolean; monthGroupOlder?: boolean } = {},

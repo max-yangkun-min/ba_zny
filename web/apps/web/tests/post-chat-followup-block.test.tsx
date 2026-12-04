@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import type { BladeClient } from "@blade-hq/agent-client"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
+import { Router } from "wouter"
 
 vi.mock("../src/agent/api/client", () => ({
   getAuthedUrl: (path: string) => path,
@@ -17,22 +18,24 @@ describe("会话结束总结", () => {
     const queryClient = new QueryClient()
     const html = renderToStaticMarkup(
       <QueryClientProvider client={queryClient}>
-        <BladeClientProvider client={client}>
-          <PostChatFollowupBlock
-            sessionId="session-1"
-            isViewer={false}
-            followup={{
-              assistant_entry_id: "assistant-1",
-              recaption: "本轮已完成。",
-              suggestions: ["继续优化"],
-              final_artifacts: [
-                { kind: "file", target: "输出/报告.pdf", label: "分析报告" },
-                { kind: "file", target: "输出/演示.mp4", label: "演示视频" },
-                { kind: "link", target: "https://example.com", label: "成果网站" },
-              ],
-            }}
-          />
-        </BladeClientProvider>
+        <Router ssrPath="/chat/session-1">
+          <BladeClientProvider client={client}>
+            <PostChatFollowupBlock
+              sessionId="session-1"
+              isViewer={false}
+              followup={{
+                assistant_entry_id: "assistant-1",
+                recaption: "本轮已完成。",
+                suggestions: ["继续优化"],
+                final_artifacts: [
+                  { kind: "file", target: "输出/报告.pdf", label: "分析报告" },
+                  { kind: "file", target: "输出/演示.mp4", label: "演示视频" },
+                  { kind: "link", target: "https://example.com", label: "成果网站" },
+                ],
+              }}
+            />
+          </BladeClientProvider>
+        </Router>
       </QueryClientProvider>,
     )
 
@@ -50,20 +53,22 @@ describe("会话结束总结", () => {
     const queryClient = new QueryClient()
     const html = renderToStaticMarkup(
       <QueryClientProvider client={queryClient}>
-        <BladeClientProvider client={client}>
-          <PostChatFollowupBlock
-            sessionId="session-1"
-            isViewer={false}
-            followup={{
-              assistant_entry_id: "assistant-1",
-              recaption: "应用已生成。",
-              suggestions: [],
-              final_artifacts: [
-                { kind: "link", target: "http://localhost:5173", label: "本地应用" },
-              ],
-            }}
-          />
-        </BladeClientProvider>
+        <Router ssrPath="/chat/session-1">
+          <BladeClientProvider client={client}>
+            <PostChatFollowupBlock
+              sessionId="session-1"
+              isViewer={false}
+              followup={{
+                assistant_entry_id: "assistant-1",
+                recaption: "应用已生成。",
+                suggestions: [],
+                final_artifacts: [
+                  { kind: "link", target: "http://localhost:5173", label: "本地应用" },
+                ],
+              }}
+            />
+          </BladeClientProvider>
+        </Router>
       </QueryClientProvider>,
     )
 

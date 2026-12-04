@@ -1,3 +1,4 @@
+import { useChatGroupsEnabled } from "@/agent/hooks/use-chat-groups-enabled"
 import { openRechargeDialog, useRechargeAvailable } from "@/components/recharge/recharge-dialog-store"
 import { Button } from "@blade-hq/ui/components/button"
 import { useCopy } from "@/agent/lib/pack-copy"
@@ -68,7 +69,8 @@ export function ChatView(props: ChatViewProps) {
     sessionId: string
     anchorRect: DOMRect | null
   } | null>(null)
-  const canDefaultRewind = !isSkillEditorSession(session) && isOwner
+  const groupsEnabled = useChatGroupsEnabled()
+  const canDefaultRewind = groupsEnabled && !isSkillEditorSession(session) && isOwner
 
   useEffect(() => {
     if (!canDefaultRewind) return
@@ -135,7 +137,7 @@ export function ChatView(props: ChatViewProps) {
           publicSharingEnabled={publicSharingEnabled}
         />
       ) : null}
-      {rewind?.sessionId === sessionId ? (
+      {canDefaultRewind && rewind?.sessionId === sessionId ? (
         <SessionRewindPopover
           sessionId={rewind.sessionId}
           anchorRect={rewind.anchorRect}

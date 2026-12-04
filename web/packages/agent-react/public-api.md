@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 55 个公开声明。
+共 60 个公开声明。
 
 ## `AskUserQuestionData` (interface)
 
@@ -18,7 +18,7 @@ source_loop: { loop_name: string; description: string; } | null | undefined
 answerData: AskUserAnswerData | undefined
 answered: boolean
 data: AskUserQuestionData
-onAnswer: ((answer: string, toolCallId: string, answerData: AskUserAnswerData) => void) | undefined
+onAnswer: AskUserAnswerHandler | undefined
 sessionStatus: string
 toolCallId: string
 ```
@@ -40,6 +40,7 @@ openPreview: ((target: { sessionId: string; url?: string; port?: number; }) => v
 openProject: ((projectId: string) => void) | undefined
 openSession: ((sessionId: string) => void) | undefined
 openWorkspaceFile: ((target: { sessionId: string; path: string; line?: number; name?: string; }) => void | Promise<void>) | undefined
+resolveSkillName: ((skillId: string) => string | undefined) | undefined
 uploadAttachments: ((files: File[], context: { sessionId?: string; }) => Promise<HostAttachment[]>) | undefined
 ```
 
@@ -55,6 +56,26 @@ BladeProvider: ({ client, host, children }: BladeProviderProps) => JSX.Element
 children: ReactNode
 client: BladeClient
 host: BladeHost | undefined
+```
+
+## `CaseDemoEvent` (interface)
+
+```ts
+content: string
+role: "user" | "assistant"
+step: string | undefined
+```
+
+## `CaseDemoPlayer` (function)
+
+```ts
+CaseDemoPlayer: ({ events }: CaseDemoPlayerProps) => JSX.Element
+```
+
+## `CaseDemoPlayerProps` (interface)
+
+```ts
+events: readonly CaseDemoEvent[]
 ```
 
 ## `ChatCompletionTool` (interface)
@@ -104,6 +125,7 @@ export type ChatViewClassNames = Partial<{
 ```ts
 classNames: Partial<{ root: string; viewerBanner: string; messageListRoot: string; messageListViewport: string; messageListContent: string; messageListInner: string; emptyState: string; userMessage: string; errorMessage: string; assistantTurn: string; assistantText: string; toolCall: string; chatInputRoot: string; chatInputInner: string; queuePanelRoot: string; skillStatusBarRoot: string; skillStatusBarInner: string; }> | undefined
 commands: Record<string, (data: unknown) => void> | undefined
+connectorSections: Partial<Record<"plugins" | "computers" | "accounts", boolean>> | undefined
 createOptions: CreateSessionRequest | undefined
 llm: (LlmChatOptions & { advanced?: boolean | LlmAdvancedSettings; onOverrideChange?: (override: LlmOverride) => void; }) | undefined
 mode: "agent" | "llm" | undefined
@@ -220,6 +242,12 @@ title: string
 
 ```ts
 ConnectorRulesPanel: ({ read, update, onCountChange, refresh, className, compact }: { compact?: boolean; read: () => Promise<ConnectorRules>; update: (set: Record<string, ConnectorRuleValue>) => Promise<ConnectorRules>; onCountChange?: (count: number, operations?: number) => void; refresh?: number; className?: string; }) => JSX.Element
+```
+
+## `ConnectorSections` (type)
+
+```ts
+export type ConnectorSections = Partial<Record<"plugins" | "computers" | "accounts", boolean>>
 ```
 
 ## `DeviceConnection` (function)
@@ -524,6 +552,12 @@ unsupportedReason: string | null
 
 ```ts
 message: ChatMessage
+```
+
+## `UserMessageText` (function)
+
+```ts
+UserMessageText: ({ text, skillRefs, resolveSkillName, renderText, }: { text: string; skillRefs?: readonly SkillRef[]; resolveSkillName?: (skillId: string) => string | undefined; renderText: (body: string) => ReactNode; }) => JSX.Element
 ```
 
 ## `useTopicAssetSubmissionAccess` (function)

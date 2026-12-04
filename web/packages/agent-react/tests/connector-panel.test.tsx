@@ -183,3 +183,21 @@ it("mounted panel follows the current server and ignores late catalog responses"
   await act(async () => { finish({ plugins: catalog }); await old })
   expect(screen.queryByRole("switch", { name: "示例登录 待选" })).toBeNull()
 })
+
+it.each([null, "s1"])("honors host connector sections for session %s", async (sessionId) => {
+  const client = clientWith({})
+  render(<ConnectorPanel
+    client={client}
+    sessionId={sessionId}
+    visibleSections={{ computers: false, accounts: false }}
+    renderComputerSection={() => "测试电脑"}
+    renderPhoneSection={() => "测试手机"}
+    renderExternalAccounts={() => "测试外部账号"}
+  />)
+  await screen.findByText("插件")
+  expect(screen.queryByText("测试电脑")).toBeNull()
+  expect(screen.queryByText("测试手机")).toBeNull()
+  expect(screen.queryByText("测试外部账号")).toBeNull()
+  expect(client.connectors.list).not.toHaveBeenCalled()
+  expect(client.connectors.listForSession).not.toHaveBeenCalled()
+})

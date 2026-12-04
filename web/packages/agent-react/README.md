@@ -60,7 +60,7 @@ const host: BladeHost = {
 
 每个动作都可选：**没提供的动作，对应的按钮和菜单项不显示**。`host` 请传稳定引用（模块常量或 `useMemo`）。
 
-> 当前版本的 `ChatView` 还没有调用这些动作，传入后界面暂时没有变化；聊天组件与内置 Web 统一后（#3061）会接入。
+已发送消息的技能标签支持 `BladeHost.resolveSkillName(skillId)`。宿主可从技能目录缓存返回显示名，缺少缓存时使用消息携带的名称或技能 ID。自定义消息气泡可复用 `UserMessageText`，传入 `text`、可选 `skillRefs` 和 `renderText` 正文渲染函数。
 
 ## useBladeClient
 
@@ -180,6 +180,10 @@ await replay.exitToAutonomous()                // 退出回放，之后真的运
 `ChatView` 会在输入框上方显示当前计划。短线性任务显示进度条，规划草稿、分阶段或并行任务直接显示流程图。点击标题可以展开，草稿可在图中确认执行。历史记录可展开查看当时的快照。
 
 `selectPlanPresentation(plan)` 提供相同的布局判定。可选的 `planAgentActions` 让宿主按会话提供绑定执行的查询和只读查看入口，类型为 `PlanAgentActions` 和 `PlanAgentExecution`。旧版 `update_plan` 的渲染器和历史进度继续可用。
+
+`ChatView` 可通过 `connectorSections={{ computers: false }}` 隐藏连接器弹层中的电脑分区，宿主提供的手机分区也会一起隐藏。其余可配置分区为 `plugins` 和 `accounts`，省略时沿用宿主设置。参数类型为 `ConnectorSections`。
+
+`CaseDemoPlayer` 的 `CaseDemoPlayerProps` 接收已发布快照的 `events`。每条 `CaseDemoEvent` 含 `role`、`content` 和可选 `step`。它支持暂停、重播和倍速，使用本地事件数组，无需会话或 SDK 客户端。
 
 `onFollowupInteraction` 使用 `FollowupInteractionEvent`，覆盖下一步建议展示/采纳、成果展示/打开/下载以及结果评分。SDK 不内置分析服务；宿主回调抛错也不会中断用户点击或下载。
 文件成果以文件名为文本的标准下载链接展示；Vue / 纯 HTML 使用的 `<blade-chat>` 与 `ChatView` 行为一致。

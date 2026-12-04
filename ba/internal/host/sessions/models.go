@@ -65,6 +65,7 @@ type ListOptions struct {
 	// that predate Agent Board tables.  It is not part of the HTTP contract.
 	SkipProjectVisibility bool
 	Limit, Offset         int
+	SortByActivity        bool
 	// Console ordering puts live rows first; callers provide the live IDs.
 	LiveSessionIDs []string
 	Console        bool

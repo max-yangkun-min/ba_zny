@@ -1,3 +1,4 @@
+import { useChatGroupsEnabled } from "@/agent/hooks/use-chat-groups-enabled"
 import { useCopy } from "@/agent/lib/pack-copy"
 import { useAgentAppearance } from "@/agent/api/public-config"
 import { ComposerControls, ComposerControlMenu, hasCustomComposerPlacement } from "@blade-hq/agent-react/rich-input"
@@ -51,7 +52,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@blade-hq/ui/composites/select"
-import { EditorContent, type Editor as TiptapEditor, useEditor } from "@tiptap/react"
+import { EditorContent, type Editor as TiptapEditor, type JSONContent, useEditor } from "@tiptap/react"
 import StarterKit from "@tiptap/starter-kit"
 import { Popover as PopoverPrimitive } from "radix-ui"
 import {
@@ -91,8 +92,13 @@ import { useAuthStore } from "@/agent/stores/auth-store"
 import { CreateChatGroupDialog } from "../chat-groups/create-chat-group"
 import { CreateAnonymousSessionButton } from "./CreateAnonymousSessionButton"
 import type { CreateSessionOutcome } from "./use-create-session"
-import { useLocation, useSearch } from "wouter"
+import { useLocation, useRouter } from "wouter"
+import { SKILL_DRAFT_BLANK } from "@/lib/skills-catalog"
 import { resolveSkillVisibilityMode, useRenderModeStore } from "../../stores/render-mode-store"
+
+import type { HomeSkill } from "./HomeSuggestionPicker"
+
+export type HomeSuggestionDraft = { skill?: HomeSkill; prompt?: string }
 
 interface HomeInputProps {
   onSend: (
@@ -113,6 +119,8 @@ interface HomeInputProps {
   fixedTopicId?: string
   insertion?: { text?: string; asset?: TopicAssetRef } | null
   onInsertionConsumed?: () => void
+  suggestionDraft?: HomeSuggestionDraft | null
+  suggestionPreview?: string | null
 }
 
 type FileAttachment = {
@@ -191,8 +199,11 @@ export function HomeInput({
   onClearAppDevMode,
   fixedTopicId,
   insertion,
+  suggestionDraft,
+  suggestionPreview,
   onInsertionConsumed,
 }: HomeInputProps) {
+  const groupsEnabled = useChatGroupsEnabled()
   const { softwareFactoryTitle } = useAgentAppearance()
   const controlPlacement = useComposerPlacement()
   const customPlacement = hasCustomComposerPlacement(controlPlacement)
@@ -206,8 +217,8 @@ export function HomeInput({
   const [selectedTopicId, setSelectedTopicId] = useState("")
   const [createWorkspaceOpen, setCreateWorkspaceOpen] = useState(false)
   const [bannerModelPickerOpen, setBannerModelPickerOpen] = useState(false)
-  const topicId = isAppDevMode ? "" : (fixedTopicId ?? selectedTopicId)
-  const topics = useQuery({ queryKey: ["chat-groups"], refetchOnWindowFocus: true, queryFn: () => client.chatGroups.list(), enabled: !isAppDevMode && fixedTopicId === undefined })
+  const topicId = !groupsEnabled || isAppDevMode ? "" : (fixedTopicId ?? selectedTopicId)
+  const topics = useQuery({ queryKey: ["chat-groups"], refetchOnWindowFocus: true, queryFn: () => client.chatGroups.list(), enabled: groupsEnabled && !isAppDevMode && fixedTopicId === undefined })
   const getTopicSuggestions = useEffectEvent((query: string) => getTopicAssetSuggestionItems(client, topicId, query))
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
@@ -704,20 +715,56 @@ export function HomeInput({
     onInsertionConsumed?.()
   }, [editor, insertion, onInsertionConsumed])
 
-  const search = useSearch()
+  const consumedSuggestion = useRef<HomeSuggestionDraft | null>(null)
+  useEffect(() => {
+    if (!editor || !suggestionDraft || consumedSuggestion.current === suggestionDraft) return
+    consumedSuggestion.current = suggestionDraft
+    const { skill, prompt } = suggestionDraft
+    const chain = editor.chain()
+    if (prompt !== undefined) {
+      chain.setContent(prompt.split("\n").map((line) => ({
+        type: "paragraph",
+        ...(line ? { content: [{ type: "text", text: line }] } : {}),
+      })))
+    }
+    if (skill) {
+      const first = editor.state.doc.firstChild?.firstChild
+      if (prompt === undefined && first?.type.name === "skillMention") {
+        chain.deleteRange({ from: 1, to: 1 + first.nodeSize })
+      }
+      chain.insertContentAt(1, [
+        { type: "skillMention", attrs: {
+          skillId: skill.id,
+          displayName: skill.name,
+          description: skill.description || "",
+          local: skill.local ?? false,
+          installed: skill.installed ?? true,
+        }},
+        { type: "text", text: " " },
+      ])
+    }
+    chain.focus("end").run()
+  }, [editor, suggestionDraft])
+
+  // Read the router's raw query so encoded percent signs in drafts are decoded once.
+  const router = useRouter()
+  const search = router.searchHook(router)
   const [location, navigate] = useLocation()
   const prefillKeyRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!editor || !search) return
+    if (!editor) return
     const params = new URLSearchParams(search)
     const library = params.get("library")
     const skill = params.get("skill")
+    const prompt = params.get("draft")
     const validLibrary = library && /^[1-9]\d*$/.test(library) ? library : null
-    if (!validLibrary && !skill) return
-    const key = `${validLibrary ?? ""}:${skill ?? ""}`
-    if (prefillKeyRef.current === key) return
-    prefillKeyRef.current = key
-    const mentions = []
+    if (!validLibrary && !skill && !prompt) {
+      prefillKeyRef.current = null
+      return
+    }
+    if (prefillKeyRef.current === search) return
+    prefillKeyRef.current = search
+    const mentions: JSONContent[] = []
     if (validLibrary) {
       mentions.push(
         {
@@ -748,8 +795,27 @@ export function HomeInput({
         { type: "text", text: " " },
       )
     }
-    editor.chain().insertContentAt(0, mentions).focus("end").run()
-    for (const name of ["library", "library_name", "skill", "skill_name", "installed"]) {
+    if (prompt) {
+      editor.commands.setContent({
+        type: "doc",
+        content: prompt.split(/\r?\n/).map((line, index) => ({
+          type: "paragraph",
+          content: [...(index === 0 ? mentions : []), ...(line ? [{ type: "text", text: line }] : [])],
+        })),
+      })
+      let blank: number | undefined
+      if (params.get("select_blank") === "1") {
+        editor.state.doc.descendants((node, pos) => {
+          const index = node.text?.lastIndexOf(SKILL_DRAFT_BLANK) ?? -1
+          if (index >= 0) blank = pos + index
+        })
+      }
+      if (blank === undefined) editor.commands.focus("end")
+      else editor.chain().setTextSelection({ from: blank, to: blank + SKILL_DRAFT_BLANK.length }).focus().run()
+    } else {
+      editor.chain().insertContentAt(0, mentions).focus("end").run()
+    }
+    for (const name of ["library", "library_name", "skill", "skill_name", "installed", "draft", "select_blank"]) {
       params.delete(name)
     }
     const query = params.toString()
@@ -891,7 +957,7 @@ export function HomeInput({
     ((!isModelLoading || bannerModelPickerOpen) && !hasAvailableModel) ||
     attachments.length > 0 ||
     isAppDevMode
-  const showWorkspaceTray = !isAppDevMode && fixedTopicId === undefined
+  const showWorkspaceTray = groupsEnabled && !isAppDevMode && fixedTopicId === undefined
   const visibleTopics = (topics.data ?? []).filter((topic) => topic.initiator !== "sdk")
   const selectedTopicName = selectedTopicId
     ? visibleTopics.find((topic) => topic.id === selectedTopicId)?.name
@@ -1145,6 +1211,7 @@ export function HomeInput({
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-x-0 top-0 overflow-hidden py-1 text-[15px] leading-[1.55] text-muted-foreground/60 select-none"
               >
+                {suggestionPreview ? <div data-slot="case-prompt-preview" className="line-clamp-2 whitespace-pre-line break-words">{suggestionPreview}</div> : <>
                 {leavingPrompt !== null ? (
                   <div
                     key={`leave-${leavingPromptIndex}`}
@@ -1159,6 +1226,7 @@ export function HomeInput({
                 >
                   {activePrompt}
                 </div>
+                </>}
               </div>
             ) : null}
             <EditorContent editor={editor} className="w-full bg-transparent" />
@@ -1422,7 +1490,7 @@ export function HomeInput({
         />
       ) : null}
       <CreateChatGroupDialog
-        open={createWorkspaceOpen}
+        open={groupsEnabled && createWorkspaceOpen}
         onOpenChange={setCreateWorkspaceOpen}
         onCreated={async (created) => {
           await queryClient.invalidateQueries({ queryKey: ["chat-groups"] })

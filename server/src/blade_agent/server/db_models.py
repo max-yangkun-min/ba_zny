@@ -593,6 +593,9 @@ class FeedbackThreadRow(Base):
     updated_at: Mapped[str] = mapped_column(sa.Text, nullable=False)
     # 用户填的问题页面地址（选填）。空串和 NULL 都表示没填。
     page_url: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
+    kind: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
+    session_id: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
+    session_cutoff_at: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
 
 
 class FeedbackMessageRow(Base):

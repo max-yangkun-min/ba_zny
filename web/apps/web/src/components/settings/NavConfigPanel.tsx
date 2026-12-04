@@ -1,3 +1,4 @@
+import { connectorSections, unitEntryVisible, patchUnitEntryVisibility } from "./unit-entry-visibility"
 import { useId, useRef, useState, type ComponentProps } from "react"
 import type { PackAction, PackManifest, ProfileComponent, UnitPatch } from "@blade-hq/agent-client"
 import { ArrowDown, ArrowUp, ChevronDown, Ellipsis, GripVertical, Info, Link2, Lock, MessageSquarePlus, Plus, Rocket, Trash2 } from "lucide-react"
@@ -37,28 +38,12 @@ const badgeDefaults = [
 
 const entryInputClass = "min-w-0 w-full truncate rounded-md border border-border bg-background px-2 py-1.5 text-[14px] leading-5 text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
 
-function EntryVisibilitySwitch(props: Pick<ComponentProps<typeof Switch>, "aria-label" | "checked" | "onCheckedChange">) {
+function EntryVisibilitySwitch(props: Pick<ComponentProps<typeof Switch>, "aria-label" | "checked" | "onCheckedChange" | "disabled">) {
   return <Switch
     {...props}
     className="relative h-5 w-9 shrink-0 rounded-full bg-swf-border-strong transition-colors data-[state=checked]:bg-primary"
     thumbClassName="absolute left-0.5 top-0.5 block h-4 w-4 rounded-full bg-primary-foreground transition-[left] data-[state=checked]:left-[18px] dark:data-[state=unchecked]:bg-foreground"
   />
-}
-
-function badgeVisibility(settings: PackManifest, id: string, fallback: boolean): boolean {
-  if (settings.locks?.hidden?.includes(id)) return false
-  const last = settings.layout?.findLast((op) => (op.target || op.component) === id && op.op !== "set")
-  return last ? last.op !== "hide" : fallback
-}
-
-function patchBadge(settings: PackManifest, id: string, visible: boolean, fallback: boolean): UnitPatch {
-  const layout = (settings.layout ?? []).filter((op) => (op.target || op.component) !== id || op.op === "set")
-  const hidden = (settings.locks?.hidden ?? []).filter((target) => target !== id)
-  if (visible !== fallback) {
-    if (visible) layout.push({ op: "show", target: id })
-    else hidden.push(id)
-  }
-  return { layout, locks: { ...settings.locks, hidden } }
 }
 
 export function NavConfigPanel({ settings, busy, update }: {
@@ -153,6 +138,29 @@ export function NavConfigPanel({ settings, busy, update }: {
         </div>
       </fieldset>
       <ComposerShortcuts settings={settings} busy={busy} update={update} />
+      <fieldset disabled={busy} className="space-y-3 rounded-lg border border-border p-4">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h3 className="font-semibold">对话分组</h3>
+            <p className="text-xs text-muted-foreground">关闭后隐藏工作空间入口、对话分支和历史回溯，已有对话仍可打开。</p>
+          </div>
+          <EntryVisibilitySwitch aria-label="对话分组" checked={unitEntryVisible(settings, "chat.groups", true)}
+            onCheckedChange={(checked) => update(patchUnitEntryVisibility(settings, "chat.groups", checked, true))} />
+        </div>
+        <div className="border-t pt-3">
+          <h3 className="font-semibold">连接器弹层分区</h3>
+          <p className="mb-2 text-xs text-muted-foreground">至少保留一个分区。</p>
+          {connectorSections.map(({ id, name }) => {
+            const visible = unitEntryVisible(settings, id, true)
+            const lastVisible = visible && connectorSections.every((section) => section.id === id || !unitEntryVisible(settings, section.id, true))
+            return <div key={id} className="flex items-center justify-between gap-3 py-1.5">
+              <span>{name}</span>
+              <EntryVisibilitySwitch aria-label={name} checked={visible} disabled={lastVisible}
+                onCheckedChange={(checked) => update(patchUnitEntryVisibility(settings, id, checked, true))} />
+            </div>
+          })}
+        </div>
+      </fieldset>
       {invalidEntries && <output className="block text-[14px] leading-5 text-destructive">
         请为外链和快捷按钮填写名称。外链须为非本站的 HTTP 或 HTTPS 地址，直接发送的快捷按钮须填写内容。
       </output>}
@@ -164,10 +172,23 @@ export function NavConfigPanel({ settings, busy, update }: {
               <span className="font-medium">{name}</span>
               <span className="text-[12px] leading-4 text-muted-foreground">{description}</span>
             </p>
-            <EntryVisibilitySwitch aria-label={name} checked={badgeVisibility(settings, id, visible)}
-              onCheckedChange={(checked) => update(patchBadge(settings, id, checked, visible))} />
+            <EntryVisibilitySwitch aria-label={name} checked={unitEntryVisible(settings, id, visible)}
+              onCheckedChange={(checked) => update(patchUnitEntryVisibility(settings, id, checked, visible))} />
           </div>
         ))}
+      </fieldset>
+      <fieldset disabled={busy} className="min-w-0 rounded-lg border border-border px-4 py-3">
+        <label className="flex flex-wrap items-center justify-between gap-3">
+          <span className="font-medium">技能页来源</span>
+          <select
+            value={settings.skills_market_and_mine ? "market-and-mine" : "all"}
+            onChange={(event) => update({ skills_market_and_mine: event.target.value === "market-and-mine" })}
+            className="rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+          >
+            <option value="all">全部来源</option>
+            <option value="market-and-mine">只显示市场和我的</option>
+          </select>
+        </label>
       </fieldset>
     </div>
   )

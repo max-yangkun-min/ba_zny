@@ -1,3 +1,6 @@
+import { QueryClientContext } from "@tanstack/react-query"
+import type { InstalledRegistrySkill, StoreSkill } from "../api/resources/skills"
+import { queryKeys } from "@/lib/query-keys"
 import { canRevealRightTab } from "../lib/right-tab-registry"
 import type { BladeClient } from "@blade-hq/agent-client"
 import {
@@ -8,7 +11,7 @@ import {
   SessionSourceProvider,
   useChatEnvironment,
 } from "@blade-hq/agent-react/internal"
-import { type ReactNode, useMemo } from "react"
+import { type ReactNode, useContext, useMemo } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
 import { useRenderModeStore } from "../../stores/render-mode-store"
@@ -17,6 +20,7 @@ import { buildToolUiPreviewTarget, isAppDevApplicationPreview } from "../lib/ui-
 import { MEMORIES_ROUTE } from "../routes"
 import { findCachedSession, useSessionDetail } from "../runtime/session-cache"
 import { composerChannels } from "@blade-hq/agent-react/internal"
+import { useAuthStore } from "../stores/auth-store"
 import { usePackProfileStore } from "../stores/pack-profile-store"
 import { useUiStore } from "../stores/ui-store"
 import { builtinHost } from "./host"
@@ -75,8 +79,28 @@ export function ChatHostProvider({ client, children }: { client: BladeClient; ch
     [renderMode, includeBuiltinSkills, navigate],
   )
   const inputServices = useBuiltinInputServices()
+  const cache = useContext(QueryClientContext)
+  const userId = useAuthStore((state) => state.user?.id)
+  const host = useMemo(() => ({
+    ...builtinHost,
+    resolveSkillName(skillId: string) {
+      if (!cache || !userId) return
+      const installedKeys = [queryKeys.skills.bladehubInstalled, [...queryKeys.skills.bladehubInstalled, userId]]
+      for (const key of installedKeys) {
+        const installed = cache.getQueryData<InstalledRegistrySkill[]>(key)
+        const name = installed?.find(({ id }) => id === skillId)?.display_name?.trim()
+        if (name) return name
+      }
+
+      const catalogs = cache.getQueriesData<{ skills: StoreSkill[] }>({ queryKey: queryKeys.skills.bladehubCatalog(userId) })
+      for (const [, catalog] of catalogs) {
+        const name = catalog?.skills.find(({ id }) => id === skillId)?.display_name?.trim()
+        if (name) return name
+      }
+    },
+  }), [cache, userId])
   return (
-    <BladeProvider client={client} host={builtinHost}>
+    <BladeProvider client={client} host={host}>
       <SessionSourceProvider source={registrySessionSource}>
         <ChatEnvironmentProvider value={environment}>
           <RichInputServicesProvider value={inputServices}>{children}</RichInputServicesProvider>

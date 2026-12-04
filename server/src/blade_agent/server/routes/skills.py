@@ -20,6 +20,7 @@ from blade_agent.host.skills import (
     SessionSkillUploadResult,
     upload_session_skill as write_session_skill,
 )
+from blade_agent.host.skills.registry import StoreSort
 from blade_agent.host.skills.use_service import (
     SkillAmbiguousError,
     SkillArgumentError,
@@ -149,6 +150,7 @@ def list_installed_skills(auth: AuthenticatedUser = Depends(get_current_auth)):
 def list_store_skills(
     limit: int = Query(1000, ge=1, le=1000, description="Maximum number of skills"),
     auth: AuthenticatedUser = Depends(get_current_auth),
+    sort: StoreSort | None = None,
 ):
     """技能商店可见技能列表（透传 registry /api/skills，含 total/ok，条目带 is_installed）。
 
@@ -156,7 +158,15 @@ def list_store_skills(
     合法的无命名空间技能 id，会被 /{skill_id:path} 语义遮蔽。
     """
     engine = get_engine()
-    return engine.skill_registry.list_store_skills(_registry_token(auth), limit=limit)
+    return engine.skill_registry.list_store_skills(_registry_token(auth), limit=limit, sort=sort)
+
+
+@skill_store_router.get("/preview/{skill_id:path}")
+def preview_store_skill(skill_id: str, auth: AuthenticatedUser = Depends(get_current_auth)):
+    detail = get_engine().skill_registry.preview_store_skill(skill_id, _registry_token(auth))
+    if detail is None:
+        raise HTTPException(404, "Skill preview not available")
+    return detail
 
 
 @router.get("/scenario-resources")

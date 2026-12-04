@@ -155,6 +155,111 @@ export function transformSlashCommand(
   return rawInput.replace(`<skill>${skillName}</skill>`, `@${skillName}`).trim()
 }
 
+// Run the marker parser only on Markdown prose. Fence lines take precedence over
+// inline spans, and an unmatched inline backtick is ordinary text.
+function mapMarkdownProse(text: string, map: (prose: string) => string): string {
+  const mapInline = (prose: string) => prose.split(/(\r?\n[ \t]*\r?\n)/).map((paragraph) => {
+    const runs = [...paragraph.matchAll(/`+/g)]
+    const nextByLength = new Map<number, number>()
+    const closingRuns = runs.map(() => -1)
+    for (let i = runs.length - 1; i >= 0; i--) {
+      const length = runs[i][0].length
+      closingRuns[i] = nextByLength.get(length) ?? -1
+      nextByLength.set(length, i)
+    }
+
+    let start = 0
+    let result = ""
+    for (let i = 0; i < runs.length; i++) {
+      const open = runs[i]
+      const close = runs[closingRuns[i]]
+      if (!close) continue
+      let escapeStart = open.index
+      while (paragraph[escapeStart - 1] === "\\") escapeStart--
+      if ((open.index - escapeStart) % 2) continue
+      const end = close.index + close[0].length
+      result += map(paragraph.slice(start, open.index)) + paragraph.slice(open.index, end)
+      start = end
+      i = closingRuns[i]
+    }
+    return result + map(paragraph.slice(start))
+  }).join("")
+
+  const fenceLines = /^(?: {0,3}>[ \t]?)* {0,3}(`{3,}|~{3,})([^\r\n]*)/gm
+  let start = 0
+  let opening: RegExpMatchArray | undefined
+  let result = ""
+  for (const match of text.matchAll(fenceLines)) {
+    if (!opening) {
+      if (match[1][0] === "`" && match[2].includes("`")) continue
+      opening = match
+    } else if (match[1][0] === opening[1][0] && match[1].length >= opening[1].length && !match[2].trim()) {
+      const end = match.index + match[0].length
+      result += mapInline(text.slice(start, opening.index)) + text.slice(opening.index, end)
+      start = end
+      opening = undefined
+    }
+  }
+  if (opening) return result + mapInline(text.slice(start, opening.index)) + text.slice(opening.index)
+  return result + mapInline(text.slice(start))
+}
+
+/** Read the skill markers used by both current and 2610 message senders. */
+export function parseSkillMessage(
+  text: string,
+  refs: readonly import("./plugin-refs").SkillRef[] = [],
+): { skills: { id: string; label?: string }[]; body: string } {
+  const skills = new Map<string, { id: string; label?: string }>()
+  const addSkill = (id: string, label?: string) => {
+    if (id && (!skills.has(id) || label)) skills.set(id, { id, label })
+  }
+  for (const ref of refs) addSkill(ref.id, ref.label)
+
+  let body = text
+  const prefixes = [
+    /^请使用 (.+?) skill 完成任务[ \t]*(?:\r?\n|$)/,
+    /^请先运行 blade hub skill use (.+?) 加载技能(?:，然后完成任务：|，然后使用它完成任务)[ \t]*(?:\r?\n|$)/,
+    /^该技能尚未安装。请先运行 blade hub skill install (.+?) 安装，再运行 blade hub skill use \1 加载(?:，然后完成任务：|，然后使用它完成任务)[ \t]*(?:\r?\n|$)/,
+    /^blade hub skill use ([^\s]+)[ \t]*(?:\r?\n|$)/,
+  ]
+  for (;;) {
+    const prefix = prefixes.map((pattern) => pattern.exec(body)).find(Boolean)
+    if (!prefix) break
+    addSkill(prefix[1].trim())
+    body = body.slice(prefix[0].length)
+  }
+  if (!body.includes("<skill>") && (!refs.length || !body.includes("@"))) {
+    return { skills: [...skills.values()], body }
+  }
+
+  // Keep matching across prose segments, consuming at most one mention per ref.
+  const refsByLabel = new Map<string, string[]>()
+  for (const { id, label } of refs) {
+    for (const key of new Set([id, label])) {
+      if (key) refsByLabel.set(key, [...(refsByLabel.get(key) ?? []), id])
+    }
+  }
+  const alternatives = [...refsByLabel.keys()].sort((a, b) => b.length - a.length)
+    .map((label) => label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+  const mentions = alternatives.length
+    ? new RegExp(`(^|[\\s\\p{P}])@(${alternatives.join("|")})(?=$|[\\s\\p{P}])`, "gu")
+    : null
+  const consumed = new Set<string>()
+  body = mapMarkdownProse(body, (prose) => {
+    const clean = prose.replace(/<skill>([^<>\r\n]+)<\/skill>/g, (_, id: string) => {
+      addSkill(id.trim())
+      return ""
+    })
+    return mentions ? clean.replace(mentions, (match, prefix: string, label: string) => {
+      const id = refsByLabel.get(label)?.find((id) => !consumed.has(id))
+      if (!id) return match
+      consumed.add(id)
+      return prefix
+    }) : clean
+  })
+  return { skills: [...skills.values()], body }
+}
+
 const ATTACHMENT_TAG_RE = /\[附件:\s*([^\]]+)\](?:[ \t]*已上传到工作区路径:[ \t]*([^\r\n]+))?/g
 const CONTEXT_PART_RE = /^\[上下文:\s*([^\]]+)\]\n([\s\S]*)$/
 

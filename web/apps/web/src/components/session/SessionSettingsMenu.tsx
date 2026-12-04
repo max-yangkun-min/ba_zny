@@ -1,3 +1,4 @@
+import { useChatGroupsEnabled } from "@/agent/hooks/use-chat-groups-enabled"
 import { SessionCompactionPreference } from "./SessionCompactionPreference"
 import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
 import {
@@ -60,6 +61,7 @@ export function SessionSettingsMenu({
   const openSessionTrajectory = useRenderModeStore((state) => state.openSessionTrajectory)
   const closeSessionTrajectory = useRenderModeStore((state) => state.closeSessionTrajectory)
   const publicSharingEnabled = useRuntimeFeaturesStore((state) => state.publicSharingEnabled)
+  const groupsEnabled = useChatGroupsEnabled()
   const skillEditor = isSkillEditorSession(session)
   const canShare = publicSharingEnabled && session.viewer_role !== "viewer" && !session.is_persistent
 
@@ -194,7 +196,7 @@ export function SessionSettingsMenu({
             <ListTree size={14} className="shrink-0 text-muted-foreground" />
             消息脉络
           </button>
-          {!skillEditor ? (
+          {groupsEnabled && !skillEditor ? (
             <button
               type="button"
               onClick={() => {

@@ -19,6 +19,7 @@ import { NavConfigPanel, invalidUnitEntry } from "@/components/settings/NavConfi
 import { rightComponentId, rightTabRegistry, workspaceRightTabLabels } from "@/agent/lib/right-tab-registry"
 import { useUnitAdminState } from "./unit-admin-state"
 import { GripVertical, LayoutGrid, MessageSquare, TriangleAlert } from "lucide-react"
+import { UnitHomePanel } from "./UnitHomePanel"
 import { NAV_TAB_ICONS } from "@/lib/nav-tabs"
 import { copyDefinitions } from "@/agent/lib/pack-copy-definitions"
 
@@ -73,7 +74,8 @@ const tabs: {
   fields: (keyof UnitPatch)[]
   Panel: ComponentType<TabProps>
 }[] = [
-  { id: "entries", label: "入口", fields: ["layout", "components", "locks"], Panel: NavConfigPanel },
+  { id: "entries", label: "入口", fields: ["layout", "components", "locks", "skills_market_and_mine"], Panel: NavConfigPanel },
+  { id: "home", label: "首页", fields: ["home"], Panel: UnitHomePanel },
   { id: "copy", label: "文案", fields: ["strings"], Panel: CopySettings },
   { id: "styles", label: "皮肤", fields: ["default_style", "locks", "styles"], Panel: StyleSettings },
   { id: "miniapps", label: "小程序", fields: ["miniapps"], Panel: MiniappSettings },
@@ -140,6 +142,7 @@ export function UnitAdminPanel() {
         if (key === "locks") return Boolean(next.locks?.style) !== Boolean(data.settings.locks?.style)
           || JSON.stringify(next.locks?.hidden ?? []) !== JSON.stringify(data.settings.locks?.hidden ?? [])
         if (key === "styles") return JSON.stringify(next.styles?.unavailable ?? []) !== JSON.stringify(data.settings.styles?.unavailable ?? [])
+        if (key === "skills_market_and_mine") return Boolean(next[key]) !== Boolean(data.settings[key])
         return JSON.stringify(next[key]) !== JSON.stringify(data.settings[key])
       })
       if (!changedFields.length) return null

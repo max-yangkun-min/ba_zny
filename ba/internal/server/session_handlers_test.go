@@ -636,3 +636,34 @@ func TestOldPythonQuestionIsReadOnlyAndDoesNotLeaveSessionWaiting(t *testing.T) 
 		}
 	}
 }
+
+func TestSessionHandlerActivitySortBeforePagination(t *testing.T) {
+	db := sessionHandlerDB(t)
+	_, err := db.Exec(`
+		INSERT INTO sessions (id,intent,status,created_at,updated_at,user_id,shared,is_pinned,is_headless,chat_group_id,disable_tools_json)
+		VALUES
+		  ('newest','newest','completed','2026-01-07T00:00:00Z','2026-01-07T00:00:00Z','u1',0,0,0,NULL,'[]'),
+		  ('active-b','active b','completed','2026-01-02T00:00:00Z','2026-01-08T00:00:00Z','u1',0,0,0,'group','[]'),
+		  ('active-a','active a','completed','2026-01-02T00:00:00Z','2026-01-08T00:00:00Z','u1',0,0,0,NULL,'[]');
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewSessionHandler(db, sessionHandlerAuth(t, "u1"))
+	for _, tc := range []struct{ query, want string }{
+		{"", "newest"},
+		{"&sort=activity", "active-a"},
+		{"&sort=activity&offset=1", "active-b"},
+		{"&sort=activity&offset=2", "newest"},
+	} {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/sessions?limit=1"+tc.query, nil))
+		if recorder.Code != http.StatusOK {
+			t.Fatal(recorder.Code, recorder.Body.String())
+		}
+		items := decodeSessionHandlerJSON(t, recorder)["items"].([]any)
+		if len(items) != 1 || items[0].(map[string]any)["id"] != tc.want {
+			t.Fatalf("%s: want %s, got %v", tc.query, tc.want, items)
+		}
+	}
+}

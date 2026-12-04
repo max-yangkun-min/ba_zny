@@ -823,3 +823,48 @@ def _message_fixture():
         body="支付之后白屏了",
         created_at="2026-01-01T00:00:00+00:00",
     )
+
+
+def test_feedback_kind_and_explicit_conversation_consent(client):
+    index = deps.get_engine().session_manager.index
+    index.create("own-feedback-session", "owned", user_id="owner")
+    index.create("someone-else-session", "private", user_id="another-user")
+
+    def submit(kind, session_id):
+        return client.post(
+            "/api/feedback",
+            data={"body": "具体建议", "kind": kind, "session_id": session_id},
+            headers=_auth("owner"),
+        )
+
+    assert submit("feature", "someone-else-session").status_code == 404
+    assert submit("bogus", "own-feedback-session").status_code == 422
+    response = submit("feature", "own-feedback-session")
+    assert response.status_code == 200, response.text
+    assert _create(client, "owner", "旧客户端反馈").status_code == 200
+
+    result = client.get("/api/admin/feedback?kind=feature", headers=_admin()).json()
+    assert result["kind_counts"] == {"feature": 1}
+    assert result["total"] == 1
+    assert result["items"][0]["kind"] == "feature"
+    assert result["items"][0]["session_id"] == "own-feedback-session"
+    unfiltered = client.get("/api/admin/feedback", headers=_admin()).json()
+    assert unfiltered["total"] == 2
+    assert any(item["kind"] is None for item in unfiltered["items"])
+
+
+def test_runtime_credential_can_submit_feedback_without_a_conversation(client):
+    from blade_agent.server.purpose_credentials import seal
+    from blade_agent.server.service_auth import _load_or_create_key
+
+    token = _auth("owner")["Authorization"].removeprefix("Bearer ")
+    runtime = seal(_load_or_create_key(), "runtime", token)
+    headers = {"Authorization": f"Bearer {runtime}"}
+    deps.get_engine().session_manager.index.create("own-session", "owned", user_id="owner")
+
+    attached = client.post(
+        "/api/feedback", data={"body": "具体建议", "session_id": "own-session"}, headers=headers
+    )
+    assert attached.status_code == 403
+    plain = client.post("/api/feedback", data={"body": "普通反馈"}, headers=headers)
+    assert plain.status_code == 200, plain.text

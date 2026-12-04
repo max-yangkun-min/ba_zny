@@ -8,6 +8,7 @@ import {
   getSessionRoute,
   getSessionTitleWithoutInternalId,
   groupSessionsByTime,
+  mergeActivitySessionPages,
   sortPersonalAgentSessions,
   withPersonalAgentIntentPrefix,
 } from "./session-list-utils"
@@ -70,6 +71,16 @@ describe("selected Solution sessions", () => {
       solutionId: "draft",
       snapshotSessionId: "temporary",
     })
+  })
+})
+
+describe("mergeActivitySessionPages", () => {
+  it("orders overlapping pages by the latest update and keeps each ID once", () => {
+    const older = session("older", "org/foo")
+    const recent = { ...session("recent", "org/foo"), updated_at: "2026-08-02T00:00:00Z" }
+    const updated = { ...older, updated_at: "2026-08-03T00:00:00Z" }
+    expect(mergeActivitySessionPages([{ items: [recent, older] }, { items: [updated, recent] }]))
+      .toEqual([updated, recent])
   })
 })
 

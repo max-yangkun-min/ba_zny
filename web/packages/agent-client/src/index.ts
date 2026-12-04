@@ -116,6 +116,7 @@ export {
   getTextContent,
   groupMessagesByLoop,
   transformSlashCommand,
+  parseSkillMessage,
 } from "./schemas/message-utils"
 export type { SkillMentionAvailability } from "./schemas/message-utils"
 export { userFacingErrorText } from "./shared/oom"
@@ -153,7 +154,7 @@ export type { PackRecord, PackRecordQuery } from "./resources/pack-records"
 export type { PackPageMethods, PackPageRequest, PackPageResponse } from "./pack-page-types"
 export type { PackPageApiRequest, PackPageApiResponse, PackPageCompletionRequest } from "./pack-page-api"
 export { attachPackPageBridge, postPackPageContext, type PackPageSessions, type PackPageSessionEvents, type PackPageSessionFinished, type PackPageRecordUpsert, type PackPageRecordDelete } from "./pack-page-bridge"
-export type { MiniappSummary, PackPermission, PackEvent, PackSessionStatus, PackProfile, ProfileAdjustment, PersonalLayoutOperation, StyleSummary, StyleAppearance, ProfileComponent, PackAction, PackManifest, PackLayoutOperation, InstalledPack } from "./resources/profile"
+export type { HomeSettings, MiniappSummary, PackPermission, PackEvent, PackSessionStatus, PackProfile, ProfileAdjustment, PersonalLayoutOperation, StyleSummary, StyleAppearance, ProfileComponent, PackAction, PackManifest, PackLayoutOperation, InstalledPack } from "./resources/profile"
 
 export { CapabilitiesResource } from "./resources/capabilities"
 export type { CapabilitySnapshot } from "./resources/capabilities"

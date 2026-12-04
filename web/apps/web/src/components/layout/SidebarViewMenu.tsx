@@ -7,14 +7,20 @@ import {
   DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuItem,
 } from "@blade-hq/ui/composites/dropdown-menu"
 
-export function SidebarViewMenu({ view, onChange, allExpanded, onToggleGroups, onCreateGroup }: {
+export function SidebarViewMenu({ view, onChange, allExpanded, onToggleGroups, onCreateGroup, groupsEnabled = true }: {
   view: SidebarView
   onChange: (change: Partial<SidebarView>) => void
+  groupsEnabled?: boolean
   allExpanded: boolean
   onToggleGroups: () => void
   onCreateGroup: () => void
 }) {
   const portalContainer = usePortalContainer()
+  if (!groupsEnabled) {
+    const next = view.display === "flat" ? "time" : "flat"
+    return <button type="button" className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-sidebar-item-hover"
+      onClick={() => onChange({ display: next })}>{next === "flat" ? "平铺" : "按时间"}</button>
+  }
   return <DropdownMenu modal={false}>
     <DropdownMenuTrigger asChild>
       <button type="button" aria-label="对话列表设置" title="对话列表设置" className="grid size-7 place-items-center rounded-md hover:bg-sidebar-item-hover data-[state=open]:bg-sidebar-item-active">

@@ -48,7 +48,7 @@ vi.mock("../../agent/hooks/use-model-preferences", async (importOriginal) => ({
 const route = vi.hoisted(() => ({ search: "", navigate: vi.fn() }))
 vi.mock("wouter", () => ({
   useLocation: () => ["/chat", route.navigate],
-  useSearch: () => route.search,
+  useRouter: () => ({ searchHook: () => route.search }),
 }))
 
 import { bootstrapBladeClient } from "../../agent/bootstrap"
@@ -147,6 +147,18 @@ describe("HomeInput 回车发送", () => {
     const editor = await renderInput(vi.fn<OnSend>(async () => undefined))
     expect(editor.textContent).toContain("参考资料")
     expect(editor.textContent).toContain("示例技能")
+    expect(route.navigate).toHaveBeenCalledWith("/chat?keep=1", { replace: true })
+  })
+
+  it("改一份链接保留原文并选中占位，等待手动发送", async () => {
+    const draft = "基于 100%25 完成的技能改一份\n我想改成＿＿＿。"
+    route.search = new URLSearchParams({ draft, select_blank: "1", keep: "1" }).toString()
+    const onSend = vi.fn<OnSend>(async () => undefined)
+    const editor = await renderInput(onSend) as HTMLElement & { editor: Editor }
+    const { from, to } = editor.editor.state.selection
+    expect(editor.editor.getText({ blockSeparator: "\n" })).toBe(draft)
+    expect(editor.editor.state.doc.textBetween(from, to)).toBe("＿＿＿")
+    expect(onSend).not.toHaveBeenCalled()
     expect(route.navigate).toHaveBeenCalledWith("/chat?keep=1", { replace: true })
   })
 
@@ -321,4 +333,35 @@ it("replaces the folder icon inside the workspace selector", async () => {
   } finally {
     await act(async () => usePackProfileStore.setState({ profile: null }))
   }
+})
+
+it("inserts the selected home skill as a label and preserves the draft", async () => {
+  const send = vi.fn(async () => undefined)
+  const editor = await renderInput(send, { suggestionDraft: { skill: { id: "org/reimburse", name: "报销助手" } } })
+  expect(editor.querySelector(".skill-mention-pill")?.textContent).toContain("报销助手")
+  expect(editor.textContent).toContain("帮我整理本周的报销单")
+  expect(send).not.toHaveBeenCalled()
+})
+
+it("prefills a case prompt and its first skill without sending", async () => {
+  const send = vi.fn(async () => undefined)
+  const editor = await renderInput(send, { suggestionDraft: {
+    prompt: "写报告\n整理成表格",
+    skill: { id: "org/report", name: "报告助手" },
+  } })
+  expect(editor.querySelector(".skill-mention-pill")?.textContent).toContain("报告助手")
+  expect(editor.textContent).toContain("写报告")
+  expect(editor.textContent).toContain("整理成表格")
+  expect(editor.textContent).not.toContain("帮我整理本周的报销单")
+  expect(send).not.toHaveBeenCalled()
+})
+
+it("previews a case in an empty editor without modifying the draft", async () => {
+  const send = vi.fn(async () => undefined)
+  const editor = await renderInput(send, { value: "", suggestionPreview: "案例提示词\n第二行\n第三行" })
+  const preview = container.querySelector('[data-slot="case-prompt-preview"]')
+  expect(preview?.textContent).toContain("案例提示词")
+  expect(preview?.classList.contains("line-clamp-2")).toBe(true)
+  expect(editor.textContent).toBe("")
+  expect(send).not.toHaveBeenCalled()
 })

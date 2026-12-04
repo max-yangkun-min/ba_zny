@@ -182,7 +182,7 @@ assert.match(
 );
 assert.match(
   extensionAuthPy,
-  /_authorization_confirmations[\s\S]*confirmation_code[\s\S]*_consume_confirmation[\s\S]*Authorization confirmation is required/s,
+  /_save_authorization\(\s*"confirmation",[\s\S]*_consume_authorization\("confirmation", confirmation_code or ""\)[\s\S]*Authorization confirmation is required[\s\S]*_save_authorization\("code",/s,
   "extension authorization should require a server-side confirmation code before issuing an auth code",
 );
 assert.match(

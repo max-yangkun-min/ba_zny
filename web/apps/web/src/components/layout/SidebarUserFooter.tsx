@@ -7,10 +7,11 @@ import {
   useRuntimeFeaturesStore,
   useUiStore,
 } from "@/agent"
-import { FEEDBACK_ROUTE, MEMORIES_ROUTE } from "@/agent/routes"
-import { BookMarked, LogOut, MessageSquareWarning, MoreHorizontal, Moon, Settings, Sun, Wallet } from "lucide-react"
+import { MEMORIES_ROUTE } from "@/agent/routes"
+import { BookMarked, LogOut, MessageSquareWarning, MoreHorizontal, Moon, Settings, Sun, UserRound, Wallet } from "lucide-react"
 import { useState } from "react"
 import { useLocation } from "wouter"
+import { useAccountMenuActions } from "./use-account-menu-actions"
 import { useFeedbackUnread } from "./use-feedback-unread"
 
 interface SidebarUserFooterProps {
@@ -27,6 +28,7 @@ export function SidebarUserFooter({ variant = "expanded", pollFeedback = true }:
   const { styleTheme } = useWebAppearance()
   const [, navigate] = useLocation()
   const [menuOpen, setMenuOpen] = useState(false)
+  const { openProfile, openFeedback, profileDialog } = useAccountMenuActions(() => setMenuOpen(false))
   const { openSettings } = useSettingsDialog()
   const rechargeAvailable = useRechargeAvailable()
   // 有未读回复才出现红点；0 条时什么都不渲染，不占宽度。
@@ -57,6 +59,14 @@ export function SidebarUserFooter({ variant = "expanded", pollFeedback = true }:
       sideOffset={8}
       className="w-56 gap-0 p-1 text-[13px]"
     >
+      {user && <button
+        type="button"
+        onClick={openProfile}
+        className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-accent"
+      >
+        <UserRound size={16} aria-hidden="true" />
+        我的资料
+      </button>}
       <button
         type="button"
         onClick={() => {
@@ -92,14 +102,11 @@ export function SidebarUserFooter({ variant = "expanded", pollFeedback = true }:
       ) : null}
       <button
         type="button"
-        onClick={() => {
-          setMenuOpen(false)
-          navigate(FEEDBACK_ROUTE)
-        }}
+        onClick={openFeedback}
         className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-accent"
       >
         <MessageSquareWarning size={16} aria-hidden="true" />
-        <span className="flex-1">问题反馈</span>
+        <span className="flex-1">意见反馈</span>
         {feedbackUnread > 0 ? (
           <span
             className="rounded-full bg-[hsl(var(--destructive))] px-1.5 py-0.5 text-[10px] font-medium leading-none text-white"
@@ -135,44 +142,47 @@ export function SidebarUserFooter({ variant = "expanded", pollFeedback = true }:
   )
 
   return (
-    <Popover open={menuOpen} onOpenChange={setMenuOpen}>
-      {variant === "rail" ? (
-        <PopoverTrigger asChild>
-          <button
-            type="button"
-            className="grid h-8 w-8 place-items-center overflow-hidden rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            title={displayName}
-            aria-label={`用户菜单：${displayName}`}
-          >
-            {avatar}
-          </button>
-        </PopoverTrigger>
-      ) : (
-        <PopoverTrigger asChild>
-          <button
-            type="button"
-            className="group/account flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-sidebar-item-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            title={`账号详情${adminSuffix}`}
-            aria-label={`账号详情：${displayName}${adminSuffix}`}
-          >
-            {avatar}
-            <span className="flex min-w-0 flex-1 items-center gap-1.5">
-              <span className="min-w-0 truncate text-[14px] font-medium text-foreground">
-                {displayName}
-              </span>
-              {isAdmin ? (
-                <span className="shrink-0 rounded-full bg-[hsl(var(--swf-fill-dark))] px-1.5 py-0.5 text-[10px] font-medium leading-none text-secondary-foreground">
-                  管理员
+    <>
+      <Popover open={menuOpen} onOpenChange={setMenuOpen}>
+        {variant === "rail" ? (
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="grid h-8 w-8 place-items-center overflow-hidden rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              title={displayName}
+              aria-label={`用户菜单：${displayName}`}
+            >
+              {avatar}
+            </button>
+          </PopoverTrigger>
+        ) : (
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="group/account flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-sidebar-item-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              title={`账号详情${adminSuffix}`}
+              aria-label={`账号详情：${displayName}${adminSuffix}`}
+            >
+              {avatar}
+              <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                <span className="min-w-0 truncate text-[14px] font-medium text-foreground">
+                  {displayName}
                 </span>
-              ) : null}
-            </span>
-            <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-muted-foreground transition-colors group-hover/account:text-foreground">
-              <MoreHorizontal size={18} aria-hidden="true" />
-            </span>
-          </button>
-        </PopoverTrigger>
-      )}
-      {menu}
-    </Popover>
+                {isAdmin ? (
+                  <span className="shrink-0 rounded-full bg-[hsl(var(--swf-fill-dark))] px-1.5 py-0.5 text-[10px] font-medium leading-none text-secondary-foreground">
+                    管理员
+                  </span>
+                ) : null}
+              </span>
+              <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-muted-foreground transition-colors group-hover/account:text-foreground">
+                <MoreHorizontal size={18} aria-hidden="true" />
+              </span>
+            </button>
+          </PopoverTrigger>
+        )}
+        {menu}
+      </Popover>
+      {profileDialog}
+    </>
   )
 }

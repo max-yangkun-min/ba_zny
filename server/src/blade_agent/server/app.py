@@ -69,6 +69,7 @@ from .routes import (
     admin_model_config,
     admin_model_probe,
     admin_env,
+    admin_onboarding,
     config,
     admin_sandbox_limits,
     admin_web_access,
@@ -134,6 +135,8 @@ from .routes import (
     system_info,
     user_profile,
     user_preferences,
+    home_cases,
+    home_quick_skills,
 )
 from .browser import routes as browser_routes
 from .observability import run_event_loop_lag_monitor, start_pyroscope_from_env
@@ -992,8 +995,11 @@ def create_app(
     app.include_router(resources.router)
     app.include_router(session_port_proxy.router)
     app.include_router(user_preferences.router)
+    app.include_router(home_quick_skills.router)
+    app.include_router(home_cases.router)
     app.include_router(user_profile.router)
     app.include_router(admin_env.router)
+    app.include_router(admin_onboarding.router)
     app.include_router(admin_asr.router)
     # The public /api/admin/model-config route is served by Go, which owns the
     # authentication and admin gate. Python keeps the handlers reachable for Go

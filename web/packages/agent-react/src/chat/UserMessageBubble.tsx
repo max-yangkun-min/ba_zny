@@ -1,4 +1,5 @@
 import { ContextAttachmentPills } from "./ContextAttachmentPills"
+import { UserMessageText } from "../components/UserMessageText"
 import { MessageImage } from "../components/MessageImage"
 import { chatErrorForDisplay } from "@blade-hq/agent-client"
 import { useEffect, useState } from "react"
@@ -84,7 +85,10 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
     contexts: textContexts,
   } = extractTextAttachments(message.content)
   const trimmedClean = cleanText.trim()
-  const pluginPills = message.refs?.length ? <div className="flex flex-wrap justify-end gap-1.5" aria-label="消息引用">{message.refs.map((ref) => <span key={ref.provider === "skill" ? `skill:${ref.id}` : `${ref.plugin}:${ref.server}:${ref.id}`} className="max-w-full truncate rounded-full border border-border bg-muted px-2.5 py-1 text-xs">{ref.provider === "skill" ? `技能 · ${ref.label}` : ref.label}</span>)}</div> : null
+  const skillRefs = message.refs?.filter((ref) => ref.provider === "skill")
+  const skillPills = <UserMessageText text={cleanText} skillRefs={skillRefs} renderText={() => null} />
+  const pluginRefs = message.refs?.filter((ref) => ref.provider === "plugin")
+  const pluginPills = pluginRefs?.length ? <div className="flex flex-wrap justify-end gap-1.5" aria-label="消息引用">{pluginRefs.map((ref) => <span key={`${ref.plugin}:${ref.server}:${ref.id}`} className="max-w-full truncate rounded-full border border-border bg-muted px-2.5 py-1 text-xs">{ref.label}</span>)}</div> : null
   const topicAssetPills = message.topic_asset_refs?.length ? (
     <div className="flex max-w-full flex-wrap justify-end gap-1.5" aria-label="引用的工作空间资产">
       {message.topic_asset_refs.map((ref) => (
@@ -109,6 +113,7 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
           {pluginPills}
           {topicAssetPills}
           <ContextAttachmentPills attachments={message.context_attachments} />
+          {skillPills}
           <WhatIfUserBubble parsed={whatifParsed} />
           {whatifParsed.userText && (
             <MessageActions
@@ -255,17 +260,23 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
         {pluginPills}
           {topicAssetPills}
           <ContextAttachmentPills attachments={message.context_attachments} />
-        {trimmedClean && (
-          customBubble != null ? customBubble : <div
+        {(trimmedClean || Boolean(skillRefs?.length)) && (
+          customBubble != null ? <>{skillPills}{customBubble}</> : <div
             part="user-bubble"
             className={cn("blade-chat-user-bubble max-w-full rounded-[24px] bg-[hsl(var(--user-msg-bg))] px-4 py-2.5 text-base leading-[1.7] transition-colors duration-200",
               isSending(message) ? "text-[hsl(var(--muted-foreground))]" : "text-[hsl(var(--user-msg-fg))]")}>
-            <MarkdownContent
-              className={cn(USER_MESSAGE_MARKDOWN_CLASS, "text-inherit [&_strong]:text-inherit [&_p]:text-inherit")}
-              controls={{ code: true }}
-            >
-              {cleanText}
-            </MarkdownContent>
+            <UserMessageText
+              text={cleanText}
+              skillRefs={skillRefs}
+              renderText={(body) => (
+                <MarkdownContent
+                  className={cn(USER_MESSAGE_MARKDOWN_CLASS, "text-inherit [&_strong]:text-inherit [&_p]:text-inherit")}
+                  controls={{ code: true }}
+                >
+                  {body}
+                </MarkdownContent>
+              )}
+            />
           </div>
         )}
         {trimmedClean && !isSending(message) && (

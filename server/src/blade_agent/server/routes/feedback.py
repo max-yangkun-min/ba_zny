@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import (
     APIRouter,
@@ -24,6 +24,7 @@ from fastapi import (
     Form,
     HTTPException,
     Query,
+    Request,
     UploadFile,
 )
 from fastapi.responses import FileResponse
@@ -31,6 +32,7 @@ from pydantic import BaseModel, Field
 
 from blade_agent.server import deps, feedback_webhook
 from blade_agent.server.auth import AuthenticatedUser
+from blade_agent.server.auth_setup import credential_purpose
 from blade_agent.server.feedback_store import (
     ALLOWED_IMAGE_MIMES,
     MAX_BODY_CHARS,
@@ -152,16 +154,25 @@ def read_my_feedback(
 
 @router.post("")
 async def create_feedback(
+    request: Request,
     background: BackgroundTasks,
     body: str = Form(default=""),
     # 出问题的页面地址，选填。写成 Form 而不是 JSON：一次提交就是"文字 + 图片 + 地址"，
     # 不该为了让一个可选字段进来而拆成两种请求体。
     page_url: str = Form(default=""),
+    kind: Literal["error", "experience", "feature", "other"] | None = Form(default=None),
+    session_id: str | None = Form(default=None, max_length=200),
     files: list[UploadFile] = File(default=[]),
     auth: AuthenticatedUser = Depends(deps.get_current_auth),
 ) -> FeedbackCreateResult:
     store = _store()
     name = _display_name(auth)
+    if session_id:
+        if credential_purpose(request, auth, interactive="owner") != "owner":
+            raise HTTPException(403, "请登录后附带对话")
+        session = await asyncio.to_thread(deps.get_engine().session_manager.index.get, session_id)
+        if session is None or session.user_id != auth.user_id:
+            raise HTTPException(404, "找不到可附带的对话")
     try:
         thread = await asyncio.to_thread(
             store.create_thread,
@@ -170,10 +181,12 @@ async def create_feedback(
             body=body,
             images=_gather_images(files),
             page_url=page_url,
+            kind=kind,
+            session_id=session_id or None,
         )
     except FeedbackError as error:
         raise _guard(error) from error
-    message = store.list_messages(thread.id)[0]
+    message = (await asyncio.to_thread(store.list_messages, thread.id))[0]
     background.add_task(
         feedback_webhook.deliver_in_background,
         store,
@@ -246,6 +259,7 @@ def read_my_attachment(
 
 class AdminThreadList(BaseModel):
     items: list[dict[str, Any]]
+    kind_counts: dict[str, int]
     unread: int
     total: int = 0
     page: int = 1
@@ -285,6 +299,7 @@ class FeedbackWebhookUpdate(BaseModel):
 @admin_router.get("")
 def list_all_feedback(
     status: str | None = Query(default=None),
+    kind: Literal["error", "experience", "feature", "other"] | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE),
     auth: AuthenticatedUser = Depends(_require_admin),
@@ -295,10 +310,11 @@ def list_all_feedback(
     return AdminThreadList(
         items=[
             thread.view()
-            for thread in store.list_threads(status=status, limit=limit, offset=offset)
+            for thread in store.list_threads(status=status, kind=kind, limit=limit, offset=offset)
         ],
         unread=store.unread_for_admin(),
-        total=store.count_threads(status=status),
+        total=store.count_threads(status=status, kind=kind),
+        kind_counts=store.count_threads_by_kind(status=status),
         page=page,
         page_size=page_size,
     )

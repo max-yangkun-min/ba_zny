@@ -79,13 +79,19 @@ describe("侧栏底部账号区", () => {
     expect(html).not.toContain("管理员")
   })
 
-  it("菜单里有问题反馈入口，未读时显示计数", () => {
-    expect(renderFooter()).toContain("问题反馈")
+  it("登录后在头像菜单显示我的资料", () => {
+    expect(renderFooter()).toContain("我的资料")
+    authState.user = null
+    expect(renderFooter()).not.toContain("我的资料")
+  })
+
+  it("菜单里有意见反馈入口，未读时显示计数", () => {
+    expect(renderFooter()).toContain("意见反馈")
 
     feedbackState.unread = 2
 
     const html = renderFooter()
-    expect(html).toContain("问题反馈")
+    expect(html).toContain("意见反馈")
     expect(html).toContain('aria-label="2 条新回复"')
   })
 

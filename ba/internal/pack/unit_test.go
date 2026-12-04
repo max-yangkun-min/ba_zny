@@ -122,6 +122,45 @@ func TestUnitDeliveryRoundTripAndInvalidInput(t *testing.T) {
 	}
 }
 
+func TestUnitSkillCatalogSources(t *testing.T) {
+	ctx := context.Background()
+	store := styleStore(t, false)
+	profile, err := store.Profile(ctx, "alice")
+	if err != nil || profile.SkillsMarketAndMine {
+		t.Fatal(err, profile.SkillsMarketAndMine)
+	}
+	if err := store.PatchUnit(ctx, "0", map[string]json.RawMessage{"skills_market_and_mine": json.RawMessage("true")}); err != nil {
+		t.Fatal(err)
+	}
+	exported, err := store.ExportUnit(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := styleStore(t, false)
+	preview, err := target.ImportUnit(ctx, exported, true)
+	if err != nil || !slices.Contains(preview.Entries.Added, "技能页来源") {
+		t.Fatal(err, preview)
+	}
+	if _, err := target.ImportUnit(ctx, exported, false); err != nil {
+		t.Fatal(err)
+	}
+	profile, err = target.Profile(ctx, "alice")
+	if err != nil || !profile.SkillsMarketAndMine {
+		t.Fatal(err, profile.SkillsMarketAndMine)
+	}
+	profile, err = target.SelectStyle(ctx, "alice", "clean")
+	if err != nil || !profile.SkillsMarketAndMine {
+		t.Fatal(err, profile.SkillsMarketAndMine)
+	}
+	if err := target.PatchUnit(ctx, "", map[string]json.RawMessage{"skills_market_and_mine": json.RawMessage("false")}); err != nil {
+		t.Fatal(err)
+	}
+	profile, err = target.Profile(ctx, "alice")
+	if err != nil || profile.SkillsMarketAndMine {
+		t.Fatal(err, profile.SkillsMarketAndMine)
+	}
+}
+
 func TestUnitNavigationEntryLimit(t *testing.T) {
 	s := styleStore(t, false)
 	ctx := context.Background()
@@ -336,5 +375,72 @@ func TestMiniappDelivery(t *testing.T) {
 				t.Fatal("removed file remained available", err)
 			}
 		})
+	}
+}
+
+func TestUnitHomeSettingsAndSkinVisibility(t *testing.T) {
+	ctx := context.Background()
+	s := styleStore(t, false)
+	baseline, err := s.Profile(ctx, "alice")
+	if err != nil || baseline.Home != nil {
+		t.Fatal(err, baseline.Home)
+	}
+	for _, home := range []string{
+		`{"content":"unknown"}`,
+		`{"content":"skills","featured_skills":["duplicate","duplicate"]}`,
+		`{"content":"cases","cases":["1","2","3","4","5"]}`,
+	} {
+		if err := s.PatchUnit(ctx, "0", map[string]json.RawMessage{"home": json.RawMessage(home)}); err == nil {
+			t.Fatalf("accepted invalid home: %s", home)
+		}
+	}
+	home := json.RawMessage(`{"content":"skills","featured_skills":["org/one"],"cases":["case-a"]}`)
+	if err := s.PatchUnit(ctx, "0", map[string]json.RawMessage{"home": home}); err != nil {
+		t.Fatal(err)
+	}
+	unit, err := s.UnitOverview(ctx, "alice")
+	if err != nil || unit.Settings.Home == nil || !slices.Equal(unit.Settings.Home.Cases, []string{"case-a"}) {
+		t.Fatal(err, unit.Settings.Home)
+	}
+	style, err := Parse([]byte(`{"name":"simple","kind":"style","title":"简洁","version":"1","home":{"content":"cases"},"layout":[{"op":"hide","target":"home.suggestions"}]}`), nil, TrustPlatform)
+	if err != nil || style.Home != nil || !slices.Contains(style.Warnings, "已忽略字段: home") {
+		t.Fatal(err, style)
+	}
+	profile := Resolve(s.Original, []Package{
+		{Manifest: unit.Settings, Source: "unit", Enabled: true},
+		{Manifest: style, Source: "style", Enabled: true},
+	})
+	if !reflect.DeepEqual(profile.Home, unit.Settings.Home) || !slices.Contains(profile.Hidden, "home.suggestions") {
+		t.Fatal(profile.Home, profile.Hidden)
+	}
+}
+
+func TestUnitConnectorSectionsKeepOneVisible(t *testing.T) {
+	ctx := context.Background()
+	s := styleStore(t, false)
+	all := json.RawMessage(`{"hidden":["composer.connector.plugins","composer.connector.computers","composer.connector.accounts"]}`)
+	if err := s.PatchUnit(ctx, "0", map[string]json.RawMessage{"locks": all}); err == nil {
+		t.Fatal("accepted hiding all connector sections")
+	}
+	locks := json.RawMessage(`{"hidden":["chat.groups","composer.connector.computers","composer.connector.accounts"]}`)
+	if err := s.PatchUnit(ctx, "0", map[string]json.RawMessage{"locks": locks}); err != nil {
+		t.Fatal(err)
+	}
+	unit, err := s.UnitOverview(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	style := Manifest{Layout: []Operation{
+		{Op: "show", Target: "chat.groups"},
+		{Op: "show", Target: "composer.connector.computers"},
+		{Op: "hide", Target: "composer.connector.plugins"},
+	}}
+	profile := Resolve(s.Original, []Package{
+		{Manifest: unit.Settings, Source: "unit", Enabled: true},
+		{Manifest: style, Source: "style", Enabled: true},
+	})
+	if !slices.Contains(profile.Hidden, "chat.groups") || !slices.Contains(profile.Hidden, "composer.connector.computers") ||
+		len(profile.Regions[connectorRegion]) != 1 || profile.Regions[connectorRegion][0].ID != "composer.connector.plugins" {
+		t.Fatal(profile.Hidden, profile.Regions[connectorRegion])
 	}
 }

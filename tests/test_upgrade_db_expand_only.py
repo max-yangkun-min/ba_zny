@@ -13,7 +13,7 @@ from alembic.migration import MigrationContext
 
 from blade_agent.host import db
 
-_HEAD = "f4885a1b2c3d"
+_HEAD = "f4707a1c2d3e"
 _STARTS = {
     "v2608.0.8": "c5d6e7f8a9b0",
     "v2608.0.9": "63fa293719a1",

@@ -338,6 +338,9 @@ func entryValues(m Manifest) map[string]string {
 		}
 	}
 	out := map[string]string{}
+	if m.SkillsMarketAndMine {
+		out["技能页来源"] = "只显示市场和我的"
+	}
 	for name, items := range values {
 		out[name] = string(mustJSON(items))
 	}

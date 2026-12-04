@@ -60,11 +60,6 @@ class CustomizationSource:
                     values = response.json()["values"]
                     if not isinstance(values, dict):
                         raise ValueError("invalid configuration values")
-                # Publish one validated manifest. Rejected data must never replace
-                # the last successful snapshot used by ordinary display reads.
-                raw_questionnaire = values.get("onboarding")
-                if raw_questionnaire is not None:
-                    values["onboarding"] = Questionnaire.model_validate(raw_questionnaire).model_dump()
                 previous = values
             except Exception:
                 ttl = 5.0
@@ -77,6 +72,9 @@ class CustomizationSource:
             self._cache[runtime] = (self._clock() + ttl, previous)
             return copy.deepcopy(previous)
 
-    def questionnaire(self, *, force: bool = False) -> Questionnaire | None:
-        raw = self.values(force=force).get("onboarding")
-        return Questionnaire.model_validate(raw) if raw is not None else None
+    def read_legacy_questionnaire(self) -> Questionnaire | None:
+        raw = self.values().get("onboarding")
+        try:
+            return Questionnaire.model_validate(raw) if raw is not None else None
+        except ValueError:
+            raise CustomizationUnavailable() from None

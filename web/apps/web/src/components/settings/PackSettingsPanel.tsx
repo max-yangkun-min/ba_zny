@@ -43,7 +43,7 @@ export function PackSettingsPanel() {
     await change(() => getClient().styles.select(style.name), `已更换为${style.title}`)
   }
   const adjustmentGroups = [
-    ["导航", "nav"], ["右侧栏", "right"], ["输入框", "composer"], ["侧栏信息", "sidebar"], ["设置", "settings"],
+    ["导航", "nav"], ["右侧栏", "right"], ["输入框", "composer"], ["首页", "home"], ["侧栏信息", "sidebar"], ["对话", "chat"], ["设置", "settings"],
   ] as const
   const adjustments = profile?.adjustments ?? []
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col">

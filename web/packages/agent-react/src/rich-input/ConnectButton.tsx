@@ -50,7 +50,7 @@ export function ConnectButton({
   onPluginsChanged?: () => void
 }) {
   const client = useBladeClient()
-  const { ConnectorComputerSection, ConnectorPhoneSection, ConnectorAccountsSection } = useRichInputServices()
+  const { ConnectorComputerSection, ConnectorPhoneSection, ConnectorAccountsSection, connectorSections } = useRichInputServices()
   const invalidation = useSessionDataInvalidation()
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const isOpen = open ?? uncontrolledOpen
@@ -75,6 +75,7 @@ export function ConnectButton({
   const panel = (
     <ConnectorPanel
       client={client}
+      visibleSections={connectorSections}
       sessionId={sessionId}
       pendingPlugins={pendingPlugins}
       onPendingPluginsChange={onPendingPluginsChange}

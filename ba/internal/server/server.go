@@ -105,6 +105,8 @@ const (
 var routes = append(cloneRoutes(unitRoutes), []route{
 	{path: authLoginPath, methods: []string{http.MethodGet, http.MethodPost}},
 	{path: authCallbackPath, methods: []string{http.MethodGet}},
+	{path: authAccountPath, methods: []string{http.MethodGet}, internal: true},
+	{path: feedbackConversationPath, methods: []string{http.MethodGet}, internal: true},
 	{path: profilePath, methods: []string{http.MethodGet}},
 	{path: stylesPath, methods: []string{http.MethodGet}},
 	{path: styleSelectPath, methods: []string{http.MethodPost}},
@@ -1548,6 +1550,14 @@ func Run(args []string) error {
 			activeRoutes[i].handler = http.HandlerFunc(login.login)
 		case authCallbackPath:
 			activeRoutes[i].handler = http.HandlerFunc(login.callback)
+		case feedbackConversationPath:
+			activeRoutes[i].handler = feedbackConversationHandler(database, consoleHandler, historyHandler, fileHistoryLoader)
+		case authAccountPath:
+			endpoint := oauthEndpoint
+			if oauthConfig.OAuth.Mock {
+				endpoint = ""
+			}
+			activeRoutes[i].handler = accountProfileHandler(chain, endpoint)
 		case publicConfigPath:
 			activeRoutes[i].handler = publicConfigHandler.ConfigHandler()
 		case publicConfigAssetPath:
@@ -1658,6 +1668,7 @@ func Run(args []string) error {
 	maintenanceDriver := RegisterRunnerMaintenanceHandlers(runnerMux, runnerConsumer, runnerWrites, runnerFinalizer)
 	defer maintenanceDriver.Close()
 	historyHandler.useStreamTurns(socketGateway)
+	registerRunnerCaseLibrary(runnerMux, configuration.Workspace, sessionReader, historyHandler, workspaceRead, unitHTTP)
 	readRoot := func(ctx context.Context, id string) (sessions.History, error) {
 		value, err := socketGateway.QuerySession(ctx, id, func(source runnerstream.Source) (any, bool, error) {
 			return source.(*runnerStreamSource).RootMetadata()
