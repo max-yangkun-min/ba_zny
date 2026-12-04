@@ -7,6 +7,7 @@ import { fastifyTRPCPlugin, type CreateFastifyContextOptions } from '@trpc/serve
 import type { TRPCError } from '@trpc/server';
 import { resolve } from 'node:path';
 import { loadConfig } from './config.js';
+import { CardError } from './cards.js';
 import { Store } from './store.js';
 import { Engine } from './engine.js';
 import { context, createRouter } from './router.js';
@@ -72,6 +73,28 @@ export async function createApp(config = loadConfig()) {
     const owner = store.authenticate(request.cookies.pa_session); if (!owner) return reply.code(401).send({ error: '请先登录' });
     const file = store.file(owner, request.params.id); if (!file) return reply.code(404).send({ error: '文件不存在' });
     return reply.type('application/octet-stream').header('Content-Length', file.size).header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`).header('Content-Security-Policy', "sandbox; default-src 'none'").send(store.fileStream(file.id));
+  });
+  app.get<{ Params: { id: string } }>('/api/cards/:id/export', async (request, reply) => {
+    const owner = store.authenticate(request.cookies.pa_session); if (!owner) return reply.code(401).send({ error: '请先登录' });
+    try {
+      const archive = store.cards.exportZip(owner, request.params.id);
+      return reply.type('application/zip').header('Content-Length', archive.data.length).header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(archive.filename)}`).send(archive.data);
+    } catch (error) {
+      if (error instanceof CardError) return reply.code(error.code === 'NOT_FOUND' ? 404 : error.code === 'FORBIDDEN' ? 403 : 400).send({ error: error.message });
+      throw error;
+    }
+  });
+  app.post('/api/cards/import', async (request, reply) => {
+    const owner = store.authenticate(request.cookies.pa_session); if (!owner) return reply.code(401).send({ error: '请先登录' });
+    const part = await request.file();
+    if (!part) return reply.code(400).send({ error: '请选择要导入的卡片压缩包（.zip）' });
+    const bytes = await part.toBuffer();
+    try {
+      return store.cards.importZip(owner, bytes);
+    } catch (error) {
+      if (error instanceof CardError) return reply.code(error.code === 'NOT_FOUND' ? 404 : error.code === 'FORBIDDEN' ? 403 : 400).send({ error: error.message });
+      throw error;
+    }
   });
   await app.register(fastifyTRPCPlugin, { prefix: '/api/trpc', trpcOptions: { router: createRouter(engine), createContext: ({ req }: CreateFastifyContextOptions) => context(req, engine), onError: ({ error }: { error: TRPCError }) => { if (error.code === 'INTERNAL_SERVER_ERROR') app.log.error({ message: engine.safeError(error) }, 'API error'); } } });
   await registerFrontend(app, resolve('dist/web'));

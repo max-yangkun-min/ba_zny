@@ -19,9 +19,10 @@ from blade_agent.host.user_profile import (
     render_user_profile,
 )
 from blade_agent.server import deps
-from blade_agent.server.auth import AuthenticatedUser, UserDB
+from blade_agent.server.auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from blade_agent.server.db_models import UserProfile
-from blade_agent.server.routes import user_profile
+from blade_agent.server.routes import admin_onboarding, user_profile
+from blade_agent.server.onboarding_settings import QUESTIONNAIRE_KEY, QuestionnaireSettingsStore
 
 
 def test_legacy_sqlite_profile_table_gets_response_effort_column(tmp_path) -> None:
@@ -225,7 +226,8 @@ def _profile_client(
     provider = UserProfileProvider(user_db.get_user_profile, ttl_seconds=60)
     app = FastAPI()
     app.include_router(user_profile.router)
-    app.dependency_overrides[deps.get_customization_source] = lambda: customization or SimpleNamespace(questionnaire=lambda **kwargs: None)
+    app.include_router(admin_onboarding.router)
+    app.dependency_overrides[deps.get_questionnaire_settings_store] = lambda: customization or SimpleNamespace(questionnaire=lambda **kwargs: None)
     app.dependency_overrides[deps.get_current_auth] = lambda: current["auth"]
     app.dependency_overrides[deps.get_current_user_id] = lambda: current["auth"].user_id
     app.dependency_overrides[deps.get_user_db] = lambda: user_db
@@ -459,38 +461,111 @@ def test_runtime_identity_is_loaded_as_context_and_not_user_input():
     assert "部署时名称" not in identity.result.value.content
 
 
-@pytest.mark.parametrize("fresh_state, expected_status", [("unavailable", 503), ("removed", 409), ("invalid", 503)])
-def test_questionnaire_save_confirms_current_definition(user_db, monkeypatch, fresh_state, expected_status):
+@pytest.mark.parametrize("legacy_state", ["unavailable", "absent", "invalid"])
+def test_onboarding_keeps_default_form_inactive_until_admin_saves(
+    user_db, monkeypatch, legacy_state
+):
     import httpx
-    from blade_agent.server.customization import CustomizationSource
-    import blade_agent.server.customization as customization_module
 
-    definition = {"enabled": True, "title": "欢迎", "description": "", "questions": [
-        {"id": "work", "kind": "text", "title": "工作", "prompt_label": "工作类型"}
-    ]}
-    refreshed = False
+    from blade_agent.server import customization as customization_module
+    from blade_agent.server.customization import CustomizationSource
+
+    requests = []
+
     def handle(request):
-        if refreshed:
-            if fresh_state == "unavailable":
-                raise httpx.ConnectError("Auth unavailable", request=request)
-            return httpx.Response(200, json={"values": {} if fresh_state == "removed" else {"onboarding": {"title": ""}}})
-        return httpx.Response(200, json={"values": {"onboarding": definition}})
+        requests.append(request)
+        if legacy_state == "unavailable":
+            raise httpx.ConnectError("Auth unavailable", request=request)
+        values = {} if legacy_state == "absent" else {"onboarding": {"title": ""}}
+        return httpx.Response(200, json={"values": values})
+
     real_client = httpx.Client
-    monkeypatch.setattr(customization_module.httpx, "Client", lambda **kwargs: real_client(transport=httpx.MockTransport(handle), **kwargs))
+    monkeypatch.setattr(
+        customization_module.httpx, "Client",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handle), **kwargs),
+    )
     monkeypatch.setattr(customization_module, "service_url", lambda _service: "http://auth.test")
-    source = CustomizationSource(lambda: "", ttl=60)
-    current = source.questionnaire()
-    assert current is not None
-    refreshed = True
-    client, _user, _provider = _profile_client(user_db, source)
+    source = CustomizationSource(lambda: "")
+    store = QuestionnaireSettingsStore(user_db, source.read_legacy_questionnaire)
+
+    client, current, _provider = _profile_client(user_db, store)
     with client:
-        response = client.put("/api/users/me/profile", json={"questionnaire_revision": current.revision, "answers": {"work": "财务"}})
-        assert response.status_code == expected_status
-        assert client.get("/api/users/me/profile").json()["questionnaire_response"] is None
-    if fresh_state in {"unavailable", "invalid"}:
-        assert source.questionnaire().revision == current.revision
-    else:
-        assert source.questionnaire() is None
+        assert client.get("/api/users/me/profile").json()["questionnaire"] is None
+        saved = client.put("/api/users/me/profile", json={"work_identity": ["法务"]})
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["work_identity"] == ["法务"]
+
+        current["auth"] = AuthenticatedUser("user-a", "user-a", None, claims={"is_admin": True})
+        draft = client.get("/api/admin/onboarding").json()
+        assert len(draft["questions"]) == 5
+        assert user_db.get_preference(PLATFORM_USER_ID, QUESTIONNAIRE_KEY) is None
+        assert client.put("/api/admin/onboarding", json=draft).status_code == 200
+        assert client.get("/api/users/me/profile").json()["questionnaire"]["definition"] == draft
+    assert len(requests) == 1
+
+
+def test_onboarding_import_and_admin_edits_preserve_saved_prompt_meaning(user_db):
+    from blade_agent.host.questionnaire import Questionnaire
+
+    original = Questionnaire.model_validate({"title": "BO 欢迎", "questions": [
+        {"id": "work", "kind": "text", "title": "工作", "prompt_label": "原含义"},
+    ]})
+    latest = Questionnaire.model_validate({"title": "BA 欢迎", "questions": [
+        {"id": "work", "kind": "text", "title": "新工作", "prompt_label": "新含义"},
+    ]})
+    legacy_reads = []
+
+    def read_legacy():
+        legacy_reads.append(True)
+        return original
+
+    store = QuestionnaireSettingsStore(user_db, read_legacy)
+    client, current, provider = _profile_client(user_db, store)
+    with client:
+        assert client.get("/api/users/me/profile").json()["questionnaire"]["definition"]["title"] == "BO 欢迎"
+        saved = client.put("/api/users/me/profile", json={
+            "questionnaire_revision": original.revision, "answers": {"work": "法务"},
+        })
+        assert saved.status_code == 200
+        # Treat both accounts as provisioned; route permission follows the admin claim.
+        current["auth"] = AuthenticatedUser("user-a", "user-a", None, claims={"is_admin": False})
+        assert client.put("/api/admin/onboarding", json=latest.model_dump()).status_code == 403
+        current["auth"] = AuthenticatedUser("user-a", "user-a", None, claims={"is_admin": True})
+        assert client.get("/api/admin/onboarding").json()["title"] == "BO 欢迎"
+        assert client.put("/api/admin/onboarding", json=latest.model_dump()).status_code == 200
+        profile = client.get("/api/users/me/profile").json()
+        assert profile["questionnaire"]["definition"]["title"] == "BA 欢迎"
+        assert profile["questionnaire_response"]["definition"]["title"] == "BO 欢迎"
+        assert "原含义" in provider.resolve("user-a")
+        assert "新含义" not in provider.resolve("user-a")
+        assert client.put("/api/users/me/profile", json={
+            "questionnaire_revision": original.revision, "answers": {"work": "财务"},
+        }).status_code == 409
+        current["auth"] = _auth("user-b")
+        assert client.get("/api/users/me/profile").json()["questionnaire"]["definition"]["title"] == "BA 欢迎"
+    assert len(legacy_reads) == 1
+
+
+def test_onboarding_import_does_not_overwrite_admin_save_or_2610_data(user_db):
+    from blade_agent.host.questionnaire import Questionnaire
+
+    def unexpected_bo_read():
+        pytest.fail("a stored BA questionnaire must avoid reading BO")
+
+    saved = Questionnaire(title="管理员保存的问卷")
+    legacy = Questionnaire(title="BO 旧问卷")
+    another_worker = QuestionnaireSettingsStore(user_db, unexpected_bo_read)
+
+    def import_racing_with_save():
+        another_worker.save(saved)
+        return legacy
+
+    first_worker = QuestionnaireSettingsStore(user_db, import_racing_with_save)
+    assert first_worker.questionnaire() == saved
+    user_db.set_preference(
+        PLATFORM_USER_ID, "operations.onboarding", Questionnaire(title="2610 问卷").model_dump_json()
+    )
+    assert another_worker.questionnaire().title == "2610 问卷"
 
 
 def test_builtin_form_save_rejects_newly_enabled_questionnaire(user_db):
@@ -508,17 +583,20 @@ def test_builtin_form_save_rejects_newly_enabled_questionnaire(user_db):
         assert client.get("/api/users/me/profile").json()["questionnaire_response"] == saved
 
 
-def test_hiding_first_login_questionnaire_keeps_settings_editable(user_db, monkeypatch):
-    from blade_agent.server.customization import CustomizationSource
-    definition = {"enabled": False, "title": "欢迎", "questions": [{"id": "work", "kind": "text", "title": "工作", "prompt_label": "工作类型"}]}
-    source = CustomizationSource(lambda: "")
-    monkeypatch.setattr(source, "values", lambda **_kwargs: {"onboarding": definition})
-    assert source.questionnaire().enabled is False
-    client, _user, provider = _profile_client(user_db, source)
+def test_hiding_first_login_questionnaire_keeps_settings_editable(user_db):
+    from blade_agent.host.questionnaire import Questionnaire
+
+    definition = Questionnaire.model_validate({"enabled": False, "title": "欢迎", "questions": [
+        {"id": "work", "kind": "text", "title": "工作", "prompt_label": "工作类型"},
+    ]})
+    store = QuestionnaireSettingsStore(user_db, lambda: definition)
+    client, _user, provider = _profile_client(user_db, store)
     with client:
         form = client.get("/api/users/me/profile").json()["questionnaire"]
         assert form["definition"]["enabled"] is False
-        saved = client.put("/api/users/me/profile", json={"questionnaire_revision": form["revision"], "answers": {"work": "财务"}})
+        saved = client.put("/api/users/me/profile", json={
+            "questionnaire_revision": form["revision"], "answers": {"work": "财务"},
+        })
         assert saved.status_code == 200
         assert "财务" in provider.resolve("user-a")
 

@@ -1,0 +1,136 @@
+// @vitest-environment jsdom
+import { act } from "react"
+import { createRoot } from "react-dom/client"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import type { StoreSkill } from "@/agent/api/resources/skills"
+import { SkillsCatalogPage } from "./SkillsCatalogPage"
+
+const mocks = vi.hoisted(() => ({
+  restricted: false,
+  listStoreSkills: vi.fn(),
+  previewStoreSkill: vi.fn(),
+  apiFetch: vi.fn(),
+  navigate: vi.fn(),
+}))
+
+vi.mock("@/agent", () => ({
+  skillsApi: { listStoreSkills: mocks.listStoreSkills, previewStoreSkill: mocks.previewStoreSkill },
+  useAuthStore: (select: (state: { user: { id: string } }) => unknown) => select({ user: { id: "user" } }),
+}))
+vi.mock("@/agent/stores/pack-profile-store", () => ({
+  usePackProfileStore: (select: (state: { profile: { skills_market_and_mine: boolean } }) => unknown) =>
+    select({ profile: { skills_market_and_mine: mocks.restricted } }),
+}))
+vi.mock("@/agent/api/client", () => ({
+  apiFetch: mocks.apiFetch,
+  getAuthedUrl: (path: string) => path,
+}))
+vi.mock("wouter", () => ({ useLocation: () => ["/skills", mocks.navigate] }))
+
+const entries = [
+  { id: "org/shared", name: "组织分享", is_installed: true },
+  { id: "market/writer", name: "周报助手", is_preset: true, recent_call_count: 5, install_count: 2, category: "办公" },
+  { id: "mine/report", name: "我的报表", is_owner: true, is_installed: true },
+] satisfies StoreSkill[]
+
+let container: HTMLElement
+let root: ReturnType<typeof createRoot>
+let queryClient: QueryClient
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
+  mocks.restricted = false
+  mocks.listStoreSkills.mockReset().mockResolvedValue({ ok: true, total: entries.length, skills: entries })
+  mocks.previewStoreSkill.mockReset().mockResolvedValue({
+    ...entries[1], version: "main", showcase: { tries: ["写一份周报"] },
+  })
+  mocks.apiFetch.mockReset().mockResolvedValue([])
+  mocks.navigate.mockClear()
+  container = document.createElement("div")
+  document.body.append(container)
+  root = createRoot(container)
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  container.remove()
+  queryClient.clear()
+  vi.unstubAllGlobals()
+})
+
+const button = (label: string, scope: ParentNode = container) =>
+  [...scope.querySelectorAll<HTMLButtonElement>("button")].find((element) => element.textContent?.trim() === label)!
+
+async function renderCatalog() {
+  await act(async () => root.render(
+    <QueryClientProvider client={queryClient}><SkillsCatalogPage /></QueryClientProvider>,
+  ))
+  await vi.waitFor(() => expect(button("改一份")).toBeDefined())
+}
+
+it("默认显示所有来源，切换排序后发起目录请求", async () => {
+  await renderCatalog()
+  expect(container.textContent).toContain("组织分享")
+  expect(container.textContent).toContain("我的报表")
+  expect(container.querySelector('[aria-label="安装状态"]')).not.toBeNull()
+  const sort = container.querySelector<HTMLSelectElement>('[aria-label="技能排序"]')!
+  expect(sort.value).toBe("mix")
+  await act(async () => {
+    sort.value = "newest"
+    sort.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  expect(mocks.listStoreSkills).toHaveBeenLastCalledWith(expect.anything(), "newest")
+})
+
+it("单位限制来源时只展示市场和我的，旧版 Hub 详情使用列表摘要", async () => {
+  mocks.restricted = true
+  mocks.listStoreSkills.mockResolvedValue({
+    ok: true, total: entries.length, skills: entries.map(({ ...skill }) => ({ ...skill, recent_call_count: undefined })),
+  })
+  await renderCatalog()
+  expect(container.textContent).not.toContain("组织分享")
+  expect(container.querySelector('[aria-label="安装状态"]')).toBeNull()
+  await act(async () => button("我的技能").click())
+  expect(container.textContent).toContain("我的报表")
+  expect(container.textContent).not.toContain("我创建的")
+  expect(container.textContent).not.toContain("周报助手")
+  const skill = container.querySelector<HTMLElement>("article button")!
+  await act(async () => skill.click())
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("我的报表")
+  expect(mocks.previewStoreSkill).not.toHaveBeenCalled()
+})
+
+it("新版详情加载展示资料并从卡片与详情生成相同草稿", async () => {
+  await renderCatalog()
+  const market = [...container.querySelectorAll("article")].find((card) => card.textContent?.includes("周报助手"))!
+  await act(async () => button("改一份", market).click())
+  const draftUrl = mocks.navigate.mock.lastCall?.[0]
+  const params = new URL(draftUrl, "http://localhost").searchParams
+  expect(params.get("draft")).toContain("我想改成＿＿＿")
+  expect(params.get("select_blank")).toBe("1")
+  await act(async () => market.querySelector("button")!.click())
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("写一份周报"))
+  const dialog = document.querySelector('[role="dialog"]')!
+  expect(dialog.textContent).not.toContain("main")
+  expect(mocks.previewStoreSkill).toHaveBeenCalledWith("market/writer", expect.anything())
+  await act(async () => button("改一份", dialog).click())
+  expect(mocks.navigate).toHaveBeenLastCalledWith(draftUrl)
+})
+
+it("打开详情后用完整技能 ID 加载使用案例", async () => {
+  mocks.apiFetch.mockResolvedValue([{
+    id: "case-report", name: "项目周报案例", description: "", prompt: "写周报",
+    skills: ["market/writer"], cover_url: null, file_count: 0, files: [], has_process: false,
+  }])
+  await renderCatalog()
+  expect(mocks.apiFetch).not.toHaveBeenCalled()
+  const market = [...container.querySelectorAll("article")].find((card) => card.textContent?.includes("周报助手"))!
+  await act(async () => market.querySelector("button")!.click())
+  await vi.waitFor(() => {
+    const dialog = document.querySelector('[role="dialog"]')
+    expect(dialog?.querySelector('[aria-label="使用案例"]')?.textContent).toContain("项目周报案例")
+  })
+  expect(mocks.apiFetch).toHaveBeenCalledWith("/api/skill-cases?skill=market%2Fwriter", { signal: expect.any(AbortSignal) })
+})

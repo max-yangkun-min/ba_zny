@@ -48,7 +48,7 @@ vi.mock("../../agent/hooks/use-model-preferences", async (importOriginal) => ({
 const route = vi.hoisted(() => ({ search: "", navigate: vi.fn() }))
 vi.mock("wouter", () => ({
   useLocation: () => ["/chat", route.navigate],
-  useSearch: () => route.search,
+  useRouter: () => ({ searchHook: () => route.search }),
 }))
 
 import { bootstrapBladeClient } from "../../agent/bootstrap"
@@ -147,6 +147,18 @@ describe("HomeInput 回车发送", () => {
     const editor = await renderInput(vi.fn<OnSend>(async () => undefined))
     expect(editor.textContent).toContain("参考资料")
     expect(editor.textContent).toContain("示例技能")
+    expect(route.navigate).toHaveBeenCalledWith("/chat?keep=1", { replace: true })
+  })
+
+  it("改一份链接保留原文并选中占位，等待手动发送", async () => {
+    const draft = "基于 100%25 完成的技能改一份\n我想改成＿＿＿。"
+    route.search = new URLSearchParams({ draft, select_blank: "1", keep: "1" }).toString()
+    const onSend = vi.fn<OnSend>(async () => undefined)
+    const editor = await renderInput(onSend) as HTMLElement & { editor: Editor }
+    const { from, to } = editor.editor.state.selection
+    expect(editor.editor.getText({ blockSeparator: "\n" })).toBe(draft)
+    expect(editor.editor.state.doc.textBetween(from, to)).toBe("＿＿＿")
+    expect(onSend).not.toHaveBeenCalled()
     expect(route.navigate).toHaveBeenCalledWith("/chat?keep=1", { replace: true })
   })
 
@@ -272,32 +284,26 @@ it("默认启用的插件需要配置时打开弹窗并保留首条消息", asyn
   expect(editor.textContent).toBe("帮我整理本周的报销单")
 })
 
-it("places workspace, model and mode in the shared more menu", async () => {
- const { originalProfile } = await import("@/agent/test/pack-profile-fixture")
- const { usePackProfileStore } = await import("@/agent/stores/pack-profile-store")
- const profile = originalProfile()
- const controls = profile.regions.composer
- profile.regions.composer = controls.filter((c) => ["composer.upload","composer.reference","composer.voice","composer.send"].includes(c.id))
- profile.regions["composer.more"] = controls.filter((c) => ["composer.model","composer.mode","composer.workspace"].includes(c.id))
- usePackProfileStore.setState({ profile })
- await renderInput(vi.fn())
- expect(container.querySelector('[aria-label="选择工作空间"]')).toBeNull()
- await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="更多"]')!.click())
- expect(document.body.querySelector('[aria-label="选择工作空间"]')).not.toBeNull()
- expect(document.body.querySelector('[data-composer-control="model"]')).not.toBeNull()
-})
-
-it("renders the profile's label and icon on the native upload control", async () => {
+it("uses the shared menu and leaves the workspace below the composer", async () => {
   const { originalProfile } = await import("@/agent/test/pack-profile-fixture")
   const { usePackProfileStore } = await import("@/agent/stores/pack-profile-store")
   const profile = originalProfile()
-  profile.regions.composer = profile.regions.composer.map((component) => component.id === "composer.upload"
-    ? { ...component, title: "添加材料", title_override: true, icon: "folder" } : component)
+  profile.regions.composer = profile.regions.composer.filter((c) => c.id === "composer.files")
+  profile.regions["composer.toolbar"] = profile.regions["composer.toolbar"].filter((c) => c.id !== "composer.model")
   usePackProfileStore.setState({ profile })
   try {
     await renderInput(vi.fn())
-    const upload = container.querySelector('[aria-label="添加材料"]')
-    expect(upload?.querySelector("svg.lucide-folder-kanban")).not.toBeNull()
+    expect(container.querySelector('[aria-label="选择工作空间"]')).not.toBeNull()
+    expect(container.textContent).not.toContain("测试模型")
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="添加内容"]')!.click())
+    expect(document.querySelector('[role="dialog"][aria-label="添加内容"]')?.textContent).toContain("添加文件")
+    const menu = document.querySelector('[role="dialog"][aria-label="添加内容"]')
+    expect(menu?.textContent).not.toContain("连接器")
+    expect(menu?.textContent).not.toContain("新建匿名对话")
+    await act(async () => usePackProfileStore.setState({
+      profile: { ...profile, regions: { ...profile.regions, composer: [] } },
+    }))
+    expect(container.querySelector('[aria-label="添加内容"]')).toBeNull()
   } finally {
     await act(async () => usePackProfileStore.setState({ profile: null }))
   }
@@ -307,7 +313,7 @@ it("replaces the folder icon inside the workspace selector", async () => {
   const { originalProfile } = await import("@/agent/test/pack-profile-fixture")
   const { usePackProfileStore } = await import("@/agent/stores/pack-profile-store")
   const profile = originalProfile()
-  profile.regions.composer = profile.regions.composer.map((component) => component.id === "composer.workspace"
+  profile.regions.home = profile.regions.home.map((component) => component.id === "composer.workspace"
     ? { ...component, title: "业务空间", title_override: true, icon: "rocket" } : component)
   usePackProfileStore.setState({ profile })
   try {
@@ -321,4 +327,35 @@ it("replaces the folder icon inside the workspace selector", async () => {
   } finally {
     await act(async () => usePackProfileStore.setState({ profile: null }))
   }
+})
+
+it("inserts the selected home skill as a label and preserves the draft", async () => {
+  const send = vi.fn(async () => undefined)
+  const editor = await renderInput(send, { suggestionDraft: { skill: { id: "org/reimburse", name: "报销助手" } } })
+  expect(editor.querySelector(".skill-mention-pill")?.textContent).toContain("报销助手")
+  expect(editor.textContent).toContain("帮我整理本周的报销单")
+  expect(send).not.toHaveBeenCalled()
+})
+
+it("prefills a case prompt and its first skill without sending", async () => {
+  const send = vi.fn(async () => undefined)
+  const editor = await renderInput(send, { suggestionDraft: {
+    prompt: "写报告\n整理成表格",
+    skill: { id: "org/report", name: "报告助手" },
+  } })
+  expect(editor.querySelector(".skill-mention-pill")?.textContent).toContain("报告助手")
+  expect(editor.textContent).toContain("写报告")
+  expect(editor.textContent).toContain("整理成表格")
+  expect(editor.textContent).not.toContain("帮我整理本周的报销单")
+  expect(send).not.toHaveBeenCalled()
+})
+
+it("previews a case in an empty editor without modifying the draft", async () => {
+  const send = vi.fn(async () => undefined)
+  const editor = await renderInput(send, { value: "", suggestionPreview: "案例提示词\n第二行\n第三行" })
+  const preview = container.querySelector('[data-slot="case-prompt-preview"]')
+  expect(preview?.textContent).toContain("案例提示词")
+  expect(preview?.classList.contains("line-clamp-2")).toBe(true)
+  expect(editor.textContent).toBe("")
+  expect(send).not.toHaveBeenCalled()
 })

@@ -44,6 +44,7 @@ ALLOWED_IMAGE_MIMES = {
     "image/webp": ".webp",
 }
 THREAD_STATUSES = ("open", "closed")
+FEEDBACK_KINDS = ("error", "experience", "feature", "other")
 
 
 class FeedbackError(RuntimeError):
@@ -124,6 +125,8 @@ class FeedbackThread:
     updated_at: str
     #: 问题页面的地址（选填）。没填时是空串，前端据此决定要不要显示这一行。
     page_url: str = ""
+    kind: str | None = None
+    session_id: str | None = None
 
     def view(self) -> dict[str, object]:
         return asdict(self)
@@ -239,6 +242,8 @@ class FeedbackStore:
         body: str,
         images: list[tuple[str, str, BinaryIO]],
         page_url: str = "",
+        kind: str | None = None,
+        session_id: str | None = None,
     ) -> FeedbackThread:
         """新开一条反馈。
 
@@ -247,6 +252,8 @@ class FeedbackStore:
         """
         text = validate_body(body)
         url = validate_page_url(page_url)
+        if kind is not None and kind not in FEEDBACK_KINDS:
+            raise FeedbackError("反馈类型不正确")
         if not text and not images:
             raise FeedbackError("请填写问题，或至少上传一张图片")
         if len(images) > MAX_IMAGES_PER_MESSAGE:
@@ -274,6 +281,9 @@ class FeedbackStore:
                         last_message_at=at,
                         updated_at=at,
                         page_url=url or None,
+                        kind=kind,
+                        session_id=session_id,
+                        session_cutoff_at=at if session_id else None,
                     )
                 )
                 # 线程行必须先落库：消息和图片都对它挂外键。
@@ -329,6 +339,7 @@ class FeedbackStore:
         self,
         *,
         status: str | None = None,
+        kind: str | None = None,
         limit: int = 200,
         offset: int = 0,
     ) -> list[FeedbackThread]:
@@ -336,14 +347,31 @@ class FeedbackStore:
             stmt = self._ordered_threads().limit(limit).offset(offset)
             if status in THREAD_STATUSES:
                 stmt = stmt.where(FeedbackThreadRow.status == status)
+            if kind is not None:
+                stmt = stmt.where(FeedbackThreadRow.kind == kind)
             return [self._thread_view(row) for row in s.execute(stmt).scalars()]
 
-    def count_threads(self, *, status: str | None = None) -> int:
+    def count_threads(self, *, status: str | None = None, kind: str | None = None) -> int:
         with self._sessionmaker() as s:
             stmt = sa.select(sa.func.count()).select_from(FeedbackThreadRow)
             if status in THREAD_STATUSES:
                 stmt = stmt.where(FeedbackThreadRow.status == status)
+            if kind is not None:
+                stmt = stmt.where(FeedbackThreadRow.kind == kind)
             return int(s.execute(stmt).scalar_one())
+
+    def count_threads_by_kind(self, *, status: str | None = None) -> dict[str, int]:
+        with self._sessionmaker() as s:
+            stmt = sa.select(FeedbackThreadRow.kind, sa.func.count()).group_by(
+                FeedbackThreadRow.kind
+            )
+            if status in THREAD_STATUSES:
+                stmt = stmt.where(FeedbackThreadRow.status == status)
+            return {
+                kind: int(count)
+                for kind, count in s.execute(stmt)
+                if kind in FEEDBACK_KINDS
+            }
 
     def list_user_threads(
         self,
@@ -670,6 +698,8 @@ class FeedbackStore:
             last_message_at=row.last_message_at,
             updated_at=row.updated_at,
             page_url=row.page_url or "",
+            kind=row.kind,
+            session_id=row.session_id,
         )
 
     # ---------------------------------------------------------------- webhook

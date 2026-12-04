@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -19,14 +18,14 @@ func TestSessionListSearchPythonResponseFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cases []struct {
-		Name             string
-		Query            string `json:"q"`
-		UserID           string `json:"user_id"`
-		Limit, Offset    int
-		Rows             []map[string]any
-		Histories        map[string]string
-		HistoryTailBytes map[string]int `json:"history_tail_bytes"`
-		Expected         map[string]any `json:"expected_response"`
+		Name          string
+		Query         string `json:"q"`
+		UserID        string `json:"user_id"`
+		Limit, Offset int
+		Rows          []map[string]any
+		Documents     map[string]string
+		DirtySession  string         `json:"dirty_session"`
+		Expected      map[string]any `json:"expected_response"`
 	}
 	if err := json.Unmarshal(data, &cases); err != nil {
 		t.Fatal(err)
@@ -67,22 +66,34 @@ func TestSessionListSearchPythonResponseFixture(t *testing.T) {
 					if col == "subagent_readonly" && values[i] == nil {
 						values[i] = false
 					}
+					// The column is NOT NULL, and a fixture row describes a
+					// sandbox session unless it says otherwise.
+					if col == "runtime_kind" && values[i] == nil {
+						values[i] = "sandbox"
+					}
 				}
 				if _, err := db.Exec("INSERT INTO sessions("+strings.Join(columns, ",")+") VALUES("+strings.Join(holders, ",")+")", values...); err != nil {
 					t.Fatal(err)
 				}
 			}
-			root := t.TempDir()
-			for id, content := range c.Histories {
-				path := filepath.Join(root, id, ".blade", "history", "session.jsonl")
-				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte(content+strings.Repeat("x", c.HistoryTailBytes[id])), 0600); err != nil {
+			if _, err := db.Exec(`CREATE TABLE session_search_documents (
+				session_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, body TEXT NOT NULL,
+				history_signature TEXT NOT NULL, indexed_at TEXT NOT NULL
+			); INSERT INTO session_search_documents
+				SELECT id, user_id, '', 'missing', 'ready' FROM sessions WHERE user_id IS NOT NULL`); err != nil {
+				t.Fatal(err)
+			}
+			for id, body := range c.Documents {
+				if _, err := db.Exec("UPDATE session_search_documents SET body=? WHERE session_id=?", body, id); err != nil {
 					t.Fatal(err)
 				}
 			}
-			handler := NewSessionHandler(db, sessionHandlerAuth(t, c.UserID), root)
+			if c.DirtySession != "" {
+				if _, err := db.Exec("UPDATE session_search_documents SET history_signature='dirty:fixture' WHERE session_id=?", c.DirtySession); err != nil {
+					t.Fatal(err)
+				}
+			}
+			handler := NewSessionHandler(db, sessionHandlerAuth(t, c.UserID), t.TempDir())
 			query := url.Values{"q": {c.Query}, "limit": {fmt.Sprint(c.Limit)}, "offset": {fmt.Sprint(c.Offset)}}
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/sessions?"+query.Encode(), nil))

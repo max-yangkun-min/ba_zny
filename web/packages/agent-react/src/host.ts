@@ -16,6 +16,8 @@ export interface BladeHost {
   openProject?(projectId: string): void
   /** 上传输入框里选中的附件，返回可随消息发送的附件描述。 */
   uploadAttachments?(files: File[], context: { sessionId?: string }): Promise<HostAttachment[]>
+  /** 查找已发送消息里的技能显示名称。 */
+  resolveSkillName?(skillId: string): string | undefined
   /** 可在输入框里提及的技能清单。 */
   listSkills?(context: { sessionId?: string }): Promise<HostCatalogItem[]>
   /** 可在输入框里提及的知识库清单。 */

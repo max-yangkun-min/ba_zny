@@ -494,6 +494,299 @@
     ]
    }
   },
+  "/api/admin/cases": {
+   "get": {
+    "operationId": "admin_cases_api_admin_cases_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CaseLibrary"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Admin Cases",
+    "tags": [
+     "home-cases"
+    ]
+   },
+   "post": {
+    "operationId": "create_case_api_admin_cases_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CreateCase"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PublishedCase"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Create Case",
+    "tags": [
+     "home-cases"
+    ]
+   }
+  },
+  "/api/admin/cases/order": {
+   "put": {
+    "operationId": "reorder_cases_api_admin_cases_order_put",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CaseOrder"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": {
+          "type": "boolean"
+         },
+         "title": "Response Reorder Cases Api Admin Cases Order Put",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Reorder Cases",
+    "tags": [
+     "home-cases"
+    ]
+   }
+  },
+  "/api/admin/cases/{case_id}": {
+   "delete": {
+    "operationId": "remove_case_api_admin_cases__case_id__delete",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "case_id",
+      "required": true,
+      "schema": {
+       "title": "Case Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": {
+          "type": "boolean"
+         },
+         "title": "Response Remove Case Api Admin Cases  Case Id  Delete",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Remove Case",
+    "tags": [
+     "home-cases"
+    ]
+   },
+   "put": {
+    "operationId": "edit_case_api_admin_cases__case_id__put",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "case_id",
+      "required": true,
+      "schema": {
+       "title": "Case Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/EditCase"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PublishedCase"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Edit Case",
+    "tags": [
+     "home-cases"
+    ]
+   }
+  },
+  "/api/admin/cases/{case_id}/cover": {
+   "delete": {
+    "operationId": "remove_case_cover_api_admin_cases__case_id__cover_delete",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "case_id",
+      "required": true,
+      "schema": {
+       "title": "Case Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PublishedCase"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Remove Case Cover",
+    "tags": [
+     "home-cases"
+    ]
+   },
+   "put": {
+    "operationId": "upload_case_cover_api_admin_cases__case_id__cover_put",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "case_id",
+      "required": true,
+      "schema": {
+       "title": "Case Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "multipart/form-data": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_upload_case_cover_api_admin_cases__case_id__cover_put"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PublishedCase"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Upload Case Cover",
+    "tags": [
+     "home-cases"
+    ]
+   }
+  },
   "/api/admin/dashboard/summary": {
    "get": {
     "operationId": "overview_api_admin_dashboard_summary_get",
@@ -714,6 +1007,28 @@
         }
        ],
        "title": "Status"
+      }
+     },
+     {
+      "in": "query",
+      "name": "kind",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "enum": [
+          "error",
+          "experience",
+          "feature",
+          "other"
+         ],
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Kind"
       }
      },
      {
@@ -1122,6 +1437,108 @@
     "summary": "Set Feedback Status",
     "tags": [
      "admin-feedback"
+    ]
+   }
+  },
+  "/api/admin/home/cases/sessions/{session_id}": {
+   "get": {
+    "operationId": "read_case_source_api_admin_home_cases_sessions__session_id__get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "session_id",
+      "required": true,
+      "schema": {
+       "title": "Session Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CaseSource"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Read Case Source",
+    "tags": [
+     "home-cases"
+    ]
+   }
+  },
+  "/api/admin/onboarding": {
+   "get": {
+    "operationId": "read_onboarding_api_admin_onboarding_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Questionnaire"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Read Onboarding",
+    "tags": [
+     "admin-onboarding"
+    ]
+   },
+   "put": {
+    "operationId": "save_onboarding_api_admin_onboarding_put",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Questionnaire"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Questionnaire"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Save Onboarding",
+    "tags": [
+     "admin-onboarding"
     ]
    }
   },
@@ -2039,6 +2456,118 @@
     "summary": "Update Connector Config",
     "tags": [
      "admin-phone-connector"
+    ]
+   }
+  },
+  "/api/admin/recharge": {
+   "get": {
+    "operationId": "read_recharge_api_admin_recharge_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RechargeAdminConfig"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Read Recharge",
+    "tags": [
+     "admin-recharge"
+    ]
+   },
+   "put": {
+    "operationId": "update_recharge_api_admin_recharge_put",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RechargeInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RechargeAdminConfig"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Update Recharge",
+    "tags": [
+     "admin-recharge"
+    ]
+   }
+  },
+  "/api/admin/recharge/test": {
+   "post": {
+    "operationId": "test_recharge_notification_api_admin_recharge_test_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "anyOf": [
+         {
+          "$ref": "#/components/schemas/WebhookInput"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "title": "Payload"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": {
+          "type": "string"
+         },
+         "title": "Response Test Recharge Notification Api Admin Recharge Test Post",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Test Recharge Notification",
+    "tags": [
+     "admin-recharge"
     ]
    }
   },
@@ -9419,6 +9948,254 @@
     ]
    }
   },
+  "/api/home/cases": {
+   "get": {
+    "operationId": "list_cases_api_home_cases_get",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "ids",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "items": {
+          "type": "string"
+         },
+         "maxItems": 4,
+         "type": "array"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Ids"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "$ref": "#/components/schemas/PublishedCase"
+         },
+         "title": "Response List Cases Api Home Cases Get",
+         "type": "array"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "List Cases",
+    "tags": [
+     "home-cases"
+    ]
+   }
+  },
+  "/api/home/cases/{case_id}": {
+   "get": {
+    "operationId": "read_case_api_home_cases__case_id__get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "case_id",
+      "required": true,
+      "schema": {
+       "title": "Case Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CaseSnapshot"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Read Case",
+    "tags": [
+     "home-cases"
+    ]
+   }
+  },
+  "/api/home/cases/{case_id}/cover": {
+   "get": {
+    "operationId": "read_case_cover_api_home_cases__case_id__cover_get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "case_id",
+      "required": true,
+      "schema": {
+       "title": "Case Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Read Case Cover",
+    "tags": [
+     "home-cases"
+    ]
+   }
+  },
+  "/api/home/cases/{case_id}/files/{file_id}": {
+   "get": {
+    "operationId": "read_case_file_api_home_cases__case_id__files__file_id__get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "case_id",
+      "required": true,
+      "schema": {
+       "title": "Case Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "file_id",
+      "required": true,
+      "schema": {
+       "title": "File Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Read Case File",
+    "tags": [
+     "home-cases"
+    ]
+   }
+  },
+  "/api/home/quick-skills": {
+   "get": {
+    "operationId": "read_home_quick_skills_api_home_quick_skills_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PersonalQuickSkills"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Read Home Quick Skills",
+    "tags": [
+     "home-quick-skills"
+    ]
+   },
+   "put": {
+    "operationId": "save_home_quick_skills_api_home_quick_skills_put",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/QuickSkillSelection"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PersonalQuickSkills"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Save Home Quick Skills",
+    "tags": [
+     "home-quick-skills"
+    ]
+   }
+  },
   "/api/llm/chat/completions": {
    "post": {
     "operationId": "create_chat_completion_api_llm_chat_completions_post",
@@ -13745,6 +14522,72 @@
     ]
    }
   },
+  "/api/recharge/config": {
+   "get": {
+    "operationId": "recharge_config_api_recharge_config_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RechargeConfig"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Recharge Config",
+    "tags": [
+     "recharge"
+    ]
+   }
+  },
+  "/api/recharge/notify": {
+   "post": {
+    "operationId": "notify_recharge_api_recharge_notify_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/TransferNotice"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": {
+          "type": "string"
+         },
+         "title": "Response Notify Recharge Api Recharge Notify Post",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Notify Recharge",
+    "tags": [
+     "recharge"
+    ]
+   }
+  },
   "/api/registry/installed": {
    "get": {
     "operationId": "registry_installed_api_registry_installed_get",
@@ -16867,6 +17710,22 @@
       }
      },
      {
+      "description": "Ordering for the session list without a search query.",
+      "in": "query",
+      "name": "sort",
+      "required": false,
+      "schema": {
+       "default": "created",
+       "description": "Ordering for the session list without a search query.",
+       "enum": [
+        "created",
+        "activity"
+       ],
+       "title": "Sort",
+       "type": "string"
+      }
+     },
+     {
       "description": "Title/content search; cannot combine with chat_group_id or solution_registry_id. Truncated to 200 characters.",
       "in": "query",
       "name": "q",
@@ -16922,7 +17781,9 @@
      "200": {
       "content": {
        "application/json": {
-        "schema": {}
+        "schema": {
+         "$ref": "#/components/schemas/ReplaySessionCreated"
+        }
        }
       },
       "description": "Successful Response"
@@ -23879,6 +24740,54 @@
     ]
    }
   },
+  "/api/skill-cases": {
+   "get": {
+    "operationId": "list_skill_cases_api_skill_cases_get",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "skill",
+      "required": true,
+      "schema": {
+       "maxLength": 256,
+       "minLength": 1,
+       "title": "Skill",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "$ref": "#/components/schemas/PublishedCase"
+         },
+         "title": "Response List Skill Cases Api Skill Cases Get",
+         "type": "array"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "List Skill Cases",
+    "tags": [
+     "home-cases"
+    ]
+   }
+  },
   "/api/skill-store/catalog": {
    "get": {
     "description": "技能商店可见技能列表（透传 registry /api/skills，含 total/ok，条目带 is_installed）。\n\n放在 /api/skill-store 命名空间：不能占用 /api/skills/store——\"store\" 是\n合法的无命名空间技能 id，会被 /{skill_id:path} 语义遮蔽。",
@@ -23896,6 +24805,28 @@
        "minimum": 1,
        "title": "Limit",
        "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "sort",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "enum": [
+          "mix",
+          "installs",
+          "calls",
+          "newest"
+         ],
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Sort"
       }
      }
     ],
@@ -23960,6 +24891,46 @@
      }
     },
     "summary": "Install Store Skill",
+    "tags": [
+     "skills"
+    ]
+   }
+  },
+  "/api/skill-store/preview/{skill_id}": {
+   "get": {
+    "operationId": "preview_store_skill_api_skill_store_preview__skill_id__get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "skill_id",
+      "required": true,
+      "schema": {
+       "title": "Skill Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Preview Store Skill",
     "tags": [
      "skills"
     ]
@@ -25605,6 +26576,21 @@
    "GET",
    "PUT"
   ],
+  "/api/admin/cases": [
+   "GET",
+   "POST"
+  ],
+  "/api/admin/cases/order": [
+   "PUT"
+  ],
+  "/api/admin/cases/{case_id}": [
+   "DELETE",
+   "PUT"
+  ],
+  "/api/admin/cases/{case_id}/cover": [
+   "DELETE",
+   "PUT"
+  ],
   "/api/admin/dashboard/summary": [
    "GET"
   ],
@@ -25638,6 +26624,13 @@
   ],
   "/api/admin/feedback/{thread_id}/status": [
    "POST"
+  ],
+  "/api/admin/home/cases/sessions/{session_id}": [
+   "GET"
+  ],
+  "/api/admin/onboarding": [
+   "GET",
+   "PUT"
   ],
   "/api/admin/ops/batches": [
    "GET"
@@ -25689,6 +26682,13 @@
   "/api/admin/phone-connector": [
    "GET",
    "PUT"
+  ],
+  "/api/admin/recharge": [
+   "GET",
+   "PUT"
+  ],
+  "/api/admin/recharge/test": [
+   "POST"
   ],
   "/api/admin/sandbox-limits": [
    "GET",
@@ -26146,6 +27146,22 @@
   "/api/health/runtime": [
    "GET"
   ],
+  "/api/home/cases": [
+   "GET"
+  ],
+  "/api/home/cases/{case_id}": [
+   "GET"
+  ],
+  "/api/home/cases/{case_id}/cover": [
+   "GET"
+  ],
+  "/api/home/cases/{case_id}/files/{file_id}": [
+   "GET"
+  ],
+  "/api/home/quick-skills": [
+   "GET",
+   "PUT"
+  ],
   "/api/llm/chat/completions": [
    "POST"
   ],
@@ -26393,6 +27409,12 @@
   "/api/published-apps/{session_id}/logs": [
    "GET"
   ],
+  "/api/recharge/config": [
+   "GET"
+  ],
+  "/api/recharge/notify": [
+   "POST"
+  ],
   "/api/registry/installed": [
    "GET"
   ],
@@ -26556,8 +27578,7 @@
    "DELETE"
   ],
   "/api/sessions": [
-   "GET",
-   "POST"
+   "GET"
   ],
   "/api/sessions/import": [
    "POST"
@@ -26940,11 +27961,17 @@
   "/api/share/{token}": [
    "GET"
   ],
+  "/api/skill-cases": [
+   "GET"
+  ],
   "/api/skill-store/catalog": [
    "GET"
   ],
   "/api/skill-store/install": [
    "POST"
+  ],
+  "/api/skill-store/preview/{skill_id}": [
+   "GET"
   ],
   "/api/skill-store/stats": [
    "GET"
@@ -27160,6 +28187,13 @@
      "title": "Items",
      "type": "array"
     },
+    "kind_counts": {
+     "additionalProperties": {
+      "type": "integer"
+     },
+     "title": "Kind Counts",
+     "type": "object"
+    },
     "page": {
      "default": 1,
      "title": "Page",
@@ -27182,6 +28216,7 @@
    },
    "required": [
     "items",
+    "kind_counts",
     "unread"
    ],
    "title": "AdminThreadList",
@@ -27671,10 +28706,39 @@
      "title": "Files",
      "type": "array"
     },
+    "kind": {
+     "anyOf": [
+      {
+       "enum": [
+        "error",
+        "experience",
+        "feature",
+        "other"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Kind"
+    },
     "page_url": {
      "default": "",
      "title": "Page Url",
      "type": "string"
+    },
+    "session_id": {
+     "anyOf": [
+      {
+       "maxLength": 200,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Session Id"
     }
    },
    "title": "Body_create_feedback_api_feedback_post",
@@ -27886,6 +28950,20 @@
     }
    },
    "title": "Body_reply_my_feedback_api_feedback__thread_id__messages_post",
+   "type": "object"
+  },
+  "Body_upload_case_cover_api_admin_cases__case_id__cover_put": {
+   "properties": {
+    "file": {
+     "contentMediaType": "application/octet-stream",
+     "title": "File",
+     "type": "string"
+    }
+   },
+   "required": [
+    "file"
+   ],
+   "title": "Body_upload_case_cover_api_admin_cases__case_id__cover_put",
    "type": "object"
   },
   "Body_upload_file_api_room_agent_files_post": {
@@ -28100,6 +29178,180 @@
     "name"
    ],
    "title": "BuiltinSolutionRefRequest",
+   "type": "object"
+  },
+  "CaseEvent": {
+   "properties": {
+    "content": {
+     "title": "Content",
+     "type": "string"
+    },
+    "role": {
+     "enum": [
+      "user",
+      "assistant"
+     ],
+     "title": "Role",
+     "type": "string"
+    },
+    "step": {
+     "title": "Step",
+     "type": "string"
+    }
+   },
+   "required": [
+    "role",
+    "content"
+   ],
+   "title": "CaseEvent",
+   "type": "object"
+  },
+  "CaseLibrary": {
+   "properties": {
+    "cases": {
+     "items": {
+      "$ref": "#/components/schemas/PublishedCase"
+     },
+     "title": "Cases",
+     "type": "array"
+    }
+   },
+   "required": [
+    "cases"
+   ],
+   "title": "CaseLibrary",
+   "type": "object"
+  },
+  "CaseOrder": {
+   "properties": {
+    "ids": {
+     "items": {
+      "type": "string"
+     },
+     "title": "Ids",
+     "type": "array"
+    }
+   },
+   "required": [
+    "ids"
+   ],
+   "title": "CaseOrder",
+   "type": "object"
+  },
+  "CaseSnapshot": {
+   "properties": {
+    "cover_url": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Cover Url"
+    },
+    "description": {
+     "default": "",
+     "maxLength": 300,
+     "title": "Description",
+     "type": "string"
+    },
+    "events": {
+     "items": {
+      "$ref": "#/components/schemas/CaseEvent"
+     },
+     "title": "Events",
+     "type": "array"
+    },
+    "file_count": {
+     "title": "File Count",
+     "type": "integer"
+    },
+    "files": {
+     "items": {
+      "additionalProperties": {
+       "type": "string"
+      },
+      "type": "object"
+     },
+     "title": "Files",
+     "type": "array"
+    },
+    "has_process": {
+     "title": "Has Process",
+     "type": "boolean"
+    },
+    "id": {
+     "title": "Id",
+     "type": "string"
+    },
+    "name": {
+     "maxLength": 80,
+     "minLength": 1,
+     "title": "Name",
+     "type": "string"
+    },
+    "prompt": {
+     "maxLength": 10000,
+     "minLength": 1,
+     "title": "Prompt",
+     "type": "string"
+    },
+    "skills": {
+     "items": {
+      "type": "string"
+     },
+     "title": "Skills",
+     "type": "array"
+    }
+   },
+   "required": [
+    "name",
+    "prompt",
+    "id",
+    "file_count",
+    "has_process",
+    "skills",
+    "files",
+    "cover_url",
+    "events"
+   ],
+   "title": "CaseSnapshot",
+   "type": "object"
+  },
+  "CaseSource": {
+   "properties": {
+    "files": {
+     "items": {
+      "$ref": "#/components/schemas/SourceArtifact"
+     },
+     "title": "Files",
+     "type": "array"
+    },
+    "files_unavailable": {
+     "default": false,
+     "title": "Files Unavailable",
+     "type": "boolean"
+    },
+    "prompt": {
+     "title": "Prompt",
+     "type": "string"
+    },
+    "skills": {
+     "items": {
+      "type": "string"
+     },
+     "title": "Skills",
+     "type": "array"
+    }
+   },
+   "required": [
+    "prompt",
+    "skills",
+    "files"
+   ],
+   "title": "CaseSource",
    "type": "object"
   },
   "ChangeIconRequest": {
@@ -29440,6 +30692,62 @@
    "title": "CreateBoardTaskRequest",
    "type": "object"
   },
+  "CreateCase": {
+   "properties": {
+    "description": {
+     "default": "",
+     "maxLength": 300,
+     "title": "Description",
+     "type": "string"
+    },
+    "files": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 12,
+     "title": "Files",
+     "type": "array"
+    },
+    "name": {
+     "maxLength": 80,
+     "minLength": 1,
+     "title": "Name",
+     "type": "string"
+    },
+    "prompt": {
+     "maxLength": 10000,
+     "minLength": 1,
+     "title": "Prompt",
+     "type": "string"
+    },
+    "record_process": {
+     "default": true,
+     "title": "Record Process",
+     "type": "boolean"
+    },
+    "session_id": {
+     "maxLength": 256,
+     "minLength": 1,
+     "title": "Session Id",
+     "type": "string"
+    },
+    "skills": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 30,
+     "title": "Skills",
+     "type": "array"
+    }
+   },
+   "required": [
+    "name",
+    "prompt",
+    "session_id"
+   ],
+   "title": "CreateCase",
+   "type": "object"
+  },
   "CreateProdAgentRequest": {
    "properties": {
     "instructions": {
@@ -29859,6 +31167,15 @@
       }
      ],
      "title": "Parent Session Id"
+    },
+    "runtime_kind": {
+     "default": "sandbox",
+     "enum": [
+      "sandbox",
+      "lite"
+     ],
+     "title": "Runtime Kind",
+     "type": "string"
     },
     "session_solution_asset_id": {
      "anyOf": [
@@ -30367,6 +31684,42 @@
     "is_dir"
    ],
    "title": "DirEntryResponse",
+   "type": "object"
+  },
+  "EditCase": {
+   "properties": {
+    "description": {
+     "default": "",
+     "maxLength": 300,
+     "title": "Description",
+     "type": "string"
+    },
+    "name": {
+     "maxLength": 80,
+     "minLength": 1,
+     "title": "Name",
+     "type": "string"
+    },
+    "prompt": {
+     "maxLength": 10000,
+     "minLength": 1,
+     "title": "Prompt",
+     "type": "string"
+    },
+    "skills": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 30,
+     "title": "Skills",
+     "type": "array"
+    }
+   },
+   "required": [
+    "name",
+    "prompt"
+   ],
+   "title": "EditCase",
    "type": "object"
   },
   "EffectiveSessionConfiguration": {
@@ -32080,6 +33433,29 @@
    "title": "PendingMembersRequest",
    "type": "object"
   },
+  "PersonalQuickSkills": {
+   "properties": {
+    "personal": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Personal"
+    }
+   },
+   "required": [
+    "personal"
+   ],
+   "title": "PersonalQuickSkills",
+   "type": "object"
+  },
   "PhoneConnectorConfig": {
    "description": "手机连接器的下载地址。\n\n``url`` 允许相对路径（同源，默认值就是），也允许绝对 http(s) 地址。它会被\n放进二维码和一个 ``<a href>``，所有用户都能看到，所以 ``javascript:`` 这类\n伪协议必须在存储前挡掉。",
    "properties": {
@@ -32519,6 +33895,205 @@
    "title": "PublishRequest",
    "type": "object"
   },
+  "PublishedCase": {
+   "properties": {
+    "cover_url": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Cover Url"
+    },
+    "description": {
+     "default": "",
+     "maxLength": 300,
+     "title": "Description",
+     "type": "string"
+    },
+    "file_count": {
+     "title": "File Count",
+     "type": "integer"
+    },
+    "files": {
+     "items": {
+      "additionalProperties": {
+       "type": "string"
+      },
+      "type": "object"
+     },
+     "title": "Files",
+     "type": "array"
+    },
+    "has_process": {
+     "title": "Has Process",
+     "type": "boolean"
+    },
+    "id": {
+     "title": "Id",
+     "type": "string"
+    },
+    "name": {
+     "maxLength": 80,
+     "minLength": 1,
+     "title": "Name",
+     "type": "string"
+    },
+    "prompt": {
+     "maxLength": 10000,
+     "minLength": 1,
+     "title": "Prompt",
+     "type": "string"
+    },
+    "skills": {
+     "items": {
+      "type": "string"
+     },
+     "title": "Skills",
+     "type": "array"
+    }
+   },
+   "required": [
+    "name",
+    "prompt",
+    "id",
+    "file_count",
+    "has_process",
+    "skills",
+    "files",
+    "cover_url"
+   ],
+   "title": "PublishedCase",
+   "type": "object"
+  },
+  "Question": {
+   "additionalProperties": false,
+   "properties": {
+    "allow_other": {
+     "default": false,
+     "title": "Allow Other",
+     "type": "boolean"
+    },
+    "help_text": {
+     "default": "",
+     "maxLength": 2000,
+     "title": "Help Text",
+     "type": "string"
+    },
+    "id": {
+     "pattern": "^[a-z][a-z0-9_]{0,63}$",
+     "title": "Id",
+     "type": "string"
+    },
+    "kind": {
+     "enum": [
+      "single",
+      "multiple",
+      "text",
+      "scale"
+     ],
+     "title": "Kind",
+     "type": "string"
+    },
+    "options": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 20,
+     "title": "Options",
+     "type": "array"
+    },
+    "prompt_hint": {
+     "default": "",
+     "maxLength": 2000,
+     "title": "Prompt Hint",
+     "type": "string"
+    },
+    "prompt_label": {
+     "default": "",
+     "maxLength": 200,
+     "title": "Prompt Label",
+     "type": "string"
+    },
+    "title": {
+     "maxLength": 200,
+     "minLength": 1,
+     "title": "Title",
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "kind",
+    "title"
+   ],
+   "title": "Question",
+   "type": "object"
+  },
+  "Questionnaire": {
+   "additionalProperties": false,
+   "properties": {
+    "description": {
+     "default": "",
+     "maxLength": 2000,
+     "title": "Description",
+     "type": "string"
+    },
+    "enabled": {
+     "default": true,
+     "title": "Enabled",
+     "type": "boolean"
+    },
+    "questions": {
+     "items": {
+      "$ref": "#/components/schemas/Question"
+     },
+     "maxItems": 20,
+     "title": "Questions",
+     "type": "array"
+    },
+    "title": {
+     "maxLength": 200,
+     "minLength": 1,
+     "title": "Title",
+     "type": "string"
+    }
+   },
+   "required": [
+    "title"
+   ],
+   "title": "Questionnaire",
+   "type": "object"
+  },
+  "QuickSkillSelection": {
+   "properties": {
+    "skill_ids": {
+     "anyOf": [
+      {
+       "items": {
+        "maxLength": 256,
+        "minLength": 1,
+        "type": "string"
+       },
+       "maxItems": 4,
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Skill Ids"
+    }
+   },
+   "required": [
+    "skill_ids"
+   ],
+   "title": "QuickSkillSelection",
+   "type": "object"
+  },
   "ReadLatestSolutionFileRequest": {
    "additionalProperties": false,
    "properties": {
@@ -32573,6 +34148,157 @@
     "content_base64"
    ],
    "title": "ReadResponse",
+   "type": "object"
+  },
+  "RechargeAdminConfig": {
+   "properties": {
+    "account_name": {
+     "title": "Account Name",
+     "type": "string"
+    },
+    "available": {
+     "title": "Available",
+     "type": "boolean"
+    },
+    "bank_account": {
+     "title": "Bank Account",
+     "type": "string"
+    },
+    "bank_name": {
+     "title": "Bank Name",
+     "type": "string"
+    },
+    "enabled": {
+     "title": "Enabled",
+     "type": "boolean"
+    },
+    "feishu_webhook_secret_configured": {
+     "title": "Feishu Webhook Secret Configured",
+     "type": "boolean"
+    },
+    "feishu_webhook_url": {
+     "title": "Feishu Webhook Url",
+     "type": "string"
+    },
+    "instructions": {
+     "title": "Instructions",
+     "type": "string"
+    }
+   },
+   "required": [
+    "enabled",
+    "available",
+    "account_name",
+    "bank_name",
+    "bank_account",
+    "instructions",
+    "feishu_webhook_url",
+    "feishu_webhook_secret_configured"
+   ],
+   "title": "RechargeAdminConfig",
+   "type": "object"
+  },
+  "RechargeConfig": {
+   "properties": {
+    "account_name": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Account Name"
+    },
+    "available": {
+     "title": "Available",
+     "type": "boolean"
+    },
+    "bank_account": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Bank Account"
+    },
+    "bank_name": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Bank Name"
+    },
+    "instructions": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Instructions"
+    }
+   },
+   "required": [
+    "available"
+   ],
+   "title": "RechargeConfig",
+   "type": "object"
+  },
+  "RechargeInput": {
+   "properties": {
+    "account_name": {
+     "default": "",
+     "title": "Account Name",
+     "type": "string"
+    },
+    "bank_account": {
+     "default": "",
+     "title": "Bank Account",
+     "type": "string"
+    },
+    "bank_name": {
+     "default": "",
+     "title": "Bank Name",
+     "type": "string"
+    },
+    "clear_feishu_webhook_secret": {
+     "default": false,
+     "title": "Clear Feishu Webhook Secret",
+     "type": "boolean"
+    },
+    "enabled": {
+     "default": false,
+     "title": "Enabled",
+     "type": "boolean"
+    },
+    "feishu_webhook_secret": {
+     "default": "",
+     "title": "Feishu Webhook Secret",
+     "type": "string"
+    },
+    "feishu_webhook_url": {
+     "default": "",
+     "title": "Feishu Webhook Url",
+     "type": "string"
+    },
+    "instructions": {
+     "default": "",
+     "title": "Instructions",
+     "type": "string"
+    }
+   },
+   "title": "RechargeInput",
    "type": "object"
   },
   "RegisterSessionPreviewRequest": {
@@ -36587,6 +38313,29 @@
    "title": "SolutionPublishRequest",
    "type": "object"
   },
+  "SourceArtifact": {
+   "properties": {
+    "deliverable": {
+     "default": false,
+     "title": "Deliverable",
+     "type": "boolean"
+    },
+    "name": {
+     "title": "Name",
+     "type": "string"
+    },
+    "path": {
+     "title": "Path",
+     "type": "string"
+    }
+   },
+   "required": [
+    "name",
+    "path"
+   ],
+   "title": "SourceArtifact",
+   "type": "object"
+  },
   "StageGitFileRequest": {
    "properties": {
     "path": {
@@ -37216,6 +38965,48 @@
     }
    },
    "title": "TopicTaskUpdate",
+   "type": "object"
+  },
+  "TransferNotice": {
+   "properties": {
+    "amount": {
+     "anyOf": [
+      {
+       "maximum": 10000000.0,
+       "minimum": 0.01,
+       "type": "number"
+      },
+      {
+       "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d{0,2}0*$",
+       "type": "string"
+      }
+     ],
+     "title": "Amount"
+    },
+    "note": {
+     "default": "",
+     "maxLength": 300,
+     "title": "Note",
+     "type": "string"
+    },
+    "payer_name": {
+     "maxLength": 100,
+     "minLength": 1,
+     "title": "Payer Name",
+     "type": "string"
+    },
+    "reference_code": {
+     "pattern": "^BA充值 [0-9A-Za-z]{4} [A-HJKMNP-Z]{4}$",
+     "title": "Reference Code",
+     "type": "string"
+    }
+   },
+   "required": [
+    "amount",
+    "payer_name",
+    "reference_code"
+   ],
+   "title": "TransferNotice",
    "type": "object"
   },
   "TransferResponse": {
@@ -38777,6 +40568,27 @@
     "ok"
    ],
    "title": "WebAccessTestResponse",
+   "type": "object"
+  },
+  "WebhookInput": {
+   "properties": {
+    "clear_feishu_webhook_secret": {
+     "default": false,
+     "title": "Clear Feishu Webhook Secret",
+     "type": "boolean"
+    },
+    "feishu_webhook_secret": {
+     "default": "",
+     "title": "Feishu Webhook Secret",
+     "type": "string"
+    },
+    "feishu_webhook_url": {
+     "default": "",
+     "title": "Feishu Webhook Url",
+     "type": "string"
+    }
+   },
+   "title": "WebhookInput",
    "type": "object"
   },
   "WorkspaceAgentConnectRequest": {

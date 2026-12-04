@@ -281,7 +281,15 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
             include /etc/nginx/blade-agent-proxy.conf;
         }
         location /api/ { proxy_pass ${BLADE_AGENT_API_UPSTREAM}; include /etc/nginx/blade-agent-proxy.conf; }
-        location ^~ /frontend_config/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        # 走 API upstream 而不是写死 blade_agent_uvicorn：后者只指向 18020 一个
+        # 进程，多 worker 部署时这个前缀的全部请求都压在那一个进程上。实测 256
+        # 并发下 /frontend_config/settings.json 平均 1976ms，而同样并发下走 API
+        # upstream 的接口只要 200ms 左右。
+        #
+        # 这里保留转给 Python 而不是 alias 直接读盘：前端可以 PUT/DELETE 这个
+        # 目录下的文件，写操作只有 Python 能处理。settings.json 本身只有几十
+        # 字节，真正的开销是排到哪个进程，不是读盘。
+        location ^~ /frontend_config/ { proxy_pass ${BLADE_AGENT_API_UPSTREAM}; include /etc/nginx/blade-agent-proxy.conf; }
         location = /socket.io {
             proxy_pass ${BLADE_AGENT_SOCKET_UPSTREAM};
             proxy_http_version 1.1;

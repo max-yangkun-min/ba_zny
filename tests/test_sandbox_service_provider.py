@@ -693,15 +693,21 @@ async def test_reset_keeps_cached_container_id_on_failure() -> None:
     assert provider.id == "c1"
 
 @pytest.mark.asyncio
-async def test_default_sandbox_registers_development_ports() -> None:
+async def test_running_sandbox_registers_development_ports_when_block_appears() -> None:
     client = FakeBladeSandboxGrpcClient()
+    bindings = []
     provider = SandboxServiceProvider(
         client,
         user_id="ba-local",
         sandbox_user_id="oauth-sub",
-        port_bindings_resolver=lambda: [(21000, 21000), (21001, 21001)],
+        port_bindings_resolver=lambda: bindings,
     )
-    await provider._ensure_container()
+    assert await provider._ensure_container() == "c1"
+    assert not client.ensure_running_calls[-1].get("app_ports")
+
+    bindings.extend([(21000, 21000), (21001, 21001)])
+    assert await provider._ensure_container() == "c1"
+    assert len(client.ensure_running_calls) == 2
     assert client.ensure_running_calls[-1]["user_id"] == "oauth-sub"
     assert client.ensure_running_calls[-1]["app_ports"] == [21000, 21001]
 

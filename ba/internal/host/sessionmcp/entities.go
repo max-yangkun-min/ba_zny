@@ -63,7 +63,7 @@ func (d *Dispatcher) callAdmittedEntity(ctx context.Context, id Identity, admitt
 	if declaration == nil || declaration.Server != admitted.Server {
 		return nil, admitted, domainError("此插件未声明条目用途")
 	}
-	result, err := d.dispatch(ctx, id, admitted, declaration.Tool, args, EntityPurpose)
+	result, _, err := d.dispatch(ctx, id, admitted, declaration.Tool, args, EntityPurpose, false)
 	return result, admitted, err
 }
 func entityData(result *mcp.CallToolResult, out any) error {

@@ -230,11 +230,9 @@ def test_execution_keeps_frozen_business_role_after_creator_deletion(tmp_path, m
 
 
 @pytest.mark.usefixtures("offline_maintenance")
-def test_workbench_builtin_entry_and_paginated_run_output(tmp_path):
+def test_paginated_run_output(tmp_path):
     from datetime import datetime, timedelta, timezone
     client = _make_client(tmp_path)
-    created = client.post("/api/sessions", headers=_casdoor_auth(), json={"solution_id": "scheduled_tasks"})
-    assert created.status_code == 200, created.text
     task = _create_task(client)
     summary = client.get("/api/scheduled-tasks", headers=_casdoor_auth()).json()[0]
     assert not {"script", "prompt", "description", "workdir"} & summary.keys()
@@ -264,21 +262,14 @@ def test_workbench_builtin_entry_and_paginated_run_output(tmp_path):
 def test_sdk_session_can_disable_schedules_without_affecting_default_sessions(tmp_path):
     client = _make_client(tmp_path)
     headers = _casdoor_auth()
-    # Initialize auth before creating the source sessions.
-    client.get("/api/scheduled-tasks", headers=headers)
-    response = client.post("/api/sessions", headers=headers, json={
-        "solution_id": "general_chat", "disable_tools": ["platform:schedule"],
-    })
-    assert response.status_code == 200, response.text
-    disabled = response.json()["session_id"]
+    engine = deps.get_engine()
+    disabled = engine.create_session(user_id="u1", disable_tools=["platform:schedule"])
     assert deps.get_engine().get_session(disabled).disable_tools == ("platform:schedule",)
     payload = {"title": "日报", "prompt": "整理日报", "cron": "0 9 * * *", "source_session_id": disabled}
     denied = client.post("/api/scheduled-tasks", headers=headers, json=payload)
     assert denied.status_code == 422
     assert "关闭" in denied.json()["detail"]
-    response = client.post("/api/sessions", headers=headers, json={"solution_id": "general_chat"})
-    assert response.status_code == 200, response.text
-    payload["source_session_id"] = response.json()["session_id"]
+    payload["source_session_id"] = engine.create_session(user_id="u1")
     created = client.post("/api/scheduled-tasks", headers=headers, json=payload)
     assert created.status_code == 201
     assert created.json()["script"] is None

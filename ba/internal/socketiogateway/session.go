@@ -17,8 +17,9 @@ import (
 // ConfigureSession installs Go runner projections
 // before the gateway accepts clients. It changes neither public wire nor auth.
 func (g *Gateway) ConfigureSession(options runnerstream.Factory, access runnerstream.Access, redisOptions *redis.Options) {
+	g.runnerAccess = access
 	g.runner = runnerstream.New(g.ctx, redisOptions, options, access, func(ctx context.Context, sid, id string, events []map[string]any, replayed bool, delivered func(bool)) error {
-		return g.sendRunner(ctx, sid, id, events, replayed, delivered, access)
+		return g.sendRunner(ctx, sid, id, events, replayed, delivered, runnerOutput{})
 	}, func(sid string) {
 		g.mu.RLock()
 		p := g.peers[sid]
@@ -27,6 +28,11 @@ func (g *Gateway) ConfigureSession(options runnerstream.Factory, access runnerst
 			p.close()
 		}
 	})
+}
+
+// ConfigureSubscriptionState supplies the authoritative running flag for batch ACKs.
+func (g *Gateway) ConfigureSubscriptionState(read func(context.Context, string, runnerstream.Source) (running, rebuilt bool, err error)) {
+	g.subscriptionRunning = read
 }
 
 // The public edge closes the whole WebSocket with 1009 (message too big) when
@@ -41,25 +47,25 @@ func splitRunnerEvents(events []map[string]any) [][]map[string]any {
 		return [][]map[string]any{events}
 	}
 	frames := make([][]map[string]any, 0, 1)
-	current := make([]map[string]any, 0, len(events))
+	start := 0
 	size := 0
-	for _, event := range events {
+	for i, event := range events {
 		encoded, err := json.Marshal(event)
 		if err != nil {
 			return [][]map[string]any{events}
 		}
-		if len(current) > 0 && size+len(encoded) > maxRunnerMessageBytes {
-			frames = append(frames, current)
-			current = make([]map[string]any, 0, len(events))
+		if i > start && size+len(encoded) > maxRunnerMessageBytes {
+			// Frames are read-only views used to encode the existing event batch.
+			frames = append(frames, events[start:i:i])
+			start = i
 			size = 0
 		}
-		current = append(current, event)
 		size += len(encoded)
 	}
-	return append(frames, current)
+	return append(frames, events[start:len(events):len(events)])
 }
 
-func (g *Gateway) sendRunner(ctx context.Context, sid, id string, events []map[string]any, replayed bool, delivered func(bool), access runnerstream.Access) error {
+func (g *Gateway) sendRunner(ctx context.Context, sid, id string, events []map[string]any, replayed bool, delivered func(bool), output runnerOutput) error {
 	g.mu.RLock()
 	p := g.peers[sid]
 	g.mu.RUnlock()
@@ -68,6 +74,13 @@ func (g *Gateway) sendRunner(ctx context.Context, sid, id string, events []map[s
 	}
 	p.runnerWrite.Lock()
 	defer p.runnerWrite.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	packets := runnerPackets(id, events, replayed, output)
+	if len(packets) == 0 {
+		return nil
+	}
 	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()
 	tick := time.NewTicker(20 * time.Millisecond)
@@ -81,14 +94,12 @@ func (g *Gateway) sendRunner(ctx context.Context, sid, id string, events []map[s
 		case <-tick.C:
 		}
 	}
-	output := p.runnerOutput[id]
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if output.format != "log" && !p.rawWarning {
 		p.rawWarning = true
 		log.Printf("deprecated_socket_api event_format=raw replacement=log")
-	}
-	packets := runnerPackets(id, events, replayed, output)
-	if len(packets) == 0 {
-		return nil
 	}
 	ackIndex := len(packets) - 1
 	if output.format != "log" {
@@ -127,7 +138,7 @@ func (g *Gateway) sendRunner(ctx context.Context, sid, id string, events []map[s
 			go func() {
 				ctx, cancel := context.WithTimeout(g.ctx, 5*time.Second)
 				defer cancel()
-				level, err := access(ctx, p.user, id)
+				level, err := g.runnerAccess(ctx, p.user, id)
 				if err == nil && level == "owner" {
 					delivered(true)
 				}

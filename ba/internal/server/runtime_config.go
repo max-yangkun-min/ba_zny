@@ -26,6 +26,7 @@ const (
 	preferenceRuntimeModelConfig = "llm.runtime_config"
 	preferenceASRSettings        = "asr.settings"
 	preferenceSentrySettings     = "sentry.runtime_config"
+	preferenceRecharge           = "recharge.runtime_config"
 	preferenceSiteNotice         = "site_notice.runtime_config"
 
 	// Service endpoints come from the deployment projection, not ad-hoc
@@ -47,6 +48,7 @@ type RuntimeConfig struct {
 	MemoryEnabled        bool       `json:"memoryEnabled"`
 	CheckpointsEnabled   bool       `json:"checkpointsEnabled"`
 	SiteNotice           SiteNotice `json:"siteNotice"`
+	RechargeAvailable    bool       `json:"rechargeAvailable"`
 	HubEnabled           bool       `json:"hubEnabled"`
 	OSEnabled            bool       `json:"osEnabled"`
 }
@@ -110,7 +112,7 @@ func (h *RuntimeConfigHandler) Handler() http.Handler {
 func (h *RuntimeConfigHandler) runtimeConfig(ctx context.Context) RuntimeConfig {
 	prefs, _ := h.prefs.Preferences(ctx, platformUserID, []string{
 		preferenceSentrySettings, preferenceASRSettings,
-		preferenceSiteNotice,
+		preferenceSiteNotice, preferenceRecharge,
 	})
 	sentry := h.sentrySettings(prefs[preferenceSentrySettings])
 	asr := asrSettingsFrom(prefs[preferenceASRSettings])
@@ -125,6 +127,7 @@ func (h *RuntimeConfigHandler) runtimeConfig(ctx context.Context) RuntimeConfig 
 		MemoryEnabled:        true,
 		CheckpointsEnabled:   strings.EqualFold(h.env("BLADE_CHECKPOINTS_ENABLED"), "true"),
 		SiteNotice:           siteNotice(prefs[preferenceSiteNotice]),
+		RechargeAvailable:    rechargeAvailable(prefs[preferenceRecharge]),
 		HubEnabled:           h.serviceConfigured(serviceEnvHub),
 		OSEnabled:            h.serviceConfigured(serviceEnvOS),
 	}
@@ -361,4 +364,19 @@ func modelsUpstream(client *serverapi.Client) modelcatalog.Upstream {
 		}
 		return string(payload), nil
 	}
+}
+
+// rechargeAvailable mirrors RechargeSettings.is_available without publishing
+// the account or webhook configuration.
+func rechargeAvailable(raw string) bool {
+	var settings struct {
+		Enabled     bool   `json:"enabled"`
+		AccountName string `json:"account_name"`
+		BankName    string `json:"bank_name"`
+		BankAccount string `json:"bank_account"`
+		WebhookURL  string `json:"feishu_webhook_url"`
+	}
+	return json.Unmarshal([]byte(raw), &settings) == nil && settings.Enabled &&
+		strings.TrimSpace(settings.AccountName) != "" && strings.TrimSpace(settings.BankName) != "" &&
+		strings.TrimSpace(settings.BankAccount) != "" && strings.TrimSpace(settings.WebhookURL) != ""
 }

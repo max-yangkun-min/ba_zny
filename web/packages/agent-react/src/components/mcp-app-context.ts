@@ -1,10 +1,6 @@
 import { createContext } from "react"
+import type { McpAppMessage } from "./mcp-app-types"
 
-export interface McpAppMessage {
-  sessionId: string
-  sourceId: string
-  label: string
-  content: string
-}
+export type { McpAppMessage }
 
 export const McpAppMessageContext = createContext<((message: McpAppMessage) => void) | null>(null)

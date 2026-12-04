@@ -399,7 +399,6 @@ def test_configured_blade_os_does_not_create_local_user_home(
         "_resolve_user_home_uncached",
         lambda *_args: None,
     )
-    engine_runtime_module._user_home_fail_cache.clear()
     engine = _make_engine(tmp_path)
 
     with pytest.raises(engine_runtime_module.UserHomeUnavailableError):

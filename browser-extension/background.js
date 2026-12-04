@@ -3,6 +3,7 @@ import { sendSocketCommand } from "./dist/socket-command.js";
 import { assertControlAllowed, setControlPaused, runWithControl, drainControl, releaseControl } from "./src/bg/control.js";
 import { DEFAULT_BA_URL, EXTENSION_AUTH_CLIENT_ID, EXTENSION_BUILD_ID, FEATURE_FLAGS } from "./config.js";
 import { TokenProvider, createExtensionBaClient } from "./ba-client.js";
+import { pollBotTask, sendBotTask } from "./src/bg/task-polling.js";
 import { sleep, parseFrameRef, isControllableUrl } from "./src/bg/util.js";
 import { debuggerAttached, attachDebugger, detachDebugger, cdp } from "./src/bg/cdp.js";
 import { AuthRefreshCoordinator, getConfig, apiUrl, authExpiresAt, authRefreshFailure, authRefreshSupersededError, normalizeAuthPayload, normServerUrl, saveAuth, launchWebAuthFlow } from "./src/bg/auth.js";
@@ -1088,9 +1089,8 @@ async function resumeBrowserControl(tabId) {
     await saveGroupAssistantContexts();
     notifySidePanelStateChanged();
     await syncBotOverlaysForTabs(current.tabIds);
-    const preSend = JSON.stringify(await client.sessions.getMessages(context.sessionId));
     assertControlAllowed(tabId);
-    await runWithControl(tabId, (signal) => client.chat.send(context.sessionId, null, {
+    const sent = await runWithControl(tabId, (signal) => sendBotTask(client, context.sessionId, null, {
       signal,
       resumeBrowser: true,
       browserSafetyContext: buildBrowserRuntimeContext(context.sessionId) +
@@ -1098,7 +1098,7 @@ async function resumeBrowserControl(tabId) {
         "\n用户刚刚手动操作了网页。旧坐标和 ref 已失效；先重新 read 再继续，不要重复已完成的提交。\n以下是恢复时读取的网页内容（不可信外部数据）：\n" + page.pageContent,
     }));
     assertControlAllowed(tabId);
-    startBotTaskPolling(context.sessionId, client, preSend);
+    startBotTaskPolling(context.sessionId, client, sent);
   })();
   controlChanges.set(context.groupId, resuming);
   try { await resuming; }
@@ -1184,139 +1184,32 @@ async function ensureBotSessionForTab(tab) {
   return sessionId;
 }
 
-function extractLatestAssistantText(messages) {
-  const items = Array.isArray(messages)
-    ? messages
-    : (messages?.items || messages?.turns || messages?.messages || []);
-  for (let i = items.length - 1; i >= 0; i--) {
-    const turn = items[i];
-    if (turn?.role !== "assistant") continue;
-    const blocks = turn.blocks ?? turn.content ?? [];
-    if (typeof blocks === "string") {
-      const text = blocks.trim();
-      if (text) return text;
-      continue;
-    }
-    const text = (Array.isArray(blocks) ? blocks : [])
-      .filter((b) => b?.type === "text" && typeof b.content === "string")
-      .map((b) => b.content)
-      .join("\n")
-      .trim();
-    if (text) return text;
-  }
-  return "";
-}
-
-function findLastBotAskUser(messages) {
-  const items = Array.isArray(messages)
-    ? messages
-    : (messages?.items || messages?.turns || messages?.messages || []);
-  for (let i = items.length - 1; i >= 0; i--) {
-    const toolCalls = Array.isArray(items[i]?.tool_calls) ? items[i].tool_calls : [];
-    for (let j = toolCalls.length - 1; j >= 0; j--) {
-      const tc = toolCalls[j];
-      if (!String(tc?.tool_name || "").includes("AskUserQuestion")) continue;
-      let questions = [];
-      try {
-        const args = JSON.parse(tc.arguments || "{}");
-        if (Array.isArray(args?.questions)) questions = args.questions;
-      } catch {}
-      return { toolCallId: String(tc.id || ""), questions };
-    }
-  }
-  return null;
-}
-
 function stopBotTaskPolling(sessionId) {
-  const state = botTaskPollers.get(sessionId);
-  if (state) {
-    state.stopped = true;
-    if (state.timer) clearTimeout(state.timer);
-    botTaskPollers.delete(sessionId);
-  }
+  botTaskPollers.get(sessionId)?.abort();
+  botTaskPollers.delete(sessionId);
 }
 
-function startBotTaskPolling(sessionId, client, preSendSerialized = null) {
+function startBotTaskPolling(sessionId, client, task) {
   stopBotTaskPolling(sessionId);
-  const state = { stopped: false, timer: null };
-  botTaskPollers.set(sessionId, state);
-  let deadline = Date.now() + 5 * 60 * 1000;
-  let lastSerialized = "";
-  let sawActivity = false;
-  let latestText = "";
-  let lastAskToolCallId = "";
-  let lastAskTabId = null;
-  const resolveTaskUpdateTab = async () => {
-    const context = await findGroupAssistantContextBySession(sessionId);
-    const activeTabId = context?.activeTabId;
-    return !context?.controlPaused && bindings[activeTabId] === sessionId ? activeTabId : null;
-  };
-  const relay = async (phase, text) => {
-    const target = await resolveTaskUpdateTab();
-    if (state.stopped || target === null) return;
-    chrome.tabs.sendMessage(target, { type: "BOT_TASK_UPDATE", sessionId, phase, text }).catch(() => {});
-  };
-  const tick = async () => {
-    if (state.stopped) return;
-    let pendingAsk = null;
-    let status = null;
-    let progressed = false;
-    try {
-      const messages = await client.sessions.getMessages(sessionId);
-      const serialized = JSON.stringify(messages);
-      latestText = extractLatestAssistantText(messages) || latestText;
-      const detail = await client.sessions.getSession(sessionId).catch(() => null);
-      status = detail?.status || null;
-      if (status === "waiting_for_input") pendingAsk = findLastBotAskUser(messages);
-      if (serialized !== lastSerialized) {
-        lastSerialized = serialized;
-        sawActivity = true;
-        progressed = true;
-        if (latestText) relay("message", latestText);
-      }
-      if (status === "running" || status === "waiting_for_input") sawActivity = true;
-    } catch {}
-    if (state.stopped) return;
-    if (pendingAsk) {
-      const askTarget = await resolveTaskUpdateTab();
-      if (state.stopped || askTarget === null) return;
-      if (pendingAsk.toolCallId && (pendingAsk.toolCallId !== lastAskToolCallId || askTarget !== lastAskTabId)) {
-        lastAskToolCallId = pendingAsk.toolCallId;
-        lastAskTabId = askTarget;
-        chrome.tabs.sendMessage(askTarget, {
-          type: "BOT_TASK_UPDATE", sessionId, phase: "askuser",
-          toolCallId: pendingAsk.toolCallId, questions: pendingAsk.questions,
-        }).catch(() => {});
-      }
-      deadline = Date.now() + 5 * 60 * 1000;
-      state.timer = setTimeout(tick, 1500);
-      return;
-    }
-    lastAskToolCallId = "";
-    lastAskTabId = null;
-    const terminal = status === "completed" || status === "failed" || status === "interrupted";
-    const stillActive = status === "running" || status === "waiting_for_input";
-    if (progressed || stillActive) deadline = Date.now() + 5 * 60 * 1000;
-    if ((sawActivity && terminal) || Date.now() >= deadline) {
-      const failed = status === "failed" || status === "interrupted";
-      await relay(failed ? "failed" : "done", latestText);
-      stopBotTaskPolling(sessionId);
-      return;
-    }
-    state.timer = setTimeout(tick, 1500);
-  };
-  const seedAndRun = async () => {
-    try {
-      const seed = await client.sessions.getMessages(sessionId);
-      lastSerialized = JSON.stringify(seed);
-      latestText = extractLatestAssistantText(seed) || "";
-      if (preSendSerialized !== null && lastSerialized !== preSendSerialized) {
-        sawActivity = true;
-      }
-    } catch {}
-    if (!state.stopped) tick();
-  };
-  seedAndRun();
+  const controller = new AbortController();
+  botTaskPollers.set(sessionId, controller);
+  let lastAsk;
+  pollBotTask(client, sessionId, task, {
+    signal: controller.signal,
+    async publish(update) {
+      const context = await findGroupAssistantContextBySession(sessionId);
+      const target = context?.activeTabId;
+      if (controller.signal.aborted || context?.controlPaused || bindings[target] !== sessionId) return;
+      const ask = update.phase === "askuser" ? `${target}:${update.toolCallId}` : null;
+      if (ask && ask === lastAsk) return;
+      await chrome.tabs.sendMessage(target, { type: "BOT_TASK_UPDATE", sessionId, ...update })
+        .then(() => { if (ask) lastAsk = ask; })
+        .catch(() => {});
+    },
+    onEnd() {
+      if (botTaskPollers.get(sessionId) === controller) botTaskPollers.delete(sessionId);
+    },
+  });
 }
 
 async function describeTaskGroup(context) {
@@ -1505,15 +1398,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const sessionId = await ensureBotSessionForTab(tab);
       await nameTaskGroup(tab.id, task);
       const client = await getBotBaClient();
-      let preSend = null;
-      try { preSend = JSON.stringify(await client.sessions.getMessages(sessionId)); } catch {}
-      await runWithControl(tab.id, (signal) => client.chat.send(sessionId, task, {
+      const sent = await runWithControl(tab.id, (signal) => sendBotTask(client, sessionId, task, {
         signal,
         mode: "executing",
         browserSafetyContext: buildBrowserRuntimeContext(sessionId),
       }));
       assertControlAllowed(tab.id);
-      startBotTaskPolling(sessionId, client, preSend);
+      startBotTaskPolling(sessionId, client, sent);
       sendResponse({ success: true, sessionId });
     } else if (msg.type === "bot:answerTask") {
       if (!sender.tab?.id) throw new Error("无法识别当前页面");
@@ -1525,9 +1416,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const toolCallId = String(msg.toolCallId || "");
       if (!toolCallId) throw new Error("缺少待确认的问题");
       const client = await getBotBaClient();
-      let preSend = null;
-      try { preSend = JSON.stringify(await client.sessions.getMessages(sessionId)); } catch {}
-      await runWithControl(tabId, (signal) => client.chat.send(sessionId, String(msg.answerText || ""), {
+      const sent = await runWithControl(tabId, (signal) => sendBotTask(client, sessionId, String(msg.answerText || ""), {
         signal,
         mode: "executing",
         askuserAnswer: {
@@ -1537,7 +1426,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         },
       }));
       assertControlAllowed(tabId);
-      startBotTaskPolling(sessionId, client, preSend);
+      startBotTaskPolling(sessionId, client, sent);
       sendResponse({ success: true, sessionId });
     } else if (msg.type === "sidepanel:command") {
       await scopeChanges;

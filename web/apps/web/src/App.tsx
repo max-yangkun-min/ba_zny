@@ -23,6 +23,7 @@ import { ShellFrame } from "./components/layout/ShellFrame"
 import { UserProfileGate } from "./components/profile/UserProfileOnboarding"
 import { useAgentAppearance, usePublicConfigAutoRefresh } from "./agent/api/public-config"
 import { getSolutionSessionRoute } from "./components/session/session-list-utils"
+import { RechargeDialogHost } from "./components/recharge/RechargeDialogHost"
 import { SettingsDialogHost } from "./components/settings/SettingsDialogHost"
 import { NetworkStatusBanner } from "./components/layout/NetworkStatusBanner"
 import {
@@ -44,6 +45,7 @@ import {
   historyPageRoute,
   knowledgeBasesPageRoute,
   knowledgeBaseDetailPageRoute,
+  liteChatPageRoute,
   llmObservationPageRoute,
   memoriesPageRoute,
   openSolutionRoute,
@@ -94,6 +96,7 @@ const LEGACY_PROJECT_TAB_PATHS: Record<string, string> = {
 const SHELL_PAGE_ROUTES = [
   planDevPageRoute,
   chatDevPageRoute,
+  liteChatPageRoute,
   projectEliteDesignStudioPageRoute,
   eliteDesignStudioPageRoute,
   solutionEliteDesignStudioPageRoute,
@@ -157,7 +160,7 @@ export function App() {
   const user = useAuthStore((s) => s.user)
 
   const gateMainRoutes = Boolean(user) && !isEmbed
-  const styleEnabled = gateMainRoutes && !/^\/(share|anonymous|debug|admin|studio|projects|p|elite-design|plan-dev|chat-dev)(\/|$)/.test(pathname)
+  const styleEnabled = gateMainRoutes && !/^\/(share|anonymous|debug|admin|studio|projects|p|elite-design|plan-dev|chat-dev|lite-chat)(\/|$)/.test(pathname)
   const routeLoaders = gateMainRoutes ? PAGE_ROUTES : [anonymousSessionPageRoute, ...SHELL_PAGE_ROUTES]
 
   usePageViewTracking()
@@ -186,6 +189,7 @@ export function App() {
           <AppLoading />
         )}
         <SettingsDialogHost />
+        {gateMainRoutes && <RechargeDialogHost key={user?.id} />}
       </ConnectorActionsProvider>
     </BrandingThemeProvider>
   )

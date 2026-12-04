@@ -37,6 +37,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
 	"github.com/blade-hq/blade-agent/ba/internal/host/feishu"
 	"github.com/blade-hq/blade-agent/ba/internal/host/managedconnectors"
+	"github.com/blade-hq/blade-agent/ba/internal/host/memory"
 	"github.com/blade-hq/blade-agent/ba/internal/host/modelcatalog"
 	"github.com/blade-hq/blade-agent/ba/internal/host/payloads"
 	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
@@ -64,6 +65,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/sandboxcluster"
 	"github.com/blade-hq/blade-agent/ba/internal/sessioncap"
 	"github.com/blade-hq/blade-agent/ba/internal/socketiogateway"
+	"github.com/blade-hq/blade-agent/ba/internal/userhome"
 	"github.com/blade-hq/blade-agent/ba/internal/visits"
 )
 
@@ -104,6 +106,8 @@ const (
 var routes = append(cloneRoutes(unitRoutes), []route{
 	{path: authLoginPath, methods: []string{http.MethodGet, http.MethodPost}},
 	{path: authCallbackPath, methods: []string{http.MethodGet}},
+	{path: authAccountPath, methods: []string{http.MethodGet}, internal: true},
+	{path: feedbackConversationPath, methods: []string{http.MethodGet}, internal: true},
 	{path: profilePath, methods: []string{http.MethodGet}},
 	{path: stylesPath, methods: []string{http.MethodGet}},
 	{path: styleSelectPath, methods: []string{http.MethodPost}},
@@ -196,6 +200,21 @@ var routes = append(cloneRoutes(unitRoutes), []route{
 	{path: "/api/admin/storage/compact", methods: []string{http.MethodPost}},
 	{path: "/api/admin/storage/delete", methods: []string{http.MethodPost}},
 	{path: "/api/admin/storage/jobs/{job_id}", methods: []string{http.MethodGet}},
+	{path: adminRuntimeOpsOverviewPath, methods: []string{http.MethodGet}},
+	{path: adminRuntimeOpsQueuesClearPath, methods: []string{http.MethodPost}},
+	{path: adminRuntimeOpsQueuesResumePath, methods: []string{http.MethodPost}},
+	{path: adminRuntimeOpsSessionKillPath, methods: []string{http.MethodPost}},
+	{path: adminRuntimeOpsRetriesClearPath, methods: []string{http.MethodPost}},
+	// Lite chat owns its own create-and-send entry. It does not reuse
+	// /api/sessions because that path prepares a sandbox the lite runtime has no
+	// container for, and because the queue has to be chosen where the session row
+	// is written rather than after a runner has already claimed the work.
+	// POST is the only supported method, but the route lists the others so a
+	// wrong-method request reaches the handler and gets a 405. Declaring only
+	// POST leaves the router to answer 404, which reads as "this endpoint does
+	// not exist" and hides a client bug.
+	{path: "/api/lite/sessions", methods: []string{http.MethodPost, http.MethodGet, http.MethodHead}},
+	{path: "/api/lite/sessions/{rest...}", methods: []string{http.MethodPost, http.MethodGet, http.MethodHead}},
 	{path: "/api/sessions/console", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/console/sandboxes", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/console/users", methods: []string{http.MethodGet}},
@@ -220,6 +239,11 @@ var routes = append(cloneRoutes(unitRoutes), []route{
 		name:    "sessions_list",
 		path:    sessionListPath,
 		methods: []string{http.MethodGet},
+	},
+	{
+		name:    "sessions_create",
+		path:    sessionListPath,
+		methods: []string{http.MethodPost},
 	},
 	{
 		name:    "sessions_detail",
@@ -780,6 +804,7 @@ func Run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("load configuration: %w", err)
 	}
+	go warmRunnerMemory()
 	database, err := db.Open(ctx, db.Options{Workspace: configuration.Workspace, DatabaseURL: configuration.DatabaseURL})
 	if err != nil {
 		return fmt.Errorf("open database %s: %w", db.RedactURL(configuration.DatabaseURL), err)
@@ -896,6 +921,10 @@ func Run(args []string) error {
 	stateOptions.MaxRetries = -1
 	stateRedis := redis.NewClient(&stateOptions)
 	defer stateRedis.Close()
+	// The lite router queues runs itself, so the queue has to exist before the
+	// route table is assembled rather than alongside the runner wiring below.
+	liteQueue := runner.NewRedisClient(*redisOptions)
+	defer liteQueue.Client.Close()
 	login := &oauthLogin{config: oauthConfig, chain: chain, redis: stateRedis}
 	if !oauthConfig.OAuth.Mock {
 		login.oidc = bladeauth.NewOIDCClient(oauthConfig.OAuth)
@@ -1022,18 +1051,39 @@ func Run(args []string) error {
 	browserHandler := newSessionBrowser()
 	configureSessionBrowser(browserHandler, database, driver == sessions.PostgreSQL, publicConfigHandler, runnerQuery)
 	sessionReader := sessions.NewReader(database, driver)
-	refreshSearch := func(ctx context.Context, ids []string) {
-		ctx, cancel := context.WithTimeout(ctx, time.Second)
-		defer cancel()
-		var result struct{}
-		if err := runnerQuery.SessionMaintenance(ctx, map[string]any{
-			"operation": "search-refresh", "session_ids": ids,
-		}, &result); err != nil {
-			log.Printf("request search index refresh: %v", err)
+	// Search only signals the durable backlog. Coalesce wake-ups and keep
+	// the service call off the request path; the worker also polls the DB.
+	searchRefresh := make(chan struct{}, 1)
+	refreshSearch := func() {
+		select {
+		case searchRefresh <- struct{}{}:
+		default:
 		}
 	}
 	sessionReader.SetSearchRefresh(refreshSearch)
 	sessionHandler.reader.SetSearchRefresh(refreshSearch)
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				select {
+				case <-searchRefresh:
+					wakeCtx, cancel := context.WithTimeout(ctx, time.Second)
+					var result struct{}
+					err := runnerQuery.SessionMaintenance(wakeCtx, map[string]any{"operation": "search-refresh"}, &result)
+					cancel()
+					if err != nil && ctx.Err() == nil {
+						log.Printf("wake search index worker: %v", err)
+					}
+				default:
+				}
+			}
+		}
+	}()
 	portProxy := NewSandboxPortProxy(
 		authClient, database,
 		sandboxports.NewStore(database, driver == sessions.PostgreSQL), oauthConfig.Config)
@@ -1152,6 +1202,11 @@ func Run(args []string) error {
 		bssLifecycle = bsspb.NewLifecycleServiceClient(connection)
 	}
 	workspaceOptions.DaemonSession = func(ctx context.Context, id, ownerID string) (DaemonFileDelegate, bool, error) {
+		if sessionReader != nil {
+			if s, err := sessionReader.Get(ctx, id); err == nil && s.RuntimeKind == liteRuntimeKind {
+				return nil, false, nil
+			}
+		}
 		if bssClient != nil || sandboxcluster.Enabled() {
 			sandboxUserID, identityErr := resolveBSSSandboxUserID(ctx, database, driver == sessions.PostgreSQL, ownerID)
 			if identityErr != nil {
@@ -1307,6 +1362,41 @@ func Run(args []string) error {
 		console: consoleHandler, maintenance: maintenanceQuery,
 		store: sessions.StorageGovernance{DB: database, Workspace: configuration.Workspace, Activity: runnerQueue},
 	}
+	runtimeOpsHTTP := &adminRuntimeOpsHandler{
+		console:  consoleHandler,
+		db:       database,
+		postgres: driver == sessions.PostgreSQL,
+		redis:    runnerQueue,
+	}
+	liteHandler := newLiteHandler(database, driver == sessions.PostgreSQL, configuration.Workspace, liteQueue, sessionHandler.authenticate, "http://127.0.0.1:"+pythonPort, serviceKey)
+	createHomeOptions := versionResolver.homeOptions()
+	createHomeOptions.HTTPClient = nil // Use the 5-second HOME admission budget.
+	createHomeOptions.RetryNotFound = true
+	createHomeOptions.RequireDirectory = true
+	createHomes, err := userhome.New(createHomeOptions)
+	if err != nil {
+		return err
+	}
+	createPlugins, err := loadCreateBuiltinPlugins(configuration.RepoRoot)
+	if err != nil {
+		return err
+	}
+	baVersion := strings.TrimPrefix(os.Getenv("BLADE_AGENT_VERSION"), "v")
+	if baVersion == "" {
+		baVersion = "development"
+	}
+	sandboxImage := strings.TrimSpace(os.Getenv("SANDBOX_IMAGE"))
+	sandboxVersion := "latest"
+	if sandboxImage != "" {
+		_, sandboxVersion, _ = strings.Cut(filepath.Base(sandboxImage), ":")
+	}
+	createSession := &createSessionHandler{
+		auth: authClient, sessions: sessionHandler, models: runtimeConfigHandler,
+		store: &createSessionStore{db: database, postgres: driver == sessions.PostgreSQL, workspace: configuration.Workspace, activity: runnerQueue},
+		homes: createHomes, sandboxConfigured: target != "" || sandboxcluster.Enabled(),
+		repo: configuration.RepoRoot, builtinPlugins: createPlugins, python: runnerQuery,
+		baVersion: baVersion, sandboxVersion: sandboxVersion,
+	}
 	activeRoutes := cloneRoutes(routes)
 	bindUnitRoutes(activeRoutes, unitHTTP)
 	frontendHandler := NewFrontendHandler(configuration.FrontendDist)
@@ -1370,6 +1460,8 @@ func Run(args []string) error {
 			activeRoutes[i].handler = pluginHTTP
 		case "/api/admin/storage/sessions", "/api/admin/storage/compact", "/api/admin/storage/delete", "/api/admin/storage/jobs/{job_id}":
 			activeRoutes[i].handler = storageHTTP
+		case adminRuntimeOpsOverviewPath, adminRuntimeOpsQueuesClearPath, adminRuntimeOpsQueuesResumePath, adminRuntimeOpsSessionKillPath, adminRuntimeOpsRetriesClearPath:
+			activeRoutes[i].handler = runtimeOpsHTTP
 		case "/api/sessions/console", "/api/sessions/console/sandboxes", "/api/sessions/console/users", "/api/sessions/console/snapshot", "/api/sessions/console/{console_id}/series":
 			activeRoutes[i].handler = consoleHandler
 		case extraInfoByTaskPath, extraInfoPostPath, extraInfoGetPath:
@@ -1391,7 +1483,11 @@ func Run(args []string) error {
 		case "/api/search":
 			activeRoutes[i].handler = NewSearchHandlerWithReader(sessionReader, authClient, configuration.Workspace)
 		case sessionListPath:
-			activeRoutes[i].handler = sessionListHandler
+			if activeRoutes[i].methods[0] == http.MethodPost {
+				activeRoutes[i].handler = createSession
+			} else {
+				activeRoutes[i].handler = sessionListHandler
+			}
 		case sessionDetailPath:
 			activeRoutes[i].handler = sessionHandler
 		case "/api/sessions/{session_id}/replay", "/api/sessions/{session_id}/replay/preview":
@@ -1461,6 +1557,8 @@ func Run(args []string) error {
 			activeRoutes[i].handler = preferenceHandlers.PersistentDefaultHandler()
 		case envBucketsPath:
 			activeRoutes[i].handler = envHandlers.ListHandler()
+		case "/api/lite/sessions", "/api/lite/sessions/{rest...}":
+			activeRoutes[i].handler = liteHandler
 		case envBucketPath:
 			activeRoutes[i].handler = envHandlers.BucketHandler()
 		case "/openapi.json":
@@ -1512,6 +1610,14 @@ func Run(args []string) error {
 			activeRoutes[i].handler = http.HandlerFunc(login.login)
 		case authCallbackPath:
 			activeRoutes[i].handler = http.HandlerFunc(login.callback)
+		case feedbackConversationPath:
+			activeRoutes[i].handler = feedbackConversationHandler(database, consoleHandler, historyHandler, fileHistoryLoader)
+		case authAccountPath:
+			endpoint := oauthEndpoint
+			if oauthConfig.OAuth.Mock {
+				endpoint = ""
+			}
+			activeRoutes[i].handler = accountProfileHandler(chain, endpoint)
 		case publicConfigPath:
 			activeRoutes[i].handler = publicConfigHandler.ConfigHandler()
 		case publicConfigAssetPath:
@@ -1549,6 +1655,7 @@ func Run(args []string) error {
 		}
 	}
 	defer socketGateway.Close()
+	createSession.broadcast = socketGateway.EmitRoom
 	packHTTP.notify = socketGateway.EmitRoom
 	unitHTTP.broadcast = socketGateway.EmitAll
 	packRecordHTTP.notify = socketGateway.EmitRoom
@@ -1570,6 +1677,15 @@ func Run(args []string) error {
 	socketGateway.ConfigureSession(func(id string) runnerstream.Source {
 		return &runnerStreamSource{reader: RunnerLogReader{Workspace: configuration.Workspace, SessionID: id}, db: database, postgres: driver == sessions.PostgreSQL, timing: &streamTimings{writes: runnerWrites, slots: timingSlots}}
 	}, runnerStreamAccess(sessionReader), redisOptions)
+	socketGateway.ConfigureSubscriptionState(func(ctx context.Context, id string, source runnerstream.Source) (bool, bool, error) {
+		var rebuilt bool
+		state, err := readRunnerControlState(ctx, configuration.Workspace, func(context.Context, string) (sessions.History, error) {
+			history, replaced, err := source.(*runnerStreamSource).RootMetadata()
+			rebuilt = replaced
+			return history, err
+		}, database, driver == sessions.PostgreSQL, runnerStateRequest{SessionID: id})
+		return state.Status == "running" && state.RunID != "", rebuilt, err
+	})
 	wakeChatQueue := func(ctx context.Context, sid string) error {
 		return runnerQueue.Client.Publish(ctx, "runner:queue-pending", sid).Err()
 	}
@@ -1613,6 +1729,7 @@ func Run(args []string) error {
 	maintenanceDriver := RegisterRunnerMaintenanceHandlers(runnerMux, runnerConsumer, runnerWrites, runnerFinalizer)
 	defer maintenanceDriver.Close()
 	historyHandler.useStreamTurns(socketGateway)
+	registerRunnerCaseLibrary(runnerMux, configuration.Workspace, sessionReader, historyHandler, workspaceRead, unitHTTP)
 	readRoot := func(ctx context.Context, id string) (sessions.History, error) {
 		value, err := socketGateway.QuerySession(ctx, id, func(source runnerstream.Source) (any, bool, error) {
 			return source.(*runnerStreamSource).RootMetadata()
@@ -1661,6 +1778,7 @@ func Run(args []string) error {
 	registerRunnerSessionAccess(runnerMux, database, driver == sessions.PostgreSQL)
 	registerRunnerApplicationContext(runnerMux, pluginStore, appTools)
 	registerRunnerSessionLimit(runnerMux, userSettingsStore)
+	registerRunnerMemory(runnerMux, memory.NewStore(database, driver == sessions.PostgreSQL))
 	dispatcher := &queueDispatcher{business: queueBusiness, history: readRoot, prepare: runnerQuery.PrepareQueueInput, queue: runnerQueue, key: serviceKey, ready: maintenanceDriver.ready}
 	dispatcher.packSource = packEventStore.SourceForRequest
 	packEventHTTP.queue, packEventHTTP.history, packEventHTTP.create, packEventHTTP.notify = queueBusiness.store, readRoot, runnerQuery.EnsurePackSession, queueBusiness.notify

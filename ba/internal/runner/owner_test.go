@@ -175,7 +175,7 @@ func TestStartClaimDecisionTable(t *testing.T) {
 			if starts != wantStarts || ends != tt.wantEnds {
 				t.Fatalf("starts=%d ends=%d, want %d/%d", starts, ends, wantStarts, tt.wantEnds)
 			}
-			length, err := r.Client.XLen(ctx, pendingRuns).Result()
+			length, err := r.Client.XLen(ctx, defaultPendingRuns).Result()
 			var wantPending int64
 			if tt.wantError {
 				wantPending = 1

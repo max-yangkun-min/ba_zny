@@ -44,6 +44,7 @@ async def reclaim_stale_sandbox_port_blocks(
     port_pool: SandboxPortPool,
     workspace: Path,
     *,
+    resolve_subject: Callable[[str], str],
     lookup_sandbox: Callable[[str], Awaitable[SandboxPresence]] = lookup_existing_sandbox_status,
     revoke_bss_ports: Callable[[str], Awaitable[bool]] = revoke_user_app_ports_async,
     idle_seconds: float | None = None,
@@ -60,7 +61,8 @@ async def reclaim_stale_sandbox_port_blocks(
     for user_id in sorted(candidates):
         try:
             async with user_port_lifecycle_lock(workspace, user_id):
-                presence = await lookup_sandbox(user_id)
+                subject = await asyncio.to_thread(resolve_subject, user_id)
+                presence = await lookup_sandbox(subject)
                 if presence != "absent":
                     continue
                 released = await asyncio.to_thread(
@@ -73,7 +75,7 @@ async def reclaim_stale_sandbox_port_blocks(
                     continue
                 bss_revoked = False
                 try:
-                    bss_revoked = await revoke_bss_ports(user_id)
+                    bss_revoked = await revoke_bss_ports(subject)
                 except Exception:  # noqa: BLE001 — best-effort after DB release
                     logger.warning(
                         "BSS app-port revoke raised after releasing block for %s",
@@ -101,6 +103,7 @@ async def release_user_sandbox_ports(
     workspace: Path,
     user_id: str,
     *,
+    resolve_subject: Callable[[str], str],
     all_hosts: bool = True,
     revoke_bss: bool = True,
     revoke_bss_ports: Callable[[str], Awaitable[bool]] = revoke_user_app_ports_async,
@@ -110,6 +113,7 @@ async def release_user_sandbox_ports(
     if not cleaned:
         raise ValueError("user_id is required")
     async with user_port_lifecycle_lock(workspace, cleaned):
+        subject = await asyncio.to_thread(resolve_subject, cleaned) if revoke_bss else None
         if all_hosts:
             released = await asyncio.to_thread(
                 port_pool.release_user_block_all_hosts, cleaned
@@ -117,6 +121,6 @@ async def release_user_sandbox_ports(
         else:
             released = await asyncio.to_thread(port_pool.release_user_block, cleaned)
         bss_revoked = False
-        if revoke_bss:
-            bss_revoked = await revoke_bss_ports(cleaned)
+        if subject is not None:
+            bss_revoked = await revoke_bss_ports(subject)
     return released, bss_revoked

@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { PackProfile } from "@blade-hq/agent-client"
 import { originalProfile } from "@/agent/test/pack-profile-fixture"
+import { useRuntimeFeaturesStore } from "@/agent/stores/runtime-features-store"
 import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
 const mocks = vi.hoisted(() => ({ user: { id: "alice" }, list: vi.fn(), select: vi.fn(), escape: vi.fn(), restore: vi.fn(), apply: vi.fn() }))
 vi.mock("@/agent/api/client", () => ({ getClient: () => ({ styles: { list: mocks.list, select: mocks.select, reset: mocks.escape }, packs: { reset: mocks.restore, applyLayout: mocks.apply } }) }))
@@ -84,10 +85,32 @@ it("keeps the clean escape available if style loading fails", async () => {
   await click("回到单位默认皮肤"); expect(mocks.escape).toHaveBeenCalledTimes(1)
 })
 
-it("groups personal changes by location with navigation first",async()=>{
- profiles.clean.adjustments.push({id:"nav.skills",region:"nav",title:"技能",visible:true},{id:"composer.voice",region:"composer",title:"语音",visible:true})
- await mounted()
- expect([...container.querySelectorAll("h4")].map(n=>n.textContent)).toEqual(["导航","右侧栏","输入框"])
+it("groups composer adjustments from menu, toolbar and home together", async () => {
+  profiles.clean.adjustments.push(
+    { id: "nav.skills", region: "nav", title: "技能", visible: true },
+    { id: "composer.mode", region: "composer", title: "模式", visible: false },
+    { id: "composer.devices", region: "composer", title: "设备", visible: false },
+    { id: "composer.voice", region: "composer.toolbar", title: "语音", visible: true },
+    { id: "composer.workspace", region: "home", title: "工作空间", visible: true },
+  )
+  useRuntimeFeaturesStore.setState({ asrEnabled: true })
+  await mounted()
+  expect([...container.querySelectorAll("h4")].map((node) => node.textContent)).toEqual(["导航", "右侧栏", "输入框"])
+  expect(button("显示模式").getAttribute("aria-checked")).toBe("false")
+  expect(button("显示设备").getAttribute("aria-checked")).toBe("false")
+  expect(button("显示语音").getAttribute("aria-checked")).toBe("true")
+  expect(button("显示工作空间").getAttribute("aria-checked")).toBe("true")
+  await click("显示设备")
+  expect(mocks.apply).toHaveBeenCalledWith([{ op: "show", target: "composer.devices" }])
+})
+
+it("disables the voice switch with a reason when speech recognition is not configured", async () => {
+  profiles.clean.adjustments.push({ id: "composer.voice", region: "composer.toolbar", title: "语音", visible: true })
+  useRuntimeFeaturesStore.setState({ asrEnabled: false })
+  await mounted()
+  expect(button("显示语音").getAttribute("aria-checked")).toBe("false")
+  expect(button("显示语音").hasAttribute("disabled")).toBe(true)
+  expect(container.textContent).toContain("管理员尚未配置语音识别")
 })
 
 it("shows only the enforced skin and hides the default action", async () => {

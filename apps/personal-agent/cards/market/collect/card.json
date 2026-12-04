@@ -1,0 +1,26 @@
+{
+  "key": "collect",
+  "category": "ask",
+  "name": "收集卡",
+  "description": "要一次问清几项信息时，给一个填完就能提交的小表单",
+  "trigger": "需要用户一次提供两到八项具体信息（姓名电话、车牌与时间、尺寸与数量）时使用；一问一选的事用原生提问",
+  "layout": "collect",
+  "fields": [],
+  "actions": [],
+  "sample": {
+    "intro": "把下面几项填好提交，助手就会按这些信息继续。",
+    "fields": [
+      {
+        "key": "name",
+        "label": "第一项",
+        "placeholder": "填写这一项",
+        "required": true
+      },
+      {
+        "key": "note",
+        "label": "第二项",
+        "multiline": true
+      }
+    ]
+  }
+}

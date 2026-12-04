@@ -12,6 +12,7 @@ import (
 
 const BackgroundMaxConcurrent = 8
 const BackgroundLogBudgetBytes int64 = 2 * 1024 * 1024 * 1024
+const BackgroundKeptTasks = 50
 
 // BackgroundBudgetLock serializes admission across sessions in one sandbox
 // container. A persistent sandbox shares its user home between sessions.

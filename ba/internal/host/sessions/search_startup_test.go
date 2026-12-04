@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func writeSearchStartupStateForTest(t *testing.T, workspace, state, generation string) {
+func writeSearchStartupStateForTest(t testing.TB, workspace, state, generation string) {
 	t.Helper()
 	payload, err := json.Marshal(searchStartupState{State: state, Generation: generation})
 	if err != nil {

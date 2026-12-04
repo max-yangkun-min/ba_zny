@@ -1,5 +1,5 @@
 import { Suspense, useRef } from "react"
-import { McpAppCard } from "@blade-hq/agent-react/internal"
+import { McpAppCard } from "@blade-hq/agent-react"
 import { getBootstrappedClient } from "../bootstrap"
 import { resolveBrowserResourceUri, type UiMeta } from "../lib/ui-meta"
 import { useResourceIframeBridge } from "../lib/use-resource-iframe-bridge"

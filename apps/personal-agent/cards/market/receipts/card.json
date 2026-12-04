@@ -1,0 +1,33 @@
+{
+  "key": "receipts",
+  "category": "check",
+  "name": "票据核对卡",
+  "description": "一批票据逐条核标准，标出不合规的",
+  "trigger": "报销票据、发票、凭证需要逐条核对是否符合标准时使用",
+  "layout": "table",
+  "fields": [
+    {
+      "key": "column",
+      "label": "列",
+      "type": "text",
+      "required": true
+    }
+  ],
+  "actions": [],
+  "sample": {
+    "columns": [
+      "项目",
+      "状态"
+    ],
+    "rows": [
+      [
+        "第一行",
+        "正常"
+      ],
+      [
+        "第二行",
+        "注意"
+      ]
+    ]
+  }
+}

@@ -13,7 +13,7 @@ import (
 )
 
 // AuthenticationBudget also covers user mapping and license in the A5 caller.
-const AuthenticationBudget = 2 * time.Second
+const AuthenticationBudget = 10 * time.Second
 
 type CredentialSource string
 

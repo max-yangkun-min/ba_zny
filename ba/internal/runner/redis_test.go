@@ -88,7 +88,7 @@ func TestRunClaimRecoveryAndCommandAck(t *testing.T) {
 	if err = r.Client.Del(ctx, leaseKey("s1")).Err(); err != nil {
 		t.Fatal(err)
 	}
-	if err = r.Client.XAdd(ctx, &redis.XAddArgs{Stream: pendingRuns, Values: map[string]any{"payload": `{"session_id":"s1","run_id":"r1","user_id":"u1","kind":"start"}`}}).Err(); err != nil {
+	if err = r.Client.XAdd(ctx, &redis.XAddArgs{Stream: defaultPendingRuns, Values: map[string]any{"payload": `{"session_id":"s1","run_id":"r1","user_id":"u1","kind":"start"}`}}).Err(); err != nil {
 		t.Fatal(err)
 	}
 	stale, err := r.ClaimNew(ctx, "runner-b", 1)
@@ -175,7 +175,7 @@ func TestLeaseLostBeforeDurableStartReturnsClaimOnce(t *testing.T) {
 		t.Fatalf("claim: %v %v", claims, err)
 	}
 	claim := claims[0]
-	handle, err := r.StartClaim(ctx, workspace, "owner", 1, claim, json.RawMessage(`{"session_id":"s1","user_id":"u"}`), func(ctx context.Context, _ []sessions.Entry) error {
+	handle, err := r.StartClaim(ctx, workspace, "owner", 1, claim, json.RawMessage(`{"session_id":"s1","user_id":"u"}`), func(ctx context.Context, _ []sessions.Entry, _ *sessions.Writer) error {
 		return r.Client.Del(ctx, leaseKey("s1")).Err()
 	})
 	if handle != nil || !errors.Is(err, ErrLeaseLost) {
@@ -184,7 +184,7 @@ func TestLeaseLostBeforeDurableStartReturnsClaimOnce(t *testing.T) {
 	if err := r.ReturnRun(ctx, claim, "owner"); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := r.Client.XLen(ctx, pendingRuns).Result(); err != nil || n != 1 {
+	if n, err := r.Client.XLen(ctx, defaultPendingRuns).Result(); err != nil || n != 1 {
 		t.Fatalf("return retry: %v %v", n, err)
 	}
 	history, err := sessions.ReadRootHistoryAt(workspace, "s1")
@@ -281,7 +281,7 @@ func TestClaimStaleWithoutRunStart(t *testing.T) {
 	if err = r.AckRun(ctx, reclaimed[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	if size, err := r.Client.XLen(ctx, pendingRuns).Result(); err != nil || size != 0 {
+	if size, err := r.Client.XLen(ctx, defaultPendingRuns).Result(); err != nil || size != 0 {
 		t.Fatalf("acknowledged stream length %d: %v", size, err)
 	}
 }
@@ -694,7 +694,7 @@ func TestLeaseLossAtAdmissionAck(t *testing.T) {
 			if h != nil || !errors.Is(err, ErrLeaseLost) || !fault.triggered {
 				t.Fatalf("start: %v %v", h, err)
 			}
-			if n, err := r.Client.XLen(ctx, pendingRuns).Result(); err != nil || n != 0 {
+			if n, err := r.Client.XLen(ctx, defaultPendingRuns).Result(); err != nil || n != 0 {
 				t.Fatalf("original delivery: %v %v", n, err)
 			}
 			history, err := sessions.ReadRootHistoryAt(workspace, "s1")
@@ -740,7 +740,7 @@ func TestRealRedisAdmissionRenewsAcrossOriginalTTL(t *testing.T) {
 	if err != nil || len(claims) != 1 {
 		t.Fatalf("claim: %v %v", claims, err)
 	}
-	h, err := r.StartClaim(ctx, workspace, "owner", 1, claims[0], json.RawMessage(`{"session_id":"s1","user_id":"u"}`), func(ctx context.Context, _ []sessions.Entry) error {
+	h, err := r.StartClaim(ctx, workspace, "owner", 1, claims[0], json.RawMessage(`{"session_id":"s1","user_id":"u"}`), func(ctx context.Context, _ []sessions.Entry, _ *sessions.Writer) error {
 		select {
 		case <-ctx.Done():
 			return context.Cause(ctx)

@@ -9,13 +9,21 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from pathlib import Path
 from typing import Any
 
+from fastapi import HTTPException
+
 from blade_agent.core.events import Event
+from blade_agent.host.resources.default_plugins import enable_default_plugins
 from blade_agent.host.runner_port import RunDeliveryError, RunObservationError
 from blade_agent.host.sessions.topic_tasks import TopicTaskStore
 from blade_agent.server.auth import AuthenticatedUser
-from blade_agent.server.deps import get_background_sessions, get_engine
+from blade_agent.server.bridge import broadcast_user_session_created
+from blade_agent.server.deps import get_background_sessions, get_engine, get_user_db
+from blade_agent.server.session_guards import record_sandbox_session
+
+from .sessions import _create_off_loop, _registry_token
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +38,6 @@ def task_initial_message(task: dict[str, Any]) -> str:
 async def start_topic_task(
     task: dict[str, Any], auth: AuthenticatedUser, store: TopicTaskStore
 ) -> str:
-    from .sessions import CreateSessionRequest, _registry_token, create_session
-
     engine = get_engine()
     session_id = ""
     background: asyncio.Task[None] | None = None
@@ -40,17 +46,29 @@ async def start_topic_task(
         lambda done: done.exception() if not done.cancelled() else None
     )
     try:
-        created = await create_session(
-            CreateSessionRequest(
-                initiator="ui",
-                chat_group_id=task["group_id"],
-                solution_ref=None,
-                session_solution_files=None,
-                compaction_ratio=None,
-            ),
-            auth=auth,
+        owner, group_id = auth.user_id, task["group_id"]
+
+        def create() -> str:
+            if engine._chat_group_store.get(group_id, owner) is None:
+                raise HTTPException(404, "聊天分组不存在")
+
+            def record_initiator(sid: str, _workspace: Path) -> None:
+                engine.session_manager.index.record_initiator(sid, "ui")
+
+            return engine.create_session(
+                user_id=owner,
+                chat_group_id=group_id,
+                memory_enabled=get_user_db().get_preference(owner, "memory.enabled") != "false",
+                pre_init_hook=record_initiator,
+            )
+
+        session_id = await _create_off_loop(create)
+        await asyncio.to_thread(record_sandbox_session, engine, session_id, None, 0)
+        await enable_default_plugins(
+            engine.resources, engine._workspace / ".sessions.db", session_id, owner,
+            registry_token_for=lambda: _registry_token(auth),
         )
-        session_id = str(created["session_id"])
+        await broadcast_user_session_created(owner, session_id)
         await asyncio.to_thread(
             store.set_started_session,
             task["group_id"],

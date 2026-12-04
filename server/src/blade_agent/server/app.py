@@ -7,6 +7,7 @@ from blade_agent.host.asyncio_windows import configure_windows_subprocess_asynci
 configure_windows_subprocess_asyncio()
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
 import time
@@ -69,11 +70,14 @@ from .routes import (
     admin_model_config,
     admin_model_probe,
     admin_env,
+    admin_onboarding,
     config,
     admin_sandbox_limits,
     admin_web_access,
     admin_sentry,
     admin_site_notice,
+    admin_recharge,
+    recharge,
     admin_phone_connector,
     admin_ops,
     app_analytics,
@@ -93,7 +97,9 @@ from .routes import (
     gis,
     health,
     internal_runner,
+    _go_session_creation,
     internal_examples,
+    lite_runner,
     market_publish,
     memories,
     observability,
@@ -132,6 +138,8 @@ from .routes import (
     system_info,
     user_profile,
     user_preferences,
+    home_cases,
+    home_quick_skills,
 )
 from .browser import routes as browser_routes
 from .observability import run_event_loop_lag_monitor, start_pyroscope_from_env
@@ -409,9 +417,11 @@ async def _run_sandbox_port_reclaimer(interval_seconds: float) -> None:
     while True:
         await asyncio.sleep(interval_seconds)
         try:
+            engine = get_engine()
             await reclaim_stale_sandbox_port_blocks(
                 get_sandbox_port_pool(),
-                get_engine()._workspace,
+                engine._workspace,
+                resolve_subject=engine._sandbox_subject_for_user,
             )
         except Exception:
             logger.debug(
@@ -573,6 +583,23 @@ def create_app(
 
     @asynccontextmanager
     async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # Every blocking read on a request path is wrapped in asyncio.to_thread,
+        # and the default executor only has min(32, cpu+4) threads — 28 on a
+        # 24-core host. With 8 uvicorn workers and 256 concurrent runs, the
+        # /internal/lite/context calls alone queue on those 28 slots: the worker
+        # spent no measurable CPU while each call took 1.6s, which is a queue,
+        # not work. Size the pool from the worker count instead, so a worker's
+        # blocking reads are bounded by real concurrency rather than by the
+        # CPython default tuned for scraper scripts.
+        _executor_workers = int(os.environ.get("BLADE_SERVER_IO_THREADS", "0") or 0)
+        if _executor_workers <= 0:
+            _executor_workers = min(256, max(32, (os.cpu_count() or 4) * 8))
+        asyncio.get_running_loop().set_default_executor(
+            ThreadPoolExecutor(
+                max_workers=_executor_workers, thread_name_prefix="ba-io"
+            )
+        )
+        logger.info("io thread pool sized at %d threads", _executor_workers)
         await sio.start()
         lifespan_start = time.perf_counter()
         lifespan_last_stage = lifespan_start
@@ -855,6 +882,7 @@ def create_app(
     app.add_middleware(CORSMiddleware, **cors_options)
     http_budgets = HTTPBudgets()
     admission_rejection = CORSMiddleware(overload_response(), **cors_options)
+    # The Go gateway owns Socket.IO transport admission.
     app.add_middleware(
         HTTPAdmission, budgets=http_budgets, rejection_app=admission_rejection
     )
@@ -945,9 +973,11 @@ def create_app(
     app.include_router(media.router)
     app.include_router(health.router)
     app.include_router(internal_runner.router)
+    app.include_router(_go_session_creation.router)
     from .routes import internal_sandbox_ports
 
     app.include_router(internal_sandbox_ports.router)
+    app.include_router(lite_runner.router)
     from .runner_input import router as runner_input_router
     app.include_router(runner_input_router)
     app.include_router(internal_examples.router)
@@ -990,8 +1020,11 @@ def create_app(
     app.include_router(resources.router)
     app.include_router(session_port_proxy.router)
     app.include_router(user_preferences.router)
+    app.include_router(home_quick_skills.router)
+    app.include_router(home_cases.router)
     app.include_router(user_profile.router)
     app.include_router(admin_env.router)
+    app.include_router(admin_onboarding.router)
     app.include_router(admin_asr.router)
     # The public /api/admin/model-config route is served by Go, which owns the
     # authentication and admin gate. Python keeps the handlers reachable for Go
@@ -1029,6 +1062,8 @@ def create_app(
     app.include_router(admin_web_access.router)
     app.include_router(admin_sentry.router)
     app.include_router(admin_site_notice.router)
+    app.include_router(admin_recharge.router)
+    app.include_router(recharge.router)
     app.include_router(admin_phone_connector.router)
     app.include_router(admin_ops.router)
     app.include_router(admin_dashboard.router)

@@ -27,6 +27,9 @@ type Presentation struct {
 type Result struct {
 	// AppResponse preserves the sanitized wire result for Web callers only.
 	AppResponse  *mcp.CallToolResult `json:"-"`
+	// FileResult carries trusted host-side file transfer metadata (e.g. file opener saves)
+	// separately from AppResponse so internal metadata is never exposed on the App wire.
+	FileResult   map[string]any      `json:"-"`
 	ProgramValue json.RawMessage     `json:"program_value,omitempty"`
 	Evidence     []Evidence          `json:"evidence,omitempty"`
 	Presentation *Presentation       `json:"presentation,omitempty"`

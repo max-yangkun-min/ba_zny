@@ -20,6 +20,7 @@ interface RuntimeFeaturesState extends ClientAwareState {
   checkpointsEnabled: boolean
   hubEnabled: boolean
   osEnabled: boolean
+  rechargeAvailable: boolean
   /** 首页顶部的全站通知条；管理员没开或没有内容时 enabled=false。 */
   siteNotice: SiteNotice
   setFeatures: (features: {
@@ -30,6 +31,7 @@ interface RuntimeFeaturesState extends ClientAwareState {
     checkpointsEnabled?: boolean
     hubEnabled?: boolean
     osEnabled?: boolean
+    rechargeAvailable?: boolean
     siteNotice?: SiteNotice
   }) => void
 }
@@ -43,6 +45,7 @@ export const useRuntimeFeaturesStore = create<RuntimeFeaturesState>((set) => ({
   checkpointsEnabled: false,
   hubEnabled: false,
   osEnabled: false,
+  rechargeAvailable: false,
   siteNotice: NO_SITE_NOTICE,
   setFeatures: (features) =>
     set((prev) => ({
@@ -54,6 +57,7 @@ export const useRuntimeFeaturesStore = create<RuntimeFeaturesState>((set) => ({
       checkpointsEnabled: features.checkpointsEnabled ?? prev.checkpointsEnabled,
       hubEnabled: features.hubEnabled ?? prev.hubEnabled,
       osEnabled: features.osEnabled ?? prev.osEnabled,
+      rechargeAvailable: features.rechargeAvailable ?? prev.rechargeAvailable,
       siteNotice: features.siteNotice ?? prev.siteNotice,
     })),
 }))

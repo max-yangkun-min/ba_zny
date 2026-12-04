@@ -5,12 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/blade-hq/blade-agent/ba/internal/db"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/redis/go-redis/v9"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,7 +40,7 @@ func fixture(t *testing.T) (Consumer, string) {
 	}
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { db.Close() })
-	for _, q := range []string{`CREATE TABLE sessions(id TEXT PRIMARY KEY,user_id TEXT,status TEXT NOT NULL,updated_at TEXT NOT NULL,workspace_path TEXT)`, `INSERT INTO sessions VALUES('s1','alice','completed','','/workspace')`, `CREATE TABLE session_search_documents(session_id TEXT PRIMARY KEY,history_signature TEXT NOT NULL)`, `INSERT INTO session_search_documents VALUES('s1','old')`} {
+	for _, q := range []string{`CREATE TABLE sessions(id TEXT PRIMARY KEY,user_id TEXT,status TEXT NOT NULL,updated_at TEXT NOT NULL,workspace_path TEXT)`, `INSERT INTO sessions VALUES('s1','alice','completed','','/workspace')`, `CREATE TABLE session_search_documents(session_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,body TEXT NOT NULL,history_signature TEXT NOT NULL,indexed_at TEXT NOT NULL)`, `INSERT INTO session_search_documents VALUES('s1','alice','old body','old','')`} {
 		if _, err = db.Exec(q); err != nil {
 			t.Fatal(err)
 		}
@@ -67,7 +69,7 @@ func TestConsumerLeavesWorkspaceCommitToServer(t *testing.T) {
 	if err := c.DB.QueryRow(`SELECT workspace_path FROM sessions WHERE id='s1'`).Scan(&path); err != nil || path != "/workspace" {
 		t.Fatalf("path=%q err=%v", path, err)
 	}
-	if err := c.DB.QueryRow(`SELECT history_signature FROM session_search_documents WHERE session_id='s1'`).Scan(&signature); err != nil || signature != "" {
+	if err := c.DB.QueryRow(`SELECT history_signature FROM session_search_documents WHERE session_id='s1'`).Scan(&signature); err != nil || !strings.HasPrefix(signature, "dirty:") {
 		t.Fatalf("signature=%q err=%v", signature, err)
 	}
 	if seq, err := c.ReadProgress(ctx, "s1"); err != nil || seq != 1 {
@@ -118,8 +120,66 @@ func TestConsumerIdempotentAndStartupReconciliation(t *testing.T) {
 	if err = c.DB.QueryRow(`SELECT status FROM sessions WHERE id='s1'`).Scan(&status); err != nil || status != "completed" {
 		t.Fatalf("status=%q err=%v", status, err)
 	}
-	if err = c.DB.QueryRow(`SELECT history_signature FROM session_search_documents WHERE session_id='s1'`).Scan(&signature); err != nil || signature != "" {
+	if err = c.DB.QueryRow(`SELECT history_signature FROM session_search_documents WHERE session_id='s1'`).Scan(&signature); err != nil || !strings.HasPrefix(signature, "dirty:") {
 		t.Fatalf("signature=%q err=%v", signature, err)
+	}
+}
+
+func TestConversationInvalidationFollowsHistoryChanges(t *testing.T) {
+	for _, postgres := range []bool{false, true} {
+		t.Run(fmt.Sprintf("postgres=%v", postgres), func(t *testing.T) {
+			var c Consumer
+			if postgres {
+				c = pgFixture(t)
+			} else {
+				c, _ = fixture(t)
+			}
+			if _, err := c.DB.Exec("DELETE FROM session_search_documents"); err != nil {
+				t.Fatal(err)
+			}
+			w, err := sessions.OpenWriter(c.Workspace, "s1", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer w.Close()
+
+			var previous string
+			check := func(changed bool) {
+				t.Helper()
+				if err := c.Consume(t.Context(), "s1"); err != nil {
+					t.Fatal(err)
+				}
+				var signature, body, owner string
+				err := c.DB.QueryRow("SELECT history_signature,body,user_id FROM session_search_documents WHERE session_id='s1'").Scan(&signature, &body, &owner)
+				if err != nil || !strings.HasPrefix(signature, "dirty:") || body != "" || owner != "alice" ||
+					(signature != previous) != changed {
+					t.Fatalf("signature=%q previous=%q body=%q owner=%q err=%v", signature, previous, body, owner, err)
+				}
+				previous = signature
+			}
+			for _, entry := range []sessions.Entry{
+				{Kind: "message", ID: "message"},
+				{Kind: "compaction", ID: "summary", ParentID: "message"},
+				{Kind: "rewind_marker", TargetID: "message"},
+				{Kind: "context", ID: "context"},
+			} {
+				if _, err := w.Append(t.Context(), entry); err != nil {
+					t.Fatal(err)
+				}
+				check(true)
+				check(false)
+			}
+			appendRecord(t, w, "turn_timing", nil)
+			check(false)
+			if _, err := w.TruncateTo(t.Context(), "message"); err != nil {
+				t.Fatal(err)
+			}
+			check(true)
+			if _, err := w.ImportHistory(t.Context(), []byte("{\"kind\":\"session_header\",\"log_seq\":1}\n"), nil); err != nil {
+				t.Fatal(err)
+			}
+			check(true)
+		})
 	}
 }
 
@@ -540,14 +600,19 @@ func TestConsumerInvalidatesSearchOncePerCatchup(t *testing.T) {
 	if err := c.Consume(ctx, "s1"); err != nil {
 		t.Fatal(err)
 	}
+	checkWrites := func(want int) {
+		t.Helper()
+		var writes int
+		if err := c.DB.QueryRow(`SELECT n FROM search_writes`).Scan(&writes); err != nil || writes != want {
+			t.Fatalf("search invalidations=%d want=%d err=%v", writes, want, err)
+		}
+	}
+	checkWrites(1)
 	appendRecord(t, w, "message", nil)
 	if err := c.Consume(ctx, "s1"); err != nil {
 		t.Fatal(err)
 	}
-	var writes int
-	if err := c.DB.QueryRow(`SELECT n FROM search_writes`).Scan(&writes); err != nil || writes != 1 {
-		t.Fatalf("search invalidations=%d err=%v", writes, err)
-	}
+	checkWrites(2)
 	if seq, err := c.ReadProgress(ctx, "s1"); err != nil || seq != 101 {
 		t.Fatalf("cursor=%d err=%v", seq, err)
 	}

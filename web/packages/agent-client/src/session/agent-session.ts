@@ -7,7 +7,7 @@ import {
   hasChatRunEvent,
   type RawEvent,
 } from "../shared/projection"
-import type { MessageContent, ToolBridgeContent, ToolCallInfo } from "../schemas/message"
+import type { ChatMessage, MessageContent, ToolBridgeContent, ToolCallInfo } from "../schemas/message"
 import { type ApprovePlanInput, type PlanDocument, readPlanDocument } from "../schemas/plan"
 import type { ContentBlock, RunTiming, TurnProjection } from "../schemas/projection"
 import type { ReplaySettings, ReplaySpeed, ReplayState, ReplayToolAction, SessionStatus } from "../schemas/session"
@@ -56,6 +56,7 @@ import {
   markInterrupted,
   toReplaySnapshot,
   upsertTurn,
+  upsertTurns,
   withQueue,
   withTurns,
   type ConnectionStatus,
@@ -79,7 +80,7 @@ export interface SessionRuntime {
     init?: RequestInit,
   ): Promise<SessionTurnsPage>
   fetchTurnIndex(sessionId: string): Promise<SessionTurnIndex>
-  fetchCommands(sessionId: string): Promise<HistoricalCommand[]>
+  fetchCommands(sessionId: string, signal: AbortSignal): Promise<HistoricalCommand[]>
   fetchRunResult?(sessionId: string, runId: string): Promise<SessionRunResult | null>
   /**
    * 会话详情包含会话状态、回放状态、查看权限和运行时类型。`fresh` 为 true 时必须取最新值
@@ -325,6 +326,12 @@ function planFromTurn(turn: TurnProjection): PlanDocument | null {
   return readPlanDocument(turn.blocks.find((block) => block.type === "plan_update")?.content)
 }
 
+function isPlainMessageTurn(turn: TurnProjection): boolean {
+  return (turn.kind ?? "message") === "message" && turn.status !== "failed" &&
+    !turn.turn_id.startsWith("local-user-") && turn.tool_calls.length === 0 &&
+    turn.blocks.every((block) => block.type === "text" || block.type === "thinking")
+}
+
 function latestProjectedPlan(turns: TurnProjection[]): PlanDocument | null {
   for (let index = turns.length - 1; index >= 0; index -= 1) {
     const plan = planFromTurn(turns[index])
@@ -376,8 +383,8 @@ export class AgentSession {
   private olderPending: Promise<void> | null = null
   private replaceInFlight = 0
   private replayQueue: Promise<unknown> = Promise.resolve()
-  private commandRestoreQueue: Promise<unknown> = Promise.resolve()
   private commandRecoveryGeneration = 0
+  private commandRecoveryAbort = new AbortController()
   private commandRestoreRetryAttempt = 0
   private commandRestoreRetryHandle: ReturnType<typeof globalThis.setTimeout> | null = null
   private bufferedCommandDeliveries: PendingCommandDelivery[] | null = null
@@ -1124,6 +1131,7 @@ export class AgentSession {
     this.emitter.clear()
     this.commands.clear()
     this.commandRecoveryGeneration += 1
+    this.commandRecoveryAbort.abort()
     this.commandRestoreRetryAttempt = 0
     this.bufferedCommandDeliveries = null
     if (this.commandRestoreRetryHandle !== null) {
@@ -1172,7 +1180,7 @@ export class AgentSession {
           await this.ensureJoined(reconnectLiveRevision)
         } finally {
           this.subscriptionReplaySource = null
-          this.scheduleHistoricalCommandRestore(commandRecoveryGeneration)
+          void this.scheduleHistoricalCommandRestore(commandRecoveryGeneration)
         }
         await Promise.all([
           this.refreshAuthoritativeHistory({
@@ -1207,7 +1215,7 @@ export class AgentSession {
       } finally {
         this.subscriptionReplaySource = null
       }
-      this.scheduleHistoricalCommandRestore(commandRecoveryGeneration)
+      void this.scheduleHistoricalCommandRestore(commandRecoveryGeneration)
       const stalePlanDetail = planRevisionAtDetail === this.planRevision && this.state.activePlan &&
         detail?.active_plan !== undefined && !samePlanSnapshot(this.state.activePlan, detail.active_plan)
       await Promise.all([
@@ -1486,13 +1494,20 @@ export class AgentSession {
     const flush = () => {
       if (!pending.length) return
       this.projectionBuilder._seedTurns(this.state.turns)
+      let turns: TurnProjection[] = []
       for (const update of this.projectionBuilder.processBatch(pending)) {
-        if (update.kind === "upsert") this.applyTurn(update.turn, source)
-        else if (update.kind === "workspace_changed") this.emitter.emit("workspaceChanged", {
-          ...(update.paths ? { paths: update.paths } : {}),
-          ...(update.workspacePath ? { workspacePath: update.workspacePath } : {}),
-        })
+        if (update.kind === "upsert") {
+          turns.push(update.turn)
+        } else {
+          this.applyProjectedTurns(turns, source)
+          turns = []
+          this.emitter.emit("workspaceChanged", {
+            ...(update.paths ? { paths: update.paths } : {}),
+            ...(update.workspacePath ? { workspacePath: update.workspacePath } : {}),
+          })
+        }
       }
+      this.applyProjectedTurns(turns, source)
       pending = []
     }
     for (const event of events) {
@@ -1808,6 +1823,56 @@ export class AgentSession {
     }
   }
 
+  private applyProjectedTurns(
+    turns: TurnProjection[],
+    source: AgentSessionEvents["toolResult"]["source"],
+  ): void {
+    for (let start = 0; start < turns.length;) {
+      const previous = this.state
+      // Tools, plan/mode, questions, compaction and error anchors have effects that
+      // can depend on the state at a particular turn. Keep their original commits.
+      let end = start
+      if (start + 1 < turns.length && isPlainMessageTurn(turns[start]) &&
+          isPlainMessageTurn(turns[start + 1]) && previous.errorMessage === null &&
+          !previous.messages.some((message) => message.role === "error")) {
+        const existingById = new Map(previous.turns.map((turn) => [turn.turn_id, turn]))
+        const lastSequence = previous.turns.at(-1)?.sequence ?? 0
+        while (end < turns.length) {
+          const turn = turns[end]
+          const existing = existingById.get(turn.turn_id)
+          // The builder gives moves and new turns fresh sequences above the loaded window.
+          // Reordering within that window could change the stable order of equal sequences.
+          if (!isPlainMessageTurn(turn) ||
+              (existing && (!isPlainMessageTurn(existing) ||
+                (existing.sequence !== turn.sequence && turn.sequence <= lastSequence)))) break
+          end += 1
+        }
+      }
+      if (end - start < 2) {
+        this.applyTurn(turns[start], source)
+        start += 1
+        continue
+      }
+
+      const batch = turns.slice(start, end)
+      for (const turn of batch) this.markTurnFresh(turn.turn_id)
+      const state = upsertTurns(previous, batch)
+      this.setState(state)
+      this.pruneOptimisticLiveRevisions()
+      // Semantic callbacks remain ordered. An observer can synchronously change
+      // the state, so the batch lookup is only valid while its snapshot is current.
+      const messages = new Map<ChatMessage["entry_id"], ChatMessage>()
+      if (batch.some((turn) => turn.status !== "streaming")) {
+        for (const message of state.messages) {
+          if (!messages.has(message.entry_id)) messages.set(message.entry_id, message)
+        }
+      }
+      const snapshot = { state, messages }
+      for (const turn of batch) this.emitTurnDerivedEvents(previous, turn, source, snapshot)
+      start = end
+    }
+  }
+
   private applyTurn(
     turn: TurnProjection,
     source: AgentSessionEvents["toolResult"]["source"] = "live",
@@ -1832,6 +1897,7 @@ export class AgentSession {
     previous: SessionState,
     turn: TurnProjection,
     source: AgentSessionEvents["toolResult"]["source"] = "live",
+    batch?: { state: SessionState; messages: ReadonlyMap<ChatMessage["entry_id"], ChatMessage> },
   ): void {
     this.emitter.emit("turnUpdated", { turn, source })
     const mode = extractModeFromBlocks(turn.blocks)
@@ -1907,7 +1973,9 @@ export class AgentSession {
     }
 
     if (turn.status !== "streaming" && !this.emittedMessageTurnIds.has(turn.turn_id)) {
-      const message = this.state.messages.find((m) => m.entry_id === turn.turn_id)
+      const message = batch?.state === this.state
+        ? batch.messages.get(turn.turn_id)
+        : this.state.messages.find((m) => m.entry_id === turn.turn_id)
       if (message) {
         this.emittedMessageTurnIds.add(turn.turn_id)
         this.emitter.emit("message", { message, turn })
@@ -2156,56 +2224,49 @@ export class AgentSession {
   }
 
   private beginCommandRecovery(): number {
-    this.commandRecoveryGeneration += 1
+    const generation = ++this.commandRecoveryGeneration
+    const previousRecovery = this.commandRecoveryAbort
+    this.commandRecoveryAbort = new AbortController()
     this.commandRestoreRetryAttempt = 0
     this.bufferedCommandDeliveries ??= []
     if (this.commandRestoreRetryHandle !== null) {
       globalThis.clearTimeout(this.commandRestoreRetryHandle)
       this.commandRestoreRetryHandle = null
     }
-    return this.commandRecoveryGeneration
+    previousRecovery.abort()
+    return generation
   }
 
-  private scheduleHistoricalCommandRestore(generation: number): void {
-    const restore = async () => {
-      if (this.disposed || generation !== this.commandRecoveryGeneration) return
-      try {
-        const commands = await this.runtime.fetchCommands(this.sessionId)
-        if (this.disposed) return
-        for (const command of commands) {
-          if (this.disposed) return
-          this.deliverCommandNow({
-            deliveryKey: commandDeliveryKey(command.deliveryId),
-            action: command.action,
-            payload: command.payload,
-            toolCallId: command.toolCallId,
-          })
-        }
-        if (generation !== this.commandRecoveryGeneration) return
-        this.commandRestoreRetryAttempt = 0
-        this.flushBufferedCommands(generation)
-      } catch {
-        if (
-          !this.disposed &&
-          generation === this.commandRecoveryGeneration &&
-          this.commandRestoreRetryHandle === null
-        ) {
-          const retryDelay = Math.min(
-            COMMAND_RESTORE_RETRY_BASE_MS * 2 ** this.commandRestoreRetryAttempt,
-            COMMAND_RESTORE_RETRY_MAX_MS,
-          )
-          this.commandRestoreRetryAttempt += 1
-          this.commandRestoreRetryHandle = globalThis.setTimeout(() => {
-            this.commandRestoreRetryHandle = null
-            if (!this.disposed && generation === this.commandRecoveryGeneration) {
-              this.scheduleHistoricalCommandRestore(generation)
-            }
-          }, retryDelay)
-        }
+  private async scheduleHistoricalCommandRestore(generation: number): Promise<void> {
+    const isCurrent = () => !this.disposed && generation === this.commandRecoveryGeneration
+    if (!isCurrent()) return
+    try {
+      const commands = await this.runtime.fetchCommands(this.sessionId, this.commandRecoveryAbort.signal)
+      if (!isCurrent()) return
+      for (const command of commands) {
+        if (!isCurrent()) return
+        this.deliverCommandNow({
+          deliveryKey: commandDeliveryKey(command.deliveryId),
+          action: command.action,
+          payload: command.payload,
+          toolCallId: command.toolCallId,
+        })
       }
+      if (!isCurrent()) return
+      this.commandRestoreRetryAttempt = 0
+      this.flushBufferedCommands(generation)
+    } catch {
+      if (!isCurrent() || this.commandRestoreRetryHandle !== null) return
+      const retryDelay = Math.min(
+        COMMAND_RESTORE_RETRY_BASE_MS * 2 ** this.commandRestoreRetryAttempt,
+        COMMAND_RESTORE_RETRY_MAX_MS,
+      )
+      this.commandRestoreRetryAttempt += 1
+      this.commandRestoreRetryHandle = globalThis.setTimeout(() => {
+        this.commandRestoreRetryHandle = null
+        void this.scheduleHistoricalCommandRestore(generation)
+      }, retryDelay)
     }
-    const run = this.commandRestoreQueue.then(restore)
-    this.commandRestoreQueue = run.catch(() => undefined)
   }
 
   private flushBufferedCommands(generation: number): void {

@@ -97,6 +97,7 @@ _SELECT_COLUMNS = (
     SessionRow.subagent_create_request_id,
     SessionRow.subagent_isolation,
     SessionRow.subagent_readonly,
+    SessionRow.runtime_kind,
 )
 
 _SEQUENCE_BLOCK_SIZE = 512
@@ -158,6 +159,7 @@ class SessionIndex:
         subagent_create_request_id: str | None = None,
         subagent_isolation: str | None = None,
         subagent_readonly: bool = False,
+        runtime_kind: str = "sandbox",
     ) -> SessionInfo:
         now = _now()
         now_str = now.isoformat()
@@ -239,6 +241,7 @@ class SessionIndex:
                     subagent_create_request_id=subagent_create_request_id,
                     subagent_isolation=subagent_isolation,
                     subagent_readonly=subagent_readonly,
+                    runtime_kind=runtime_kind,
                     plugin_selection=json.dumps(enabled_plugin_ids, ensure_ascii=False),
                 )
             )
@@ -278,6 +281,7 @@ class SessionIndex:
             subagent_create_request_id=subagent_create_request_id,
             subagent_isolation=subagent_isolation,
             subagent_readonly=subagent_readonly,
+            runtime_kind=runtime_kind,
         )
         return info
 
@@ -679,6 +683,16 @@ class SessionIndex:
             if row is None
             else _row_to_info(row, legacy_checker=self._legacy_checker)
         )
+
+    @runner_read
+    def access_metadata(self, session_ids: list[str]) -> dict[str, tuple[str | None, bool, bool]]:
+        """Read ownership, sharing and readonly flags without loading session content."""
+        with self._sessionmaker() as session:
+            rows = session.execute(
+                sa.select(SessionRow.id, SessionRow.user_id, SessionRow.shared, SessionRow.subagent_readonly)
+                .where(SessionRow.id.in_(session_ids))
+            )
+            return {sid: (owner, shared, readonly) for sid, owner, shared, readonly in rows}
 
     def is_subagent_readonly(self, session_id: str) -> bool:
         with self._sessionmaker() as session:

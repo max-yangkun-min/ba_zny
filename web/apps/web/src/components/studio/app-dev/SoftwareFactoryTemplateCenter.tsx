@@ -6,7 +6,6 @@ import {
   type ComposerAttachment,
 } from "@/agent/chat-host/ChatInput"
 import { createProject } from "@/components/agent-board/api/projects"
-import { useMediaQuery } from "@/hooks/use-media-query"
 import type { FactoryProject } from "@/lib/factory-projects"
 import { queryKeys } from "@/lib/query-keys"
 import { useQueryClient } from "@tanstack/react-query"
@@ -24,9 +23,10 @@ import {
 } from "./factory-templates"
 import type { ProjectTaskSummary } from "@/components/agent-board/api/types"
 import { countOpenTasks, formatRelativeTime } from "./project-summary"
-import { WorkspaceImportDialog, type WorkspaceImportMode } from "./WorkspaceImportDialog"
 
 export function SoftwareFactoryTemplateCenter({
+  showHomeContent,
+  onImport,
   templates,
   selectedTemplate,
   templatesLoading,
@@ -42,6 +42,8 @@ export function SoftwareFactoryTemplateCenter({
   onDraftRequirementChange,
   onPromptChip,
 }: {
+  showHomeContent: boolean
+  onImport: () => void
   templates: FactoryTemplate[]
   selectedTemplate?: FactoryTemplate
   templatesLoading: boolean
@@ -59,22 +61,19 @@ export function SoftwareFactoryTemplateCenter({
 }) {
   const queryClient = useQueryClient()
   const [, navigate] = useLocation()
-  const isMobile = useMediaQuery("(max-width: 1024px)")
   const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([])
-  const [workspaceImportMode, setWorkspaceImportMode] = useState<WorkspaceImportMode | null>(null)
   const preparedTargetRef = useRef<{
     sessionId: string
     projectId: number
   } | null>(null)
   const recentProjects = [...projects].sort((a, b) => {
-    if (a.is_favorite !== b.is_favorite) return a.is_favorite ? -1 : 1
     return Date.parse(b.updated_at || b.created_at) - Date.parse(a.updated_at || a.created_at)
   })
 
   const ensureFactoryProject = useCallback(
     async (
       draftText: string,
-      options?: Pick<ChatSendOptions, "model" | "thinkingOverride" | "reasoningLevel">,
+      options?: Pick<ChatSendOptions, "model" | "thinkingOverride" | "reasoningLevel" | "refs">,
     ) => {
       const prepared = preparedTargetRef.current
       if (prepared) return prepared
@@ -89,6 +88,7 @@ export function SoftwareFactoryTemplateCenter({
           enable_thinking: options?.thinkingOverride,
           original_requirement: draftText,
           reasoning_level: options?.reasoningLevel,
+          refs: options?.refs,
         },
         pendingFiles.length > 0 ? pendingFiles : undefined,
       )
@@ -132,7 +132,7 @@ export function SoftwareFactoryTemplateCenter({
   const ensureFactoryUploadSession = useCallback(
     async (
       draftText: string,
-      options?: Pick<ChatSendOptions, "model" | "thinkingOverride" | "reasoningLevel">,
+      options?: Pick<ChatSendOptions, "model" | "thinkingOverride" | "reasoningLevel" | "refs">,
     ) => {
       const target = await ensureFactoryProject(draftText, options)
       return { sessionId: target.sessionId, pendingFilesHandled: true }
@@ -151,140 +151,134 @@ export function SoftwareFactoryTemplateCenter({
     }
   }
 
+  const renderProjectCards = (items: FactoryProject[]) => (
+    <div className="-mx-1 flex snap-x gap-3 overflow-x-auto px-1 pb-2">
+      {items.map((project) => {
+        const openTaskCount = countOpenTasks(taskSummaryByProjectId.get(project.id))
+        return (
+          <button
+            key={project.id}
+            type="button"
+            onClick={() => onOpenProject(project.id)}
+            className="factory-recent-card group min-h-[132px] w-[292px] shrink-0 snap-start rounded-[12px] border border-border bg-card p-4 text-left transition hover:border-[hsl(var(--swf-border-strong))]"
+          >
+            <span className="flex items-start justify-between gap-3">
+              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-[8px] bg-muted text-muted-foreground">
+                <Folder size={18} />
+              </span>
+              <span className="text-xs text-muted-foreground">
+                {formatRelativeTime(project.updated_at || project.created_at)}
+              </span>
+            </span>
+            <span className="mt-3 flex items-center gap-1.5 text-sm font-medium text-foreground">
+              <span className="truncate">{project.name}</span>
+            </span>
+            <span className="mt-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span>{openTaskCount > 0 ? `${openTaskCount} 项正在进行` : "最近更新"}</span>
+              <ChevronRight size={14} className="transition-transform group-hover:translate-x-0.5" />
+            </span>
+          </button>
+        )
+      })}
+    </div>
+  )
+
   return (
     <section
-      id="factory-hero-section"
-      className="factory-home-section mx-auto max-w-[1280px] scroll-mt-4 px-3 pb-12 pt-[120px] sm:px-4 sm:pb-[90px] sm:pt-[168px]"
+      id={showHomeContent ? "factory-hero-section" : undefined}
+      className={`mx-auto max-w-[1280px] scroll-mt-4 px-3 pb-12 sm:px-4 ${showHomeContent ? "factory-home-section pt-[120px] sm:pb-[90px] sm:pt-[168px]" : "pt-16 sm:pt-10"}`}
     >
-      <div className="text-center">
-        {badge && (
-          <div className="mx-auto inline-flex items-center gap-2 rounded-full bg-muted px-3 py-1 text-[11px] font-semibold text-foreground sm:text-xs">
-            <span className="h-1.5 w-1.5 rounded-full bg-primary" />
-            {badge}
-          </div>
-        )}
-        <h1
-          data-serif-title
-          className={`home-greeting-in swf-serif text-[28px] font-normal leading-[1.15] text-foreground sm:text-[36px] ${badge ? "mt-4 sm:mt-5" : ""}`}
-        >
-          {title}
-        </h1>
-        {description && (
-          <p className="mx-auto mt-3 max-w-[320px] text-sm leading-6 text-muted-foreground sm:mt-4 sm:max-w-none sm:text-base">
-            {description}
-          </p>
-        )}
-      </div>
-
-        <div className="mx-auto mt-6 max-w-[760px] rounded-[16px] text-left sm:mt-8 sm:rounded-[16px]">
-          <ChatInput
-            onSend={handleComposerSend}
-            onStop={stopFactorySend}
-            isStreaming={false}
-            mode="executing"
-            ensureSession={ensureFactoryUploadSession}
-            externalDraft={{ value: draftRequirement, setValue: onDraftRequirementChange }}
-            externalAttachments={{ value: composerAttachments, setValue: setComposerAttachments }}
-            maxWidthClassName="max-w-none"
-            className="bg-transparent! p-0!"
-            innerClassName="w-full"
-            inputLabel="描述你想要的软件"
-            placeholderText="输入 / 调用技能，输入 @ 引用文件…"
-            typewriterPlaceholder
-          />
-        </div>
-
-        <div className="mx-auto mt-4 flex max-w-[760px] flex-wrap justify-center gap-2 sm:mt-5 sm:gap-2.5">
-          <button
-            type="button"
-            onClick={() => setWorkspaceImportMode("cloud")}
-            style={{ animationDelay: "calc(150ms + var(--motion-stagger) * 0)" }}
-            className="home-scenario-in inline-flex h-9 items-center gap-2 rounded-[12px] border border-border bg-muted px-3 text-[13px] font-semibold text-foreground transition sm:px-4 sm:text-sm"
-          >
-            <FolderInput size={16} />
-            导入项目
-          </button>
-          {TEMPLATE_PROMPT_CHIPS.map(({ label, icon: SceneIcon }, index) => (
-            <button
-              key={label}
-              type="button"
-              onClick={() => onPromptChip(label)}
-              style={{ animationDelay: `calc(150ms + var(--motion-stagger) * ${index + 1})` }}
-              className="home-scenario-in inline-flex h-9 items-center gap-2 rounded-[12px] border border-border bg-transparent px-3 text-[13px] font-medium text-muted-foreground transition hover:border-[hsl(var(--swf-border-strong))] hover:text-foreground sm:pr-4 sm:text-sm"
+      {showHomeContent && (
+        <>
+          <div className="text-center">
+            {badge && (
+              <div className="mx-auto inline-flex items-center gap-2 rounded-full bg-muted px-3 py-1 text-[11px] font-semibold text-foreground sm:text-xs">
+                <span className="h-1.5 w-1.5 rounded-full bg-primary" />
+                {badge}
+              </div>
+            )}
+            <h1
+              data-serif-title
+              className={`home-greeting-in swf-serif text-[28px] font-normal leading-[1.15] text-foreground sm:text-[36px] ${badge ? "mt-4 sm:mt-5" : ""}`}
             >
-              <span className="grid h-6 w-6 place-items-center rounded-[8px] bg-muted text-foreground">
-                <SceneIcon size={14} />
-              </span>
-              {label}
-            </button>
-          ))}
-        </div>
+              {title}
+            </h1>
+            {description && (
+              <p className="mx-auto mt-3 max-w-[320px] text-sm leading-6 text-muted-foreground sm:mt-4 sm:max-w-none sm:text-base">
+                {description}
+              </p>
+            )}
+          </div>
 
-        {workspaceImportMode ? (
-          <WorkspaceImportDialog
-            initialMode={workspaceImportMode}
-            compact={isMobile}
-            onClose={() => setWorkspaceImportMode(null)}
-            onImported={async (project) => {
-              setWorkspaceImportMode(null)
-              await queryClient.invalidateQueries({ queryKey: queryKeys.agentBoard.projects })
-              navigate(`/p/${project.id}/chat/${project.initialization_session_id}`)
-            }}
-          />
-        ) : null}
+          <div className="mx-auto mt-6 max-w-[760px] rounded-[16px] text-left sm:mt-8 sm:rounded-[16px]">
+            <ChatInput
+              onSend={handleComposerSend}
+              onStop={stopFactorySend}
+              isStreaming={false}
+              mode="executing"
+              ensureSession={ensureFactoryUploadSession}
+              externalDraft={{ value: draftRequirement, setValue: onDraftRequirementChange }}
+              externalAttachments={{ value: composerAttachments, setValue: setComposerAttachments }}
+              maxWidthClassName="max-w-none"
+              className="bg-transparent! p-0!"
+              innerClassName="w-full"
+              inputLabel="描述你想要的软件"
+              placeholderText="输入 / 调用技能，输入 @ 引用文件…"
+              typewriterPlaceholder
+            />
+          </div>
 
-        <div className="factory-home-block factory-home-lead mt-40">
-          <div className="mb-4 flex items-end justify-between gap-4">
-            <div>
-              <h2 className="text-[19px] font-medium tracking-tight text-foreground">最近项目</h2>
-              <p className="mt-1 text-sm text-muted-foreground">继续上次的工作</p>
-            </div>
+          <div className="mx-auto mt-4 flex max-w-[760px] flex-wrap justify-center gap-2 sm:mt-5 sm:gap-2.5">
             <button
               type="button"
-              onClick={onOpenProjects}
-              className="text-sm font-medium text-foreground transition-colors duration-[120ms] ease-out hover:text-muted-foreground"
+              onClick={onImport}
+              style={{ animationDelay: "calc(150ms + var(--motion-stagger) * 0)" }}
+              className="home-scenario-in inline-flex h-9 items-center gap-2 rounded-[12px] border border-border bg-muted px-3 text-[13px] font-semibold text-foreground transition sm:px-4 sm:text-sm"
             >
-              查看全部
+              <FolderInput size={16} />
+              导入项目
             </button>
+            {TEMPLATE_PROMPT_CHIPS.map(({ label, icon: SceneIcon }, index) => (
+              <button
+                key={label}
+                type="button"
+                onClick={() => onPromptChip(label)}
+                style={{ animationDelay: `calc(150ms + var(--motion-stagger) * ${index + 1})` }}
+                className="home-scenario-in inline-flex h-9 items-center gap-2 rounded-[12px] border border-border bg-transparent px-3 text-[13px] font-medium text-muted-foreground transition hover:border-[hsl(var(--swf-border-strong))] hover:text-foreground sm:pr-4 sm:text-sm"
+              >
+                <span className="grid h-6 w-6 place-items-center rounded-[8px] bg-muted text-foreground">
+                  <SceneIcon size={14} />
+                </span>
+                {label}
+              </button>
+            ))}
           </div>
-          {projectsLoading ? (
-            <FactoryRecentProjectsLoading />
-          ) : recentProjects.length > 0 ? (
-            <div className="-mx-1 flex snap-x gap-3 overflow-x-auto px-1 pb-2">
-              {recentProjects.map((project) => {
-                const openTaskCount = countOpenTasks(taskSummaryByProjectId.get(project.id))
-                return (
-                  <button
-                    key={project.id}
-                    type="button"
-                    onClick={() => onOpenProject(project.id)}
-                    className="factory-recent-card group min-h-[132px] w-[292px] shrink-0 snap-start rounded-[12px] border border-border bg-card p-4 text-left transition hover:border-[hsl(var(--swf-border-strong))]"
-                  >
-                    <span className="flex items-start justify-between gap-3">
-                      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-[8px] bg-muted text-muted-foreground">
-                        <Folder size={18} />
-                      </span>
-                      <span className="text-xs text-muted-foreground">
-                        {formatRelativeTime(project.updated_at || project.created_at)}
-                      </span>
-                    </span>
-                    <span className="mt-3 block truncate text-sm font-medium text-foreground">{project.name}</span>
-                    <span className="mt-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                      <span>{openTaskCount > 0 ? `${openTaskCount} 项正在进行` : "最近更新"}</span>
-                      <ChevronRight size={14} className="transition-transform group-hover:translate-x-0.5" />
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
-          ) : (
-            <div className="rounded-[12px] border border-dashed border-border bg-card/60 px-4 py-8 text-center text-sm text-muted-foreground">
-              还没有项目，从上方描述你的需求开始创建
-            </div>
-          )}
-        </div>
+          <div className="factory-home-block factory-home-lead mt-40">
+            <section aria-label="最近项目">
+              <div className="mb-4 flex items-end justify-between gap-4">
+                <div>
+                  <h2 className="text-[19px] font-medium tracking-tight text-foreground">最近项目</h2>
+                  <p className="mt-1 text-sm text-muted-foreground">继续上次的工作</p>
+                </div>
+                <button type="button" onClick={onOpenProjects} className="text-sm font-medium text-foreground hover:text-muted-foreground">
+                  查看全部
+                </button>
+              </div>
+              {projectsLoading ? (
+                <FactoryRecentProjectsLoading />
+              ) : recentProjects.length > 0 ? (
+                renderProjectCards(recentProjects)
+              ) : (
+                <div className="rounded-[12px] border border-dashed border-border bg-card/60 px-4 py-8 text-center text-sm text-muted-foreground">
+                  还没有项目，从上方描述你的需求开始创建
+                </div>
+              )}
+            </section>
+          </div>
+        </>
+      )}
 
-        <div id="factory-templates-section" className="factory-home-block mt-12 scroll-mt-4">
+        <div id="factory-templates-section" className={showHomeContent ? "factory-home-block mt-12 scroll-mt-4" : "factory-home-block scroll-mt-16 sm:scroll-mt-10"}>
           <div className="mb-5 flex items-end justify-between gap-4">
             <div>
               <h2 className="text-[19px] font-medium tracking-tight text-foreground">从模板开始</h2>

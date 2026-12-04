@@ -122,33 +122,41 @@ type CopyDefinition struct {
 	Hideable bool   `json:"hideable"`
 }
 
+type HomeSettings struct {
+	Content        string   `json:"content"`
+	FeaturedSkills []string `json:"featured_skills,omitempty"`
+	Cases          []string `json:"cases,omitempty"`
+}
+
 type Manifest struct {
-	HTTP            []HTTPRule `json:"http,omitempty"`
-	Ignored         []string   `json:"ignored,omitempty"`
-	Icon            string     `json:"icon,omitempty"`
-	copyDefinitions map[string]CopyDefinition
-	Styles          *StyleSettings        `json:"styles,omitempty"`
-	Miniapps        []MiniappSetting      `json:"miniapps,omitempty"`
-	DefaultStyle    string                `json:"default_style,omitempty"`
-	Locks           *Locks                `json:"locks,omitempty"`
-	Strings         map[string]string     `json:"strings,omitempty"`
-	Kind            string                `json:"kind,omitempty"`
-	Summary         string                `json:"summary,omitempty"`
-	Preview         string                `json:"preview,omitempty"`
-	Appearance      *Appearance           `json:"appearance,omitempty"`
-	Name            string                `json:"name"`
-	Version         string                `json:"version"`
-	Title           string                `json:"title"`
-	Layout          []Operation           `json:"layout,omitempty"`
-	Components      []Component           `json:"components,omitempty"`
-	Regions         map[string][]string   `json:"regions,omitempty"`
-	Persona         string                `json:"persona,omitempty"`
-	Hooks           map[string][]HookRule `json:"hooks,omitempty"`
-	Permissions     []string              `json:"permissions,omitempty"`
-	Collections     []Collection          `json:"collections,omitempty"`
-	Triggers        []Trigger             `json:"triggers,omitempty"`
-	Limits          *Limits               `json:"limits,omitempty"`
-	Warnings        []string              `json:"-"`
+	SkillsMarketAndMine bool          `json:"skills_market_and_mine,omitempty"`
+	Home                *HomeSettings `json:"home,omitempty"`
+	HTTP                []HTTPRule    `json:"http,omitempty"`
+	Ignored             []string      `json:"ignored,omitempty"`
+	Icon                string        `json:"icon,omitempty"`
+	copyDefinitions     map[string]CopyDefinition
+	Styles              *StyleSettings        `json:"styles,omitempty"`
+	Miniapps            []MiniappSetting      `json:"miniapps,omitempty"`
+	DefaultStyle        string                `json:"default_style,omitempty"`
+	Locks               *Locks                `json:"locks,omitempty"`
+	Strings             map[string]string     `json:"strings,omitempty"`
+	Kind                string                `json:"kind,omitempty"`
+	Summary             string                `json:"summary,omitempty"`
+	Preview             string                `json:"preview,omitempty"`
+	Appearance          *Appearance           `json:"appearance,omitempty"`
+	Name                string                `json:"name"`
+	Version             string                `json:"version"`
+	Title               string                `json:"title"`
+	Layout              []Operation           `json:"layout,omitempty"`
+	Components          []Component           `json:"components,omitempty"`
+	Regions             map[string][]string   `json:"regions,omitempty"`
+	Persona             string                `json:"persona,omitempty"`
+	Hooks               map[string][]HookRule `json:"hooks,omitempty"`
+	Permissions         []string              `json:"permissions,omitempty"`
+	Collections         []Collection          `json:"collections,omitempty"`
+	Triggers            []Trigger             `json:"triggers,omitempty"`
+	Limits              *Limits               `json:"limits,omitempty"`
+	Warnings            []string              `json:"-"`
 }
 type Package struct {
 	storedName string
@@ -183,19 +191,21 @@ type Adjustment struct {
 	Region  string `json:"region"`
 }
 type Profile struct {
-	PermissionCatalog []Permission           `json:"permission_catalog,omitempty"`
-	Miniapps          []MiniappSummary       `json:"miniapps,omitempty"`
-	StyleLocked       bool                   `json:"style_locked,omitempty"`
-	Strings           map[string]string      `json:"strings,omitempty"`
-	Adjustments       []Adjustment           `json:"adjustments"`
-	Style             Style                  `json:"style"`
-	Appearance        Appearance             `json:"appearance"`
-	Version           string                 `json:"version"`
-	Regions           map[string][]Component `json:"regions"`
-	Hidden            []string               `json:"hidden"`
-	Packs             []Summary              `json:"packs"`
-	Agent             Agent                  `json:"agent"`
-	Warnings          []string               `json:"warnings"`
+	SkillsMarketAndMine bool                   `json:"skills_market_and_mine,omitempty"`
+	Home                *HomeSettings          `json:"home,omitempty"`
+	PermissionCatalog   []Permission           `json:"permission_catalog,omitempty"`
+	Miniapps            []MiniappSummary       `json:"miniapps,omitempty"`
+	StyleLocked         bool                   `json:"style_locked,omitempty"`
+	Strings             map[string]string      `json:"strings,omitempty"`
+	Adjustments         []Adjustment           `json:"adjustments"`
+	Style               Style                  `json:"style"`
+	Appearance          Appearance             `json:"appearance"`
+	Version             string                 `json:"version"`
+	Regions             map[string][]Component `json:"regions"`
+	Hidden              []string               `json:"hidden"`
+	Packs               []Summary              `json:"packs"`
+	Agent               Agent                  `json:"agent"`
+	Warnings            []string               `json:"warnings"`
 }
 
 func validName(name string) bool {
@@ -215,9 +225,15 @@ func decodeManifest(raw []byte, builtin bool) (Manifest, map[string]json.RawMess
 	wire := struct {
 		*Manifest
 		Copy json.RawMessage `json:"strings"`
+		Home json.RawMessage `json:"home"`
 	}{Manifest: &m}
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		return m, nil, fmt.Errorf("百变包清单格式错误: %w", err)
+	}
+	if m.Kind == "unit" && len(wire.Home) > 0 {
+		if err := json.Unmarshal(wire.Home, &m.Home); err != nil {
+			return m, nil, fmt.Errorf("首页设置格式错误: %w", err)
+		}
 	}
 	if len(wire.Copy) > 0 {
 		var err error
@@ -234,7 +250,7 @@ func decodeManifest(raw []byte, builtin bool) (Manifest, map[string]json.RawMess
 	_ = json.Unmarshal(raw, &fields)
 	for key := range fields {
 		switch key {
-		case "icon", "ignored", "styles", "miniapps", "default_style", "locks", "strings", "kind", "summary", "preview", "appearance", "landing", "brand", "name", "version", "title", "layout", "components", "regions", "persona", "hooks", "collections", "triggers", "limits", "permissions", "http":
+		case "home", "icon", "ignored", "styles", "miniapps", "skills_market_and_mine", "default_style", "locks", "strings", "kind", "summary", "preview", "appearance", "landing", "brand", "name", "version", "title", "layout", "components", "regions", "persona", "hooks", "collections", "triggers", "limits", "permissions", "http":
 		default:
 			m.Warnings = append(m.Warnings, "未知字段已忽略: "+key)
 		}
@@ -299,6 +315,25 @@ func Parse(raw []byte, files map[string]string, trust Trust) (Manifest, error) {
 	if trust == TrustPlatform && (m.Kind == "" || m.Name == "my-layout" || strings.HasPrefix(m.Name, "my-layout.")) {
 		return m, fmt.Errorf("单位层只能安装单位底版、皮肤或小程序")
 	}
+	if m.Home != nil {
+		switch m.Home.Content {
+		case "scenarios", "skills", "cases":
+		default:
+			return m, fmt.Errorf("首页展示内容无效")
+		}
+		for _, ids := range [][]string{m.Home.FeaturedSkills, m.Home.Cases} {
+			if len(ids) > 4 {
+				return m, fmt.Errorf("首页最多选择 4 项技能或案例")
+			}
+			seen := map[string]bool{}
+			for _, id := range ids {
+				if strings.TrimSpace(id) != id || id == "" || utf8.RuneCountInString(id) > 256 || seen[id] {
+					return m, fmt.Errorf("首页选择包含无效或重复的编号")
+				}
+				seen[id] = true
+			}
+		}
+	}
 	if err := m.validateHTTP(); err != nil {
 		return m, err
 	}
@@ -339,12 +374,13 @@ func Parse(raw []byte, files map[string]string, trust Trust) (Manifest, error) {
 	if len(m.Components) > 0 && personalLayout {
 		return m, fmt.Errorf("个人布局不能声明页面")
 	}
-	ids := map[string]bool{}
+	normalizeRetiredActionRegions(&m)
+	componentKinds := map[string]string{}
 	for _, c := range m.Components {
-		if c.ID == "" || ids[c.ID] {
+		if _, duplicate := componentKinds[c.ID]; c.ID == "" || duplicate {
 			return m, fmt.Errorf("组件名称为空或重复")
 		}
-		ids[c.ID] = true
+		componentKinds[c.ID] = c.Kind
 		legacyLink := m.Kind == "unit" && m.Name == UnitName && trust == TrustPlatform &&
 			c.Kind == "link" && isLegacyLinkID(c.ID) && c.ID != legacyLinkPrefix
 		if m.Name != "original" && (c.Reserved || (isLegacyLinkID(c.ID) && !legacyLink) ||
@@ -385,8 +421,17 @@ func Parse(raw []byte, files map[string]string, trust Trust) (Manifest, error) {
 		if (op.Op == "hide" || op.Op == "show") && op.Target == "" {
 			return m, fmt.Errorf("请指定要调整的组件")
 		}
-		if (op.Op == "add" || op.Op == "move") && (op.Region == "" || (op.Component == "" && op.Target == "")) {
-			return m, fmt.Errorf("请指定组件及区域")
+		if op.Op == "add" || op.Op == "move" {
+			id := op.Target
+			if id == "" {
+				id = op.Component
+			}
+			if op.Region == "" || id == "" {
+				return m, fmt.Errorf("请指定组件及区域")
+			}
+			if componentKinds[id] == "action" && !validActionRegion(op.Region) {
+				return m, errActionPlacement
+			}
 		}
 	}
 	count := 0
@@ -476,7 +521,7 @@ func ignoredManifestFields(kind string, fields map[string]json.RawMessage) []str
 	allowed := []string{"name", "kind", "version", "title", "layout"}
 	switch kind {
 	case "unit":
-		allowed = append(allowed, "components", "strings", "default_style", "locks", "styles", "miniapps")
+		allowed = append(allowed, "components", "strings", "default_style", "locks", "styles", "miniapps", "home", "skills_market_and_mine")
 	case "miniapp":
 		allowed = append(allowed, "components", "summary", "icon", "persona", "hooks", "collections", "triggers", "limits", "permissions", "http")
 	default:
@@ -713,6 +758,8 @@ func resolve(original Manifest, packages []Package) Profile {
 		m := pkg.Manifest
 		if pkg.Source == "unit" {
 			m = m.validatedCopy(original.copyDefinitions)
+			p.Home = m.Home
+			p.SkillsMarketAndMine = m.SkillsMarketAndMine
 		}
 		if pkg.Source == "builtin" || pkg.Source == "style" {
 			p.Style = Style{m.Name, m.Title}
@@ -864,6 +911,17 @@ func resolve(original Manifest, packages []Package) Profile {
 			if op.First {
 				at = 0
 			}
+			if region == "composer" && op.Op == "show" && !op.First && op.After == "" {
+				order := original.Regions[region]
+				if index := slices.Index(order, id); index >= 0 {
+					for _, next := range order[index+1:] {
+						if position := slices.IndexFunc(cs, func(c Component) bool { return c.ID == next }); position >= 0 {
+							at = position
+							break
+						}
+					}
+				}
+			}
 			if id == "nav.store" && op.Op == "show" && op.After == "" {
 				for i, v := range cs {
 					if slices.Contains([]string{"nav.skills", "nav.knowledge", "nav.apps"}, v.ID) {
@@ -891,6 +949,9 @@ func resolve(original Manifest, packages []Package) Profile {
 				}
 				if !ok {
 					p.Warnings = append(p.Warnings, m.Name+": 锁定的入口当前不存在 ("+id+")")
+					if strings.HasPrefix(id, "composer.") {
+						continue
+					}
 				}
 				unitHidden[id], hidden[id] = true, true
 				for r, cs := range p.Regions {

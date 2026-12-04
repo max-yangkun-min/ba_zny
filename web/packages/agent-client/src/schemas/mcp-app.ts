@@ -10,9 +10,21 @@ export interface McpAppData {
   toolResult: Record<string, unknown>
 }
 
+export interface McpAppToolInfo {
+  id?: string
+  tool: {
+    name: string
+    title?: string
+    description?: string
+    inputSchema?: Record<string, unknown>
+  }
+}
+
 export interface McpAppArchive extends McpAppData {
   html: string
   plugin: string
+  /** Optional MCP Tool definition metadata for SEP-1865 hostContext.toolInfo. */
+  toolInfo?: McpAppToolInfo
   /** Restore the last successful view before delivering a saved failure. */
   previousToolInput?: Record<string, unknown>
   previousToolResult?: Record<string, unknown>
@@ -28,6 +40,17 @@ export function isMcpAppData(value: unknown): value is McpAppData {
   )
 }
 
+
+export interface McpAppCallRequest {
+  request_id: string
+  name: string
+  arguments: Record<string, unknown>
+}
+
+export interface McpAppCallResponse {
+  response: Record<string, unknown>
+  replayed: boolean
+}
 
 /** Latest model-context state one MCP App saved for its own card. */
 export interface McpAppContextState {

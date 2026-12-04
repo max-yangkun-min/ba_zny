@@ -88,7 +88,9 @@ func (r *runState) prepareSpec() (bool, error) {
 	if err != nil {
 		return true, &PreclaimError{Err: err}
 	}
-	r.sessionLimit = e.sessionLimit(r.claim.Request.UserID)
+	if !r.sessionLimitResolved {
+		r.sessionLimit = e.sessionLimit(r.claim.Request.UserID)
+	}
 	r.resuming = r.claim.Request.Kind == "resume"
 	if r.recovering {
 		if source, ok := e.Server.(modelSource); ok {
@@ -156,6 +158,11 @@ func (r *runState) prepareSpec() (bool, error) {
 		r.spec.BgHostRoot, r.spec.BgContainerRoot = fresh.BgHostRoot, fresh.BgContainerRoot
 		r.spec.BgWrapperPath = fresh.BgWrapperPath
 		r.spec.SandboxServiceSpec = fresh.SandboxServiceSpec
+		// The file service binding travels with the spec for the same reason the
+		// sandbox binding does: a resumed run must keep the environment it
+		// started in, and dropping it would send a lite session looking for a
+		// container that was never created.
+		r.spec.FileServiceSpec = fresh.FileServiceSpec
 		if _, ok := e.Server.(modelSource); ok {
 			r.spec.Model, r.spec.Provider = fresh.Model, fresh.Provider
 		}
@@ -237,8 +244,11 @@ func (r *runState) admit(runCtx context.Context) error {
 	defer func() { observability.Stage("admit", time.Since(started)) }()
 	e := r.e
 	var err error
-	r.handle, err = e.Redis.StartClaim(runner.WithClaimSetup(r.ctx, runCtx, r.chatStartDigest()), e.Workspace, e.RunnerID, r.sessionLimit, r.claim, r.spec.Raw, func(prepareCtx context.Context, lockedEntries []sessions.Entry) error {
-		if err := sessions.ValidatePrepareVersion(e.Workspace, r.lookup.SessionID, r.prepared.HistoryVersion); err != nil {
+	r.handle, err = e.Redis.StartClaim(runner.WithClaimSetup(r.ctx, runCtx, r.chatStartDigest()), e.Workspace, e.RunnerID, r.sessionLimit, r.claim, r.spec.Raw, func(prepareCtx context.Context, lockedEntries []sessions.Entry, writer *sessions.Writer) error {
+		versionStarted := time.Now()
+		err := writer.ValidatePreparedHistory(e.Workspace, r.prepared.HistoryVersion)
+		observability.Stage("admission_validate_version", time.Since(versionStarted))
+		if err != nil {
 			return &PreclaimError{Err: err}
 		}
 		if !r.resuming {
@@ -282,12 +292,14 @@ func (r *runState) admit(runCtx context.Context) error {
 	if err != nil || r.handle == nil {
 		return err
 	}
+	historyStarted := time.Now()
+	defer func() { observability.Stage("admission_prepare_history", time.Since(historyStarted)) }()
 	r.started = true
 	// Keep the same mutable CWD used by NewTools, but release the preparation deadline.
 	r.ctx = context.WithValue(r.handle.Context(), cwdStateKey{}, CWDStateFromContext(r.ctx))
 	r.handle.PrepareInput = r.prepareInput
 	r.handle.InputContext = r.applicationContext
-	r.history, err = r.handle.History()
+	r.history, err = r.handle.MetadataHistory()
 	if err != nil {
 		return err
 	}
@@ -308,7 +320,7 @@ func (r *runState) admit(runCtx context.Context) error {
 				return transitionErr
 			}
 			if changed {
-				r.history, err = r.handle.History()
+				r.history, err = r.handle.MetadataHistory()
 				if err != nil {
 					return err
 				}

@@ -244,12 +244,18 @@ type Engine struct {
 // the lease is claimed. Callers keep the result for later renewals so that a
 // configuration change cannot revoke admission from a run that already started.
 func (e *Engine) sessionLimit(userID string) int {
-	if e.UserLimitFor != nil {
-		if limit := e.UserLimitFor(userID); limit > 0 {
-			return limit
-		}
+	limit, _ := e.resolveSessionLimit(userID)
+	return limit
+}
+
+func (e *Engine) resolveSessionLimit(userID string) (limit int, certain bool) {
+	if e.UserLimitFor == nil {
+		return e.UserLimit, true
 	}
-	return e.UserLimit
+	if limit := e.UserLimitFor(userID); limit > 0 {
+		return limit, true
+	}
+	return e.UserLimit, false
 }
 
 // PreclaimError leaves the Redis delivery pending without taking ownership.
@@ -307,7 +313,15 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	}
 	runCtx := r.ctx
 	if e.Redis.Client != nil && claim.ID != "" {
-		timeout, settled, err := e.Redis.BeginPreparation(runCtx, e.Workspace, r.claim)
+		probeLimit := 0
+		if r.claim.CanProbeUserLimit() {
+			limit, certain := e.resolveSessionLimit(r.claim.Request.UserID)
+			r.sessionLimit, r.sessionLimitResolved = limit, true
+			if certain {
+				probeLimit = limit
+			}
+		}
+		timeout, settled, err := e.Redis.BeginPreparationWithLimit(runCtx, e.Workspace, r.claim, probeLimit)
 		if errors.Is(err, runner.ErrPreparationBudget) || errors.Is(err, runner.ErrPreparationHistory) {
 			return &PermanentError{Err: err}
 		}

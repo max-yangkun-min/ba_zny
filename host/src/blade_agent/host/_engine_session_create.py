@@ -145,6 +145,7 @@ class EngineSessionCreateMixin:
         subagent_create_request_id: str | None = None,
         subagent_isolation: str | None = None,
         subagent_readonly: bool = False,
+        runtime_kind: str = "sandbox",
     ) -> str:
         legacy_solution_inputs = sum(
             value is not None for value in (solution_ref, solution_id, session_solution)
@@ -295,6 +296,7 @@ class EngineSessionCreateMixin:
                         subagent_create_request_id=subagent_create_request_id,
                         subagent_isolation=subagent_isolation,
                         subagent_readonly=subagent_readonly,
+                        runtime_kind=runtime_kind,
                     )
                 except IntegrityError as exc:
                     if session_id is not None or attempt == attempts - 1:
@@ -333,24 +335,7 @@ class EngineSessionCreateMixin:
             skill_manifest_dir = skill_root
             history = self._session_manager.history_store(session_id)
             if isinstance(solution_input, CreateFromSessionSnapshot):
-                copy_session_skill_snapshot(
-                    source_root=solution_input.skill_snapshot_root,
-                    target_root=skill_root,
-                )
-                if isinstance(
-                    solution_input.solution_identity.source_ref,
-                    BuiltinSolutionRef,
-                ):
-                    self.upgrade_builtin_solution_skill_snapshot(
-                        target_root=skill_root,
-                        solution=solution_input.solution,
-                        biz_role_id=resolved_biz_role_id,
-                    )
-                validate_session_solution_skills(
-                    target_root=skill_root,
-                    solution=solution_input.solution,
-                    biz_role_id=resolved_biz_role_id,
-                )
+                self._copy_session_solution_skills(skill_root, solution_input, resolved_biz_role_id)
             else:
                 write_session_skill_sources_manifest(skill_manifest_dir)
             if pre_init_hook is not None:
@@ -372,31 +357,8 @@ class EngineSessionCreateMixin:
                         )
                         if token_resolver is not None:
                             registry_token = token_resolver(user_id)
-                    materialize_solution_skills(
-                        target_root=skill_root,
-                        solution=solution,
-                        skill_registry=self._skill_registry,
-                        registry_token=registry_token,
-                        biz_role_id=resolved_biz_role_id,
-                    )
-                    write_session_skill_sources_manifest(
-                        skill_root,
-                        solution_managed_skills=list(
-                            session_solution_managed_skill_paths(
-                                solution,
-                                resolved_biz_role_id,
-                            )
-                        ),
-                        builtin_solution_generation=(
-                            builtin_solution_skill_generation(
-                                solution, resolved_biz_role_id
-                            )
-                            if solution_identity is not None
-                            and isinstance(
-                                solution_identity.source_ref, BuiltinSolutionRef
-                            )
-                            else None
-                        ),
+                    self._materialize_session_solution_skills(
+                        skill_root, solution, solution_identity, resolved_biz_role_id, registry_token,
                     )
                 if not defer_solution_init:
                     self._run_solution_init(
@@ -442,6 +404,36 @@ class EngineSessionCreateMixin:
         if callable(callback):
             callback(session_id, user_id)
         return session_id
+
+    def _copy_session_solution_skills(
+        self, skill_root: Path, source: CreateFromSessionSnapshot, biz_role_id: str | None,
+    ) -> None:
+        copy_session_skill_snapshot(source_root=source.skill_snapshot_root, target_root=skill_root)
+        if isinstance(source.solution_identity.source_ref, BuiltinSolutionRef):
+            self.upgrade_builtin_solution_skill_snapshot(
+                target_root=skill_root, solution=source.solution, biz_role_id=biz_role_id,
+            )
+        validate_session_solution_skills(
+            target_root=skill_root, solution=source.solution, biz_role_id=biz_role_id,
+        )
+
+    def _materialize_session_solution_skills(
+        self, skill_root: Path, solution: Solution, identity: SessionSolutionIdentity | None,
+        biz_role_id: str | None, registry_token: str | None,
+    ) -> None:
+        materialize_solution_skills(
+            target_root=skill_root, solution=solution, skill_registry=self._skill_registry,
+            registry_token=registry_token, biz_role_id=biz_role_id,
+        )
+        write_session_skill_sources_manifest(
+            skill_root,
+            solution_managed_skills=list(session_solution_managed_skill_paths(solution, biz_role_id)),
+            builtin_solution_generation=(
+                builtin_solution_skill_generation(solution, biz_role_id)
+                if identity is not None and isinstance(identity.source_ref, BuiltinSolutionRef)
+                else None
+            ),
+        )
 
     def _persist_session_solution(
         self,

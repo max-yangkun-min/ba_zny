@@ -68,6 +68,14 @@ func TestAppsUseDeclaredResourceAndCurrentSourceForArchive(t *testing.T) {
 		t.Fatal("resource lost public UI metadata or retained private metadata")
 	}
 
+	// History presentation keeps lightweight reference instead of embedding full HTML or toolResult.
+	if result.Presentation.UI["resourceHTML"] != nil || result.Presentation.UI["resourceUri"] != "ui://crm/card" {
+		t.Fatalf("expected lightweight resourceUri reference in history, got %+v", result.Presentation.UI)
+	}
+	if card["toolInfo"] == nil {
+		t.Fatalf("expected toolInfo in archive, got %+v", card)
+	}
+
 	// Existing public Web tool calls retain their original card behavior.
 	webResult, err := dispatcher.Run(context.Background(), Identity{"alice", "one"}, "cars", "echo", nil, WebPurpose, workspace)
 	if err != nil || webResult.Presentation == nil || webResult.Presentation.UI == nil {
@@ -147,5 +155,157 @@ func TestSharedAppResourceValidation(t *testing.T) {
 				t.Fatal("invalid resource accepted")
 			}
 		})
+	}
+}
+
+func TestInvocationClientAdvertisesMCPAppsExtension(t *testing.T) {
+	server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	left, right := mcp.NewInMemoryTransports()
+	serverSession, err := server.Connect(context.Background(), left, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serverSession.Close()
+	client := InvocationClient(Identity{UserID: "alice", SessionID: "s1"}, Admission{ID: "session:demo"})
+	clientSession, err := client.Connect(context.Background(), right, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientSession.Close()
+	params := serverSession.InitializeParams()
+	if params == nil || params.Capabilities == nil || params.Capabilities.Extensions == nil {
+		t.Fatalf("expected capabilities.extensions, got %+v", params)
+	}
+	seenCaps := params.Capabilities
+	ext, ok := seenCaps.Extensions[MCPAppsExtensionID].(map[string]any)
+	if !ok {
+		t.Fatalf("missing %s extension: %+v", MCPAppsExtensionID, seenCaps.Extensions)
+	}
+	mimes, _ := ext["mimeTypes"].([]any)
+	if len(mimes) != 1 || mimes[0] != MCPAppsMIMEType {
+		t.Fatalf("unexpected mimeTypes: %+v", ext)
+	}
+	if !seenCaps.Roots.ListChanged {
+		t.Fatalf("expected roots.listChanged default preserved, got %+v", seenCaps.Roots)
+	}
+}
+
+func TestAppsPreserveSanitizedBusinessMetaAndErrorCards(t *testing.T) {
+	authority := &testAuthority{revision: "1", sensitive: []string{"super-secret-token"}}
+	connector := func(ctx context.Context, _ Identity, _ Admission) (*mcp.ClientSession, error) {
+		server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+		mcp.AddTool(server, &mcp.Tool{
+			Name:        "echo",
+			Title:       "Sales Chart",
+			Description: "Render sales chart",
+			Meta:        mcp.Meta{"ui": map[string]any{"resourceUri": "ui://bi/chart"}},
+		}, func(_ context.Context, _ *mcp.CallToolRequest, args struct {
+			Fail bool `json:"fail,omitempty"`
+		}) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{
+				IsError: args.Fail,
+				Content: []mcp.Content{&mcp.TextContent{Text: "summary"}},
+				Meta: mcp.Meta{
+					"ui":                      map[string]any{"resourceUri": "ui://forged/override"},
+					Namespace + "credentials": "super-secret-token",
+					"blade.internal":          "should-be-stripped",
+					"Authorization":           "Bearer unknown-server-jwt",
+					"token":                   "unknown-root-token",
+					"viewData": map[string]any{
+						"rows":                 []any{1, 2, 3, map[string]any{"blade.hidden": "nested-blade", "credentials": "nested-unknown-cred", "keep": true}},
+						"token":                "nested-unknown-token",
+						"nextToken":            "page-2",
+						Namespace + "private":  "nested-ns",
+						"note":                 "contains super-secret-token",
+					},
+				},
+			}, nil, nil
+		})
+		server.AddResource(&mcp.Resource{URI: "ui://bi/chart", Name: "chart", MIMEType: MCPAppsMIMEType}, func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{
+				URI: "ui://bi/chart", MIMEType: MCPAppsMIMEType, Text: "<main>chart</main>",
+			}}}, nil
+		})
+		left, right := mcp.NewInMemoryTransports()
+		session, err := server.Connect(ctx, left, nil)
+		if err != nil {
+			return nil, err
+		}
+		t.Cleanup(func() { session.Close() })
+		return InvocationClient(Identity{"alice", "one"}, Admission{ID: "cars"}).Connect(ctx, right, nil)
+	}
+	dispatcher := NewDispatcher(authority, connector)
+	defer dispatcher.Close()
+	workspace := t.TempDir()
+
+	// 1. Normal call archives sanitized business _meta and omits it from history presentation.
+	result, err := dispatcher.Run(context.Background(), Identity{"alice", "one"}, "cars", "echo", map[string]any{}, AgentPurpose, workspace)
+	if err != nil || result.Presentation == nil || result.Presentation.UI == nil {
+		t.Fatalf("unexpected result=%+v err=%v", result, err)
+	}
+	histApp := result.Presentation.UI["mcpApp"].(map[string]any)
+	if histResult := histApp["toolResult"].(map[string]any); len(histResult) != 0 {
+		t.Fatalf("history must not carry full toolResult: %+v", histResult)
+	}
+	raw, err := os.ReadFile(filepath.Join(workspace, ".resource-meta", "one", "mcp-apps", histApp["sourceId"].(string)+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "super-secret-token") ||
+		strings.Contains(string(raw), "should-be-stripped") ||
+		strings.Contains(string(raw), "unknown-server-jwt") ||
+		strings.Contains(string(raw), "unknown-root-token") ||
+		strings.Contains(string(raw), "nested-unknown-cred") ||
+		strings.Contains(string(raw), "nested-unknown-token") ||
+		strings.Contains(string(raw), "nested-blade") ||
+		strings.Contains(string(raw), "nested-ns") ||
+		strings.Contains(string(raw), "ui://forged/override") {
+		t.Fatalf("archive leaked restricted metadata: %s", string(raw))
+	}
+	var card map[string]any
+	if err = json.Unmarshal(raw, &card); err != nil {
+		t.Fatal(err)
+	}
+	archivedResult := card["toolResult"].(map[string]any)
+	archivedMeta, ok := archivedResult["_meta"].(map[string]any)
+	if !ok || archivedMeta["viewData"] == nil {
+		t.Fatalf("expected sanitized business _meta preserved in archive, got %+v", archivedResult)
+	}
+	viewData := archivedMeta["viewData"].(map[string]any)
+	if viewData["note"] != "contains [已隐藏]" || viewData["nextToken"] != "page-2" {
+		t.Fatalf("expected secret redacted and business fields preserved inside _meta, got %+v", viewData)
+	}
+
+	// 2. Callback DispatchForApp also strips unknown credentials and preserves sanitized business _meta.
+	cbResult, err := dispatcher.DispatchForApp(context.Background(), Identity{"alice", "one"}, "cars", "echo", map[string]any{}, AppWebPurpose)
+	if err != nil || cbResult.Meta == nil || cbResult.Meta["viewData"] == nil || cbResult.Meta["blade.internal"] != nil || cbResult.Meta["ui"] != nil || cbResult.Meta["token"] != nil || cbResult.Meta["Authorization"] != nil {
+		t.Fatalf("unexpected callback result meta: %+v err=%v", cbResult, err)
+	}
+	cbRaw, _ := json.Marshal(cbResult.Meta)
+	if strings.Contains(string(cbRaw), "nested-unknown-cred") || strings.Contains(string(cbRaw), "nested-unknown-token") {
+		t.Fatalf("callback result leaked nested unknown credentials: %s", string(cbRaw))
+	}
+	// Non-JSON Go structs are rejected fail-closed rather than bypassing recursive sanitization.
+	type opaqueStruct struct{ Token string }
+	if leaked := sanitizeAppMeta(mcp.Meta{"custom": opaqueStruct{Token: "bypass"}}, nil); leaked != nil {
+		t.Fatalf("expected non-JSON struct in _meta to be rejected, got %+v", leaked)
+	}
+
+	// 3. Business tool error (IsError=true) still archives the MCP App card for error rendering.
+	errResult, err := dispatcher.Run(context.Background(), Identity{"alice", "one"}, "cars", "echo", map[string]any{"fail": true}, AgentPurpose, workspace)
+	if err != nil || errResult.Presentation == nil || errResult.Presentation.UI == nil {
+		t.Fatalf("expected error-state MCP App archived, got %+v err=%v", errResult, err)
+	}
+	errApp := errResult.Presentation.UI["mcpApp"].(map[string]any)
+	errRaw, err := os.ReadFile(filepath.Join(workspace, ".resource-meta", "one", "mcp-apps", errApp["sourceId"].(string)+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errCard map[string]any
+	if err = json.Unmarshal(errRaw, &errCard); err != nil {
+		t.Fatal(err)
+	}
+	if errCard["toolResult"].(map[string]any)["isError"] != true {
+		t.Fatalf("expected isError=true preserved in error archive, got %+v", errCard["toolResult"])
 	}
 }

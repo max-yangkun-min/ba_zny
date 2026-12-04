@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { QueryClient } from "@tanstack/react-query"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { SessionInfo } from "../schemas/session"
 import * as sessionsApi from "../api/sessions"
 
@@ -24,6 +24,7 @@ vi.hoisted(() => {
 
 import { registerCreatedSession } from "./session-actions"
 import {
+  deleteSessionEverywhere,
   fetchSessionDetail,
   fetchSessionDetailForHub,
   patchSessionCaches,
@@ -51,6 +52,100 @@ let queryClient: QueryClient
 beforeEach(() => {
   queryClient = new QueryClient()
   ;(globalThis as { __agentQueryClient?: QueryClient }).__agentQueryClient = queryClient
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => { resolve = done })
+  return { promise, resolve }
+}
+
+describe("会话请求与实时事件的合并", () => {
+  const oldDetail = session({
+    intent: "旧标题",
+    pinned_at: "2026-08-18T00:00:00Z",
+    model: "旧模型",
+    workspace_path: "/workspace",
+  })
+  const oldPage = { items: [oldDetail], total: 1, limit: 30, offset: 0 }
+  const detailKey = ["sessions", oldDetail.id, "detail"]
+
+  it("慢详情与分页响应保留被 21 次状态更新隔开的标题和显式清空字段", async () => {
+    const response = deferred<SessionInfo>()
+    const page = deferred<typeof oldPage>()
+    vi.spyOn(sessionsApi, "getSession").mockReturnValue(response.promise)
+    upsertSessionDetail(oldDetail)
+    const detailRequest = fetchSessionDetail(oldDetail.id)
+    const listRequest = reconcileSidebarSessionPage(page.promise)
+
+    patchSessionCaches(oldDetail.id, { intent: "新标题", pinned_at: null, model: undefined })
+    for (let i = 0; i < 21; i += 1) {
+      patchSessionCaches(oldDetail.id, { status: i % 2 === 0 ? "running" : "waiting_for_input" })
+    }
+    const updatedAt = queryClient.getQueryData<SessionInfo>(detailKey)?.updated_at
+    expect(updatedAt).not.toBe(oldDetail.updated_at)
+    response.resolve(oldDetail)
+    page.resolve(oldPage)
+
+    for (const result of [await detailRequest, (await listRequest).items[0]]) {
+      expect(result).toMatchObject({
+        intent: "新标题",
+        status: "running",
+        pinned_at: null,
+        workspace_path: "/workspace",
+        updated_at: updatedAt,
+      })
+      expect(result).toHaveProperty("model", undefined)
+    }
+    expect(await fetchSessionDetailForHub(oldDetail.id, { fresh: false })).toMatchObject({ intent: "新标题" })
+  })
+
+  it("账号切换后拒绝旧详情和列表响应，同 ID 的新请求只应用新账号的事件", async () => {
+    const previousClient = queryClient
+    const response = deferred<SessionInfo>()
+    const page = deferred<typeof oldPage>()
+    vi.spyOn(sessionsApi, "getSession").mockReturnValue(response.promise)
+    const detailRequest = fetchSessionDetail(oldDetail.id)
+    const listRequest = reconcileSidebarSessionPage(page.promise)
+    patchSessionCaches(oldDetail.id, { intent: "上一账号的标题" })
+
+    queryClient = new QueryClient()
+    ;(globalThis as { __agentQueryClient?: QueryClient }).__agentQueryClient = queryClient
+    const nextRequest = reconcileSidebarSessionPage(page.promise)
+    patchSessionCaches(oldDetail.id, { status: "running" })
+    response.resolve(oldDetail)
+    page.resolve(oldPage)
+
+    await expect(detailRequest).rejects.toMatchObject({ name: "AbortError" })
+    await expect(listRequest).rejects.toMatchObject({ name: "AbortError" })
+    expect(await nextRequest).toMatchObject({ items: [{ intent: oldDetail.intent, status: "running" }] })
+    expect(previousClient.getQueryData(detailKey)).toBeUndefined()
+    expect(queryClient.getQueryData(detailKey)).toBeUndefined()
+  })
+
+  it("删除后拦截旧 Hub 详情和分页中的已删行，保留分页元数据和其他行", async () => {
+    const response = deferred<SessionInfo>()
+    const page = deferred<typeof oldPage>()
+    const other = session({ id: "other" })
+    const stalePage = { ...oldPage, items: [oldDetail, other], total: 2 }
+    vi.spyOn(sessionsApi, "getSession").mockReturnValue(response.promise)
+    vi.spyOn(sessionsApi, "deleteSession").mockResolvedValue({ deleted: true })
+    upsertSessionDetail(oldDetail)
+    const detailRequest = fetchSessionDetailForHub(oldDetail.id, { fresh: true })
+    const listRequest = reconcileSidebarSessionPage(page.promise)
+    patchSessionCaches(oldDetail.id, { intent: "删除前的标题" })
+    await deleteSessionEverywhere(oldDetail.id)
+    response.resolve(oldDetail)
+    page.resolve(stalePage)
+
+    await expect(detailRequest).rejects.toMatchObject({ name: "AbortError" })
+    expect(await listRequest).toEqual({ ...stalePage, items: [other] })
+    expect(queryClient.getQueryData(detailKey)).toBeUndefined()
+  })
 })
 
 describe("按事件就地改写会话列表缓存", () => {

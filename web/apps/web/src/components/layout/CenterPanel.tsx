@@ -1,3 +1,4 @@
+import { useChatGroupsEnabled } from "@/agent/hooks/use-chat-groups-enabled"
 import { isReadOnlySession } from "@blade-hq/agent-client/internal"
 import { isSkillEditorSession } from "@/agent/components/session/session-utils"
 import {
@@ -61,8 +62,9 @@ export function CenterPanel({
   )
   const isStreaming = useSessionState(activeSessionId, (s) => s.isStreaming)
   const [, navigate] = useLocation()
+  const groupsEnabled = useChatGroupsEnabled()
   const canRewind =
-    !onDoubleEscape && !isSkillEditorSession(activeSession) && !isReadOnlySession(null, activeSession)
+    groupsEnabled && !onDoubleEscape && !isSkillEditorSession(activeSession) && !isReadOnlySession(null, activeSession)
 
   if (!activeSessionId) {
     return (

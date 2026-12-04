@@ -25,6 +25,21 @@ export interface InstalledRegistrySkill {
   has_tools?: boolean
 }
 
+export type StoreSort = "mix" | "installs" | "calls" | "newest"
+
+export interface StoreSkill extends InstalledRegistrySkill {
+  is_owner?: boolean
+  category?: string | null
+  call_count?: number
+  recent_call_count?: number
+  install_count?: number
+  forked_from?: { id: string; display_name: string } | null
+}
+
+export interface StoreSkillDetail extends StoreSkill {
+  showcase?: { tries: string[] } | null
+}
+
 export class SkillsResource {
   constructor(private client: BladeClient) {}
 
@@ -38,8 +53,15 @@ export class SkillsResource {
 
   listStoreSkills(
     init?: RequestInit,
-  ): Promise<{ skills: InstalledRegistrySkill[]; total: number; ok: boolean }> {
-    return this.client.jsonFromInit("/api/skill-store/catalog", init)
+    sort?: StoreSort,
+  ): Promise<{ skills: StoreSkill[]; total: number; ok: boolean }> {
+    const query = sort ? `?sort=${sort}` : ""
+    return this.client.jsonFromInit(`/api/skill-store/catalog${query}`, init)
+  }
+
+  previewStoreSkill(skillId: string, init?: RequestInit): Promise<StoreSkillDetail> {
+    const path = skillId.split("/").map(encodeURIComponent).join("/")
+    return this.client.jsonFromInit(`/api/skill-store/preview/${path}`, init)
   }
 
   installStoreSkill(skillId: string, init?: RequestInit): Promise<{ ok: boolean }> {

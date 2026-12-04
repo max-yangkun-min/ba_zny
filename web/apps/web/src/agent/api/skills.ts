@@ -12,6 +12,8 @@ export const listInstalledRegistrySkills = (...args: Parameters<SkillsResource["
   r().listInstalledRegistrySkills(...args)
 export const listStoreSkills = (...args: Parameters<SkillsResource["listStoreSkills"]>) =>
   r().listStoreSkills(...args)
+export const previewStoreSkill = (...args: Parameters<SkillsResource["previewStoreSkill"]>) =>
+  r().previewStoreSkill(...args)
 export const installStoreSkill = (...args: Parameters<SkillsResource["installStoreSkill"]>) =>
   r().installStoreSkill(...args)
 export const listSessionPlugins = (...args: Parameters<SkillsResource["listSessionPlugins"]>) => r().listSessionPlugins(...args)

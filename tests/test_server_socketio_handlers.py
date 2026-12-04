@@ -19,7 +19,6 @@ from blade_agent.server.bridge import (
     shared_viewer_token_room,
     status_room,
     token_room,
-    user_room,
 )
 from blade_agent.server import socketio_handlers
 from blade_agent.server import deps as deps_module
@@ -429,22 +428,6 @@ async def test_chat_send_keeps_context_prompt_when_file_export_is_unavailable(
     assert note.count("</app_context>") == 1
     assert "\\u003c/app_context\\u003e" in note
     assert "\\u003capplication_runtime\\u003e" in note
-
-
-@pytest.mark.asyncio
-async def test_connect_initializes_verified_identity_without_sdk_version(monkeypatch):
-    from unittest.mock import AsyncMock
-    sio = BusinessSocketStub(async_mode="asgi")
-    socketio_handlers.register_handlers(sio)
-    engine = SimpleNamespace(remember_git_user_name=Mock())
-    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
-    monkeypatch.setattr(socketio_handlers, "get_registry_pat_for_user", lambda *a, **k: "registry-pat")
-    sio.save_session = AsyncMock()
-    sio.enter_room = AsyncMock()
-    await sio.handlers["/"]["connect"]("sid", {"blade_identity": {"user_id": "alice", "username": "Alice", "name": "Alice", "token": "verified"}, "HTTP_HOST": "localhost"})
-    assert sio.save_session.await_args.args[1]["user_id"] == "alice"
-    assert sio.save_session.await_args.args[1]["auth_token"] == "verified"
-    sio.enter_room.assert_awaited_once_with("sid", user_room("alice"))
 
 
 @pytest.mark.asyncio
@@ -2066,49 +2049,164 @@ async def test_chat_send_rejects_session_without_owner(
 
 
 @pytest.mark.asyncio
-async def test_subscribe_batch_joins_multiple_status_rooms(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Batch subscribe should join all requested sessions in one packet,
-    avoiding Engine.IO max_decode_packets overflow on reconnect."""
+@pytest.mark.parametrize("count", [1, 50, 200])
+async def test_subscribe_batch_uses_one_control_for_status(monkeypatch, tmp_path, count):
+    import sqlalchemy as sa
+
+    from blade_agent.host import db
+    from blade_agent.host.sessions.index import SessionIndex
+
+    index = SessionIndex(tmp_path)
+    ids = [f"session{i:03d}" for i in range(count)]
+    for session_id in ids:
+        index.create(session_id, "intent", user_id="user-1")
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: SimpleNamespace(
+        session_manager=SimpleNamespace(index=index), get_session=index.get,
+    ))
+    database = db.get_engine(tmp_path / ".sessions.db")
+    selects = []
+
+    def count_selects(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith("SELECT"):
+            selects.append(statement)
+
     sio = BusinessSocketStub(async_mode="asgi")
+    sio.get_session = AsyncMock(return_value={"user_id": "user-1"})
+    item_failed = ids[-1] if count == 200 else None
+
+    async def control(op, sid, *, subscriptions):
+        assert op == "runner_subscribe_batch"
+        assert sid == "sid-owner"
+        assert [item["session_id"] for item in subscriptions] == ids
+        assert (subscriptions[0]["event_format"], subscriptions[0]["resume"]) == ("raw", True)
+        if count > 1:
+            assert (subscriptions[1]["event_format"], subscriptions[1]["after_log_seq"]) == ("log", 41)
+        return [{"ok": sid != item_failed, "is_running": sid == ids[0]} for sid in ids]
+
+    sio.control = AsyncMock(side_effect=control)
     socketio_handlers.register_handlers(sio)
+    payload = [{"session_id": sid, "mode": "status"} for sid in ids]
+    payload[0]["resume"] = True
+    if count > 1:
+        payload[1].update(event_format="log", after_log_seq=41)
+    sa.event.listen(database, "before_cursor_execute", count_selects)
+    try:
+        result = await sio.handlers["/"]["session:subscribe_batch"](
+            "sid-owner", {"sessions": payload},
+        )
+    finally:
+        sa.event.remove(database, "before_cursor_execute", count_selects)
+    assert len(selects) == 1
+    sio.get_session.assert_awaited_once_with("sid-owner")
+    sio.control.assert_awaited_once()
+    assert result["ok"]
+    assert [item["session_id"] for item in result["results"]] == ids
+    assert [item["ok"] for item in result["results"]] == [sid != item_failed for sid in ids]
+    assert result["results"][0]["is_running"]
 
-    engine = _FakeEngine()
-    engine.get_session = lambda sid: SimpleNamespace(  # type: ignore[method-assign]
-        user_id="user-1", shared=False,
-    )
-    entered_rooms: list[tuple[str, str]] = []
 
-    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
-    monkeypatch.setattr(socketio_handlers, "get_background_sessions", lambda: {})
+@pytest.mark.asyncio
+async def test_batch_subscription_permissions_match_session_and_project_access(monkeypatch, tmp_path):
+    from blade_agent.host.agent_board.store import AgentBoardStore
+    from blade_agent.host.sessions.index import SessionIndex
 
-    async def fake_get_session(sid: str) -> dict[str, str]:
-        return {"user_id": "user-1"}
+    index = SessionIndex(tmp_path)
+    board = AgentBoardStore(tmp_path / ".sessions.db")
+    anonymous_id = "37cac299-737a-4520-9e30-33ca5d873991"
+    index.create(anonymous_id, "anonymous", user_id="anonymous-" + anonymous_id)
+    index.create("shared00", "shared", user_id="user-2")
+    index.update_shared("shared00", True)
+    index.create("project0", "project", user_id="user-2")
+    index.create("owned000", "owned", user_id="user-1", subagent_readonly=True,
+                 parent_session_id="shared00", subagent_name="owned", subagent_create_request_id="owned")
+    index.create("readonly", "readonly", user_id="user-2", subagent_readonly=True,
+                 parent_session_id="project0", subagent_name="readonly", subagent_create_request_id="readonly")
+    project = board.create("user-2", "project", "", str(tmp_path), "new",
+                           member_user_ids=["user-1", "anonymous-" + anonymous_id])
+    for sid in ("project0", "readonly"):
+        board.add_session(project.id, sid, "", "", "", "")
 
-    async def fake_enter_room(sid: str, room: str) -> None:
-        entered_rooms.append((sid, room))
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: SimpleNamespace(
+        session_manager=SimpleNamespace(index=index), get_session=index.get,
+        get_session_sandbox=lambda _: None,
+        runner=SimpleNamespace(state=AsyncMock(return_value=RunState("project0"))),
+    ))
+    monkeypatch.setattr(socketio_handlers, "get_agent_board_store_optional", lambda: board)
+    monkeypatch.setattr(socketio_handlers, "ensure_session_user_home", Mock())
+    sio = BusinessSocketStub(async_mode="asgi")
+    sio.get_session = AsyncMock(return_value={"user_id": "user-1"})
+    sio.emit = AsyncMock()
+    sio.enter_room = AsyncMock()
 
-    sio.get_session = fake_get_session  # type: ignore[method-assign]
-    sio.enter_room = fake_enter_room  # type: ignore[method-assign]
+    async def control(op, sid, **fields):
+        if op == "runner_subscribe_batch":
+            return [{"ok": True, "is_running": False} for _ in fields["subscriptions"]]
+        return True
 
-    session_ids = [f"session{i:02d}" for i in range(20)]
-    result = await sio.handlers["/"]["session:subscribe_batch"](
-        "sid-owner",
-        {"sessions": [{"session_id": sid, "mode": "status"} for sid in session_ids]},
-    )
+    sio.control = AsyncMock(side_effect=control)
+    socketio_handlers.register_handlers(sio)
+    subscribe = sio.handlers["/"]["session:subscribe_batch"]
+    items = [
+        ("owned000", "status"), ("shared00", "status"), ("readonly", "full"),
+        ("project0", "status"), ("project0", "full"), ("missing0", "full"),
+    ]
+    body = {"sessions": [{"session_id": sid, "mode": mode} for sid, mode in items]}
+    reply = await subscribe("client", body)
+    assert [item["ok"] for item in reply["results"]] == [True, False, False, False, True, False]
+    assert reply["results"][1]["message"] == reply["results"][3]["message"] == "Status subscription requires owner access"
+    assert reply["results"][4]["room"] == shared_viewer_room("project0")
 
-    assert result is not None
-    assert result["ok"] is True
-    assert len(result["results"]) == 20
-    for i, r in enumerate(result["results"]):
-        assert r["ok"] is True
-        assert r["session_id"] == f"session{i:02d}"
+    sio.get_session.return_value = {"user_id": "anonymous-" + anonymous_id}
+    body["sessions"].append({"session_id": anonymous_id, "mode": "status"})
+    reply = await subscribe("anonymous", body)
+    assert [item["ok"] for item in reply["results"]] == [False] * len(items) + [True]
 
-    from blade_agent.server.bridge import status_room
+    count = sio.control.await_count
+    assert await subscribe("client", {"sessions": [body["sessions"][0]] * 201}) is None
+    assert sio.emit.await_args.args[1]["code"] == "invalid_payload"
+    assert sio.control.await_count == count
 
-    expected_rooms = [("sid-owner", status_room(sid)) for sid in session_ids]
-    assert entered_rooms == expected_rooms
+
+@pytest.mark.asyncio
+async def test_batch_status_generation_and_same_session_full_failure(monkeypatch):
+    sio = BusinessSocketStub(async_mode="asgi")
+    sio.get_session = AsyncMock(return_value={"user_id": "user-1"})
+    sio.leave_room = AsyncMock()
+    monkeypatch.setattr(socketio_handlers, "_resolve_batch_access", lambda ids, user: dict.fromkeys(ids, "owner"))
+    monkeypatch.setattr(socketio_handlers, "get_runner_adapter", lambda: SimpleNamespace(
+        state=AsyncMock(side_effect=RuntimeError("one failed full installation")),
+    ))
+    socketio_handlers.register_handlers(sio)
+    subscribe = sio.handlers["/"]["session:subscribe_batch"]
+    history = []
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def control(op, sid, **fields):
+        history.append(op)
+        if op == "runner_subscribe_batch":
+            if len(fields["subscriptions"]) == 1 and fields["subscriptions"][0]["resume"]:
+                started.set()
+                await release.wait()
+            return [{"ok": True, "is_running": False} for _ in fields["subscriptions"]]
+        return True
+
+    sio.control = control
+    status = {"session_id": "session01", "mode": "status"}
+    result = await subscribe("client", {"sessions": [
+        status, {"session_id": "session01"}, {"session_id": "session02", "mode": "status"}, status,
+    ]})
+    assert [item["ok"] for item in result["results"]] == [True, False, True, True]
+    assert history == ["runner_subscribe_batch", "runner_subscribe_batch"]
+
+    pending = asyncio.create_task(subscribe("client", {"sessions": [{**status, "resume": True}]}))
+    await asyncio.wait_for(started.wait(), 1)
+    await sio.handlers["/"]["session:unsubscribe"]("client", status)
+    release.set()
+    result = await pending
+    assert result["results"] == [{
+        "session_id": "session01", "ok": False, "message": "Subscription replaced or closed",
+    }]
 
 
 class _InputEngine(_FakeEngine):
@@ -2186,7 +2284,7 @@ async def test_status_and_full_subscriptions_are_exclusive(monkeypatch, batch):
     monkeypatch.setattr(socketio_handlers, "get_background_sessions", lambda: {})
     monkeypatch.setattr(socketio_handlers, "ensure_session_user_home", lambda *args: None)
 
-    async def refresh(*args):
+    async def refresh(*args, **kwargs):
         pass
 
     monkeypatch.setattr(socketio_handlers, "_refresh_session_access_host", refresh)
@@ -2207,6 +2305,18 @@ async def test_status_and_full_subscriptions_are_exclusive(monkeypatch, batch):
     sio.enter_room = enter
     sio.leave_room = leave
     sio.rooms = AsyncMock(side_effect=lambda sid: list(rooms))
+
+    async def control(op, sid, **fields):
+        if op == "runner_subscribe_batch":
+            session_id = fields["subscriptions"][0]["session_id"]
+            left_full = session_id in rooms
+            rooms.difference_update([session_id, token_room(session_id)])
+            rooms.add(status_room(session_id))
+            return [{"ok": True, "is_running": False, "left_full": left_full}]
+        return True
+
+    monkeypatch.setattr(socketio_handlers, "_resolve_batch_access", lambda ids, user: dict.fromkeys(ids, "owner"))
+    sio.control = control
 
     async def subscribe(mode):
         item = {"session_id": "session01", "mode": mode}

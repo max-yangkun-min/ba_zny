@@ -1,0 +1,25 @@
+{
+  "key": "meeting",
+  "category": "record",
+  "name": "会议纪要卡",
+  "description": "按时间整理会议里定下的事和待办",
+  "trigger": "一场会议或讨论结束后要留一份按时间或议题整理的纪要时使用",
+  "layout": "timeline",
+  "fields": [],
+  "actions": [],
+  "sample": {
+    "entries": [
+      {
+        "time": "09:00",
+        "category": "分类",
+        "text": "这里写一条记录"
+      },
+      {
+        "time": "10:30",
+        "category": "分类",
+        "text": "再来一条",
+        "badge": "warn"
+      }
+    ]
+  }
+}

@@ -22,13 +22,14 @@ import (
 )
 
 type Client struct {
-	baseURL   string
-	pluginURL string
-	key       []byte
-	http      *http.Client
-	pool      *workerPool
-	limits    *sessionLimits
-	prefixes  *prefixCache
+	baseURL    string
+	gatewayURL string
+	pluginURL  string
+	key        []byte
+	http       *http.Client
+	pool       *workerPool
+	limits     *sessionLimits
+	prefixes   *prefixCache
 }
 
 type StatusError struct {
@@ -80,6 +81,7 @@ type Lookup struct {
 	SubagentRequestID     string `json:"-"`
 	IncludeSubagentRoster bool   `json:"-"`
 	// inherited from the owning run; never supplied by the model
+	RootMemoryInGo  bool                         `json:"root_memory_in_go,omitempty"`
 	Section         string                       `json:"section,omitempty"`
 	EffectiveMode   string                       `json:"effective_mode,omitempty"`
 	Resume          bool                         `json:"resume,omitempty"`
@@ -125,25 +127,31 @@ func (c *Client) CanCompactIdle(ctx context.Context, lookup Lookup, runID, consu
 }
 
 type RunSpec struct {
-	Subagent               bool                `json:"subagent,omitempty"`
-	CompactionPreference   string              `json:"compaction_preference,omitempty"`
-	DisableTools           []string            `json:"disable_tools,omitempty"`
-	SandboxServiceSpec     *SandboxServiceSpec `json:"sandbox_service_spec,omitempty"`
-	FileCheckpointsEnabled bool                `json:"file_checkpoints_enabled"`
-	ClientRequestID        string              `json:"client_request_id"`
-	StartReason            string              `json:"start_reason"`
-	InputKind              string              `json:"input_kind,omitempty"`
-	ReceivedAt             string              `json:"received_at,omitempty"`
-	TimeZone               string              `json:"time_zone,omitempty"`
-	SessionID              string              `json:"session_id"`
-	UserID                 string              `json:"user_id"`
-	Message                json.RawMessage     `json:"message"`
-	Model                  string              `json:"model"`
-	Provider               Provider            `json:"provider"`
-	SystemPrompt           string              `json:"system_prompt"`
-	Tools                  []json.RawMessage   `json:"tools"`
-	ToolNames              map[string]string   `json:"tool_names"`
-	ToolIntentOnly         map[string]bool     `json:"tool_intent_only,omitempty"`
+	Subagent             bool                `json:"subagent,omitempty"`
+	CompactionPreference string              `json:"compaction_preference,omitempty"`
+	DisableTools         []string            `json:"disable_tools,omitempty"`
+	SandboxServiceSpec   *SandboxServiceSpec `json:"sandbox_service_spec,omitempty"`
+	// FileServiceSpec selects the lite runtime: files from the file service,
+	// no container, no command execution. Exactly one of it and
+	// SandboxServiceSpec is set; both absent is a programming error, not a
+	// default, because silently picking one would run the session in the wrong
+	// environment.
+	FileServiceSpec        *FileServiceSpec  `json:"file_service_spec,omitempty"`
+	FileCheckpointsEnabled bool              `json:"file_checkpoints_enabled"`
+	ClientRequestID        string            `json:"client_request_id"`
+	StartReason            string            `json:"start_reason"`
+	InputKind              string            `json:"input_kind,omitempty"`
+	ReceivedAt             string            `json:"received_at,omitempty"`
+	TimeZone               string            `json:"time_zone,omitempty"`
+	SessionID              string            `json:"session_id"`
+	UserID                 string            `json:"user_id"`
+	Message                json.RawMessage   `json:"message"`
+	Model                  string            `json:"model"`
+	Provider               Provider          `json:"provider"`
+	SystemPrompt           string            `json:"system_prompt"`
+	Tools                  []json.RawMessage `json:"tools"`
+	ToolNames              map[string]string `json:"tool_names"`
+	ToolIntentOnly         map[string]bool   `json:"tool_intent_only,omitempty"`
 
 	CWD         string `json:"cwd"`
 	RuntimeHome string `json:"runtime_home"`
@@ -181,6 +189,16 @@ type SandboxServiceSpec struct {
 	ImageTag        string `json:"image_tag,omitempty"`
 	SandboxType     string `json:"sandbox_type,omitempty"`
 	TemporaryTaskID string `json:"temporary_task_id,omitempty"`
+}
+
+// FileServiceSpec names the file service backing a lite session. It carries the
+// user whose root the files belong to and the logical root the tools work in;
+// the service address and credential come from the runner's own environment so
+// an address never travels through a session record.
+type FileServiceSpec struct {
+	UserID string `json:"user_id"`
+	// Root is the logical root handed to the file service, normally "/".
+	Root string `json:"root,omitempty"`
 }
 
 type ChildSpec struct {
@@ -470,6 +488,7 @@ func (c *Client) prepareRun(ctx context.Context, lookup Lookup) (PreparedRun, er
 		}
 	}
 	var response struct {
+		MemoryRecallInput        *memoryRecallInput        `json:"memory_recall_input"`
 		SkillRecommendationInput *SkillRecommendationInput `json:"skill_recommendation_input"`
 		HistoryVersion           string                    `json:"history_version"`
 		Spec                     json.RawMessage           `json:"spec"`
@@ -483,6 +502,7 @@ func (c *Client) prepareRun(ctx context.Context, lookup Lookup) (PreparedRun, er
 	}
 	prepareCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
+	lookup.RootMemoryInGo = c.gatewayURL != ""
 	err := c.post(prepareCtx, "/internal/runner/prepare", lookup, &response)
 	if err != nil {
 		return value, err
@@ -520,7 +540,7 @@ func (c *Client) prepareRun(ctx context.Context, lookup Lookup) (PreparedRun, er
 			lookup.Input, err = json.Marshal(input)
 		}
 		if err == nil && value.Spec.StartReason != "manual-compaction" {
-			value.Atoms, err = c.completeAtoms(ctx, lookup, response.Atoms, response.ContextsFrozen, value.Spec.DisableTools, response.Capabilities, response.SkillRecommendationInput)
+			value.Atoms, err = c.completeAtoms(ctx, lookup, response.Atoms, response.ContextsFrozen, value.Spec.DisableTools, response.Capabilities, response.SkillRecommendationInput, response.MemoryRecallInput)
 		}
 	}
 	if err == nil && lookup.PrefixConfig != nil && response.PrefixKey != "" {
@@ -663,25 +683,53 @@ func (c *Client) PrepareFlow(ctx context.Context, lookup Lookup, skillID, flow s
 	return plan, err
 }
 
-func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom, frozen bool, disabled []string, capabilities *CapabilitySnapshot, recommendations *SkillRecommendationInput) ([]Atom, error) {
+func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom, frozen bool, disabled []string, capabilities *CapabilitySnapshot, recommendations *SkillRecommendationInput, memory *memoryRecallInput) ([]Atom, error) {
+	defer observeAtomStage("complete_atoms")()
+	ctx = withCapabilitySnapshot(ctx, capabilities)
+	group, fetchCtx := errgroup.WithContext(ctx)
+	var lazy, capability, connector, roster, recommended, recalled Atom
+	if !frozen && memory != nil {
+		for _, atom := range atoms {
+			if atom.Name == "memory" {
+				group.Go(func() error {
+					recalled = c.recallMemory(fetchCtx, lookup.UserID, *memory, atom)
+					return nil
+				})
+				break
+			}
+		}
+	}
 	if c.pluginURL != "" {
-		ctx = withCapabilitySnapshot(ctx, capabilities)
-		group, ctx := errgroup.WithContext(ctx)
-		var lazy, capability, connector, roster, recommended Atom
 		group.Go(func() error {
+			defer observeAtomStage("complete_atoms_recommendations")()
 			var err error
-			recommended, err = c.skillRecommendations(ctx, lookup, recommendations)
+			recommended, err = c.skillRecommendations(fetchCtx, lookup, recommendations)
 			return err
 		})
-		group.Go(func() error { var err error; lazy, err = c.lazyAtom(ctx, lookup, disabled); return err })
-		group.Go(func() error { capability = c.capabilityAtom(ctx, lookup, disabled...); return nil })
+		group.Go(func() error {
+			defer observeAtomStage("complete_atoms_lazy")()
+			var err error
+			lazy, err = c.lazyAtom(fetchCtx, lookup, disabled)
+			return err
+		})
+		group.Go(func() error {
+			defer observeAtomStage("complete_atoms_capabilities")()
+			capability = c.capabilityAtom(fetchCtx, lookup, disabled...)
+			return nil
+		})
 		if !frozen {
-			group.Go(func() error { var err error; connector, err = c.connectorAtom(ctx, lookup, disabled...); return err })
+			group.Go(func() error {
+				defer observeAtomStage("complete_atoms_connectors")()
+				var err error
+				connector, err = c.connectorAtom(fetchCtx, lookup, disabled...)
+				return err
+			})
 		}
 		if lookup.IncludeSubagentRoster {
 			group.Go(func() error {
+				defer observeAtomStage("complete_atoms_roster")()
 				var err error
-				roster, err = c.SubagentRoster(ctx, lookup)
+				roster, err = c.SubagentRoster(fetchCtx, lookup)
 				return err
 			})
 		} else {
@@ -690,9 +738,19 @@ func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom,
 				roster = SubagentRosterAtom("")
 			}
 		}
-		if err := group.Wait(); err != nil {
-			return nil, err
+	}
+	if err := group.Wait(); err != nil {
+		return nil, err
+	}
+	if recalled.Name != "" {
+		for i := range atoms {
+			if atoms[i].Name == recalled.Name {
+				atoms[i] = recalled
+				break
+			}
 		}
+	}
+	if c.pluginURL != "" {
 		atoms = append(atoms, lazy, capability)
 		if recommended.Name != "" {
 			atoms = append(atoms, recommended)
@@ -942,4 +1000,36 @@ func (c *Client) DeliverDaemonCapture(ctx context.Context, daemonID, userID stri
 	return c.post(ctx, "/internal/daemon-capture", map[string]any{
 		"daemon_id": daemonID, "user_id": userID, "event": event,
 	}, &result)
+}
+
+// PrepareSessionSolution materializes the package, skills and setup for a
+// reserved session directory. Go remains responsible for publishing the row.
+func (c *Client) PrepareSessionSolution(ctx context.Context, input, output any) error {
+	return c.post(ctx, "/internal/runner/session-creation/solution", input, output)
+}
+
+func (c *Client) InitializeSessionSolution(ctx context.Context, input any) error {
+	var result struct{ OK bool }
+	return c.post(ctx, "/internal/runner/session-creation/init", input, &result)
+}
+
+func (c *Client) DiscoverEagerSessionMCP(ctx context.Context, input any) (json.RawMessage, error) {
+	var catalog json.RawMessage
+	err := c.post(ctx, "/internal/runner/session-creation/eager-mcp", input, &catalog)
+	return catalog, err
+}
+
+func (c *Client) ActivateSessionResources(ctx context.Context, input any) error {
+	var result struct{ OK bool }
+	return c.post(ctx, "/internal/runner/session-creation/activation", input, &result)
+}
+
+func (c *Client) CheckAnonymousSessionModel(ctx context.Context, input any) error {
+	var result struct{ OK bool }
+	return c.post(ctx, "/internal/runner/session-creation/anonymous-model", input, &result)
+}
+
+func (c *Client) TeardownAnonymousSessionSandbox(ctx context.Context, input any) error {
+	var result struct{ OK bool }
+	return c.post(ctx, "/internal/runner/session-creation/anonymous-sandbox-teardown", input, &result)
 }

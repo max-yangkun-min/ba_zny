@@ -51,7 +51,7 @@ describe("notifyWorkspaceFilesChanged", () => {
   })
 
   it("批内有一个事件不知道变了什么，就整会话失效；只有一个路径时通知带上它", () => {
-    seedTree(".", "src")
+    seedTree(".", "src", "docs")
     const events: Array<{ filePath?: string }> = []
     const listener = (event: Event) => events.push((event as CustomEvent).detail)
     window.addEventListener("blade:workspace-files-changed", listener)
@@ -61,11 +61,33 @@ describe("notifyWorkspaceFilesChanged", () => {
     expect(invalidatedDirs()).toEqual(["."])
     expect(events.at(-1)?.filePath).toBe("top.md")
 
-    seedTree(".", "src")
+    seedTree(".", "src", "docs")
     notifyWorkspaceFilesChanged(SESSION, { paths: ["src/b.ts"] })
     notifyWorkspaceFilesChanged(SESSION, {})
+    notifyWorkspaceFilesChanged(SESSION, { filePath: "src/c.ts" })
     vi.advanceTimersByTime(200)
-    expect(invalidatedDirs()).toEqual([".", "src"])
+    expect(invalidatedDirs()).toEqual([".", "docs", "src"])
+    expect(events.at(-1)?.filePath).toBeUndefined()
+    window.removeEventListener("blade:workspace-files-changed", listener)
+  })
+
+  it("150ms 内的数百条路径都进入一次通知，窗口结束后重新聚合", () => {
+    const dirs = Array.from({ length: 256 }, (_, index) => `dir-${index}`)
+    seedTree("unrelated", ...dirs)
+    const listener = vi.fn()
+    window.addEventListener("blade:workspace-files-changed", listener)
+    for (const dir of dirs) notifyWorkspaceFilesChanged(SESSION, { filePath: `${dir}/file.md` })
+
+    vi.advanceTimersByTime(149)
+    expect(listener).not.toHaveBeenCalled()
+    expect(invalidatedDirs()).toEqual([])
+    vi.advanceTimersByTime(1)
+    expect(invalidatedDirs()).toEqual(dirs.sort())
+    expect(listener).toHaveBeenCalledTimes(1)
+
+    notifyWorkspaceFilesChanged(SESSION, { filePath: "unrelated/next.md" })
+    vi.advanceTimersByTime(150)
+    expect(listener.mock.lastCall?.[0].detail).toMatchObject({ filePath: "unrelated/next.md" })
     window.removeEventListener("blade:workspace-files-changed", listener)
   })
 })

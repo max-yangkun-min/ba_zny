@@ -17,6 +17,7 @@ async def runner_socket(monkeypatch):
     session = SimpleNamespace(user_id="user-1", shared=False)
     monkeypatch.setattr(socketio_handlers, "get_engine", lambda: SimpleNamespace(
         get_session=lambda sid: session, get_session_sandbox=lambda sid: None))
+    monkeypatch.setattr(socketio_handlers, "_resolve_batch_access", lambda ids, user: dict.fromkeys(ids, "owner"))
     monkeypatch.setattr(socketio_handlers, "ensure_session_user_home", lambda *args: None)
     monkeypatch.setattr(socketio_handlers, "get_runner_adapter", lambda: SimpleNamespace(state=AsyncMock(return_value=RunState("session01"))))
     monkeypatch.setattr(socketio_handlers, "get_session_message_queue", lambda: SimpleNamespace(set_run_starter=lambda handler: None))

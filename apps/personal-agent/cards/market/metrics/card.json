@@ -1,0 +1,32 @@
+{
+  "key": "metrics",
+  "category": "report",
+  "name": "指标卡",
+  "description": "把几项数字和它们的构成放在一起",
+  "trigger": "要汇报一组数值及其构成（在岗人数、可用车辆、经费比例）时使用",
+  "layout": "metrics",
+  "fields": [],
+  "actions": [],
+  "sample": {
+    "items": [
+      {
+        "name": "指标名",
+        "value": 8,
+        "total": 10,
+        "unit": "项",
+        "segments": [
+          {
+            "label": "已完成",
+            "value": 8,
+            "badge": "ok"
+          },
+          {
+            "label": "剩余",
+            "value": 2,
+            "badge": "neutral"
+          }
+        ]
+      }
+    ]
+  }
+}

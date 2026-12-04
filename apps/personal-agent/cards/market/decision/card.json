@@ -1,0 +1,19 @@
+{
+  "key": "decision",
+  "category": "decide",
+  "name": "决策卡",
+  "description": "需要用户拍板时，把几件事和可选做法摆在一起",
+  "trigger": "需要用户做决定、确认、选择方案时使用",
+  "layout": "decision",
+  "fields": [],
+  "actions": [],
+  "sample": {
+    "items": [
+      {
+        "title": "这里写需要你拍板的事",
+        "detail": "补充一句为什么现在要定",
+        "badge": "warn"
+      }
+    ]
+  }
+}

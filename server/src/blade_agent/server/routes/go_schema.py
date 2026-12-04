@@ -18,7 +18,11 @@ from blade_agent.server.deps import (
 )
 
 
+from .sessions import CreateSessionRequest
+
+
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
+export_only_router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 search_router = APIRouter(tags=["search"])
 public_router = APIRouter(tags=["share"])
 browser_router = APIRouter(prefix="/api/sessions", tags=["session-browser"])
@@ -381,6 +385,11 @@ async def import_replay(
     _go_owned_route()
 
 
+@export_only_router.post("", response_model=ReplaySessionCreated)
+async def create_session(body: CreateSessionRequest):
+    _go_owned_route()
+
+
 @router.get("", response_model=SessionQueryPage)
 async def list_sessions(
     limit: int = Query(default=20, ge=1),
@@ -388,6 +397,7 @@ async def list_sessions(
     solution_id: str | None = None,
     solution_registry_id: str | None = None,
     chat_group_id: str | None = None,
+    sort: Literal["created", "activity"] = Query(default="created", description="Ordering for the session list without a search query."),
     q: str = Query(default="", description="Title/content search; cannot combine with chat_group_id or solution_registry_id. Truncated to 200 characters."),
     user_id: str = Depends(get_current_user_id),
 ):

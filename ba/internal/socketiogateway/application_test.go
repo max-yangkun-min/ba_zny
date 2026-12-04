@@ -68,7 +68,10 @@ func TestApplicationTransportDisconnectReleasesSharedRouting(t *testing.T) {
 		t.Run(cause, func(t *testing.T) {
 			mini := miniredis.RunT(t)
 			options := &redis.Options{Addr: mini.Addr()}
-			g, err := New(context.Background(), options, []string{"http://127.0.0.1:1"}, []byte("service-key"), func(context.Context, *http.Request) (Identity, error) { return Identity{UserID: "alice"}, nil }, nil)
+			g, err := New(context.Background(), options, []string{"http://127.0.0.1:1"}, []byte("service-key"), func(_ context.Context, req *http.Request) (Identity, error) {
+				user := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
+				return Identity{UserID: user}, nil
+			}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -76,7 +79,9 @@ func TestApplicationTransportDisconnectReleasesSharedRouting(t *testing.T) {
 			tools := apprpc.New(context.Background(), options, nil)
 			defer tools.Close()
 			w := httptest.NewRecorder()
-			g.ApplicationTicket(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"application_id":"app"}`)))
+			ticketRequest := httptest.NewRequest("POST", "/", strings.NewReader(`{"application_id":"app"}`))
+			ticketRequest.Header.Set("Authorization", "Bearer alice")
+			g.ApplicationTicket(w, ticketRequest)
 			var ticket struct {
 				Token string `json:"token"`
 			}
@@ -120,17 +125,50 @@ func TestApplicationTransportDisconnectReleasesSharedRouting(t *testing.T) {
 			if err := conn.ReadJSON(&response); err != nil || response.Error != nil {
 				t.Fatalf("bind: %v %+v", err, response.Error)
 			}
-			if connections, users := g.ApplicationStats(); connections != 1 || users != 1 {
+			sids := map[string]string{}
+			for _, user := range []string{"alice", "bob"} {
+				if user == "bob" {
+					params := json.RawMessage(`{"token":"bob","user_id":"bob"}`)
+					if err := conn.WriteJSON(applicationFrame{ID: "bind-bob", User: user, Method: "user/bind", Params: params}); err != nil {
+						t.Fatal(err)
+					}
+					if err := conn.ReadJSON(&response); err != nil || response.Error != nil {
+						t.Fatalf("second user bind: %+v %v", response, err)
+					}
+				}
+				if err := conn.WriteJSON(applicationFrame{ID: "connect-" + user, User: user, Method: "socket/connect"}); err != nil {
+					t.Fatal(err)
+				}
+				response = applicationFrame{}
+				if err := conn.ReadJSON(&response); err != nil || response.Error != nil {
+					t.Fatalf("logical connect: %+v %v", response, err)
+				}
+				sids[user] = response.Result.(map[string]any)["sid"].(string)
+				if !mini.Exists(prefix + "sid:" + sids[user]) {
+					t.Fatalf("lease missing for %s before ACK", user)
+				}
+			}
+			if connections, users := g.ApplicationStats(); connections != 1 || users != 2 {
 				t.Fatalf("connections=%d users=%d", connections, users)
 			}
 			if err := conn.WriteJSON(applicationFrame{ID: "unbind", User: "alice", Method: "user/unbind"}); err != nil {
 				t.Fatal(err)
 			}
-			if err := conn.ReadJSON(&response); err != nil || response.Error != nil {
-				t.Fatalf("unbind: %v %+v", err, response)
+			for _, method := range []string{"socket/closed", ""} {
+				response = applicationFrame{}
+				if err := conn.ReadJSON(&response); err != nil || response.Error != nil || response.User != "alice" || response.Method != method {
+					t.Fatalf("unbind frame: %+v %v", response, err)
+				}
 			}
-			if _, users := g.ApplicationStats(); users != 0 {
-				t.Fatal("unbound user retained")
+			eventually(t, func() bool { return !mini.Exists(prefix + "sid:" + sids["alice"]) })
+			if _, users := g.ApplicationStats(); users != 1 || !mini.Exists(prefix+"sid:"+sids["bob"]) {
+				t.Fatal("unbind did not preserve other user")
+			}
+			if err := g.EmitRoom(context.Background(), "user-update", "user:bob", nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.ReadJSON(&response); err != nil || response.User != "bob" || response.Event != "user-update" {
+				t.Fatalf("remaining user lost room push: %+v %v", response, err)
 			}
 			if cause == "rpc" {
 				tools.Close()
@@ -140,6 +178,7 @@ func TestApplicationTransportDisconnectReleasesSharedRouting(t *testing.T) {
 			if conn.ReadJSON(&response) == nil {
 				t.Fatal("transport remained open")
 			}
+			eventually(t, func() bool { return !mini.Exists(prefix + "sid:" + sids["bob"]) })
 			// Gateway close joins the handlers and removes every application registration.
 			g.Close()
 			if connections, _ := g.ApplicationStats(); connections != 0 {

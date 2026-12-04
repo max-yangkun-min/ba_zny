@@ -1,10 +1,13 @@
-import { Paperclip, X } from "lucide-react"
+import { X } from "lucide-react"
 import { buildMessageContent } from "@blade-hq/agent-client/internal"
-import { useEffect, useRef, useState } from "react"
-import { BladeApiError, normalizePluginRefs, type PluginRef } from "@blade-hq/agent-client"
+import { type ChangeEvent, useEffect, useRef, useState } from "react"
+import { BladeApiError, normalizeMessageRefs, normalizePluginRefs, type PluginRef, type SkillRef } from "@blade-hq/agent-client"
 import { useBladeClient } from "../context"
 import { getPluginSuggestionItems, pluginRefsForSend } from "../rich-input/lib/plugin-suggestions"
 import type { PluginSuggestionItem, PluginSuggestionError } from "../rich-input/extensions/plugin-mention"
+import { ComposerAddMenu } from "../rich-input/ComposerAddMenu"
+import { skillDisplayName } from "./lib/skill-name"
+import { useChatEnvironment } from "./runtime/environment"
 import { ChatInput } from "../components/ChatInput"
 import type { ComposerProps } from "./customization"
 import { useSessionHandle, useSessionState } from "./runtime/session-source"
@@ -17,20 +20,33 @@ type ComposerFile = {
   error?: string
 }
 
+// Consume one occurrence per selected skill, in selection order when labels match.
+function skillsInDraft(refs: SkillRef[], text: string): SkillRef[] {
+  const nextOffsets = new Map<string, number>()
+  return refs.filter(({ label }) => {
+    const mention = `@${label}`
+    const start = text.indexOf(mention, nextOffsets.get(label) ?? 0)
+    if (start === -1) return false
+    nextOffsets.set(label, start + mention.length)
+    return true
+  })
+}
+
 /**
- * 轻输入（SDK 与 `<blade-chat>` 的默认输入框）：textarea 和通用插件条目选择，不带富文本编辑、`/` 菜单、
- * 语音与模型选择。`AgentSession.attach()` / `insertText()`（页面协作、跟进建议、MCP 应用消息）
- * 都落进这里的文本。
+ * 轻输入（SDK 与 `<blade-chat>` 的默认输入框）使用 textarea 和共享加号菜单，
+ * 保留通用插件条目选择以及 AgentSession 的文本、附件协作能力。
  */
 export function LightComposer({
   sessionId,
   onSend,
   onStop,
   isStreaming,
+  isCompacting,
   isStopping,
   queueWhileRunning,
   mode,
   onToggleMode,
+  onOpenSkills,
   mergesWithPanelAbove,
   planPanel,
   placeholderText,
@@ -44,11 +60,16 @@ export function LightComposer({
   const session = useSessionHandle(sessionId)
   const isWaitingForInput = useSessionState(sessionId, (state) => state.status === "waiting_for_input")
   const client = useBladeClient()
+  const environment = useChatEnvironment()
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [skillRefs, setSkillRefs] = useState<SkillRef[]>([])
   const [refs, setRefs] = useState<PluginRef[]>([])
   const [items, setItems] = useState<Array<PluginSuggestionItem | PluginSuggestionError>>([])
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [files, setFiles] = useState<ComposerFile[]>([])
   const fileInput = useRef<HTMLInputElement>(null)
+  const folderInput = useRef<HTMLInputElement>(null)
+  const textarea = useRef<HTMLTextAreaElement>(null)
   const nextFileId = useRef(0)
   const currentFiles = files.filter((file) => file.sessionId === sessionId)
   const attachmentsBlocked = currentFiles.some((file) => !file.path)
@@ -77,6 +98,7 @@ export function LightComposer({
   }, [client, client.token, sessionId, query])
   useEffect(() => {
     setRefs([])
+    setSkillRefs([])
     if (!session) return
     const restore = () => {
       if (restored.current === sessionId) return
@@ -112,7 +134,7 @@ export function LightComposer({
 
   async function addFiles(selection: File[]) {
     if (!sessionId || selection.length === 0) return
-    const entries = selection.map((file) => ({ id: nextFileId.current++, sessionId, name: file.name }))
+    const entries = selection.map((file) => ({ id: nextFileId.current++, sessionId, name: file.webkitRelativePath || file.name }))
     setFiles((previous) => [...previous, ...entries])
     const indices = new Map(entries.map((file, index) => [file.id, index]))
     try {
@@ -134,6 +156,12 @@ export function LightComposer({
     }
   }
 
+  function pickFiles(event: ChangeEvent<HTMLInputElement>) {
+    const selection = Array.from(event.currentTarget.files ?? [])
+    event.currentTarget.value = ""
+    void addFiles(selection)
+  }
+
   async function send(text: string, queueWhenRunning?: boolean) {
     if (attachmentsBlocked) return false
     const content = text || refs.map((ref) => `@${ref.label}`).join(" ")
@@ -141,7 +169,11 @@ export function LightComposer({
       content,
       currentFiles.map((file) => ({ kind: "file", name: file.name, uploadedPath: file.path })),
     ) : content
-    const accepted = await onSend(message, { queueWhenRunning, refs: pluginRefsForSend(refs, session?.getState().turns) })
+    const messageRefs = normalizeMessageRefs([
+      ...refs,
+      ...skillsInDraft(skillRefs, text),
+    ])
+    const accepted = await onSend(message, { queueWhenRunning, refs: pluginRefsForSend(messageRefs, session?.getState().turns) })
     if (accepted && currentFiles.length) {
       const sent = new Set(currentFiles.map((file) => file.id))
       setFiles((previous) => previous.filter((file) => !sent.has(file.id)))
@@ -172,42 +204,47 @@ export function LightComposer({
       )}
       <ChatInput
         value={value}
-        onValueChange={setValue}
+        textareaRef={textarea}
+        onValueChange={(text) => {
+          setValue(text)
+          setSkillRefs((current) => skillsInDraft(current, text))
+        }}
         onSend={send}
-        hasAttachments={refs.length > 0 || currentFiles.length > 0}
+        hasAttachments={refs.length > 0 || currentFiles.length > 0 || skillsInDraft(skillRefs, value).length > 0}
         attachmentsBlocked={attachmentsBlocked}
-        attachmentPicker={sessionId && (
+        attachmentPicker={
           <>
-            {onToggleMode && (
-              <button
-                type="button"
-                aria-pressed={mode === "planning"}
-                onClick={onToggleMode}
-                className="blade-plan-mode-toggle"
-              >
-                规划
-              </button>
-            )}
-            <input
-              ref={fileInput}
-              type="file"
-              multiple
-              hidden
-              onChange={(event) => {
-                const selection = Array.from(event.currentTarget.files ?? [])
-                event.currentTarget.value = ""
-                void addFiles(selection)
+            {sessionId ? <>
+              <input ref={fileInput} type="file" multiple hidden onChange={pickFiles} />
+              <input ref={folderInput} type="file" multiple hidden onChange={pickFiles}
+                {...{ webkitdirectory: "" }} />
+            </> : null}
+            <ComposerAddMenu
+              onUploadFiles={sessionId ? () => fileInput.current?.click() : undefined}
+              onUploadFolder={sessionId ? () => folderInput.current?.click() : undefined}
+              mode={onToggleMode ? {
+                planning: mode === "planning",
+                onChange: (planning) => { if (planning !== (mode === "planning")) onToggleMode() },
+                disabled: isStreaming || isCompacting,
+              } : undefined}
+              renderMode={environment.includeBuiltinSkills ? "developer" : (environment.renderMode ?? "normal")}
+              onManageSkills={onOpenSkills}
+              onSelectSkill={(skill) => {
+                const label = skillDisplayName(skill)
+                setSkillRefs((current) => [...current.filter((ref) => ref.id !== skill.skillId), { provider: "skill", id: skill.skillId, label }])
+                setValue((current) => `${current.trimEnd()}${current.trim() ? " " : ""}@${label} `)
+                requestAnimationFrame(() => {
+                  const field = textarea.current
+                  field?.focus()
+                  field?.setSelectionRange(field.value.length, field.value.length)
+                })
               }}
+              connector={{ sessionId: sessionId ?? null }}
+              open={menuOpen}
+              onOpenChange={setMenuOpen}
             />
-            <button
-              type="button"
-              aria-label="添加附件"
-              title="添加附件"
-              onClick={() => fileInput.current?.click()}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md hover:bg-[hsl(var(--muted))]"
-            ><Paperclip size={16} aria-hidden="true" /></button>
           </>
-        )}
+        }
         onKeyDown={(event) => {
           if (query === null || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
           if (event.key === "Escape") { event.preventDefault(); setDismissed(value) }

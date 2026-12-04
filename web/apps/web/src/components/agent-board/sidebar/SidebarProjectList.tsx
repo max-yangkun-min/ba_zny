@@ -1,27 +1,21 @@
 import { HoverRowActions } from "@/components/common/HoverRowActions"
 import { factoryProjectPath } from "@/lib/factory-project-navigation"
 import { cn } from "@/lib/utils"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@blade-hq/ui/composites/dropdown-menu"
+import { type ProjectAction, ProjectActionsMenu } from "@/components/studio/app-dev/ProjectActionsMenu"
 import {
   ChevronRight,
   Folder,
   FolderOpen,
   Loader2,
   MessageSquarePlus,
-  MoreHorizontal,
-  Trash2,
+  Plus,
 } from "lucide-react"
 import { useLocation } from "wouter"
+import { SidebarSectionHeader } from "./SidebarSectionHeader"
 import { InvitedProjectBadge } from "./InvitedProjectBadge"
 import { FactorySidebarProjectsLoading, FactorySidebarSessionsLoading } from "./sidebar-loading"
 import { type SessionRowContext, SidebarSessionRow } from "./SidebarSessionRow"
 import {
-  canDeleteFactoryProject,
   factorySessionAncestors,
   type SidebarProject,
   type SidebarSession,
@@ -39,13 +33,18 @@ interface ProjectItemProps {
   onToggleExpanded: () => void
   onToggleShowAllSessions: () => void
   onCreateConversation: () => void
-  onDeleteProject: () => void
+  onAction: (action: ProjectAction) => void
 }
 
 export function SidebarProjectList({
   projectsPending,
   projectsError,
   visibleProjects,
+  pinnedExpanded,
+  projectsExpanded,
+  onTogglePinned,
+  onToggleProjects,
+  onCreateProject,
   isExpanded,
   sessionsByProjectId,
   isSessionsLoading,
@@ -55,6 +54,11 @@ export function SidebarProjectList({
   projectsPending: boolean
   projectsError: boolean
   visibleProjects: SidebarProject[]
+  pinnedExpanded: boolean
+  projectsExpanded: boolean
+  onTogglePinned: () => void
+  onToggleProjects: () => void
+  onCreateProject: () => void
   isExpanded: (projectId: number) => boolean
   sessionsByProjectId: Map<number, SidebarSession[]>
   isSessionsLoading: (projectId: number) => boolean
@@ -65,37 +69,62 @@ export function SidebarProjectList({
   onToggleExpanded: (projectId: number) => void
   onToggleShowAllSessions: (projectId: number) => void
   onCreateConversation: (projectId: number) => void
-  onDeleteProject: (project: SidebarProject) => void
+  onProjectAction: (action: ProjectAction, project: SidebarProject) => void
 }) {
+  const pinned = visibleProjects.filter((project) => project.is_favorite)
+  const ordinary = visibleProjects.filter((project) => !project.is_favorite)
+  const renderProject = (project: SidebarProject) => (
+    <SidebarProjectItem
+      key={project.id}
+      project={project}
+      expanded={isExpanded(project.id)}
+      sessions={sessionsByProjectId.get(project.id) ?? []}
+      sessionsLoading={isSessionsLoading(project.id)}
+      showAllSessions={showAllSessionProjectIds.has(project.id)}
+      creatingProjectId={itemProps.creatingProjectId}
+      creatingConversation={itemProps.creatingConversation}
+      rowCtx={itemProps.rowCtx}
+      onToggleExpanded={() => itemProps.onToggleExpanded(project.id)}
+      onToggleShowAllSessions={() => itemProps.onToggleShowAllSessions(project.id)}
+      onCreateConversation={() => itemProps.onCreateConversation(project.id)}
+      onAction={(action) => itemProps.onProjectAction(action, project)}
+    />
+  )
+
   return (
-    <section
-      aria-labelledby="factory-sidebar-projects-heading"
-      className="flex flex-col gap-px"
-    >
-      {projectsPending && visibleProjects.length === 0 ? (
-        <FactorySidebarProjectsLoading />
-      ) : projectsError && visibleProjects.length === 0 ? (
-        <p className="px-2 py-3 text-[13px] text-muted-foreground">
-          项目列表暂时无法读取
-        </p>
-      ) : visibleProjects.map((project) => (
-        <SidebarProjectItem
-          key={project.id}
-          project={project}
-          expanded={isExpanded(project.id)}
-          sessions={sessionsByProjectId.get(project.id) ?? []}
-          sessionsLoading={isSessionsLoading(project.id)}
-          showAllSessions={showAllSessionProjectIds.has(project.id)}
-          creatingProjectId={itemProps.creatingProjectId}
-          creatingConversation={itemProps.creatingConversation}
-          rowCtx={itemProps.rowCtx}
-          onToggleExpanded={() => itemProps.onToggleExpanded(project.id)}
-          onToggleShowAllSessions={() => itemProps.onToggleShowAllSessions(project.id)}
-          onCreateConversation={() => itemProps.onCreateConversation(project.id)}
-          onDeleteProject={() => itemProps.onDeleteProject(project)}
+    <>
+      {pinned.length > 0 && (
+        <section aria-label="置顶项目" className="group/section flex flex-col gap-px">
+          <SidebarSectionHeader label="置顶" expanded={pinnedExpanded} onToggle={onTogglePinned} />
+          {pinnedExpanded && pinned.map(renderProject)}
+        </section>
+      )}
+      <section aria-label="普通项目" className="group/section flex flex-col gap-px">
+        <SidebarSectionHeader
+          label="项目"
+          expanded={projectsExpanded}
+          onToggle={onToggleProjects}
+          trailing={
+            <button
+              type="button"
+              onClick={onCreateProject}
+              className="grid h-6 w-6 shrink-0 place-items-center rounded-[8px] hover:bg-sidebar-item-hover hover:text-foreground"
+              title="新建项目"
+              aria-label="新建项目"
+            >
+              <Plus size={14} />
+            </button>
+          }
         />
-      ))}
-    </section>
+        {projectsExpanded && (
+          projectsPending && ordinary.length === 0 ? (
+            <FactorySidebarProjectsLoading />
+          ) : projectsError && ordinary.length === 0 ? (
+            <p className="px-2 py-3 text-[13px] text-muted-foreground">项目列表暂时无法读取</p>
+          ) : ordinary.map(renderProject)
+        )}
+      </section>
+    </>
   )
 }
 
@@ -111,7 +140,7 @@ function SidebarProjectItem({
   onToggleExpanded,
   onToggleShowAllSessions,
   onCreateConversation,
-  onDeleteProject,
+  onAction,
 }: ProjectItemProps) {
   const [, navigate] = useLocation()
   const { activeSessionId, currentUserId } = rowCtx
@@ -184,26 +213,12 @@ function SidebarProjectItem({
               <MessageSquarePlus size={14} />
             )}
           </button>
-          {canDeleteFactoryProject(project.user_id, currentUserId) ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  className="grid h-7 w-7 place-items-center rounded-[8px] text-muted-foreground hover:bg-sidebar-item-active hover:text-foreground"
-                  title="项目操作"
-                  aria-label={`${project.name} 项目操作`}
-                >
-                  <MoreHorizontal size={14} />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-32">
-                <DropdownMenuItem variant="destructive" onSelect={onDeleteProject}>
-                  <Trash2 size={14} />
-                  删除项目
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : null}
+          <ProjectActionsMenu
+            project={project}
+            currentUserId={currentUserId}
+            onAction={onAction}
+            className="grid h-7 w-7 place-items-center rounded-[8px] text-muted-foreground hover:bg-sidebar-item-active hover:text-foreground"
+          />
         </HoverRowActions>
       </div>
 

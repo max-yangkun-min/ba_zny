@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/stdlib"
 	"modernc.org/sqlite"
 )
 
@@ -59,6 +60,13 @@ func commitHistoryProjection(ctx context.Context, db *sql.DB, id string, prior h
 		return err
 	}
 	defer tx.Rollback()
+	if _, isPgx := db.Driver().(*stdlib.Driver); isPgx {
+		// History projection is a derived cache rebuilt from the authoritative
+		// JSONL log on disk; avoid synchronous WAL fsync contention on Postgres.
+		if _, err := tx.ExecContext(ctx, "SET LOCAL synchronous_commit = off"); err != nil {
+			return err
+		}
+	}
 	s := update.state
 	args := []any{s.parseVersion, s.version.identity, s.version.size, s.version.modified, s.version.changed,
 		s.offset, s.line, s.head, s.tail, s.lastSeq, s.epoch, s.boundary, s.tip, s.messageTip, s.planID,

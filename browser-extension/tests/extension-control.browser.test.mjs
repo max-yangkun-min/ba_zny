@@ -29,7 +29,8 @@ test("unpacked extension preserves conversation through native takeover and resu
   const targets = new Map();
   const wire = [];
   let creates = 0;
-  let secondStatus = "running";
+  let secondRunResult = null;
+  const secondInputs = [];
   let secondMessages = [];
   const server = http.createServer(async (req, res) => {
     let body = "";
@@ -48,11 +49,32 @@ test("unpacked extension preserves conversation through native takeover and resu
       res.end(JSON.stringify({ session_id: creates === 1 ? "original" : "second" }));
       return;
     }
-    if (req.url.endsWith("/messages")) {
-      res.end(JSON.stringify(req.url.includes("/second/") ? secondMessages : []));
+    const endpoint = new URL(req.url, "http://localhost");
+    if (endpoint.pathname === "/api/sessions/original/history") {
+      res.end(JSON.stringify({ nodes: [], active_branch: null, branches: [] }));
       return;
     }
-    if (req.url === "/api/sessions/second") { res.end(JSON.stringify({ id: "second", status: secondStatus })); return; }
+    if (endpoint.pathname === "/api/sessions/second/history") {
+      const requestId = endpoint.searchParams.get("request_id");
+      const consumed = secondInputs.some((input) => input.client_request_id === requestId);
+      res.end(JSON.stringify(consumed
+        ? { status: "consumed", requestId, executionId: "second-run" }
+        : { status: "not_found", requestId }));
+      return;
+    }
+    if (endpoint.pathname === "/api/sessions/second/runs/second-run") {
+      res.end(JSON.stringify(secondRunResult));
+      return;
+    }
+    if (endpoint.pathname.endsWith("/messages")) {
+      res.end(JSON.stringify(endpoint.searchParams.get("input_run_id") === "second-run" ? secondMessages : []));
+      return;
+    }
+    if (endpoint.pathname === "/api/sessions/second/turns") {
+      res.end(JSON.stringify({ turns: [], next_before: null, current_mode: "executing" }));
+      return;
+    }
+    if (req.url === "/api/sessions/second") { res.end(JSON.stringify({ id: "second", status: "running" })); return; }
     if (req.url === "/api/sessions/original") {
       res.end('{"id":"original","status":"interrupted"}');
       return;
@@ -61,10 +83,18 @@ test("unpacked extension preserves conversation through native takeover and resu
   });
   let acknowledgePanelSend;
   const io = new SocketIOServer(server, { cors: { origin: true, credentials: true } });
-  io.on("connection", (client) => client.on("chat:send", (payload, ack) => {
-    assert.equal(payload.session_id, "original");
-    acknowledgePanelSend = () => ack({ status: "accepted" });
-  }));
+  io.on("connection", (client) => {
+    client.on("session:subscribe", (_payload, ack) => ack({ ok: true }));
+    client.on("chat:queue:list", (_payload, ack) => ack({ status: "ok" }));
+    client.on("chat:append", (payload, ack) => {
+      if (payload.session_id === "original") {
+        acknowledgePanelSend = () => ack({ status: "ok" });
+      } else {
+        secondInputs.push(payload);
+        ack({ status: "ok", delivery: { status: "accepted" } });
+      }
+    });
+  });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const url = "http://127.0.0.1:" + server.address().port;
   const wss = new wsServer({ noServer: true });
@@ -326,15 +356,25 @@ test("unpacked extension preserves conversation through native takeover and resu
     await expect.poll(async () => (await scopes())[original.groupId]?.tabIds.length).toBe(2);
     await expect.poll(async () => (await scopes())[second.groupId]?.tabIds.length).toBe(2);
     assert.equal(await worker.evaluate(async (id) => (await chrome.storage.session.get("bindings")).bindings[id], childTab.id), "second");
-    secondMessages = [{ role: "assistant", tool_calls: [{ id: "confirm-next", tool_name: "AskUserQuestion", arguments: JSON.stringify({ questions: [{ question: "继续核对？", header: "确认", options: [{ label: "继续", description: "继续核对" }, { label: "取消", description: "稍后处理" }] }] }) }] }];
-    secondStatus = "waiting_for_input";
+    await expect.poll(() => secondInputs.length).toBe(1);
+    secondMessages = [{ id: "ask-message", kind: "message", input_run_id: "second-run", message: {
+      role: "assistant", tool_calls: [{ id: "confirm-next", function: {
+        name: "AskUserQuestion", arguments: JSON.stringify({ questions: [{ question: "继续核对？", header: "确认", options: [{ label: "继续", description: "继续核对" }, { label: "取消", description: "稍后处理" }] }] }),
+      } }],
+    } }];
+    secondRunResult = { kind: "run_end", run_id: "second-run", status: "waiting_for_input" };
     await expect(independent.locator("#blade-bot-askuser")).toContainText("继续核对", { timeout: 10000 });
     await independent.close();
     await expect.poll(async () => (await scopes())[second.groupId]?.tabIds).toEqual([childTab.id]);
     await expect(child.locator("#blade-bot-askuser")).toContainText("继续核对", { timeout: 10000 });
-    secondMessages = [{ role: "assistant", content: "核对完成" }];
-    secondStatus = "completed";
+    await child.locator("#blade-bot-askuser").getByRole("button", { name: /继续核对/ }).click();
+    await child.locator(".blade-bot-ask-confirm").click();
+    await expect.poll(() => secondInputs.length).toBe(2);
+    assert.equal(secondInputs[1].options.askuser_answer.tool_call_id, "confirm-next");
+    secondRunResult = { kind: "run_end", run_id: "second-run", status: "completed", output: "核对完成" };
     await expect(child.locator("#blade-bot-mini-dock")).toContainText("已完成", { timeout: 10000 });
+    assert.ok(requests.some((r) => r.path === "/api/sessions/second/messages?input_run_id=second-run"));
+    assert.ok(!requests.some((r) => r.path === "/api/sessions/second/messages"));
 
     await grand.close();
     await expect.poll(async () => (await scopes())[original.groupId]?.tabIds.length).toBe(1);

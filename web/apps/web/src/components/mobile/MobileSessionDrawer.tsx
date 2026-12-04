@@ -1,3 +1,5 @@
+import { useChatGroupsEnabled } from "@/agent/hooks/use-chat-groups-enabled"
+import { openRechargeDialog, useRechargeAvailable } from "@/components/recharge/recharge-dialog-store"
 import type { SessionInfo } from "@/agent"
 import { useCopy } from "@/agent/lib/pack-copy"
 import { sessionListQueryOptions } from "@/lib/session-list-query"
@@ -12,7 +14,7 @@ import {
 } from "@/agent"
 import { useQueryClient } from "@tanstack/react-query"
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
-import { ChevronDown, Folder, FolderOpen, Loader2, LogIn, LogOut, MessageSquarePlus, Plus, Settings, ShieldCheck, X } from "lucide-react"
+import { ChevronDown, Folder, FolderOpen, Loader2, LogIn, LogOut, MessageSquarePlus, MessageSquareWarning, Plus, Settings, ShieldCheck, UserRound, X, Wallet } from "lucide-react"
 import { queryKeys } from "@/lib/query-keys"
 import { usePackAction } from "@/agent/hooks/use-pack-action"
 import { useNavEntries } from "@/hooks/use-nav-entries"
@@ -34,11 +36,15 @@ import {
   getSessionRoute,
   getSessionTitleWithoutInternalId,
   groupSessionsByTime,
+  groupFlatSessions,
+  mergeActivitySessionPages,
   sortPersonalAgentSessions,
   withCurrentSession,
 } from "../session/session-list-utils"
 import { MiniappSessionSection, splitMiniappSessions } from "../session/miniapp-session-groups"
 import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
+import { NewConversationMenu } from "../layout/NewConversationMenu"
+import { useAccountMenuActions } from "../layout/use-account-menu-actions"
 import { useSettingsDialog } from "../settings/settings-dialog-store"
 import { CreateChatGroupDialog } from "../chat-groups/create-chat-group"
 import { createSessionInGroupAndEnter } from "../home/use-create-session"
@@ -87,13 +93,21 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
   const user = useAuthStore((state) => state.user)
   const logout = useAuthStore((state) => state.logout)
   const savedView = useSidebarViewStore((state) => state.views[user?.id ?? "anonymous"])
-  const showSdk = (savedView ?? getSidebarView(user?.id ?? "anonymous")).showSdk
+  const groupsEnabled = useChatGroupsEnabled()
+  const view = savedView ?? getSidebarView(user?.id ?? "anonymous")
+  const showSdk = view.showSdk
+  const activity = !groupsEnabled && view.display === "flat"
+  const toggleDisplay = () => useSidebarViewStore.getState().update(user?.id ?? "anonymous", {
+    display: activity ? "time" : "flat",
+  })
   const navEntries = useNavEntries()
   const runPackAction = usePackAction()
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
   const { openSettings } = useSettingsDialog()
+  const { openProfile, openFeedback, profileDialog } = useAccountMenuActions(() => onOpenChange(false))
+  const rechargeAvailable = useRechargeAvailable()
   const [creatingGroupId, setCreatingGroupId] = useState<string | null>(null)
   const [createGroupOpen, setCreateGroupOpen] = useState(false)
   const [expandedTopics, setExpandedTopics] = useState<Set<string>>(new Set())
@@ -102,20 +116,21 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
     queryKey: ["chat-groups"],
     refetchOnWindowFocus: true,
     queryFn: chatGroupsApi.listChatGroups,
-    enabled: Boolean(user) && open,
+    enabled: groupsEnabled && Boolean(user) && open,
   })
-  const chatGroups = chatGroupsData.filter((group) => showSdk || group.initiator !== "sdk")
+  const chatGroups = (groupsEnabled ? chatGroupsData : []).filter((group) => showSdk || group.initiator !== "sdk")
   const { ref: loadMoreRef, inView } = useInView({ root: scrollRoot, rootMargin: "120px 0px" })
 
   const { data, isPending, isError, refetch, hasNextPage, isFetchingNextPage, fetchNextPage } =
     useInfiniteQuery({
     ...sessionListQueryOptions,
-    queryKey: ["sessions", "mobile-drawer", user?.id ?? "anonymous", "all-topics"],
+    queryKey: ["sessions", "mobile-drawer", user?.id ?? "anonymous", "all-topics", ...(activity ? ["activity"] : [])],
     queryFn: async ({ pageParam }) =>
       reconcileSidebarSessionPage(sessionsApi.listSessionsPaginated({
         limit: DRAWER_SESSION_PAGE_SIZE,
         offset: pageParam,
         solution_registry_id: "general_chat",
+        ...(activity ? { sort: "activity" } as const : {}),
       })),
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) => {
@@ -133,14 +148,13 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
 
   const miniapps = usePackProfileStore((state) => state.profile?.miniapps)
   const { groups, miniappGroups } = useMemo(() => {
-    const items = withCurrentSession(
-      data?.pages.flatMap((page) => page.items) ?? [],
-      currentSession,
-    )
+    const items = activity
+      ? mergeActivitySessionPages(data?.pages ?? [])
+      : withCurrentSession(data?.pages.flatMap((page) => page.items) ?? [], currentSession)
     const visible = filterSessionsBySelectedSolution(items, null).filter((session) => showSdk || session.initiator !== "sdk")
     const { regular, miniappGroups } = splitMiniappSessions(visible, miniapps)
-    return { groups: groupSessionsByTime(regular, { includePinned: true }), miniappGroups }
-  }, [data?.pages, showSdk, currentSession, miniapps])
+    return { groups: activity ? groupFlatSessions(regular) : groupSessionsByTime(regular, { includePinned: true }), miniappGroups }
+  }, [data?.pages, showSdk, currentSession, miniapps, activity])
 
   const go = (path: string) => {
     onOpenChange(false)
@@ -184,7 +198,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
     const topicName = chatGroups.find((topic) => topic.id === session.chat_group_id)?.name
     return <div key={session.id} className="flex min-h-11 items-center gap-1 rounded-lg px-2 active:bg-accent">
       <button type="button" onClick={() => go(getSessionRoute(session))} className="min-w-0 flex-1 truncate text-left text-[13px] text-foreground"><span className="block truncate">{getSessionTitleWithoutInternalId(session, "新会话")}</span>{topicName ? <span className="block truncate text-[11px] text-muted-foreground">{topicName}</span> : null}</button>
-      <DropdownMenu>
+      {groupsEnabled && <DropdownMenu>
         <DropdownMenuTrigger
           aria-label="移动对话"
           disabled={movingSessionIds.has(session.id)}
@@ -204,7 +218,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
             </DropdownMenuItem>
           ))}
         </DropdownMenuContent>
-      </DropdownMenu>
+      </DropdownMenu>}
     </div>
   }
 
@@ -257,6 +271,16 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
               >
                 <Settings size={16} />
               </button>
+              {rechargeAvailable && (
+                <button type="button" aria-label="余额充值" title="余额充值"
+                  className="grid h-11 w-11 place-items-center rounded-lg text-muted-foreground active:bg-accent"
+                  onClick={() => {
+                    onOpenChange(false)
+                    openRechargeDialog()
+                  }}>
+                  <Wallet size={16} aria-hidden="true" />
+                </button>
+              )}
               <SheetClose
                 aria-label="关闭"
                 className="grid h-11 w-11 place-items-center rounded-lg text-muted-foreground"
@@ -266,14 +290,27 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => go("/")}
-            className="mx-3 mt-3 flex min-h-11 items-center gap-2 rounded-lg border border-border px-3 text-[13px] font-medium text-foreground"
-          >
-            <MessageSquarePlus size={14} />
-            {newChatLabel}
-          </button>
+          <div className="flex gap-2 border-b border-border px-3 py-1 text-sm">
+            {user && <button type="button" className="flex min-h-10 items-center gap-1.5 rounded-md px-2 active:bg-accent" onClick={openProfile}>
+              <UserRound size={15} aria-hidden="true" /> 我的资料
+            </button>}
+            <button type="button" className="flex min-h-10 items-center gap-1.5 rounded-md px-2 active:bg-accent" onClick={openFeedback}>
+              <MessageSquareWarning size={15} aria-hidden="true" /> 意见反馈
+            </button>
+          </div>
+
+          <div className="mx-3 mt-3 flex min-h-11 items-stretch rounded-lg border border-border text-foreground">
+            <button type="button" onClick={() => go("/")} className="flex min-w-0 flex-1 items-center gap-2 px-3 text-[13px] font-medium">
+              <MessageSquarePlus size={14} aria-hidden="true" />
+              {newChatLabel}
+            </button>
+            <NewConversationMenu label={newChatLabel} onNewChat={() => go("/")}
+              trigger={<button type="button" aria-label="新建对话选项"
+                className="grid w-11 shrink-0 place-items-center border-l border-border active:bg-accent">
+                <ChevronDown size={16} aria-hidden="true" />
+              </button>}
+            />
+          </div>
 
           {navEntries.map((entry) =>
             "tabs" in entry ? (
@@ -324,7 +361,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
             </button>
           ) : null}
 
-          <div className="mt-3 max-h-48 overflow-y-auto px-3">
+          {groupsEnabled && <div className="mt-3 max-h-48 overflow-y-auto px-3">
             <div className="flex items-center justify-between px-1 pb-1 text-xs font-medium text-muted-foreground"><span>工作空间</span><button type="button" aria-label="新建工作空间" title="新建工作空间" className="rounded p-1" onClick={() => setCreateGroupOpen(true)}><Plus size={14} /></button></div>
             {groupsPending ? <p className="px-1 py-1 text-xs text-muted-foreground">加载工作空间中…</p> : groupsError ? (
               <div className="px-1 py-1 text-xs text-muted-foreground"><p>工作空间加载失败</p><button type="button" onClick={() => void refetchGroups()} className="mt-1 rounded-md border border-border px-2 py-1 text-foreground">重试</button></div>
@@ -358,10 +395,13 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
               {expandedTopics.has(group.id) ? <MobileTopicSessions groupId={group.id} userId={user?.id || ""} showSdk={showSdk} onNavigate={go} /> : null}
               </div>
             )) : <p className="px-1 py-1 text-xs text-muted-foreground">暂无工作空间</p>}
-          </div>
+          </div>}
 
           <div ref={setScrollRoot} className="mt-3 min-h-0 flex-1 overflow-y-auto px-3 pb-3">
-            <p className="px-1 pb-2 text-xs font-medium text-muted-foreground">最近</p>
+            <div className="flex items-center justify-between px-1 pb-2 text-xs font-medium text-muted-foreground">
+              <span>最近</span>
+              {!groupsEnabled && <button type="button" className="rounded px-2 py-1 hover:bg-accent" onClick={toggleDisplay}>{activity ? "按时间" : "平铺"}</button>}
+            </div>
             {isPending && (
               <p className="px-1 py-4 text-xs text-muted-foreground">加载中…</p>
             )}
@@ -385,9 +425,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
             {miniappGroups.map((group) => <MiniappSessionSection key={`${user?.id}:${group.app.name}`} group={group} userId={user?.id ?? ""} renderSession={renderSession} />)}
             {groups.map((group) => (
               <section key={group.key} className="mb-4">
-                <h2 className="px-1 pb-1 text-xs text-muted-foreground">
-                  {group.label}
-                </h2>
+                {group.label && <h2 className="px-1 pb-1 text-xs text-muted-foreground">{group.label}</h2>}
                 {group.sessions.map(renderSession)}
               </section>
             ))}
@@ -399,8 +437,9 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
           </div>
         </SheetContent>
       </Sheet>
+      {profileDialog}
       <CreateChatGroupDialog
-        open={createGroupOpen}
+        open={groupsEnabled && createGroupOpen}
         onOpenChange={setCreateGroupOpen}
         onCreated={async () => {
           await refetchGroups()

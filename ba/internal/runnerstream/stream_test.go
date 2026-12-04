@@ -685,3 +685,17 @@ func TestReplayBytesDoNotCountAgainstLiveBudget(t *testing.T) {
 		t.Fatal("live bytes were not accounted")
 	}
 }
+
+func TestSubscribePreparationResetsExistingRepairPositions(t *testing.T) {
+	active := &subscription{position: "10-0"}
+	s := &session{subs: map[string]*subscription{"other-connection": active}}
+	err := s.install(command{
+		sid: "status-client", ctx: context.Background(),
+		options: SubscribeOptions{Prepare: func(context.Context, Source) (bool, error) {
+			return true, context.DeadlineExceeded
+		}},
+	})
+	if err != context.DeadlineExceeded || active.position != "" {
+		t.Fatalf("rebuilt history must reset existing viewers even if setup fails, got %q and %v", active.position, err)
+	}
+}

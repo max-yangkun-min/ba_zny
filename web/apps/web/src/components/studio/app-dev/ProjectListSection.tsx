@@ -1,29 +1,18 @@
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@blade-hq/ui/composites/dropdown-menu"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@blade-hq/ui/composites/select"
 import { type FactoryProject, projectSearchText, projectSlug } from "@/lib/factory-projects"
 import {
   CheckCircle2,
-  Download,
   Folder,
-  Info,
-  MoreHorizontal,
-  Pencil,
   Pin,
   Plus,
   Search,
-  Trash2,
 } from "lucide-react"
 import { useMemo, useState } from "react"
 import { ProjectGridLoading } from "./factory-loading"
 import type { ProjectTaskSummary } from "@/components/agent-board/api/types"
 import { countOpenTasks, countTasks, formatRelativeTime, summarizeTasks } from "./project-summary"
 
-type ProjectAction = (project: FactoryProject) => void
+import { type ProjectAction, ProjectActionsMenu } from "./ProjectActionsMenu"
 
 export function ProjectListSection({
   projects,
@@ -34,12 +23,9 @@ export function ProjectListSection({
   onlineProjectIds,
   onOpenProject,
   onCreate,
-  onImport,
-  onRename,
-  onExport,
-  onInfo,
-  onTogglePin,
-  onDelete,
+  pinnedOnly,
+  onOpenAll,
+  onProjectAction,
 }: {
   projects: FactoryProject[]
   loading: boolean
@@ -49,22 +35,12 @@ export function ProjectListSection({
   onlineProjectIds: Set<string>
   onOpenProject: (projectId: number) => void
   onCreate: () => void
-  onImport: () => void
-  onRename: ProjectAction
-  onExport: ProjectAction
-  onInfo: ProjectAction
-  onTogglePin: ProjectAction
-  onDelete: ProjectAction
+  pinnedOnly: boolean
+  onOpenAll: () => void
+  onProjectAction: (action: ProjectAction, project: FactoryProject) => void
 }) {
   const [query, setQuery] = useState("")
   const [sortBy, setSortBy] = useState<"created" | "name">("created")
-  const [openMenuProjectId, setOpenMenuProjectId] = useState<number | null>(null)
-
-  const closeMenuThen = (action: ProjectAction, project: FactoryProject) => {
-    setOpenMenuProjectId(null)
-    action(project)
-  }
-
   const visibleProjects = useMemo(() => {
     const keyword = query.trim().toLowerCase()
     const filtered = keyword
@@ -89,7 +65,7 @@ export function ProjectListSection({
       <div className="factory-projects-header mb-4 flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="flex items-center gap-2.5">
-            <h2 className="text-xl font-semibold tracking-normal text-foreground">项目</h2>
+            <h2 className="text-xl font-semibold tracking-normal text-foreground">{pinnedOnly ? "置顶项目" : "项目"}</h2>
             <span className="rounded-full bg-muted px-2.5 py-0.5 text-sm font-semibold text-muted-foreground">
               共 {projects.length} 个
             </span>
@@ -130,14 +106,11 @@ export function ProjectListSection({
               <SelectItem value="name">项目名称</SelectItem>
             </SelectContent>
           </Select>
-          <button
-            type="button"
-            onClick={onImport}
-            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-[8px] border border-border bg-card px-4 text-sm font-medium text-secondary-foreground hover:bg-accent"
-          >
-            <Download size={16} />
-            导入项目
-          </button>
+          {pinnedOnly ? (
+            <button type="button" onClick={onOpenAll} className="h-9 rounded-[8px] border border-border px-4 text-sm hover:bg-accent">
+              全部项目
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={onCreate}
@@ -156,7 +129,9 @@ export function ProjectListSection({
         </div>
       ) : null}
       {!loading && !error && visibleProjects.length === 0 ? (
-        <EmptyProjects onCreate={onCreate} />
+        pinnedOnly && projects.length === 0 ? (
+          <p className="rounded-[12px] border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">暂无置顶项目</p>
+        ) : <EmptyProjects onCreate={onCreate} />
       ) : null}
       {visibleProjects.length > 0 ? (
         <div className="factory-project-grid grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
@@ -167,14 +142,8 @@ export function ProjectListSection({
               taskSummary={taskSummaryByProjectId.get(project.id)}
               currentUserId={currentUserId}
               isOnline={onlineProjectIds.has(String(project.id))}
-              menuOpen={openMenuProjectId === project.id}
               onOpen={() => onOpenProject(project.id)}
-              onMenuOpenChange={(open) => setOpenMenuProjectId(open ? project.id : null)}
-              onRename={() => closeMenuThen(onRename, project)}
-              onExportProject={() => closeMenuThen(onExport, project)}
-              onInfo={() => closeMenuThen(onInfo, project)}
-              onPinToggle={() => closeMenuThen(onTogglePin, project)}
-              onDelete={() => closeMenuThen(onDelete, project)}
+              onAction={(action) => onProjectAction(action, project)}
             />
           ))}
         </div>
@@ -188,27 +157,15 @@ function ProjectCard({
   taskSummary,
   currentUserId,
   isOnline,
-  menuOpen,
   onOpen,
-  onMenuOpenChange,
-  onRename,
-  onExportProject,
-  onInfo,
-  onPinToggle,
-  onDelete,
+  onAction,
 }: {
   project: FactoryProject
   taskSummary: ProjectTaskSummary | undefined
   currentUserId?: string
   isOnline: boolean
-  menuOpen: boolean
   onOpen: () => void
-  onMenuOpenChange: (open: boolean) => void
-  onRename: () => void
-  onExportProject: () => void
-  onInfo: () => void
-  onPinToggle: () => void
-  onDelete: () => void
+  onAction: (action: ProjectAction) => void
 }) {
   const summary = summarizeTasks(taskSummary, project)
   const taskCount = countTasks(taskSummary)
@@ -252,7 +209,7 @@ function ProjectCard({
             title={project.is_favorite ? "取消置顶" : "置顶项目"}
             onClick={(event) => {
               event.stopPropagation()
-              onPinToggle()
+              onAction("pin")
             }}
             className={`grid h-7 w-7 place-items-center rounded-full transition focus-visible:outline-none ${
               project.is_favorite
@@ -262,40 +219,12 @@ function ProjectCard({
           >
             <Pin size={16} fill={project.is_favorite ? "currentColor" : "none"} />
           </button>
-          <DropdownMenu open={menuOpen} onOpenChange={onMenuOpenChange}>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                aria-label={`${project.name} 项目操作`}
-                onClick={(event) => event.stopPropagation()}
-                className="grid h-7 w-7 place-items-center rounded-full text-muted-foreground opacity-70 transition hover:bg-accent hover:text-accent-foreground hover:opacity-100 focus-visible:bg-accent focus-visible:outline-none group-hover:opacity-100 data-[state=open]:bg-accent data-[state=open]:opacity-100"
-              >
-                <MoreHorizontal size={16} />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent className="min-w-36">
-              <DropdownMenuItem onSelect={onRename}>
-                <Pencil size={14} />
-                重命名
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={onExportProject}>
-                <Download size={14} />
-                导出项目
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={onInfo}>
-                <Info size={14} />
-                信息
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={onPinToggle}>
-                <Pin size={14} fill={project.is_favorite ? "currentColor" : "none"} />
-                {project.is_favorite ? "取消置顶" : "置顶项目"}
-              </DropdownMenuItem>
-              <DropdownMenuItem variant="destructive" onSelect={onDelete}>
-                <Trash2 size={14} />
-                删除项目
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <ProjectActionsMenu
+            project={project}
+            currentUserId={currentUserId}
+            onAction={onAction}
+            className="grid h-7 w-7 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent data-[state=open]:bg-accent"
+          />
         </div>
       </div>
 

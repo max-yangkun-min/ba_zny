@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 263 个公开声明。
+共 273 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -1365,6 +1365,14 @@ runInSession: { <T = unknown>(sessionId: string, prompt: string, options: Headle
 runWithSession: { <T = unknown>(prompt: string, options: HeadlessRunOptions & { schema: JsonSchemaObject; }): Promise<HeadlessRunInSessionResult<T>>; (prompt: string, options?: HeadlessRunOptions): Promise<HeadlessRunInSessionResult<string>>; }
 ```
 
+## `HomeSettings` (interface)
+
+```ts
+cases: string[] | undefined
+content: "scenarios" | "skills" | "cases"
+featured_skills: string[] | undefined
+```
+
 ## `ImageUrlContentPart` (interface)
 
 ```ts
@@ -1394,6 +1402,12 @@ source: "builtin" | "style" | "miniapp"
 isBrowserDisabledError: (error: unknown) => boolean
 ```
 
+## `isMcpAppData` (function)
+
+```ts
+isMcpAppData: (value: unknown) => value is McpAppData
+```
+
 ## `LlmResource` (class)
 
 ```ts
@@ -1413,6 +1427,72 @@ width: number | undefined
 ```ts
 token: string
 user: { id?: string; username?: string; display_name?: string; } | undefined
+```
+
+## `McpAppArchive` (interface)
+
+```ts
+html: string
+mimeType: string
+plugin: string
+previousToolInput: Record<string, unknown> | undefined
+previousToolResult: Record<string, unknown> | undefined
+resourceMeta: Record<string, unknown>
+resourceUri: string
+sourceId: string
+toolInfo: McpAppToolInfo | undefined
+toolInput: Record<string, unknown>
+toolResult: Record<string, unknown>
+```
+
+## `McpAppCallRequest` (interface)
+
+```ts
+arguments: Record<string, unknown>
+name: string
+request_id: string
+```
+
+## `McpAppCallResponse` (interface)
+
+```ts
+replayed: boolean
+response: Record<string, unknown>
+```
+
+## `McpAppContextState` (interface)
+
+```ts
+content: string
+plugin: string | null
+revision: string
+server_alias: string | null
+```
+
+## `McpAppContextUpdate` (interface)
+
+```ts
+content: string
+expected_revision: string | null
+request_id: string
+```
+
+## `McpAppData` (interface)
+
+```ts
+mimeType: string
+resourceMeta: Record<string, unknown>
+resourceUri: string
+sourceId: string
+toolInput: Record<string, unknown>
+toolResult: Record<string, unknown>
+```
+
+## `McpAppToolInfo` (interface)
+
+```ts
+id: string | undefined
+tool: { name: string; title?: string; description?: string; inputSchema?: Record<string, unknown>; }
 ```
 
 ## `McpSourceConfig` (interface)
@@ -1604,6 +1684,7 @@ appearance: StyleAppearance | undefined
 collections: { name: string; title?: string; fields: Record<string, string>; }[] | undefined
 components: ProfileComponent[] | undefined
 default_style: string | undefined
+home: HomeSettings | undefined
 hooks: Record<string, unknown[]> | undefined
 http: { url: string; methods: string[]; headers?: Record<string, string>; }[] | undefined
 icon: string | undefined
@@ -1616,6 +1697,7 @@ name: string
 permissions: string[] | undefined
 persona: string | undefined
 preview: string | undefined
+skills_market_and_mine: boolean | undefined
 strings: Record<string, string> | undefined
 styles: { unavailable?: string[]; } | undefined
 summary: string | undefined
@@ -1748,10 +1830,12 @@ adjustments: ProfileAdjustment[]
 agent: { hooks: { pack: string; hooks: Record<string, unknown[]>; }[]; persona: { pack: string; text: string; }[]; collections: { pack: string; name: string; title?: string; fields: Record<string, string>; }[]; }
 appearance: StyleAppearance
 hidden: string[]
+home: HomeSettings | undefined
 miniapps: MiniappSummary[] | undefined
 packs: { name: string; version: string; title: string; }[]
 permission_catalog: PackPermission[] | undefined
 regions: Record<string, ProfileComponent[]>
+skills_market_and_mine: boolean | undefined
 strings: Record<string, string> | undefined
 style: { name: string; title: string; }
 style_locked: boolean | undefined
@@ -1828,6 +1912,12 @@ total: number
 
 ```ts
 parseAskUserQuestion: (toolResult: string | null | undefined) => AskUserQuestionData | null
+```
+
+## `parseSkillMessage` (function)
+
+```ts
+parseSkillMessage: (text: string, refs?: readonly SkillRef[]) => { skills: { id: string; label?: string; }[]; body: string; }
 ```
 
 ## `PersonalLayoutOperation` (interface)
@@ -2467,7 +2557,7 @@ getSessionHistory: (sessionId: string, init?: RequestInit) => Promise<SessionHis
 getSessionHistoryPage: (sessionId: string, page: { offset: number; limit: number; }, init?: RequestInit) => Promise<SessionHistoryPage>
 getSessionPluginConfig: (sessionId: string, name: string, init?: RequestInit, scope?: "personal" | "global") => Promise<{ plugin: string; config: SessionPluginConfigState; can_configure_global?: boolean; host?: SessionPluginHostState | null; }>
 getSessionTasks: (sessionId: string) => Promise<Task[]>
-getSessionTurnCommands: (sessionId: string) => Promise<HistoricalCommand[]>
+getSessionTurnCommands: (sessionId: string, init?: RequestInit) => Promise<HistoricalCommand[]>
 getSessionTurnIndex: (sessionId: string) => Promise<SessionTurnIndex>
 getSessionTurns: (sessionId: string) => Promise<TurnProjection[]>
 getSessionTurnsPage: (sessionId: string, options?: SessionTurnsQuery, init?: RequestInit) => Promise<SessionTurnsPage>
@@ -2480,7 +2570,7 @@ listDir: (sessionId: string, dirPath: string, showHidden?: boolean) => Promise<F
 listResultFeedback: (sessionId: string) => Promise<ResultFeedback[]>
 listSessionPlugins: (sessionId: string, init?: RequestInit) => Promise<{ plugins: SessionPlugin[]; sync_version: number; sync_pending: boolean; }>
 listSessions: (solution_id?: string) => Promise<SessionInfo[]>
-listSessionsPaginated: (params: { limit: number; offset: number; solution_id?: string; solution_registry_id?: string; q?: string; chat_group_id?: string; }) => Promise<PaginatedSessionsResult>
+listSessionsPaginated: (params: ListSessionsPageParams) => Promise<PaginatedSessionsResult>
 listSessionsWithSkillData: () => Promise<SkillDevSession[]>
 onMcpAppChanged: (sessionId: string, sourceId: string, listener: () => void) => () => void
 openFileOpener: (sessionId: string, body: { plugin: string; opener: string; path: string; }, init?: RequestInit) => Promise<FileOpenerInstance>
@@ -2804,7 +2894,7 @@ manifest: PackManifest
 ## `UnitPatch` (type)
 
 ```ts
-export type UnitPatch = Partial<Pick<PackManifest, "default_style" | "locks" | "strings" | "layout" | "components" | "styles" | "miniapps">>
+export type UnitPatch = Partial<Pick<PackManifest, "default_style" | "locks" | "strings" | "layout" | "components" | "styles" | "miniapps" | "home" | "skills_market_and_mine">>
 ```
 
 ## `UnitResource` (class)

@@ -32,6 +32,11 @@ vi.mock("@/components/admin/StorageGovernancePanel", () => {
   storageModuleLoaded()
   return { StorageGovernancePanel: () => <p>会话存储扫描内容</p> }
 })
+const onboardingModuleLoaded = vi.hoisted(() => vi.fn())
+vi.mock("@/components/admin/OnboardingPanel", () => {
+  onboardingModuleLoaded()
+  return { OnboardingPanel: () => <p>欢迎问卷编辑面板</p> }
+})
 vi.mock("./SessionsConsolePage", () => ({ SessionsConsolePage: () => <p>运行会话内容</p> }))
 vi.mock("wouter", () => ({
   Redirect: ({ to }: { to: string }) => <p>redirect:{to}</p>,
@@ -71,6 +76,20 @@ describe("运营中心页面", () => {
     expect(html).toContain("会话控制台")
     expect(html).not.toContain("模型服务配置")
     expect(html).not.toContain("Sentry DSN 配置")
+  })
+
+  it("仅管理员打开欢迎问卷时才加载编辑面板", async () => {
+    expect(await renderPage()).toContain("欢迎问卷")
+    expect(onboardingModuleLoaded).not.toHaveBeenCalled()
+
+    routeState.search = "tab=onboarding"
+    routeState.isAdmin = false
+    expect(await renderPage()).not.toContain("欢迎问卷")
+    expect(onboardingModuleLoaded).not.toHaveBeenCalled()
+
+    routeState.isAdmin = true
+    expect(await renderPage()).toContain("欢迎问卷编辑面板")
+    expect(onboardingModuleLoaded).toHaveBeenCalledTimes(1)
   })
 
   it("仅管理员打开存储治理时才加载面板", async () => {

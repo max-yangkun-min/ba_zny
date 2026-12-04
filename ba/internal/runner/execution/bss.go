@@ -459,12 +459,15 @@ func (s *sandboxServiceEnvironment) WriteWorkspaceFile(ctx context.Context, name
 	return s.writeFile(ctx, workspacePath, path.Clean(root), data, tags...)
 }
 
-func RemoveWorkspaceFile(ctx context.Context, env Environment, name, root string) error {
-	sandbox, ok := env.(*sandboxServiceEnvironment)
-	if !ok {
-		return errors.New("workspace file removal requires BSS")
-	}
-	container, client, callCtx, err := sandbox.fileClient(ctx)
+// workspaceRemover is implemented by environments that can enforce a workspace
+// boundary on removal. The lite environment has one root per user, so its
+// Remove already applies the boundary and needs no second check.
+type workspaceRemover interface {
+	RemoveWorkspaceFile(context.Context, string, string) error
+}
+
+func (s *sandboxServiceEnvironment) RemoveWorkspaceFile(ctx context.Context, name, root string) error {
+	container, client, callCtx, err := s.fileClient(ctx)
 	if err != nil {
 		return err
 	}
@@ -477,6 +480,18 @@ func RemoveWorkspaceFile(ctx context.Context, env Environment, name, root string
 	}
 	_, err = client.Remove(callCtx, &bsspb.RemoveRequest{ContainerId: container, Path: name, WorkspaceRoot: root})
 	return err
+}
+
+// RemoveWorkspaceFile deletes a recorded workspace file through the environment.
+//
+// It goes through an interface rather than a type switch so a second environment
+// cannot be added and silently fail here: an environment without the method
+// returns an explicit error instead of doing nothing.
+func RemoveWorkspaceFile(ctx context.Context, env Environment, name, root string) error {
+	if remover, ok := env.(workspaceRemover); ok {
+		return remover.RemoveWorkspaceFile(ctx, name, root)
+	}
+	return errors.New("workspace file removal requires BSS")
 }
 
 func resolveWorkspacePath(name, root string) (string, error) {
@@ -498,16 +513,24 @@ func (s *sandboxServiceEnvironment) List(ctx context.Context, name string) ([]Fi
 	return s.list(ctx, path.Clean(name), "")
 }
 
-func ListWorkspaceFiles(ctx context.Context, env Environment, name, root string) ([]FileEntry, error) {
-	sandbox, ok := env.(*sandboxServiceEnvironment)
-	if !ok {
-		return nil, errors.New("workspace listing requires BSS")
-	}
+// workspaceLister is the listing counterpart of workspaceRemover.
+type workspaceLister interface {
+	ListWorkspaceFiles(context.Context, string, string) ([]FileEntry, error)
+}
+
+func (s *sandboxServiceEnvironment) ListWorkspaceFiles(ctx context.Context, name, root string) ([]FileEntry, error) {
 	name, err := resolveWorkspacePath(name, root)
 	if err != nil {
 		return nil, err
 	}
-	return sandbox.list(ctx, name, path.Clean(root))
+	return s.list(ctx, name, path.Clean(root))
+}
+
+func ListWorkspaceFiles(ctx context.Context, env Environment, name, root string) ([]FileEntry, error) {
+	if lister, ok := env.(workspaceLister); ok {
+		return lister.ListWorkspaceFiles(ctx, name, root)
+	}
+	return nil, errors.New("workspace listing requires BSS")
 }
 
 func (s *sandboxServiceEnvironment) list(ctx context.Context, name, root string) ([]FileEntry, error) {

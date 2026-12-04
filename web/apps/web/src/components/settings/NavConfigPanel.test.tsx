@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { PackManifest } from "@blade-hq/agent-client"
+import type { PackManifest, UnitPatch } from "@blade-hq/agent-client"
 import { act, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { expect, it, vi } from "vitest"
@@ -71,6 +71,42 @@ it("uses visible switches, ghost icon buttons, and the shared shortcut checkbox"
     expect(send?.getAttribute("aria-checked")).toBe("true")
     await act(async () => edit.click())
     expect(container.querySelector("textarea")).toBeNull()
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+    actEnvironment.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment
+  }
+})
+
+
+it("shows the current composer entries and preserves existing ordering when hiding one", async () => {
+  const container = document.createElement("div")
+  document.body.append(container)
+  const root = createRoot(container)
+  const actEnvironment = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+  const previousActEnvironment = actEnvironment.IS_REACT_ACT_ENVIRONMENT
+  actEnvironment.IS_REACT_ACT_ENVIRONMENT = true
+  const move = { op: "move" as const, target: "composer.mode", region: "composer", first: true }
+  const legacy = { op: "move" as const, target: "composer.model", region: "composer.more" }
+  const settings: PackManifest = {
+    name: "unit", kind: "unit", title: "单位设置", version: "1",
+    layout: [move, legacy], locks: { hidden: ["composer.connector.accounts"] },
+  }
+  const update = vi.fn<(patch: UnitPatch) => void>()
+  try {
+    await act(async () => root.render(<NavConfigPanel settings={settings} busy={false} update={update} />))
+    const section = [...container.querySelectorAll("fieldset")].find((node) => node.querySelector("h3")?.textContent === "输入框")
+    const switches = [...section!.querySelectorAll<HTMLButtonElement>('[role="switch"]')]
+    expect(switches.map((control) => control.getAttribute("aria-label"))).toEqual([
+      "显示添加文件", "显示模式", "显示技能", "显示连接器", "显示设备", "显示模型", "显示语音", "显示工作空间",
+    ])
+    expect(switches.every((control) => !control.disabled)).toBe(true)
+    await act(async () => switches[1].click())
+    expect(update).toHaveBeenCalledWith({
+      layout: [move, legacy],
+      locks: { hidden: ["composer.connector.accounts", "composer.mode"] },
+    })
+    expect(container.textContent).toContain("显示在输入框「＋」菜单底部")
   } finally {
     await act(async () => root.unmount())
     container.remove()

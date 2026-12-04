@@ -1,4 +1,5 @@
 import type { AskUserAnswerData, AskUserQuestionData } from '@blade-hq/agent-client';
+import type { MessageCard } from './cards';
 
 export type TaskStatus = 'queued' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'stopping' | 'stopped';
 export type DeliveryStatus = 'pending' | 'sent' | 'failed';
@@ -21,6 +22,13 @@ export interface ScheduleRunCard {
   scheduleId: string; title: string;
   runs: { id: string; scheduledAt: string; status: 'running' | 'completed' | 'incomplete'; commandId: string | null; activityId: string | null; error: string | null }[];
 }
+export interface McpAppCardItem {
+  cardId: string
+  sourceId: string
+  title: string
+  plugin: string
+  height: number
+}
 export interface UserMessage {
   scheduleRun?: ScheduleRunCard;
   feishuSource?: { chatId: string; chatName: string; senderId: string; senderName: string; messageId: string };
@@ -28,6 +36,8 @@ export interface UserMessage {
   operationTarget?: import('./device').MessageOperationTarget;
   connector?: ConnectorCard;
   browser?: BrowserCard;
+  card?: MessageCard;
+  mcpApp?: McpAppCardItem;
   confirmation?: ConfirmationCard;
   askUserQuestion?: AskUserQuestionCard;
   id: string;
@@ -78,7 +88,7 @@ export const TASK_LABELS: Record<TaskStatus, string> = {
 };
 
 export interface WorkStep { id: number; taskId: string | null; conversationId: string; toolId: string; toolName?: string; description: string; completed: boolean; createdAt: string }
-export interface WorkToolDetail { name: string; arguments: unknown; result?: unknown }
+export interface WorkToolDetail { name: string; arguments: unknown; result?: unknown; mcpApp?: McpAppCardItem }
 export interface WorkActivity {
   sourceMod?: import('./mod').ModSource;
   id: string; title: string; markdown: string; status: TaskStatus;

@@ -84,7 +84,7 @@ export interface UnitImportPreview {
   warnings: string[]
 }
 
-export type UnitPatch = Partial<Pick<PackManifest, "default_style" | "locks" | "strings" | "layout" | "components" | "styles" | "miniapps">>
+export type UnitPatch = Partial<Pick<PackManifest, "default_style" | "locks" | "strings" | "layout" | "components" | "styles" | "miniapps" | "home" | "skills_market_and_mine">>
 
 const unitPath = "/api/admin/unit"
 

@@ -32,7 +32,7 @@ const (
 	sessionDetailPath = "/api/sessions/{session_id}"
 
 	defaultSessionPageSize = 20
-	maxSessionPageSize     = int(^uint(0) >> 1)
+	maxSessionPageSize     = 100
 )
 
 var errMetadataNotRegular = errors.New("session metadata is not a regular file")
@@ -407,8 +407,14 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	sortOrder := r.URL.Query().Get("sort")
+	if sortOrder != "" && sortOrder != "created" && sortOrder != "activity" {
+		writeProblem(w, http.StatusUnprocessableEntity, "sort must be created or activity")
+		return
+	}
 	viewer := userID
 	options := sessions.ListOptions{
+		SortByActivity:       sortOrder == "activity",
 		ViewerUserID:         &viewer,
 		ChatGroupID:          chatGroupID,
 		SolutionID:           solutionID,
@@ -431,7 +437,7 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 	var total int
 	var truncated, indexing bool
 	if search != "" {
-		result, searchErr := h.reader.SearchList(ctx, h.workspace, search, options)
+		result, searchErr := h.reader.SearchList(ctx, search, options)
 		err = searchErr
 		total, truncated, indexing = result.Total, result.ContentMatchTruncated, result.Indexing
 		for _, hit := range result.Hits {
@@ -634,7 +640,7 @@ func (h *SessionHandler) sessionPayload(session sessions.Session, viewerID strin
 		"workspace_path":   workspacePath,
 		"model":            stringPtrAny(session.Model),
 		"compaction_ratio": floatPtrAny(session.CompactionRatio),
-		"enable_thinking":  h.readEnableThinking(session.ID),
+		"enable_thinking":  nil,
 		"shared":           session.Shared,
 		"memory_enabled":   session.MemoryEnabled,
 		"is_persistent":    boolPtrValue(session.IsPersistent),
@@ -648,7 +654,11 @@ func (h *SessionHandler) sessionPayload(session sessions.Session, viewerID strin
 		"ba_version":       stringPtrAny(session.BAVersion),
 		"sandbox_version":  stringPtrAny(session.SandboxVersion),
 		"chat_group_id":    stringPtrAny(session.ChatGroupID),
-		"viewer_role":      map[bool]string{true: "owner", false: "viewer"}[isOwner],
+		// The client shows lite sessions differently: they cannot run commands,
+		// so offering the same workspace and terminal affordances would promise
+		// something the session will refuse to do.
+		"runtime_kind": session.RuntimeKind,
+		"viewer_role":  map[bool]string{true: "owner", false: "viewer"}[isOwner],
 	}
 	if session.UserID != nil && sessioncap.SessionID(*session.UserID) != "" {
 		payload["anonymous"] = true
@@ -684,6 +694,7 @@ func (h *SessionHandler) sessionPayload(session sessions.Session, viewerID strin
 }
 
 func (h *SessionHandler) addDetailMetadata(ctx context.Context, payload map[string]any, session sessions.Session, viewerID string) error {
+	payload["enable_thinking"] = h.readEnableThinking(session.ID)
 	isOwner := session.UserID != nil && *session.UserID == viewerID
 	solution, err := h.readSolutionManifestWithError(ctx, session.ID, session, viewerID)
 	if err != nil {

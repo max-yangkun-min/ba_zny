@@ -86,8 +86,6 @@ func TestSocketCloseIsLoggedWithReasonAndCounters(t *testing.T) {
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/api/internal/socket/connect":
-			_ = json.NewEncoder(w).Encode(map[string]any{"generation": "fixture", "session": map[string]any{}})
 		case "/api/internal/socket/heartbeat":
 			_ = json.NewEncoder(w).Encode(map[string]any{"generation": "fixture", "missing": []string{}})
 		default:

@@ -66,10 +66,6 @@ func TestNativeLoginMeSocketPreparedOrigin(t *testing.T) {
 			actions := &actiongate.Store{DB: users.DB}
 			store := chatqueue.Store{DB: users.DB, OnPrepared: confirmPreparedOrigin(actions)}
 			worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/api/internal/socket/connect" {
-					json.NewEncoder(w).Encode(map[string]any{"generation": "test", "session": map[string]any{"user_id": identity.UserID}})
-					return
-				}
 				json.NewEncoder(w).Encode(map[string]any{})
 			}))
 			defer worker.Close()

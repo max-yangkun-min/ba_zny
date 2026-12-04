@@ -159,7 +159,7 @@ func (r *runState) resumeOrPause() (bool, error) {
 			}
 			return true, err
 		}
-		r.history, err = r.handle.History()
+		r.history, err = r.handle.MetadataHistory()
 		if err != nil {
 			return true, err
 		}
@@ -189,7 +189,7 @@ func (r *runState) resumeOrPause() (bool, error) {
 			r.handle = nil
 			return true, r.endOwned(r.ctx, finished, pausedOutcome(r.pendingPause))
 		}
-		r.history, err = r.handle.History()
+		r.history, err = r.handle.MetadataHistory()
 		if err != nil {
 			return true, err
 		}
@@ -460,8 +460,12 @@ func (r *runState) writeTurnInput() (bool, error) {
 			if inputRun != r.claim.Request.RunID && (r.chatInput == nil || requestID == "" || requestID != r.chatInput.ClientRequestID) {
 				continue
 			}
+			selected := []sessions.Entry{entry}
+			if err := r.handle.MaterializeEntries(r.ctx, selected); err != nil {
+				return true, err
+			}
 			var message map[string]any
-			if json.Unmarshal(entry.Message, &message) == nil && message["role"] == "user" {
+			if json.Unmarshal(selected[0].Message, &message) == nil && message["role"] == "user" {
 				content = message["content"]
 				if runtimeContent, ok := message["_runtime_content"]; ok {
 					content = runtimeContent

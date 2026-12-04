@@ -10,6 +10,7 @@ import sqlalchemy as sa
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from blade_agent.host._engine_runtime import UserHomeUnavailableError
 from blade_agent.host.db_models import AppDevPortLeaseRow, SandboxPortPoolRow
 from blade_agent.host.sandbox import app_ports
 from blade_agent.server.routes import internal_sandbox_ports
@@ -50,6 +51,11 @@ def test_configured_port_pool_settings_and_custom_block_size(
     )
     block = pool.ensure_user_block("user-custom")
     assert [b.host_port for b in block] == [30000, 30001, 30002, 30003]
+
+    restarted = SandboxPortPool(
+        tmp_path / "sessions.db", host_port_start=start, host_port_end=end
+    )
+    assert restarted.ensure_user_block("user-custom") == block
 
 
 def test_release_user_block_all_hosts_clears_every_partition(tmp_path: Path) -> None:
@@ -113,7 +119,7 @@ def test_reclaim_stale_blocks_only_releases_absent_and_revokes_bss(
         host_port_start=21000,
         host_port_end=21039,
     )
-    for uid in ("absent-user", "exists-user", "unknown-user", "fresh-user"):
+    for uid in ("absent-user", "exists-user", "unknown-user", "fresh-user", "unmapped-user"):
         pool.ensure_user_block(uid)
 
     with pool._sessionmaker() as session:
@@ -121,7 +127,7 @@ def test_reclaim_stale_blocks_only_releases_absent_and_revokes_bss(
             sa.update(SandboxPortPoolRow)
             .where(
                 SandboxPortPoolRow.user_id.in_(
-                    ["absent-user", "exists-user", "unknown-user"]
+                    ["absent-user", "exists-user", "unknown-user", "unmapped-user"]
                 )
             )
             .values(allocated_at=100.0)
@@ -134,14 +140,22 @@ def test_reclaim_stale_blocks_only_releases_absent_and_revokes_bss(
         session.commit()
 
     presence_map = {
-        "absent-user": "absent",
-        "exists-user": "exists",
-        "unknown-user": "unknown",
+        "sub-absent-user": "absent",
+        "sub-exists-user": "exists",
+        "sub-unknown-user": "unknown",
     }
+
+    def resolve_subject(user_id: str) -> str:
+        if user_id == "unmapped-user":
+            raise UserHomeUnavailableError("missing subject")
+        return f"sub-{user_id}"
+
+    looked_up: list[str] = []
     revoked_calls: list[str] = []
 
-    async def fake_lookup(user_id: str) -> str:
-        return presence_map[user_id]
+    async def fake_lookup(subject: str) -> str:
+        looked_up.append(subject)
+        return presence_map[subject]
 
     async def fake_revoke(user_id: str) -> bool:
         revoked_calls.append(user_id)
@@ -151,6 +165,7 @@ def test_reclaim_stale_blocks_only_releases_absent_and_revokes_bss(
         reclaim_stale_sandbox_port_blocks(
             pool,
             tmp_path,
+            resolve_subject=resolve_subject,
             lookup_sandbox=fake_lookup,  # type: ignore[arg-type]
             revoke_bss_ports=fake_revoke,
             idle_seconds=1800.0,
@@ -159,7 +174,9 @@ def test_reclaim_stale_blocks_only_releases_absent_and_revokes_bss(
     )
 
     assert reclaimed == ["absent-user"]
-    assert revoked_calls == ["absent-user"]
+    assert looked_up == list(presence_map)
+    assert revoked_calls == ["sub-absent-user"]
+    assert len(pool.list_user_block("unmapped-user")) == DEFAULT_USER_BLOCK_SIZE
     assert pool.list_user_block("absent-user") == []
     assert len(pool.list_user_block("exists-user")) == DEFAULT_USER_BLOCK_SIZE
     assert len(pool.list_user_block("unknown-user")) == DEFAULT_USER_BLOCK_SIZE
@@ -212,6 +229,7 @@ def test_internal_release_route_requires_service_auth_and_releases(
         host_port_end=21019,
     )
     pool.ensure_user_block("del-user")
+    pool.ensure_user_block("unmapped-user")
 
     revoked: list[str] = []
 
@@ -219,25 +237,24 @@ def test_internal_release_route_requires_service_auth_and_releases(
         revoked.append(user_id)
         return True
 
+    def resolve_subject(user_id: str) -> str:
+        if user_id != "del-user":
+            raise UserHomeUnavailableError("missing subject")
+        return "del-oauth-subject"
+
     monkeypatch.setenv("BLADE_OS_SERVICE_TOKEN", "os-secret")
     monkeypatch.setattr(internal_sandbox_ports.deps, "get_sandbox_port_pool", lambda: pool)
     monkeypatch.setattr(
         internal_sandbox_ports.deps,
         "get_engine",
-        lambda: SimpleNamespace(_workspace=tmp_path),
+        lambda: SimpleNamespace(_workspace=tmp_path, _sandbox_subject_for_user=resolve_subject),
     )
-    monkeypatch.setattr(
-        "blade_agent.services.sandbox_port_reclaimer.revoke_user_app_ports_async",
-        fake_revoke,
-    )
-    # Also ensure release_user_sandbox_ports uses our fake_revoke by monkeypatching the route helper.
-    async def patched_release(p, w, u, *, all_hosts=True, revoke_bss=True):
+    async def patched_release(p, w, u, **kwargs):
         return await release_user_sandbox_ports(
             p,
             w,
             u,
-            all_hosts=all_hosts,
-            revoke_bss=revoke_bss,
+            **kwargs,
             revoke_bss_ports=fake_revoke,
         )
 
@@ -262,7 +279,15 @@ def test_internal_release_route_requires_service_auth_and_releases(
         "bssRevoked": True,
     }
     assert pool.list_user_block("del-user") == []
-    assert revoked == ["del-user"]
+    assert revoked == ["del-oauth-subject"]
+
+    failed = client.post(
+        "/internal/sandbox-ports/users/unmapped-user/release",
+        headers={"Authorization": "Bearer os-secret"},
+    )
+    assert failed.status_code == 409
+    assert len(pool.list_user_block("unmapped-user")) == DEFAULT_USER_BLOCK_SIZE
+    assert revoked == ["del-oauth-subject"]
 
     # Idempotent repeat call succeeds with 0 released ports.
     repeat = client.post(
@@ -318,6 +343,7 @@ def test_reclaim_revokes_bss_while_holding_user_lifecycle_lock(
         reclaim_stale_sandbox_port_blocks(
             pool,
             tmp_path,
+            resolve_subject=lambda user_id: user_id,
             lookup_sandbox=fake_lookup,  # type: ignore[arg-type]
             revoke_bss_ports=fake_revoke,
             idle_seconds=1800.0,

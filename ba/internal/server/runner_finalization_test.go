@@ -79,7 +79,7 @@ func finalizationFixtureDB(t *testing.T, pg bool, wrap ...func(driver.Connector)
 	for _, q := range []string{
 		`CREATE TABLE sessions(id TEXT PRIMARY KEY,user_id TEXT,status TEXT,updated_at TEXT,intent TEXT,feedback_eligible_entry_id TEXT,initiator TEXT)`,
 		`INSERT INTO sessions VALUES('s1','u','created','','',NULL,NULL)`,
-		`CREATE TABLE session_search_documents(session_id TEXT PRIMARY KEY,history_signature TEXT)`,
+		`CREATE TABLE session_search_documents(session_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,body TEXT NOT NULL,history_signature TEXT NOT NULL,indexed_at TEXT NOT NULL)`,
 		`CREATE TABLE memories(id INTEGER PRIMARY KEY,type TEXT,content TEXT,source_session TEXT,user_id TEXT,skill_name TEXT,created_at TEXT,updated_at TEXT,record_type TEXT,scope TEXT,owner TEXT,topic TEXT,write_reason TEXT,disabled BOOLEAN DEFAULT FALSE,superseded_by INTEGER,hit_count INTEGER NOT NULL DEFAULT 0,last_hit_at TEXT,mem0_id TEXT)`,
 	} {
 		if pg {

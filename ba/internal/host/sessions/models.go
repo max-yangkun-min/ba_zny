@@ -26,7 +26,18 @@ type Session struct {
 
 	ParentSessionID, SubagentName, SubagentCreateRequestID, SubagentIsolation *string
 	SubagentReadonly                                                          bool
+
+	// RuntimeKind is the environment this session runs in. A lite session reads
+	// and writes files but has no container, so the tool set and the run spec
+	// differ; see docs/specs/261127-lite-chat-runtime/design.md.
+	RuntimeKind string
 }
+
+// Runtime kinds a session can run in.
+const (
+	RuntimeSandbox = "sandbox"
+	RuntimeLite    = "lite"
+)
 
 type Share struct {
 	Token, SessionID string
@@ -65,6 +76,7 @@ type ListOptions struct {
 	// that predate Agent Board tables.  It is not part of the HTTP contract.
 	SkipProjectVisibility bool
 	Limit, Offset         int
+	SortByActivity        bool
 	// Console ordering puts live rows first; callers provide the live IDs.
 	LiveSessionIDs []string
 	Console        bool

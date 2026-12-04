@@ -11,6 +11,7 @@ export type { ReplayBarProps } from "./components/ReplayBar"
 export { ReplayMismatchPrompt } from "./components/ReplayMismatchPrompt"
 export type { ReplayMismatchPromptProps } from "./components/ReplayMismatchPrompt"
 
+export { UserMessageText } from "./components/UserMessageText"
 export { ChatView } from "./components/ChatView"
 export type { ChatViewProps } from "./components/ChatView"
 export type {
@@ -35,6 +36,9 @@ export type { ChatCompletionTool, LlmChatOptions, LlmToolCall } from "./hooks/us
 export { MarkdownContent } from "./chat/markdown/MarkdownContent"
 export type { MarkdownContentProps } from "./chat/markdown/MarkdownContent"
 
+export { McpAppCard } from "./components/lazy-mcp-app-card"
+export type { McpAppCardProps, McpAppMessage, McpAppTransport } from "./components/mcp-app-types"
+
 export { TopicAssetSubmitDialog, useTopicAssetSubmissionAccess } from "./components/TopicAssetSubmitDialog"
 export type { TopicAssetSubmitDialogProps } from "./components/TopicAssetSubmitDialog"
 
@@ -51,4 +55,7 @@ export { ConfigConnection } from "./components/ConfigConnection"
 
 export { useCapabilities } from "./hooks/use-capabilities"
 
-export type { ComposerAction, ComposerControl, ComposerControlPresentation, ComposerPlacement } from "./rich-input/ComposerControls"
+export type { ComposerAction, ComposerMenuItem, ComposerMenuPlacement } from "./rich-input/ComposerAddMenu"
+
+export { CaseDemoPlayer } from "./components/CaseDemoPlayer"
+export type { CaseDemoEvent, CaseDemoPlayerProps } from "./components/CaseDemoPlayer"

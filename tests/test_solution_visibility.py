@@ -216,6 +216,52 @@ def test_store_total_excludes_admin_rows_on_later_pages(monkeypatch: pytest.Monk
     assert result["total"] == 2
 
 
+@pytest.mark.parametrize("status", [400, 422])
+def test_store_catalog_retries_legacy_hub_without_sort(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    import blade_agent.host.skills.registry as registry_module
+
+    calls = []
+
+    def get(url, *, params, **_kwargs):
+        calls.append(dict(params))
+        request = httpx.Request("GET", url)
+        if "sort" in params:
+            return httpx.Response(status, request=request)
+        page = [{"id": "org/first"}] if params["offset"] == "0" else [{"id": "org/second"}]
+        return httpx.Response(200, json={"skills": page, "total": 2}, request=request)
+
+    monkeypatch.setattr(registry_module.httpx, "get", get)
+    registry = SkillRegistry(registry_url=HUB)
+    result = registry.list_store_skills("pat", limit=1, sort="newest")
+    assert result == {"skills": [{"id": "org/first"}], "total": 2, "ok": True}
+    assert calls == [
+        {"limit": "1", "offset": "0", "sort": "newest"},
+        {"limit": "1", "offset": "0"},
+        {"limit": "1", "offset": "1"},
+    ]
+
+
+def test_store_skill_preview_forwards_meta_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    import blade_agent.host.skills.registry as registry_module
+
+    def get(url, *, params, headers, **_kwargs):
+        assert url == f"{HUB}/api/skills/org/demo"
+        assert params == {"meta_only": "true"}
+        assert headers == {"Authorization": "Bearer pat"}
+        return httpx.Response(200, json={
+            "id": "org/demo", "content": "ignored", "showcase": {"tries": ["示例"]},
+        }, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(registry_module.httpx, "get", get)
+    registry = SkillRegistry(registry_url=HUB)
+    assert registry.preview_store_skill("org/demo", "pat") == {
+        "id": "org/demo", "showcase": {"tries": ["示例"]},
+    }
+    assert registry.preview_store_skill("org/a/b", "pat") is None
+
+
 def test_malformed_hub_list_is_a_remote_error(monkeypatch: pytest.MonkeyPatch) -> None:
     class _Bad(_Resp):
         def json(self) -> Any:

@@ -84,6 +84,7 @@ export class ModelSettingsService {
     if (!model) throw new Error('所选模型当前不可用');
     const settings = settingsFor(model, reasoningLevel);
     this.store.saveModelSettings(settings);
+    this.store.refreshPendingPreparedModels(owner, settings);
     return settings;
   }
   async sendOptions(owner: string): Promise<SendOptions> {

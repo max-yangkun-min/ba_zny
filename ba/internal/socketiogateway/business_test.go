@@ -2,7 +2,6 @@ package socketiogateway
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,24 +15,10 @@ import (
 )
 
 func TestGoBusinessEventBypassesRetiredPythonOwnerAndPreservesSocketIdentity(t *testing.T) {
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/internal/socket/connect":
-			json.NewEncoder(w).Encode(map[string]any{"generation": "worker", "session": map[string]any{"user_id": "owner"}})
-		case "/api/internal/socket/heartbeat", "/api/internal/socket/call":
-			json.NewEncoder(w).Encode(map[string]any{})
-		default:
-			t.Errorf("unexpected Python business call %s", r.URL.Path)
-			w.WriteHeader(500)
-		}
-	}))
-	defer worker.Close()
-	dead := httptest.NewServer(http.NotFoundHandler())
-	dead.Close()
 	mini := miniredis.RunT(t)
 	var authCalls atomic.Int32
 	var licenseCalls atomic.Int32
-	g, e := New(context.Background(), &redis.Options{Addr: mini.Addr()}, []string{dead.URL, worker.URL}, nil, func(_ context.Context, r *http.Request) (Identity, error) {
+	g, e := New(context.Background(), &redis.Options{Addr: mini.Addr()}, nil, nil, func(_ context.Context, r *http.Request) (Identity, error) {
 		authCalls.Add(1)
 		if r.Header.Get("Authorization") != "Bearer verified" {
 			t.Errorf("credential changed: %s", r.Header.Get("Authorization"))
@@ -123,22 +108,10 @@ func TestGoBusinessEventBypassesRetiredPythonOwnerAndPreservesSocketIdentity(t *
 }
 
 func TestUnitProfileChangeReachesDifferentAccountsAcrossGateways(t *testing.T) {
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/internal/socket/connect" {
-			var body struct {
-				UserID string `json:"user_id"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			_ = json.NewEncoder(w).Encode(map[string]any{"generation": "worker", "session": map[string]any{"user_id": body.UserID}})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{})
-	}))
-	defer worker.Close()
 	redisOptions := &redis.Options{Addr: miniredis.RunT(t).Addr()}
 	connect := func(user string) (*Gateway, *websocket.Conn) {
 		t.Helper()
-		g, err := New(context.Background(), redisOptions, []string{worker.URL}, nil, func(context.Context, *http.Request) (Identity, error) {
+		g, err := New(context.Background(), redisOptions, nil, nil, func(context.Context, *http.Request) (Identity, error) {
 			return Identity{UserID: user, Token: user}, nil
 		}, nil)
 		if err != nil {

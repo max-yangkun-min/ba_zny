@@ -293,9 +293,9 @@ export class SessionHub {
       fetchTurnsPage: (sessionId, query, init) =>
         this.client.sessions.getSessionTurnsPage(sessionId, query, init),
       fetchTurnIndex: (sessionId) => this.client.sessions.getSessionTurnIndex(sessionId),
-      fetchCommands: (sessionId) =>
+      fetchCommands: (sessionId, signal) =>
         this.options.restoreHistoricalCommands
-          ? this.client.sessions.getSessionTurnCommands(sessionId)
+          ? this.client.sessions.getSessionTurnCommands(sessionId, { signal })
           : Promise.resolve([]),
       fetchRunResult: (sessionId, runId) => this.client.sessions.getRunResult(sessionId, runId),
       fetchSessionInfo: (sessionId, options) =>

@@ -214,7 +214,13 @@ export class Schedules {
     this.active.add(job);void job.finally(()=>this.active.delete(job));
   }
   recoverChecks() {
-    for(const run of this.store.all<{id:string;owner:string;schedule_id:string;snapshot:string}>("SELECT id,owner,schedule_id,snapshot FROM schedule_runs WHERE status='checking' LIMIT 50")) {
+    const pending = this.store.all<{id:string;owner:string;schedule_id:string;snapshot:string}>(`
+      SELECT id,owner,schedule_id,snapshot FROM schedule_runs
+      WHERE status='checking' AND id NOT IN (SELECT value FROM json_each(?))
+      ORDER BY scheduled_at, rowid LIMIT 50
+    `, JSON.stringify([...this.runningIds]));
+    for(const run of pending) {
+      // A reentrant wake can claim a run after this batch was selected.
       if(this.runningIds.has(run.id))continue;
       const saved=JSON.parse(run.snapshot) as Partial<Schedule>;
       if(!saved.id) {

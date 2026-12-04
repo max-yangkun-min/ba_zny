@@ -36,7 +36,7 @@ func sessionHandlerDB(t *testing.T) *sql.DB {
 			is_example INTEGER, memory_enabled INTEGER, is_persistent INTEGER,
 			is_headless INTEGER, session_env TEXT, compaction_ratio REAL,
 			workspace_id TEXT, workspace_path TEXT, disable_tools_json TEXT,
-			ba_version TEXT, sandbox_version TEXT, chat_group_id TEXT, initiator TEXT,parent_session_id TEXT,subagent_name TEXT,subagent_create_request_id TEXT,subagent_isolation TEXT,subagent_readonly BOOLEAN NOT NULL DEFAULT FALSE
+			ba_version TEXT, sandbox_version TEXT, chat_group_id TEXT, initiator TEXT,parent_session_id TEXT,subagent_name TEXT,subagent_create_request_id TEXT,subagent_isolation TEXT,subagent_readonly BOOLEAN NOT NULL DEFAULT FALSE,runtime_kind TEXT NOT NULL DEFAULT 'sandbox'
 		);
 	`)
 	if err != nil {
@@ -633,6 +633,37 @@ func TestOldPythonQuestionIsReadOnlyAndDoesNotLeaveSessionWaiting(t *testing.T) 
 		}
 		if item["status"] != "completed" {
 			t.Fatalf("%s kept a stale wait: %s", path, response.Body)
+		}
+	}
+}
+
+func TestSessionHandlerActivitySortBeforePagination(t *testing.T) {
+	db := sessionHandlerDB(t)
+	_, err := db.Exec(`
+		INSERT INTO sessions (id,intent,status,created_at,updated_at,user_id,shared,is_pinned,is_headless,chat_group_id,disable_tools_json)
+		VALUES
+		  ('newest','newest','completed','2026-01-07T00:00:00Z','2026-01-07T00:00:00Z','u1',0,0,0,NULL,'[]'),
+		  ('active-b','active b','completed','2026-01-02T00:00:00Z','2026-01-08T00:00:00Z','u1',0,0,0,'group','[]'),
+		  ('active-a','active a','completed','2026-01-02T00:00:00Z','2026-01-08T00:00:00Z','u1',0,0,0,NULL,'[]');
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewSessionHandler(db, sessionHandlerAuth(t, "u1"))
+	for _, tc := range []struct{ query, want string }{
+		{"", "newest"},
+		{"&sort=activity", "active-a"},
+		{"&sort=activity&offset=1", "active-b"},
+		{"&sort=activity&offset=2", "newest"},
+	} {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/sessions?limit=1"+tc.query, nil))
+		if recorder.Code != http.StatusOK {
+			t.Fatal(recorder.Code, recorder.Body.String())
+		}
+		items := decodeSessionHandlerJSON(t, recorder)["items"].([]any)
+		if len(items) != 1 || items[0].(map[string]any)["id"] != tc.want {
+			t.Fatalf("%s: want %s, got %v", tc.query, tc.want, items)
 		}
 	}
 }

@@ -1,0 +1,25 @@
+{
+  "key": "duty",
+  "category": "record",
+  "name": "值班日志卡",
+  "description": "按时间记下值守期间发生的事和处置",
+  "trigger": "值班、夜间值守、监控室需要留痕的交班记录时使用",
+  "layout": "timeline",
+  "fields": [],
+  "actions": [],
+  "sample": {
+    "entries": [
+      {
+        "time": "09:00",
+        "category": "分类",
+        "text": "这里写一条记录"
+      },
+      {
+        "time": "10:30",
+        "category": "分类",
+        "text": "再来一条",
+        "badge": "warn"
+      }
+    ]
+  }
+}

@@ -28,6 +28,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -58,8 +59,10 @@ type Resolver struct {
 	// OSBaseURL is BLADE_SERVICE_OS_URL. Empty means local development.
 	OSBaseURL *url.URL
 	// OSServiceToken is BLADE_OS_SERVICE_TOKEN.
-	OSServiceToken string
-	HTTPClient     *http.Client
+	OSServiceToken   string
+	HTTPClient       *http.Client
+	retryNotFound    bool
+	requireDirectory bool
 
 	mu    sync.Mutex
 	osIDs map[string]string
@@ -68,11 +71,13 @@ type Resolver struct {
 // Options configure a Resolver. Empty values fall back to the defaults the
 // deployment reads from the environment.
 type Options struct {
-	FilesRoot      string
-	Workspace      string
-	OSBaseURL      string
-	OSServiceToken string
-	HTTPClient     *http.Client
+	FilesRoot        string
+	Workspace        string
+	OSBaseURL        string
+	OSServiceToken   string
+	HTTPClient       *http.Client
+	RetryNotFound    bool
+	RequireDirectory bool
 }
 
 // New builds a Resolver, validating the Blade OS URL the same way the history
@@ -102,12 +107,14 @@ func New(options Options) (*Resolver, error) {
 		client = &http.Client{Timeout: DefaultTimeout}
 	}
 	return &Resolver{
-		FilesRoot:      filepath.Clean(root),
-		Workspace:      strings.TrimSpace(options.Workspace),
-		OSBaseURL:      baseURL,
-		OSServiceToken: strings.TrimSpace(options.OSServiceToken),
-		HTTPClient:     client,
-		osIDs:          make(map[string]string),
+		FilesRoot:        filepath.Clean(root),
+		Workspace:        strings.TrimSpace(options.Workspace),
+		OSBaseURL:        baseURL,
+		OSServiceToken:   strings.TrimSpace(options.OSServiceToken),
+		HTTPClient:       client,
+		retryNotFound:    options.RetryNotFound,
+		requireDirectory: options.RequireDirectory,
+		osIDs:            make(map[string]string),
 	}, nil
 }
 
@@ -172,11 +179,45 @@ func (r *Resolver) UserID(ctx context.Context, subject string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if r.requireDirectory {
+		info, err := os.Stat(filepath.Join(r.FilesRoot, osID))
+		if err != nil {
+			return "", err
+		}
+		if !info.IsDir() {
+			return "", errors.New("Blade OS user home is not a directory")
+		}
+	}
 	r.store(subject, osID)
 	return osID, nil
 }
 
+type lookupStatus int
+
+func (s lookupStatus) Error() string { return fmt.Sprintf("Blade OS user lookup returned HTTP %d", s) }
+
 func (r *Resolver) lookup(ctx context.Context, subject string) (string, error) {
+	id, err := r.lookupOnce(ctx, subject)
+	if !r.retryNotFound {
+		return id, err
+	}
+	for _, delay := range []time.Duration{200 * time.Millisecond, 500 * time.Millisecond} {
+		if err != lookupStatus(http.StatusNotFound) {
+			break
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return "", ctx.Err()
+		case <-timer.C:
+		}
+		id, err = r.lookupOnce(ctx, subject)
+	}
+	return id, err
+}
+
+func (r *Resolver) lookupOnce(ctx context.Context, subject string) (string, error) {
 	endpoint := *r.OSBaseURL
 	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/api/v1/internal/resolve-user"
 	query := endpoint.Query()
@@ -198,7 +239,7 @@ func (r *Resolver) lookup(ctx context.Context, subject string) (string, error) {
 	}
 	defer response.Body.Close()
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return "", fmt.Errorf("Blade OS user lookup returned HTTP %d", response.StatusCode)
+		return "", lookupStatus(response.StatusCode)
 	}
 	var payload struct {
 		UserID json.RawMessage `json:"user_id"`

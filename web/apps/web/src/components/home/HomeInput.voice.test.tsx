@@ -34,7 +34,7 @@ vi.mock("../../agent/stores/runtime-features-store", async (importOriginal) => (
 
 vi.mock("wouter", () => ({
   useLocation: () => ["/", vi.fn()],
-  useSearch: () => "",
+  useRouter: () => ({ searchHook: () => "" }),
 }))
 
 import { bootstrapBladeClient } from "../../agent/bootstrap"

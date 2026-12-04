@@ -9,11 +9,8 @@ import {
 import { fetchBoardTaskSummary } from "@/components/agent-board/api/board-tasks"
 import {
   createProject,
-  deleteProject,
   fetchAssignableUsers,
   fetchFactoryDrafts,
-  setProjectPinned,
-  updateProject,
 } from "@/components/agent-board/api/projects"
 import type {
   AgentBoardSession,
@@ -29,13 +26,14 @@ import { queryKeys } from "@/lib/query-keys"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { toast } from "sonner"
-import { useLocation, useRoute } from "wouter"
+import { useLocation, useRoute, useSearch } from "wouter"
 import { CreateProjectDialog } from "./CreateProjectDialog"
 import { FactoryTemplateDetailLoading } from "./factory-loading"
 import { APP_DEV_SOLUTION_ID, registerInitializingFactorySession } from "./factory-session"
 import { type FactoryTemplate, hubTemplateToFactoryTemplate } from "./factory-templates"
-import { DeleteProjectDialog, EditProjectDialog, ProjectInfoDialog } from "./ProjectDialogs"
-import { ExportProjectDialog, ImportProjectDialog } from "./ProjectImportExport"
+import { useFactoryProjectActions } from "./use-factory-project-actions"
+import { WorkspaceImportDialog } from "./WorkspaceImportDialog"
+import { useMediaQuery } from "@/hooks/use-media-query"
 import { ProjectListSection } from "./ProjectListSection"
 import { SoftwareFactoryLayout } from "./SoftwareFactoryLayout"
 import { SoftwareFactoryTemplateCenter } from "./SoftwareFactoryTemplateCenter"
@@ -46,7 +44,7 @@ import {
 import { useProjectUpload } from "./use-project-upload"
 import { validateProjectUploadFiles } from "./upload-files"
 
-function projectEntryPath(project: FactoryProject) {
+function projectEntryPath(project: Pick<FactoryProject, "id" | "initialization_session_id">) {
   return project.initialization_session_id
     ? `/p/${project.id}/chat/${project.initialization_session_id}`
     : factoryProjectPath(project.id)
@@ -66,13 +64,10 @@ export function AppDevPage() {
     : null
   const showProjectPage = !detailTemplateId && isProjectListRoute
   const [createOpen, setCreateOpen] = useState(false)
-  const [editingProject, setEditingProject] = useState<FactoryProject | null>(null)
-  const [editName, setEditName] = useState("")
-  const [editDescription, setEditDescription] = useState("")
-  const [deletingProject, setDeletingProject] = useState<FactoryProject | null>(null)
-  const [infoProject, setInfoProject] = useState<FactoryProject | null>(null)
-  const [exportProject, setExportProject] = useState<FactoryProject | null>(null)
   const [importOpen, setImportOpen] = useState(false)
+  const projectActions = useFactoryProjectActions()
+  const pinnedOnly = new URLSearchParams(useSearch()).get("filter") === "pinned"
+  const isMobile = useMediaQuery("(max-width: 1024px)")
   const [projectRequirement, setProjectRequirement] = useState("")
   const [memberUserIds, setMemberUserIds] = useState<string[]>([])
   const upload = useProjectUpload()
@@ -220,43 +215,6 @@ export function AppDevPage() {
     },
   })
 
-  const updateMutation = useMutation({
-    mutationFn: (payload: { id: number; name: string; description: string }) =>
-      updateProject(payload.id, { name: payload.name, description: payload.description }),
-    onSuccess: async () => {
-      setEditingProject(null)
-      await invalidateProjects()
-      toast.success("项目已更新")
-    },
-    onError: (error) => {
-      toast.error(error instanceof Error ? error.message : "项目更新失败")
-    },
-  })
-
-  const deleteMutation = useMutation({
-    mutationFn: deleteProject,
-    onSuccess: async () => {
-      setDeletingProject(null)
-      await invalidateProjects()
-      toast.success("项目已删除")
-    },
-    onError: (error) => {
-      toast.error(error instanceof Error ? error.message : "项目删除失败")
-    },
-  })
-
-  const pinMutation = useMutation({
-    mutationFn: (payload: { id: number; isPinned: boolean }) =>
-      setProjectPinned(payload.id, payload.isPinned),
-    onSuccess: async (project) => {
-      await invalidateProjects()
-      toast.success(project.is_favorite ? "已置顶项目" : "已取消置顶")
-    },
-    onError: (error) => {
-      toast.error(error instanceof Error ? error.message : "操作失败")
-    },
-  })
-
   const templateCreateMutation = useMutation({
     mutationFn: async ({
       template,
@@ -298,12 +256,6 @@ export function AppDevPage() {
       toast.error(error instanceof Error ? error.message : "模板创建失败")
     },
   })
-
-  const startRenameProject = useCallback((project: FactoryProject) => {
-    setEditingProject(project)
-    setEditName(project.name)
-    setEditDescription(project.description)
-  }, [])
 
   const selectedTemplate = useMemo(
     () => templates.find((template) => template.id === selectedTemplateId) ?? templates[0],
@@ -445,7 +397,9 @@ export function AppDevPage() {
               />
             ) : showProjectPage ? (
               <ProjectListSection
-                projects={projects}
+                projects={pinnedOnly ? projects.filter((project) => project.is_favorite) : projects}
+                pinnedOnly={pinnedOnly}
+                onOpenAll={openProjectsPage}
                 loading={projectsQuery.isPending}
                 error={projectsQuery.isError}
                 taskSummaryByProjectId={taskSummaryByProjectId}
@@ -453,17 +407,12 @@ export function AppDevPage() {
                 onlineProjectIds={onlineProjectIds}
                 onOpenProject={openProjectHome}
                 onCreate={openFactoryHome}
-                onImport={() => setImportOpen(true)}
-                onRename={startRenameProject}
-                onExport={setExportProject}
-                onInfo={setInfoProject}
-                onTogglePin={(project) =>
-                  pinMutation.mutate({ id: project.id, isPinned: !project.is_favorite })
-                }
-                onDelete={setDeletingProject}
+                onProjectAction={projectActions.run}
               />
             ) : (
               <SoftwareFactoryTemplateCenter
+                showHomeContent={!isTemplateCenterRoute}
+                onImport={() => setImportOpen(true)}
                 templates={templates}
                 selectedTemplate={selectedTemplate}
                 templatesLoading={hubTemplatesQuery.isLoading}
@@ -521,45 +470,18 @@ export function AppDevPage() {
         />
       ) : null}
 
-      {editingProject ? (
-        <EditProjectDialog
-          projectName={editName}
-          projectDescription={editDescription}
-          isPending={updateMutation.isPending}
-          onNameChange={setEditName}
-          onDescriptionChange={setEditDescription}
-          onClose={() => setEditingProject(null)}
-          onSubmit={() =>
-            updateMutation.mutate({
-              id: editingProject.id,
-              name: editName.trim(),
-              description: editDescription.trim(),
-            })
-          }
-        />
-      ) : null}
-
-      {deletingProject ? (
-        <DeleteProjectDialog
-          project={deletingProject}
-          isPending={deleteMutation.isPending}
-          onClose={() => setDeletingProject(null)}
-          onConfirm={() => deleteMutation.mutate(deletingProject.id)}
-        />
-      ) : null}
-
-      {infoProject ? (
-        <ProjectInfoDialog project={infoProject} onClose={() => setInfoProject(null)} />
-      ) : null}
-
-      {exportProject ? (
-        <ExportProjectDialog project={exportProject} onClose={() => setExportProject(null)} />
-      ) : null}
+      {projectActions.dialogs}
 
       {importOpen ? (
-        <ImportProjectDialog
+        <WorkspaceImportDialog
+          compact={isMobile}
           onClose={() => setImportOpen(false)}
-          onImported={async (projectId) => {
+          onImported={async (project) => {
+            setImportOpen(false)
+            await invalidateProjects()
+            navigate(projectEntryPath(project))
+          }}
+          onArchiveImported={async (projectId) => {
             setImportOpen(false)
             await invalidateProjects()
             navigate(factoryProjectPath(projectId))

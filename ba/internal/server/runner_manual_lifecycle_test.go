@@ -42,7 +42,7 @@ func TestManualAcceptedThenAdmissionRejectedIsReplayable(t *testing.T) {
 			}
 			prepared := 0
 			for range 2 {
-				h, err := writes.Queue.StartClaim(ctx, c.Workspace, "runner", 1, claims[0], json.RawMessage(`{"start_reason":"manual-compaction"}`), func(context.Context, []sessions.Entry) error { prepared++; return nil })
+				h, err := writes.Queue.StartClaim(ctx, c.Workspace, "runner", 1, claims[0], json.RawMessage(`{"start_reason":"manual-compaction"}`), func(context.Context, []sessions.Entry, *sessions.Writer) error { prepared++; return nil })
 				if err != nil || h != nil {
 					t.Fatalf("handle=%v err=%v", h, err)
 				}

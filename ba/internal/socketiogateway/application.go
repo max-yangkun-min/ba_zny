@@ -495,6 +495,9 @@ func (a *applicationConnection) receive(frame applicationFrame) {
 			a.mu.Unlock()
 		}
 		reply(result, err)
+		if frame.Method == "socket/connect" && err == nil {
+			u.peer.ready.Store(true)
+		}
 	}
 	a.enqueueUser(frame.User, u, operation, reply)
 }
@@ -590,22 +593,28 @@ func (a *applicationConnection) control(u *applicationUser, frame applicationFra
 		}
 		if u.peer == nil {
 			sid := "app-" + uuid.NewString()
-			p := &peer{}
+			peerCtx, stop := context.WithCancel(a.ctx)
+			p := &peer{ctx: peerCtx, cancel: stop}
 			transport := &applicationPeer{app: a, user: frame.User, sid: sid, joined: map[string]bool{sid: true}}
 			p.transport = transport
 			transport.peer = p
+			// Install the peer under the user lock before writing its lease.
+			// Physical close cancels a.ctx before waiting for this lock.
+			u.peer = p
 			if err := a.gateway.attachPeer(a.request, u.identity, p, sid); err != nil {
+				u.peer = nil
 				return nil, errApplicationBusy
 			}
 			if a.gateway.stopping.Load() {
+				u.peer = nil
 				p.close()
 				return nil, errors.New("服务正在关闭")
 			}
 			if ctx.Err() != nil {
+				u.peer = nil
 				p.close()
 				return nil, ctx.Err()
 			}
-			u.peer = p
 		}
 		return map[string]any{"sid": u.peer.identity.SocketID}, nil
 	case "socket/disconnect":

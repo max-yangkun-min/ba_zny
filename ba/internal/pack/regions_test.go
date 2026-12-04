@@ -10,15 +10,15 @@ import (
 func TestShellRegionsAndReservedControls(t *testing.T) {
 	base := original(t)
 	p := Resolve(base, nil)
-	if len(p.Regions["settings"]) != 6 || len(p.Regions["settings.advanced"]) != 2 || len(p.Regions["composer"]) != 7 || len(p.Regions["sidebar.badges"]) != 1 {
+	if len(p.Regions["settings"]) != 6 || len(p.Regions["settings.advanced"]) != 2 || len(p.Regions["composer"]) != 5 || len(p.Regions["sidebar.badges"]) != 1 {
 		t.Fatal(p.Regions)
 	}
 	m := Manifest{Name: "arrange", Version: "1", Title: "界面", Layout: []Operation{{Op: "move", Target: "settings.runtime", Region: "settings.advanced"}, {Op: "move", Target: "composer.model", Region: "composer.more"}, {Op: "hide", Target: "sidebar.version"}, {Op: "hide", Target: "settings.style"}, {Op: "hide", Target: "composer.send"}}}
 	p = Resolve(base, []Package{{Manifest: m, Enabled: true, Source: "user"}})
-	if len(p.Regions["settings.advanced"]) != 3 || !slices.ContainsFunc(p.Regions["settings.advanced"], func(c Component) bool { return c.ID == "settings.runtime" }) || len(p.Regions["composer.more"]) != 1 || p.Regions["composer.more"][0].ID != "composer.model" {
+	if len(p.Regions["settings.advanced"]) != 3 || !slices.ContainsFunc(p.Regions["settings.advanced"], func(c Component) bool { return c.ID == "settings.runtime" }) || len(p.Regions["composer.more"]) != 0 {
 		t.Fatal(p)
 	}
-	if !slices.Contains(p.Hidden, "sidebar.version") || slices.Contains(p.Hidden, "settings.style") || slices.Contains(p.Hidden, "composer.send") || len(p.Warnings) != 2 {
+	if !slices.Contains(p.Hidden, "sidebar.version") || slices.Contains(p.Hidden, "settings.style") || slices.Contains(p.Hidden, "composer.send") || len(p.Warnings) != 3 {
 		t.Fatal(p)
 	}
 }
@@ -55,4 +55,39 @@ func TestStoreGroupingComesOnlyFromPersonalLayout(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestComposerLayout(t *testing.T) {
+	base := original(t)
+	p := Resolve(base, nil)
+	menu := []string{"composer.files", "composer.mode", "composer.skills", "composer.connectors", "composer.devices"}
+	for region, want := range map[string][]string{
+		"composer":         menu,
+		"composer.toolbar": {"composer.model", "composer.voice", "composer.send"},
+		"composer.more":    {},
+		"home":             {"home.suggestions", "composer.workspace"},
+	} {
+		if !slices.Equal(composerTestIDs(p.Regions[region]), want) {
+			t.Fatalf("%s: %v", region, p.Regions[region])
+		}
+	}
+
+	p = Resolve(base, []Package{{Source: "user", Enabled: true, Manifest: Manifest{Name: "arrange", Layout: []Operation{
+		{Op: "move", Target: "composer.skills", Region: "composer", First: true},
+		{Op: "move", Target: "composer.model", Region: "composer.more"},
+		{Op: "hide", Target: "composer.upload"},
+		{Op: "hide", Target: "composer.connectors", Region: "composer.connectors"},
+	}}}})
+	want := []string{"composer.skills", "composer.files", "composer.mode", "composer.connectors", "composer.devices"}
+	if !slices.Equal(composerTestIDs(p.Regions["composer"]), want) || len(p.Warnings) != 3 {
+		t.Fatal(p.Regions, p.Warnings)
+	}
+}
+
+func composerTestIDs(cs []Component) []string {
+	out := make([]string, 0, len(cs))
+	for _, c := range cs {
+		out = append(out, c.ID)
+	}
+	return out
 }

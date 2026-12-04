@@ -120,11 +120,10 @@ export function PhoneMirror({ sessionId }: { sessionId: string }) {
               const bytes = new Uint8Array(buf, FRAME_HEADER_SIZE)
               const codecLen = bytes[0]
               const codec = new TextDecoder().decode(bytes.slice(1, 1 + codecLen))
-              media.configure(codec)
-              media.push(buf.slice(FRAME_HEADER_SIZE + 1 + codecLen), true)
+              media.pushInit(buf.slice(FRAME_HEADER_SIZE + 1 + codecLen), codec)
               return
             }
-            media.push(buf.slice(FRAME_HEADER_SIZE), false)
+            media.push(buf.slice(FRAME_HEADER_SIZE))
           }
           media.video.onerror = () => {
             const err = media.video.error
@@ -344,6 +343,7 @@ function createDecoder(
 function setupMediaSource(videoRef: React.RefObject<HTMLVideoElement | null>) {
   const mediaSource = new MediaSource()
   let sourceBuffer: SourceBuffer | null = null
+  let pendingInit: ArrayBuffer | undefined
   let pending: ArrayBuffer[] = []
   let configured = false
   let pendingCodec = ""
@@ -357,9 +357,10 @@ function setupMediaSource(videoRef: React.RefObject<HTMLVideoElement | null>) {
 
   const flush = () => {
     if (disposed || !sourceBuffer || mediaSource.readyState !== "open") return
-    if (sourceBuffer.updating || pending.length === 0) return
-    const next = pending.shift()
+    if (sourceBuffer.updating) return
+    const next = pendingInit ?? pending.shift()
     if (!next) return
+    pendingInit = undefined
     try {
       sourceBuffer.appendBuffer(next)
     } catch (error) {
@@ -376,7 +377,7 @@ function setupMediaSource(videoRef: React.RefObject<HTMLVideoElement | null>) {
   }
 
   const attach = () => {
-    if (configured || !pendingCodec) return
+    if (disposed || configured || !pendingCodec) return
     configured = true
     sourceBuffer = mediaSource.addSourceBuffer(`video/mp4; codecs="${pendingCodec}"`)
     sourceBuffer.mode = "segments"
@@ -403,16 +404,18 @@ function setupMediaSource(videoRef: React.RefObject<HTMLVideoElement | null>) {
   return {
     video,
     onAppendError: (_message: string) => {},
-    configure(codec: string) {
+    pushInit(data: ArrayBuffer, codec: string) {
+      if (disposed) return
+      // 初始化段先写入缓冲区，等待 sourceopen 时也不参与普通分片的裁切。
+      pendingInit = data
       pendingCodec = codec
       // sourceopen 可能已经发生过了（它只触发一次），此时要立刻建 SourceBuffer。
-      if (mediaSource.readyState === "open") attach()
+      if (mediaSource.readyState === "open" && !configured) attach()
+      else flush()
     },
-    push(data: ArrayBuffer, isInit: boolean) {
+    push(data: ArrayBuffer) {
       if (disposed) return
-      // 初始化段必须第一个进缓冲区；还没 sourceopen 时先攒着。
-      if (isInit) pending.unshift(data)
-      else pending.push(data)
+      pending.push(data)
       // 积压太多说明消费跟不上（标签页切到后台之类），丢掉旧帧追最新——
       // 直播流不需要完整性，越攒延迟越高。
       if (pending.length > 120) pending = pending.slice(-40)
@@ -420,6 +423,7 @@ function setupMediaSource(videoRef: React.RefObject<HTMLVideoElement | null>) {
     },
     dispose() {
       disposed = true
+      pendingInit = undefined
       pending = []
       if (sourceBuffer) {
         try {

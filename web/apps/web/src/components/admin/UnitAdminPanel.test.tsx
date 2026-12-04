@@ -6,6 +6,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { UnitAdminPanel } from "./UnitAdminPanel"
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), patch: vi.fn(), pause: vi.fn(), resume: vi.fn(), previewImport: vi.fn(), import: vi.fn() }))
+const caseLibrary = vi.hoisted(() => vi.fn())
+vi.mock("@/agent/api/home-cases", () => ({ caseLibraryKey: ["admin", "case-library"], readCaseLibrary: caseLibrary }))
+const catalog = vi.hoisted(() => vi.fn())
+vi.mock("@/agent/api/skills", () => ({ listStoreSkills: catalog }))
 const miniapps = vi.hoisted(() => ({ preview: vi.fn(), upload: vi.fn(), remove: vi.fn(), secrets: vi.fn(), setSecret: vi.fn() }))
 const skins = vi.hoisted(() => ({ preview: vi.fn(), upload: vi.fn(), remove: vi.fn() }))
 vi.mock("@/agent/api/public-config", () => ({ useAgentAppearance: () => ({ softwareFactoryTitle: "软件工厂" }) }))
@@ -54,9 +58,9 @@ async function click(button: HTMLElement) {
   await act(async () => button.click())
 }
 
-it("keeps edits in the draft until saving and exposes the four customization tabs", async () => {
+it("keeps edits in the draft until saving and exposes the customization tabs", async () => {
   await mount()
-  expect(Array.from(container.querySelectorAll('[role="tab"]'), (item) => item.textContent)).toEqual(["入口", "文案", "皮肤", "小程序"])
+  expect(Array.from(container.querySelectorAll('[role="tab"]'), (item) => item.textContent)).toEqual(["入口", "首页", "文案", "皮肤", "小程序"])
   expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("入口")
   await selectTab("皮肤")
   await click(container.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1])
@@ -167,7 +171,7 @@ it.each([
 it("saves the visit badge and skin edits together through the shared save bar", async () => {
   await mount()
   expect(container.textContent).toContain("左侧导航")
-  expect(container.textContent).toContain("输入框「更多」")
+  expect(container.textContent).toContain("输入框快捷操作")
   expect(container.textContent).toContain("侧栏角标")
   const visits = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="访问统计"]')!
   expect(visits.getAttribute("aria-checked")).toBe("false")
@@ -200,8 +204,8 @@ it("adds a navigation shortcut and a composer shortcut in the same draft", async
   expect(container.querySelector('textarea[aria-label="快捷按钮内容"]')).toBeNull()
   await click(container.querySelector<HTMLButtonElement>('button[aria-label="编辑「写日报」"]')!)
   writeText(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="快捷按钮内容"]')!, "帮我写日报")
-  await click(button("添加更多快捷按钮"))
-  writeText(container.querySelector<HTMLInputElement>('[aria-label="更多快捷按钮名称"]')!, "润色")
+  await click(button("添加快捷按钮"))
+  writeText(container.querySelector<HTMLInputElement>('[aria-label="快捷按钮名称"]')!, "润色")
   expect(container.querySelectorAll('textarea[aria-label="快捷按钮内容"]')).toHaveLength(1)
   await click(container.querySelector<HTMLButtonElement>('button[aria-label="编辑「润色」"]')!)
   const prompts = container.querySelectorAll<HTMLTextAreaElement>('textarea[aria-label="快捷按钮内容"]')
@@ -318,4 +322,44 @@ it("refreshes the secret approval state when only the destination changes", asyn
   await act(async () => { await queryClient.invalidateQueries() })
   await vi.waitFor(() => expect(container.textContent).toContain("search_token（需重新填写）"))
   expect(miniapps.secrets).toHaveBeenCalledTimes(2)
+})
+
+
+it("saves a home mode and curated shortcuts through the unit draft", async () => {
+  catalog.mockResolvedValue({ ok: true, skills: [
+    { id: "org/featured", name: "报销助手", is_preset: true },
+    { id: "org/other", name: "其他技能", is_preset: false },
+  ] })
+  mocks.patch.mockResolvedValue({ ok: true })
+  await mount()
+  await selectTab("首页")
+  const radios = container.querySelectorAll<HTMLInputElement>('input[type="radio"]')
+  expect(radios[0].checked).toBe(true)
+  expect(radios[2].disabled).toBe(false)
+  await click(radios[1])
+  await vi.waitFor(() => expect(container.textContent).toContain("报销助手"))
+  expect(container.textContent).not.toContain("其他技能")
+  await click(container.querySelector<HTMLInputElement>('input[type="checkbox"]')!)
+  await click(button("保存并生效"))
+  expect(mocks.patch).toHaveBeenCalledWith(
+    { home: { content: "skills", featured_skills: ["org/featured"] } }, "1", expect.any(Object),
+  )
+})
+
+
+it("saves home case order while retaining the curated skill selection", async () => {
+  mocks.get.mockResolvedValue({
+    ...overview,
+    settings: { ...unit, home: { content: "cases", cases: ["first", "second"], featured_skills: ["org/skill"] } },
+  })
+  caseLibrary.mockResolvedValue({ cases: [{ id: "first", name: "第一个案例" }, { id: "second", name: "第二个案例" }] })
+  mocks.patch.mockResolvedValue({ ok: true })
+  await mount()
+  await selectTab("首页")
+  await vi.waitFor(() => expect(container.textContent).toContain("第二个案例"))
+  await click(container.querySelector<HTMLButtonElement>('[aria-label="上移 第二个案例"]')!)
+  await click(button("保存并生效"))
+  expect(mocks.patch).toHaveBeenCalledWith(
+    { home: { content: "cases", cases: ["second", "first"], featured_skills: ["org/skill"] } }, "1", expect.any(Object),
+  )
 })

@@ -1,0 +1,19 @@
+{
+  "key": "options",
+  "category": "decide",
+  "name": "方案对比卡",
+  "description": "几个方案并排摆开，让用户挑一个",
+  "trigger": "有两到几个备选做法、各有取舍、需要用户挑一个时使用",
+  "layout": "decision",
+  "fields": [],
+  "actions": [],
+  "sample": {
+    "items": [
+      {
+        "title": "这里写需要你拍板的事",
+        "detail": "补充一句为什么现在要定",
+        "badge": "warn"
+      }
+    ]
+  }
+}

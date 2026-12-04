@@ -10,5 +10,6 @@
   "publicSharingEnabled": false,
   "sentryDsn": "",
   "sentryEnvironment": "development",
+  "rechargeAvailable": false,
   "siteNotice": {"body": "", "enabled": false, "notice_id": "", "title": ""}
 }

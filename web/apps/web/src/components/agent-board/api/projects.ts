@@ -1,3 +1,4 @@
+import type { MessageRef } from "@blade-hq/agent-client"
 import { apiFetchResponse, type PublishedApp } from "@/agent"
 import { type FactoryProject, toFactoryProject } from "@/lib/factory-projects"
 import type {
@@ -75,6 +76,7 @@ export interface CreateProjectPayload {
   template_name?: string
   original_requirement?: string
   reasoning_level?: string
+  refs?: MessageRef[]
 }
 
 export async function createProject(
@@ -99,6 +101,7 @@ export async function createProject(
   if (payload.reasoning_level) {
     formData.append("reasoning_level", payload.reasoning_level)
   }
+  if (payload.refs !== undefined) formData.append("refs", JSON.stringify(payload.refs))
   if (files) {
     for (const file of files) {
       formData.append("files", file, file.webkitRelativePath || file.name)

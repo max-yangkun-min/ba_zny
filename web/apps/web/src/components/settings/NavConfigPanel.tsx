@@ -1,3 +1,4 @@
+import { composerEntries, unitEntryVisible, patchUnitEntryVisibility } from "./unit-entry-visibility"
 import { useId, useRef, useState, type ComponentProps } from "react"
 import type { PackAction, PackManifest, ProfileComponent, UnitPatch } from "@blade-hq/agent-client"
 import { ArrowDown, ArrowUp, ChevronDown, Ellipsis, GripVertical, Info, Link2, Lock, MessageSquarePlus, Plus, Rocket, Trash2 } from "lucide-react"
@@ -37,28 +38,12 @@ const badgeDefaults = [
 
 const entryInputClass = "min-w-0 w-full truncate rounded-md border border-border bg-background px-2 py-1.5 text-[14px] leading-5 text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
 
-function EntryVisibilitySwitch(props: Pick<ComponentProps<typeof Switch>, "aria-label" | "checked" | "onCheckedChange">) {
+function EntryVisibilitySwitch(props: Pick<ComponentProps<typeof Switch>, "aria-label" | "checked" | "onCheckedChange" | "disabled">) {
   return <Switch
     {...props}
     className="relative h-5 w-9 shrink-0 rounded-full bg-swf-border-strong transition-colors data-[state=checked]:bg-primary"
     thumbClassName="absolute left-0.5 top-0.5 block h-4 w-4 rounded-full bg-primary-foreground transition-[left] data-[state=checked]:left-[18px] dark:data-[state=unchecked]:bg-foreground"
   />
-}
-
-function badgeVisibility(settings: PackManifest, id: string, fallback: boolean): boolean {
-  if (settings.locks?.hidden?.includes(id)) return false
-  const last = settings.layout?.findLast((op) => (op.target || op.component) === id && op.op !== "set")
-  return last ? last.op !== "hide" : fallback
-}
-
-function patchBadge(settings: PackManifest, id: string, visible: boolean, fallback: boolean): UnitPatch {
-  const layout = (settings.layout ?? []).filter((op) => (op.target || op.component) !== id || op.op === "set")
-  const hidden = (settings.locks?.hidden ?? []).filter((target) => target !== id)
-  if (visible !== fallback) {
-    if (visible) layout.push({ op: "show", target: id })
-    else hidden.push(id)
-  }
-  return { layout, locks: { ...settings.locks, hidden } }
 }
 
 export function NavConfigPanel({ settings, busy, update }: {
@@ -67,6 +52,7 @@ export function NavConfigPanel({ settings, busy, update }: {
   update: (patch: UnitPatch) => void
 }) {
   const hubEnabled = useRuntimeFeaturesStore((state) => state.hubEnabled)
+  const asrEnabled = useRuntimeFeaturesStore((state) => state.asrEnabled)
   const { softwareFactoryTitle } = useAgentAppearance()
   const rows = buildUnitNavigation(settings)
   const dragging = useRef<string | null>(null)
@@ -153,6 +139,29 @@ export function NavConfigPanel({ settings, busy, update }: {
         </div>
       </fieldset>
       <ComposerShortcuts settings={settings} busy={busy} update={update} />
+      <fieldset disabled={busy} className="space-y-3 rounded-lg border border-border p-4">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h3 className="font-semibold">对话分组</h3>
+            <p className="text-xs text-muted-foreground">关闭后隐藏工作空间入口、对话分支和历史回溯，已有对话仍可打开。</p>
+          </div>
+          <EntryVisibilitySwitch aria-label="对话分组" checked={unitEntryVisible(settings, "chat.groups", true)}
+            onCheckedChange={(checked) => update(patchUnitEntryVisibility(settings, "chat.groups", checked, true))} />
+        </div>
+      </fieldset>
+      <fieldset disabled={busy} className="min-w-0 rounded-lg border border-border">
+        <h3 className="border-b px-4 py-3 font-semibold">输入框</h3>
+        {composerEntries.map(({ id, name, region }) => (
+          <div key={id} className="flex items-center justify-between gap-3 border-b px-4 py-3 last:border-b-0">
+            <span className="min-w-0">
+              <span className="block">{name}</span>
+              {id === "composer.voice" && !asrEnabled && <span className="block text-[13px] text-muted-foreground">尚未配置语音识别，在「语音输入」里配置后才会显示</span>}
+            </span>
+            <EntryVisibilitySwitch aria-label={`显示${name}`} checked={unitEntryVisible(settings, id, true, region)}
+              onCheckedChange={(checked) => update(patchUnitEntryVisibility(settings, id, checked, true))} />
+          </div>
+        ))}
+      </fieldset>
       {invalidEntries && <output className="block text-[14px] leading-5 text-destructive">
         请为外链和快捷按钮填写名称。外链须为非本站的 HTTP 或 HTTPS 地址，直接发送的快捷按钮须填写内容。
       </output>}
@@ -164,10 +173,23 @@ export function NavConfigPanel({ settings, busy, update }: {
               <span className="font-medium">{name}</span>
               <span className="text-[12px] leading-4 text-muted-foreground">{description}</span>
             </p>
-            <EntryVisibilitySwitch aria-label={name} checked={badgeVisibility(settings, id, visible)}
-              onCheckedChange={(checked) => update(patchBadge(settings, id, checked, visible))} />
+            <EntryVisibilitySwitch aria-label={name} checked={unitEntryVisible(settings, id, visible)}
+              onCheckedChange={(checked) => update(patchUnitEntryVisibility(settings, id, checked, visible))} />
           </div>
         ))}
+      </fieldset>
+      <fieldset disabled={busy} className="min-w-0 rounded-lg border border-border px-4 py-3">
+        <label className="flex flex-wrap items-center justify-between gap-3">
+          <span className="font-medium">技能页来源</span>
+          <select
+            value={settings.skills_market_and_mine ? "market-and-mine" : "all"}
+            onChange={(event) => update({ skills_market_and_mine: event.target.value === "market-and-mine" })}
+            className="rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+          >
+            <option value="all">全部来源</option>
+            <option value="market-and-mine">只显示市场和我的</option>
+          </select>
+        </label>
       </fieldset>
     </div>
   )
@@ -410,7 +432,10 @@ function ComposerShortcuts({ settings, busy, update }: {
     update({ components: components.map((c) => c.id === component.id ? { ...c, ...patch } : c), layout: nextLayout })
   }
   return <fieldset disabled={busy} className="min-w-0 rounded-lg border border-border">
-    <h3 className="border-b px-4 py-3 font-semibold">输入框「更多」</h3>
+    <div className="border-b px-4 py-3">
+      <h3 className="font-semibold">输入框快捷操作</h3>
+      <p className="text-xs text-muted-foreground">显示在输入框「＋」菜单底部。</p>
+    </div>
     {shortcuts.length === 0 && <p className="border-b px-4 py-3 text-[14px] leading-5 text-muted-foreground">还没有快捷按钮，可以在这里添加常用操作。</p>}
     {shortcuts.map((c) => {
       const ops = layout.filter((op) => entryTarget(op) === c.id)
@@ -427,14 +452,14 @@ function ComposerShortcuts({ settings, busy, update }: {
         }
         update({ layout: nextLayout, locks: { ...settings.locks, hidden } })
       }
-      const name = title.trim() || "更多快捷按钮"
+      const name = title.trim() || "快捷按钮"
       const expanded = expandedShortcut === c.id
       const detailsId = `${detailsPrefix}-${c.id}`
       const summary = shortcutSummary(c.action)
       return <div key={c.id} className="border-b px-3 py-2 sm:px-4">
         <div className="grid grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 @min-[40rem]/entries:grid-cols-[2rem_minmax(8rem,1fr)_minmax(0,2fr)_6.5rem] @min-[40rem]/entries:gap-x-3">
           <EntryIconPicker name={name} Icon={NAV_TAB_ICONS[icon] ?? Rocket} icon={icon} onChange={(next) => change(c, { icon: next })} />
-          <input aria-label="更多快捷按钮名称" placeholder="名称（必填）" value={title} maxLength={32}
+          <input aria-label="快捷按钮名称" placeholder="名称（必填）" value={title} maxLength={32}
             title={name} className={entryInputClass}
             onChange={(event) => change(c, { title: event.target.value })} />
           <p title={summary} className="col-span-2 col-start-2 row-start-2 truncate text-[12px] leading-4 text-muted-foreground @min-[40rem]/entries:col-auto @min-[40rem]/entries:row-auto">{summary}</p>
@@ -460,7 +485,7 @@ function ComposerShortcuts({ settings, busy, update }: {
           components: [...components, { id, kind: "action", title: "", icon: "rocket", regions: [region], action: { type: "new_chat" } }],
           layout: [...layout, { op: "add", region, component: id }],
         })
-      }}><Plus size={14} />添加更多快捷按钮</Button>
+      }}><Plus size={14} />添加快捷按钮</Button>
     </div>
   </fieldset>
 }

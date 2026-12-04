@@ -30,7 +30,7 @@ type Reader struct {
 	driver                 Driver
 	userIDResolver         UserIDResolver
 	userHomeProductionOnly bool
-	refreshSearch          func(context.Context, []string)
+	refreshSearch          func()
 }
 
 func NewReader(db *sql.DB, driver Driver) *Reader { return &Reader{db: db, driver: driver} }
@@ -67,7 +67,7 @@ func parseTime(v any) (time.Time, error) {
 	return t, err
 }
 
-const sessionColumns = `id,intent,status,created_at,updated_at,plan_summary,user_id,solution_id,solution_identity_json,biz_role_id,model,shared,replay_state,is_pinned,pinned_at,is_example,memory_enabled,is_persistent,is_headless,session_env,compaction_ratio,workspace_id,workspace_path,disable_tools_json,ba_version,sandbox_version,chat_group_id,initiator,parent_session_id,subagent_name,subagent_create_request_id,subagent_isolation,subagent_readonly`
+const sessionColumns = `id,intent,status,created_at,updated_at,plan_summary,user_id,solution_id,solution_identity_json,biz_role_id,model,shared,replay_state,is_pinned,pinned_at,is_example,memory_enabled,is_persistent,is_headless,session_env,compaction_ratio,workspace_id,workspace_path,disable_tools_json,ba_version,sandbox_version,chat_group_id,initiator,parent_session_id,subagent_name,subagent_create_request_id,subagent_isolation,subagent_readonly,runtime_kind`
 
 type sessionScanDest struct {
 	x                                                         Session
@@ -75,12 +75,13 @@ type sessionScanDest struct {
 	pinned, identity, replay, env                             sql.NullString
 	shared, pinnedFlag, example, memory, headless, persistent sql.NullBool
 	ratio                                                     sql.NullFloat64
+	runtimeKind                                               sql.NullString
 	values                                                    []any
 }
 
 func newSessionScanDest(extras ...any) *sessionScanDest {
 	d := &sessionScanDest{}
-	d.values = []any{&d.x.ID, &d.x.Intent, &d.x.Status, &d.created, &d.updated, &d.x.PlanSummary, &d.x.UserID, &d.x.SolutionID, &d.identity, &d.x.BizRoleID, &d.x.Model, &d.shared, &d.replay, &d.pinnedFlag, &d.pinned, &d.example, &d.memory, &d.persistent, &d.headless, &d.env, &d.ratio, &d.x.WorkspaceID, &d.x.WorkspacePath, &d.tools, &d.x.BAVersion, &d.x.SandboxVersion, &d.x.ChatGroupID, &d.x.Initiator, &d.x.ParentSessionID, &d.x.SubagentName, &d.x.SubagentCreateRequestID, &d.x.SubagentIsolation, &d.x.SubagentReadonly}
+	d.values = []any{&d.x.ID, &d.x.Intent, &d.x.Status, &d.created, &d.updated, &d.x.PlanSummary, &d.x.UserID, &d.x.SolutionID, &d.identity, &d.x.BizRoleID, &d.x.Model, &d.shared, &d.replay, &d.pinnedFlag, &d.pinned, &d.example, &d.memory, &d.persistent, &d.headless, &d.env, &d.ratio, &d.x.WorkspaceID, &d.x.WorkspacePath, &d.tools, &d.x.BAVersion, &d.x.SandboxVersion, &d.x.ChatGroupID, &d.x.Initiator, &d.x.ParentSessionID, &d.x.SubagentName, &d.x.SubagentCreateRequestID, &d.x.SubagentIsolation, &d.x.SubagentReadonly, &d.runtimeKind}
 	d.values = append(d.values, extras...)
 	return d
 }
@@ -132,6 +133,13 @@ func (d *sessionScanDest) finish() (Session, error) {
 			}
 		}
 	}
+	// A row written before the column existed reads as empty; it was created by
+	// the sandbox runtime, so that is the honest answer rather than an error.
+	if d.runtimeKind.Valid && d.runtimeKind.String != "" {
+		x.RuntimeKind = d.runtimeKind.String
+	} else {
+		x.RuntimeKind = RuntimeSandbox
+	}
 	return x, nil
 }
 
@@ -172,6 +180,8 @@ func (r *Reader) List(ctx context.Context, o ListOptions) ([]Session, error) {
 			placeholders[i] = r.bind(len(args))
 		}
 		q += ` ORDER BY CASE WHEN id IN (` + strings.Join(placeholders, ",") + `) AND status IN ('created','running') THEN 0 ELSE 1 END, updated_at DESC, is_pinned DESC, pinned_at DESC, created_at DESC, id ASC`
+	} else if o.SortByActivity {
+		q += ` ORDER BY is_pinned DESC, pinned_at DESC, updated_at DESC, created_at DESC, id ASC`
 	} else {
 		q += ` ORDER BY is_pinned DESC, pinned_at DESC, created_at DESC, id ASC`
 	}

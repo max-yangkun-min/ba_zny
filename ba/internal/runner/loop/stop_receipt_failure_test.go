@@ -206,7 +206,7 @@ func TestStopRunReceiptSurvivesPostWatchFailure(t *testing.T) {
 			}
 			prepared := false
 			duplicate, err := queue.StartClaim(check, workspace, engine.RunnerID, engine.UserLimit, claim, nil,
-				func(context.Context, []sessions.Entry) error {
+				func(context.Context, []sessions.Entry, *sessions.Writer) error {
 					prepared = true
 					return errors.New("must not prepare terminal run")
 				})

@@ -42,6 +42,17 @@ type Store struct {
 	lastUsedMu    sync.Mutex
 	lastUsed      map[apiKeyVersion]time.Time
 	lastUsedSweep time.Time
+
+	// identityCache absorbs the per-request identity lookup. Every
+	// authenticated call walks Resolve, so without this the whole page load
+	// rate lands on one table: at 512 users the fixed 500ms budget below is
+	// consumed by queueing and returns ErrBusy, which surfaces as 503 "user
+	// database is busy" while neither Postgres nor the CPU is saturated.
+	// Page loads only read, so a short TTL is enough; a profile write from this
+	// process calls invalidateIdentity and the owner sees the change at once.
+	// Entries are fingerprinted by Identity so a changed claim re-resolves.
+	identityOnce sync.Once
+	identity     *identityCache
 }
 
 // serializeWriter queues the writers inside this process instead of letting
@@ -161,21 +172,61 @@ func unchanged(b *binding, u *User, in Identity) bool {
 }
 
 // Resolve bounds the complete database phase to 500ms and the caller's deadline.
-// Unchanged users use reads only; every write rechecks inside one transaction.
-func (s *Store) Resolve(ctx context.Context, in Identity) (User, error) {
+// Unchanged users are served from the identity cache; misses use reads only and
+// every write rechecks inside one transaction.
+const (
+	// resolveBudget bounds the whole database phase of one landing.
+	resolveBudget = 500 * time.Millisecond
+	// identityTTL caps how stale a cached landing may be. It only has to cover
+	// the gap until some other process rewrites the row (an admin rename, an
+	// OAuth profile change), since writes inside this process invalidate.
+	identityTTL = 30 * time.Second
+	// identityCacheMax bounds memory: entries are a few hundred bytes each, so
+	// this stays in the low megabytes while holding every concurrent user.
+	identityCacheMax = 16384
+)
+
+type resolveOption func(*resolveOptions)
+
+type resolveOptions struct{ bypassCache bool }
+
+// WithoutIdentityCache forces a database landing. Profile writers use it so the
+// row they are about to rewrite is the one they read.
+func WithoutIdentityCache() resolveOption {
+	return func(o *resolveOptions) { o.bypassCache = true }
+}
+
+func (s *Store) Resolve(ctx context.Context, in Identity, opts ...resolveOption) (User, error) {
 	if in.Provider == "" || in.Subject == "" {
 		return User{}, errors.New("identity provider and subject are required")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	var options resolveOptions
+	for _, opt := range opts {
+		opt(&options)
+	}
+	if !options.bypassCache {
+		if user, ok := s.cachedIdentity(in); ok {
+			return user, nil
+		}
+	}
+	return s.resolveUncached(ctx, in)
+}
+
+// resolveUncached is Resolve without the identity cache, for callers that must
+// observe the database (profile writes) and for the cache's own misses.
+func (s *Store) resolveUncached(ctx context.Context, in Identity) (User, error) {
+	ctx, cancel := context.WithTimeout(ctx, resolveBudget)
 	defer cancel()
 	for attempt := 0; attempt < 8; attempt++ {
 		b, u, err := s.load(ctx, s.DB, in)
 		if err == nil && unchanged(b, u, in) {
+			s.rememberIdentity(in, *u)
 			return *u, nil
 		}
 		if err == nil {
 			u, err = s.write(ctx, in)
 			if err == nil {
+				s.rememberIdentity(in, *u)
 				return *u, nil
 			}
 		}
@@ -450,19 +501,44 @@ func (s *Store) RecordLastUsed(ctx context.Context, key *PATStatus, when time.Ti
 }
 
 func (s *Store) TouchLastUsed(ctx context.Context, updates map[string]time.Time) error {
-	// Match Python's ID order and keep each update in its own transaction.
+	if len(updates) == 0 {
+		return nil
+	}
+	// Match Python's ID order. On Postgres, group into one async-commit
+	// transaction so last_used_at sampling never blocks on WAL fsync.
 	// Older Python writers omitted the fractional part at whole UTC seconds.
 	const timestampFormat = "2006-01-02T15:04:05.000000+00:00"
-	for _, id := range slices.Sorted(maps.Keys(updates)) {
-		when := updates[id].UTC()
-		stamp := when.Format(timestampFormat)
-		cutoff := when.Add(-lastUsedWindow).Format(timestampFormat)
-		_, err := s.DB.ExecContext(ctx, s.query(`
+	const stmt = `
 			UPDATE user_api_keys SET last_used_at=? WHERE id=? AND (
 				last_used_at IS NULL OR CASE WHEN length(last_used_at) = 25
 					THEN replace(last_used_at, '+00:00', '.000000+00:00')
 					ELSE last_used_at END < ?
-			)`), stamp, id, cutoff)
+			)`
+	if s.PostgreSQL {
+		tx, err := s.DB.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, "SET LOCAL synchronous_commit = off"); err != nil {
+			return err
+		}
+		q := s.query(stmt)
+		for _, id := range slices.Sorted(maps.Keys(updates)) {
+			when := updates[id].UTC()
+			stamp := when.Format(timestampFormat)
+			cutoff := when.Add(-lastUsedWindow).Format(timestampFormat)
+			if _, err := tx.ExecContext(ctx, q, stamp, id, cutoff); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	}
+	for _, id := range slices.Sorted(maps.Keys(updates)) {
+		when := updates[id].UTC()
+		stamp := when.Format(timestampFormat)
+		cutoff := when.Add(-lastUsedWindow).Format(timestampFormat)
+		_, err := s.DB.ExecContext(ctx, s.query(stmt), stamp, id, cutoff)
 		if err != nil {
 			return err
 		}

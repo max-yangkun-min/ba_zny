@@ -24,7 +24,11 @@ import (
 )
 
 const (
-	pendingRuns        = "runs:pending"
+	// defaultPendingRuns is the queue the sandbox runner consumes. A lite
+	// runner uses its own stream so the two processes never see each other's
+	// work: their dependencies differ completely, and a task taken by the
+	// wrong process fails only after it has been claimed.
+	defaultPendingRuns = "runs:pending"
 	runnerGroup        = "runners"
 	maxPendingRuns     = 10000
 	maxSessionCommands = 1000
@@ -39,6 +43,17 @@ var ErrUserLimit = errors.New("user has reached the concurrent session limit")
 type Redis struct {
 	Client       redis.UniversalClient
 	TouchSession func(context.Context, string) error
+	// PendingRuns is the run stream this queue reads. Empty means the sandbox
+	// stream, so an unconfigured runner keeps its existing behaviour.
+	PendingRuns string
+}
+
+// pendingRuns resolves the stream name for this queue.
+func (r Redis) pendingRuns() string {
+	if r.PendingRuns != "" {
+		return r.PendingRuns
+	}
+	return defaultPendingRuns
 }
 
 // NewRedisClient applies the bounded connection behavior required by the
@@ -208,7 +223,7 @@ func runnerKey(id string) string    { return "runner:{" + id + "}" }
 func userLeaseKey(id string) string { return "user:{" + id + "}:leases" }
 
 func (r Redis) Init(ctx context.Context) error {
-	err := r.Client.XGroupCreateMkStream(ctx, pendingRuns, runnerGroup, "0").Err()
+	err := r.Client.XGroupCreateMkStream(ctx, r.pendingRuns(), runnerGroup, "0").Err()
 	if err != nil && !strings.Contains(err.Error(), "BUSYGROUP") {
 		return err
 	}
@@ -218,7 +233,32 @@ func (r Redis) SubmitRun(ctx context.Context, req RunRequest) (string, error) {
 	if req.SessionID == "" || req.RunID == "" || req.UserID == "" || (req.Kind != "start" && req.Kind != "resume" && req.Kind != "recover") {
 		return "", errors.New("run identifiers and start or resume kind are required")
 	}
-	return boundedAdd(ctx, r.Client, pendingRuns, maxPendingRuns, req)
+	return boundedAdd(ctx, r.Client, r.pendingRuns(), maxPendingRuns, req)
+}
+
+// AddRunTo appends an already encoded run to a named stream.
+//
+// The gateway uses it for the lite queue: that path builds its payload where the
+// session row is written, and re-decoding it into RunRequest only to encode it
+// again would add a place for the two shapes to drift.
+func (r Redis) AddRunTo(ctx context.Context, stream, payload string) error {
+	if r.Client == nil {
+		// A deployment without a queue must fail the request. Letting the client
+		// nil-panic would turn a missing configuration into a 500 with a stack
+		// trace instead of an unavailable answer.
+		return errors.New("run queue is not configured")
+	}
+	if strings.TrimSpace(stream) == "" || strings.TrimSpace(payload) == "" {
+		return errors.New("stream and payload are required")
+	}
+	// The payload is appended as-is. boundedAdd marshals its value, so passing the
+	// encoded string would store a JSON string literal instead of the object, and
+	// every consumer would fail to decode it.
+	_, err := addBounded.Run(ctx, r.Client, []string{stream}, maxPendingRuns, payload).Text()
+	if err != nil && strings.Contains(err.Error(), "runner queue full") {
+		return ErrQueueFull
+	}
+	return err
 }
 func decodeRuns(streams []redis.XStream, reclaimed bool) ([]PendingRun, error) {
 	out := []PendingRun{}
@@ -238,7 +278,7 @@ func decodeRuns(streams []redis.XStream, reclaimed bool) ([]PendingRun, error) {
 	return out, nil
 }
 func (r Redis) ClaimNew(ctx context.Context, runnerID string, count int) ([]PendingRun, error) {
-	streams, err := r.Client.XReadGroup(ctx, &redis.XReadGroupArgs{Group: runnerGroup, Consumer: runnerID, Streams: []string{pendingRuns, ">"}, Count: int64(count), Block: time.Second}).Result()
+	streams, err := r.Client.XReadGroup(ctx, &redis.XReadGroupArgs{Group: runnerGroup, Consumer: runnerID, Streams: []string{r.pendingRuns(), ">"}, Count: int64(count), Block: time.Second}).Result()
 	if errors.Is(err, redis.Nil) {
 		return nil, nil
 	}
@@ -254,7 +294,7 @@ func (r Redis) ClaimNew(ctx context.Context, runnerID string, count int) ([]Pend
 func (r Redis) ClaimStale(ctx context.Context, runnerID string, minIdle time.Duration, count int) ([]PendingRun, error) {
 	var ids []string
 	for start := "-"; len(ids) < count; {
-		pending, err := r.Client.XPendingExt(ctx, &redis.XPendingExtArgs{Stream: pendingRuns, Group: runnerGroup, Idle: minIdle, Start: start, End: "+", Count: int64(count)}).Result()
+		pending, err := r.Client.XPendingExt(ctx, &redis.XPendingExtArgs{Stream: r.pendingRuns(), Group: runnerGroup, Idle: minIdle, Start: start, End: "+", Count: int64(count)}).Result()
 		if err != nil {
 			return nil, err
 		}
@@ -278,7 +318,7 @@ func (r Redis) ClaimStale(ctx context.Context, runnerID string, minIdle time.Dur
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	msgs, err := r.Client.XClaim(ctx, &redis.XClaimArgs{Stream: pendingRuns, Group: runnerGroup, Consumer: runnerID, MinIdle: minIdle, Messages: ids}).Result()
+	msgs, err := r.Client.XClaim(ctx, &redis.XClaimArgs{Stream: r.pendingRuns(), Group: runnerGroup, Consumer: runnerID, MinIdle: minIdle, Messages: ids}).Result()
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +346,7 @@ func (r Redis) ReturnRun(ctx context.Context, claim PendingRun, runnerID string)
 	if err != nil {
 		return err
 	}
-	return returnRunIfPending.Run(ctx, r.Client, []string{pendingRuns}, runnerGroup, claim.ID, runnerID, string(data)).Err()
+	return returnRunIfPending.Run(ctx, r.Client, []string{r.pendingRuns()}, runnerGroup, claim.ID, runnerID, string(data)).Err()
 }
 
 var ackRun = redis.NewScript(`
@@ -315,7 +355,7 @@ if n>0 then redis.call('XDEL',KEYS[1],ARGV[2]) end
 return n`)
 
 func (r Redis) AckRun(ctx context.Context, id string) error {
-	return ackRun.Run(ctx, r.Client, []string{pendingRuns}, runnerGroup, id).Err()
+	return ackRun.Run(ctx, r.Client, []string{r.pendingRuns()}, runnerGroup, id).Err()
 }
 func (r Redis) SendCommand(ctx context.Context, sid string, cmd Command) (string, error) {
 	if cmd.ID == "" || cmd.Kind == "" {
@@ -511,7 +551,7 @@ func (l Lease) ack(ctx context.Context, id string) error {
 	if id == "" {
 		return nil
 	}
-	n, err := ackIfOwner.Run(ctx, l.Redis.Client, []string{leaseKey(l.SessionID), pendingRuns}, l.value(), runnerGroup, id).Int()
+	n, err := ackIfOwner.Run(ctx, l.Redis.Client, []string{leaseKey(l.SessionID), l.Redis.pendingRuns()}, l.value(), runnerGroup, id).Int()
 	if err == nil && n == 0 {
 		return ErrLeaseLost
 	}
@@ -687,6 +727,14 @@ func (h *RunHandle) History() (sessions.History, error) {
 	return h.writer.History()
 }
 
+func (h *RunHandle) MetadataHistory() (sessions.History, error) {
+	return h.writer.MetadataHistory()
+}
+
+func (h *RunHandle) MaterializeEntries(ctx context.Context, entries []sessions.Entry) error {
+	return h.writer.MaterializeEntries(ctx, entries)
+}
+
 func (h *RunHandle) ReadModelWindow(ctx context.Context) ([]sessions.Entry, string, error) {
 	if h == nil || h.writer == nil {
 		return nil, "", errors.New("session is not owned")
@@ -695,11 +743,14 @@ func (h *RunHandle) ReadModelWindow(ctx context.Context) ([]sessions.Entry, stri
 }
 
 func (h *RunHandle) prepareEntry(entry sessions.Entry) (sessions.Entry, error) {
-	if entry.Kind == "message" && h.runID != "" {
+	if (entry.Kind == "message" || entry.Kind == "tool_ui") && h.runID != "" {
 		if entry.Extra == nil {
 			entry.Extra = map[string]json.RawMessage{}
 		}
 		entry.Extra["input_run_id"], _ = json.Marshal(h.runID)
+		if entry.Kind == "tool_ui" && h.requestID != "" && len(entry.Extra["input_request_id"]) == 0 {
+			entry.Extra["input_request_id"], _ = json.Marshal(h.requestID)
+		}
 	}
 	if entry.Kind == "message" && entry.LoopName == "root" && len(h.packEvent) > 0 {
 		var request string
@@ -845,6 +896,15 @@ return math.min(tonumber(ARGV[3]), deadline - now)
 // BeginPreparation checks terminal history under the same lock that guards
 // admission and rejection, so stale deliveries cannot recreate their budget.
 func (r Redis) BeginPreparation(ctx context.Context, workspace string, claim PendingRun) (time.Duration, bool, error) {
+	return r.BeginPreparationWithLimit(ctx, workspace, claim, 0)
+}
+
+// BeginPreparationWithLimit can skip heavy preparation for an ordinary start
+// that has no delivery to settle and is already known to be waiting for capacity.
+func (r Redis) BeginPreparationWithLimit(ctx context.Context, workspace string, claim PendingRun, limit int) (time.Duration, bool, error) {
+	startedAt := time.Now()
+	defer func() { observability.Stage("begin_preparation", time.Since(startedAt)) }()
+
 	guard, err := sessions.TryHistoryGuard(workspace, claim.Request.SessionID)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, true, r.ackPreparedClaim(ctx, claim)
@@ -857,12 +917,15 @@ func (r Redis) BeginPreparation(ctx context.Context, workspace string, claim Pen
 			_ = guard.Close()
 		}
 	}()
-	history, err := sessions.ReadRootMetadataAt(workspace, claim.Request.SessionID)
+	controls, admissionSeq, err := sessions.ReadPreparationControls(ctx, workspace, claim.Request.SessionID)
 	if err != nil {
+		if ctx.Err() != nil {
+			return 0, false, ctx.Err()
+		}
 		return 0, false, errors.Join(ErrPreparationHistory, err)
 	}
-	started, ended := runState(history.Entries, claim.Request.RunID)
-	if _, partial := preLLMRejectedStart(history.Entries, claim.Request.RunID); partial && !ended {
+	started, ended := runState(controls, claim.Request.RunID)
+	if _, partial := preLLMRejectedStart(controls, claim.Request.RunID); partial && !ended {
 		err := guard.Close()
 		guard = nil
 		if err != nil {
@@ -870,10 +933,16 @@ func (r Redis) BeginPreparation(ctx context.Context, workspace string, claim Pen
 		}
 		return 0, true, r.FailClaim(ctx, workspace, claim, "")
 	}
-	kind, seq := lastControl(history.Entries, claim.Request.RunID)
+	kind, seq := lastControl(controls, claim.Request.RunID)
 	atHandoff := claim.Request.Kind == "resume" && kind == "step_end" && seq == claim.Request.HandoffLogSeq
 	if (ended && !atHandoff) || (started && claim.Request.Kind == "start" && !claim.Reclaimed) {
 		return 0, true, r.ackPreparedClaim(ctx, claim)
+	}
+	request := claim.Request
+	if limit > 0 && claim.CanProbeUserLimit() &&
+		(request.ExpectedAdmissionLogSeq == nil || *request.ExpectedAdmissionLogSeq == admissionSeq) &&
+		r.userLimitReached(ctx, request, limit) {
+		return 0, false, ErrUserLimit
 	}
 	millis, err := reservePreparation.Run(ctx, r.Client, []string{preparationBudgetKey(claim.Request.RunID)},
 		time.Now().UnixMilli(), preparationAttemptLimit, preparationAttemptTimeout.Milliseconds()).Int64()
@@ -884,6 +953,38 @@ func (r Redis) BeginPreparation(ctx context.Context, workspace string, claim Pen
 		return 0, false, ErrPreparationBudget
 	}
 	return time.Duration(millis) * time.Millisecond, false, nil
+}
+
+func (claim PendingRun) CanProbeUserLimit() bool {
+	request := claim.Request
+	input := request.Input
+	return request.Kind == "start" && !claim.Reclaimed && !request.EconomicalCompaction &&
+		input != nil && input.ApprovePlan == nil && (input.StartReason == "" || input.StartReason == "user") &&
+		len(input.Message) > 0 && string(input.Message) != "null" &&
+		(input.InputKind == "" || input.InputKind == "user")
+}
+
+// The final acquire script owns admission. Expired scores and an existing
+// member for this session cannot establish that the user is over capacity.
+func (r Redis) userLimitReached(ctx context.Context, request RunRequest, limit int) bool {
+	if limit < 1 {
+		return false
+	}
+	key := userLeaseKey(request.UserID)
+	now := time.Now().UnixMilli()
+	pipe := r.Client.Pipeline()
+	count := pipe.ZCount(ctx, key, fmt.Sprintf("(%d", now), "+inf")
+	own := pipe.ZScore(ctx, key, request.SessionID)
+	if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
+		return false
+	}
+	if count.Err() != nil || count.Val() < int64(limit) ||
+		(own.Err() != nil && !errors.Is(own.Err(), redis.Nil)) || own.Val() > float64(now) {
+		return false
+	}
+	// Let the normal writer drain any pending commands before deferring.
+	pending, err := r.Client.XLen(ctx, commandKey(request.SessionID)).Result()
+	return err == nil && pending == 0
 }
 
 var resolvePreparation = redis.NewScript(`

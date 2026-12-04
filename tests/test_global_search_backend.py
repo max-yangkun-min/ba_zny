@@ -999,3 +999,97 @@ def test_file_scan_treats_unstattable_workspace_as_unavailable(
 
     assert search_index.session_ids_with_accessible_workspaces() == []
     assert search_index.rebuild_files("s1") is False
+
+
+@pytest.mark.parametrize("change", ["first-write", "second-write", "delete", "owner", "newer-rebuild"])
+def test_conversation_rebuild_rejects_obsolete_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    from blade_agent.host.db_models import SessionRow
+    from blade_agent.host.sessions import search_index as search_index_mod
+
+    workspace, session_index, index = _search_index(tmp_path)
+    session_index.create("s1", "标题", user_id="u1")
+    store = _history(workspace, "s1")
+    store.append({"kind": "message", "message": {"role": "user", "content": "旧正文"}})
+    sessionmaker = db.get_sessionmaker(workspace / ".sessions.db")
+    if change == "second-write":
+        with sessionmaker.begin() as session:
+            session.add(SessionSearchDocumentRow(
+                session_id="s1", user_id="u1", history_signature="dirty:first",
+                body="", indexed_at="",
+            ))
+
+    scan = search_index_mod._stream_visible_conversation
+
+    def scan_then_change(path):
+        snapshot = scan(path)
+        monkeypatch.setattr(search_index_mod, "_stream_visible_conversation", scan)
+        if change == "newer-rebuild":
+            store.append({"kind": "message", "message": {"role": "user", "content": "新正文"}})
+            assert index.rebuild_conversation("s1")
+        else:
+            with sessionmaker.begin() as session:
+                row = session.get(SessionRow, "s1")
+                if change == "delete":
+                    session.delete(row)
+                elif change == "owner":
+                    row.user_id = "u2"
+                elif change == "first-write":
+                    session.add(SessionSearchDocumentRow(
+                        session_id="s1", user_id="u1", history_signature="dirty:next",
+                        body="", indexed_at="",
+                    ))
+                else:
+                    session.get(SessionSearchDocumentRow, "s1").history_signature = "dirty:next"
+        return snapshot
+
+    monkeypatch.setattr(search_index_mod, "_stream_visible_conversation", scan_then_change)
+    assert not index.rebuild_conversation("s1")
+    with sessionmaker() as session:
+        row = session.get(SessionSearchDocumentRow, "s1")
+        if change in {"delete", "owner"}:
+            assert row is None
+        elif change == "newer-rebuild":
+            assert "新正文" in row.body
+        else:
+            assert row.history_signature == "dirty:next"
+            assert row.body == ""
+
+
+@pytest.mark.asyncio
+async def test_conversation_worker_drains_more_than_250_pending_histories(tmp_path: Path) -> None:
+    workspace, session_index, index = _search_index(tmp_path)
+    expected = [f"session-{number:03d}" for number in range(255)]
+    for session_id in reversed(expected):
+        session_index.create(session_id, "标题", user_id="u1")
+        store = _history(workspace, session_id)
+        if session_id.endswith("0"):
+            store.append({"kind": "message", "message": {"role": "tool", "content": "x" * 2_100_000}})
+        store.append({"kind": "message", "message": {"role": "user", "content": session_id}})
+    assert index.pending_conversation_ids() == expected
+
+    runtime = SearchIndexRuntime(index)
+    rebuilt: list[str] = []
+    drained = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    rebuild = index.rebuild_conversation
+
+    def record_rebuild(session_id: str) -> bool:
+        rebuilt.append(session_id)
+        committed = rebuild(session_id)
+        if session_id == expected[-1]:
+            loop.call_soon_threadsafe(drained.set)
+        return committed
+
+    index.rebuild_conversation = record_rebuild
+    await runtime.start()
+    try:
+        runtime.wake_conversation_refresh()
+        await asyncio.wait_for(drained.wait(), timeout=30)
+        await asyncio.wait_for(runtime._queue.join(), timeout=30)
+        assert rebuilt == expected
+        assert index.pending_conversation_ids() == []
+        assert index.search(user_id="u1", q=expected[-1]).items
+    finally:
+        await runtime.stop()

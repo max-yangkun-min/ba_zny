@@ -56,7 +56,15 @@ export interface StyleSummary {
   default: boolean
   has_triggers: boolean
 }
+export interface HomeSettings {
+  content: "scenarios" | "skills" | "cases"
+  featured_skills?: string[]
+  cases?: string[]
+}
+
 export interface PackManifest {
+  skills_market_and_mine?: boolean
+  home?: HomeSettings
   http?: { url: string; methods: string[]; headers?: Record<string, string> }[]
   icon?: string
   kind?: "style" | "unit" | "miniapp"
@@ -107,6 +115,8 @@ export interface MiniappSummary {
 }
 
 export interface PackProfile {
+  skills_market_and_mine?: boolean
+  home?: HomeSettings
   permission_catalog?: PackPermission[]
   miniapps?: MiniappSummary[]
   adjustments: ProfileAdjustment[]

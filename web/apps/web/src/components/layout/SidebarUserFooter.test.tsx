@@ -5,6 +5,7 @@ const appearance = vi.hoisted(() => ({ styleTheme: "default" }))
 vi.mock("@/agent/theme/use-web-appearance", () => ({ useWebAppearance: () => appearance }))
 
 const authState = vi.hoisted(() => ({
+  rechargeAvailable: false,
   user: { display_name: "张三", username: "zhangsan", is_admin: false } as {
     display_name: string
     username: string
@@ -17,7 +18,7 @@ vi.mock("@/agent", () => ({
   useAuthStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({ user: authState.user, logout: vi.fn() }),
   useRuntimeFeaturesStore: (selector: (state: Record<string, unknown>) => unknown) =>
-    selector({ memoryEnabled: false }),
+    selector({ memoryEnabled: false, rechargeAvailable: authState.rechargeAvailable }),
   useUiStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({ theme: "light", effectiveTheme: "light", setTheme: vi.fn() }),
 }))
@@ -44,6 +45,7 @@ function renderFooter() {
 }
 
 beforeEach(() => {
+  authState.rechargeAvailable = false
   appearance.styleTheme = "default"
   authState.user = { display_name: "张三", username: "zhangsan", is_admin: false }
   feedbackState.unread = 0
@@ -77,13 +79,19 @@ describe("侧栏底部账号区", () => {
     expect(html).not.toContain("管理员")
   })
 
-  it("菜单里有问题反馈入口，未读时显示计数", () => {
-    expect(renderFooter()).toContain("问题反馈")
+  it("登录后在头像菜单显示我的资料", () => {
+    expect(renderFooter()).toContain("我的资料")
+    authState.user = null
+    expect(renderFooter()).not.toContain("我的资料")
+  })
+
+  it("菜单里有意见反馈入口，未读时显示计数", () => {
+    expect(renderFooter()).toContain("意见反馈")
 
     feedbackState.unread = 2
 
     const html = renderFooter()
-    expect(html).toContain("问题反馈")
+    expect(html).toContain("意见反馈")
     expect(html).toContain('aria-label="2 条新回复"')
   })
 
@@ -103,4 +111,12 @@ it("hides the mode switch in Win98 and restores it for other appearances", () =>
   expect(renderFooter()).toContain("设置")
   appearance.styleTheme = "military"
   expect(renderFooter()).toContain("切换到深色模式")
+})
+
+it("充值开放且已登录时才显示余额充值", () => {
+  expect(renderFooter()).not.toContain("余额充值")
+  authState.rechargeAvailable = true
+  expect(renderFooter()).toContain("余额充值")
+  authState.user = null
+  expect(renderFooter()).not.toContain("余额充值")
 })

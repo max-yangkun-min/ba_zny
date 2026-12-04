@@ -9,6 +9,8 @@ import json
 import logging
 import inspect
 import sys
+import threading
+import time
 from collections.abc import Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, replace
@@ -101,13 +103,61 @@ def _owned_session(engine: Any, lookup: RunLookup) -> Any:
 
 @runner_read
 def _read_owned_session(engine: Any, session_id: str, user_id: str) -> Any:
-    session = engine.get_session(session_id)
+    session = _session_cache_get(engine, session_id)
     if session is None or session.user_id != user_id:
         raise HTTPException(404, "找不到会话")
     from .sessions_helpers import ensure_session_user_home
 
     ensure_session_user_home(engine, session)
     return session
+
+
+# Session records are read several times per run: _read_owned_session,
+# _read_run_input and _assemble_context each call engine.get_session, and under
+# 256 concurrent lite runs that turned into 1.6s per /internal/lite/context call
+# while the worker spent no CPU at all — it was queueing on the session table.
+# The record only changes when the caller writes it, so a short TTL with
+# identity check is enough:
+#   - SessionInfo is immutable, so the cached object can be shared.
+#   - A cache miss falls back to the database; a write that bypasses this cache
+#     shows up within _SESSION_CACHE_TTL.
+#   - Keyed by engine identity so two engines in one process never mix records.
+_SESSION_CACHE_TTL = 15.0
+_SESSION_CACHE_MAX = 8192
+_session_cache: dict[tuple[int, str], tuple[float, Any]] = {}
+_session_cache_lock = threading.Lock()
+
+
+def _session_cache_get(engine: Any, session_id: str) -> Any:
+    key = (id(engine), session_id)
+    now = time.monotonic()
+    with _session_cache_lock:
+        entry = _session_cache.get(key)
+        if entry is not None:
+            expires_at, session = entry
+            if expires_at > now:
+                return session
+            _session_cache.pop(key, None)
+    session = engine.get_session(session_id)
+    if session is not None:
+        with _session_cache_lock:
+            if len(_session_cache) >= _SESSION_CACHE_MAX:
+                cutoff = now
+                stale = [k for k, (exp, _) in _session_cache.items() if exp <= cutoff]
+                for k in stale or list(_session_cache)[: _SESSION_CACHE_MAX // 4]:
+                    _session_cache.pop(k, None)
+            _session_cache[key] = (now + _SESSION_CACHE_TTL, session)
+    return session
+
+
+def _session_cache_invalidate(session_id: str | None = None) -> None:
+    """Drop cached records, for callers that just wrote the session row."""
+    with _session_cache_lock:
+        if session_id is None:
+            _session_cache.clear()
+        else:
+            for key in [k for k in _session_cache if k[1] == session_id]:
+                _session_cache.pop(key, None)
 
 
 class ModelsConfigLookup(BaseModel):
@@ -346,9 +396,10 @@ def _read_run_input(engine: Any, encoded: str) -> ChatInput:
             branch_tip = store.active_branch
         entries = store.raw_entries()
         frozen = _branch_run_spec(entries, branch_tip, store.branch_records(branch_tip=branch_tip) if isinstance(store, JsonlHistoryStore) else None)
-        if isinstance(store, PrepareHistoryStore) and isinstance(frozen, ProjectedSpec):
-            frozen = store.continuation(frozen, (set(ChatInput.model_fields) - _RUN_INPUT_FIELDS) | {"model", "refs", "plugin_context"})
         continuation = supplied.get("message") is None or supplied.get("start_reason", "user") != "user"
+        if isinstance(store, PrepareHistoryStore) and isinstance(frozen, ProjectedSpec):
+            fields = (set(ChatInput.model_fields) - _RUN_INPUT_FIELDS) | {"model", "refs", "plugin_context"} if continuation else {"refs"}
+            frozen = store.continuation(frozen, fields)
         if "refs" in frozen:
             values["refs"] = (frozen["refs"] if continuation else
                               [ref for ref in frozen["refs"] if ref.get("provider") == "plugin"])
@@ -393,10 +444,21 @@ def _read_model_profile(engine: Any, model: str | None, user_id: str) -> LLMProf
 def _run_spec_and_prompt(
     engine: Any, lookup: RunLookup, resolved_input: ChatInput | None = None,
     *, capabilities: dict[str, Any] | None = None,
+    disable_tools_override: tuple[str, ...] | None = None,
+    timing: list | None = None,
 ) -> tuple[dict[str, Any], Any]:
+    import time as _time
+
+    def _mark(name: str) -> None:
+        # 调用方传入 timing 时只记录分段耗时，不改变行为。
+        if timing is not None:
+            timing.append((name, _time.perf_counter()))
+
     session = _owned_session(engine, lookup)
     manager = engine.session_manager
+    _mark("session")
     input = resolved_input or _resolve_run_input(engine, lookup)
+    _mark("run_input")
     message = input.message
     stored_message = None
     if message is None:
@@ -423,7 +485,15 @@ def _run_spec_and_prompt(
     runtime_services = engine.runtime_services
     headless = input.headless
     solution = engine.get_session_solution(lookup.session_id)
-    session_disabled = tuple(getattr(session, "disable_tools", ()) or ())
+    # A caller that owns the tool policy can pass it explicitly. The lite runtime
+    # does, because its tool set is the reason the session exists: deriving it
+    # from the record a second time is how the prompt and the tool list ended up
+    # disagreeing, with the model calling a tool that was never sent.
+    session_disabled = (
+        disable_tools_override
+        if disable_tools_override is not None
+        else tuple(getattr(session, "disable_tools", ()) or ())
+    )
     if mode_id == "executing" and USER_HIDDEN_TODO_TOOL in session_disabled:
         session_disabled += ("builtin:plan_set", "builtin:plan_mark")
     subagent_name = getattr(session, "subagent_name", None)
@@ -483,6 +553,7 @@ def _run_spec_and_prompt(
             topic_asset_note = TopicAssetSelection().to_dict()
     branch_tip = (input.branch_tip if input.branch_tip is not None
                   else _prepare_history(engine, lookup.session_id).active_branch)
+    _mark("branch_tip")
     prompt = runtime_services._build_prompt(
         message=message, solution=solution,
         session_id=lookup.session_id,
@@ -497,6 +568,7 @@ def _run_spec_and_prompt(
         builtin_skills=runtime_services._builtin_skills,
         defer_context=True, render_system=build_prefix, capabilities=capabilities,
     )
+    _mark("build_prompt")
     if context_only:
         return {
             "session_id": lookup.session_id, "user_id": lookup.user_id,
@@ -519,6 +591,7 @@ def _run_spec_and_prompt(
         multimodal = build_multimodal_policy(profile=profile, llm_config=LLMRequestConfig(model=model, api_key=profile.api_key))
         profile = replace(profile, supports_vision=multimodal.supports_image_input)
         provider = _runner_provider(profile)
+    _mark("model_profile")
     prefix: dict[str, Any] = {}
     if build_prefix:
         tool_schemas = [
@@ -690,6 +763,7 @@ async def load_context_atoms(
     engine: Any = Depends(deps.get_engine),
     prepared: tuple[dict[str, Any], Any] | None = None,
     resolved_input: ChatInput | None = None,
+    root_memory_in_go: bool = False,
 ) -> dict[str, Any]:
     with runner_read_scope():
         if prepared is None:
@@ -706,6 +780,7 @@ async def load_context_atoms(
         assembly, _ = await _assemble_context(
             engine, lookup, prompt, spec["message"], "root", spec["branch_tip"], spec["start_reason"],
             memory_state=memory_state, registry_token=registry_token, recommendation=recommendation,
+            root_memory_in_go=root_memory_in_go,
             resolved_input=resolved_input.model_copy(update={"topic_asset_note": spec["topic_asset_note"]})
             if resolved_input is not None else None,
         )
@@ -718,6 +793,8 @@ async def load_context_atoms(
         result: dict[str, Any] = {"atoms": atoms, "contexts_frozen": getattr(assembly, "contexts_frozen", False)}
         if recommendation:
             result["skill_recommendation_input"] = recommendation
+        if "recall_input" in memory_state:
+            result["memory_recall_input"] = memory_state["recall_input"]
         return result
 
 
@@ -745,6 +822,8 @@ async def _assemble_context(
     *, registry_token: str | None, memory_state: dict[str, Any] | None = None,
     resolved_input: ChatInput | None = None,
     recommendation: dict[str, Any] | None = None,
+    root_memory_in_go: bool = False,
+    drop_services: frozenset[str] | None = None,
 ) -> tuple[Any, ContextBuilder | None]:
     snapshot = getattr(prompt, "assemble_context", None)
     runtime_services = await asyncio.to_thread(lambda: engine.runtime_services)
@@ -811,10 +890,32 @@ async def _assemble_context(
         runtime_notes_active=start_reason not in {"ask-user-resume", "parent-continuation"},
         channel_context=channel_context,
     )
+    if root_memory_in_go and loop_name == "root" and memory_state is not None and services.memory_recall is not None:
+        async def defer_memory(ctx: ContextLoadContext) -> str:
+            # The loader calls this only for a fresh, applicable recall. Keep the
+            # normal absent/prior/frozen atoms entirely in the Python assembler.
+            previous = ctx.prior.get("memory")
+            memory_state["recall_input"] = {
+                "query": ctx.user_query,
+                "biz_role_owner": biz_role_owner or "",
+                "min_score": getattr(getattr(runtime_services, "_memory_service", None), "min_score", 0.3),
+                "prior_value": asdict(previous.value) if previous and previous.value and previous.model_visible else None,
+            }
+            return ""
+
+        services = replace(services, memory_recall=defer_memory)
     if loop_name == "root" and lookup.environment_keys is not None:
         async def run_environment_keys(_ctx: ContextLoadContext) -> list[str]:
             return ["__FULL_BASELINE__", *sorted(set(lookup.environment_keys or []))]
         services = replace(services, environment_keys=run_environment_keys)
+    if drop_services:
+        # A runtime without an environment for a source clears that fetcher
+        # instead of branching inside the loader. None already means "the host
+        # did not wire this", which the loaders answer with Absent, so the
+        # projection keeps one code path for both runtimes.
+        services = replace(
+            services, **{name: None for name in drop_services if hasattr(services, name)}
+        )
     if loop_name != "root":
         memory_store = getattr(runtime_services, "_memory_store", None)
 
@@ -1080,15 +1181,27 @@ def _read_get_credential(
     lookup: RunLookup, engine: Any, profile: LLMProfile | None = None,
     *, resolved_input: ChatInput | None = None,
 ) -> dict[str, Any]:
-    _owned_session(engine, lookup)
-    manager = engine.session_manager
-    input = resolved_input or _resolve_run_input(engine, lookup)
-    mode_id = "executing" if input.headless else input.mode_override or _prepare_mode(engine, lookup.session_id, input.branch_tip)
-    mode = manager.mode_manager.get_spec(mode_id)
-    config = manager.get_session_config(lookup.session_id)
-    runtime_services = engine.runtime_services
-    model = (input.model_override
-             or mode.model_override or config.model or runtime_services.config.default_model)
+    session = _owned_session(engine, lookup)
+    supplied = lookup.input
+    input = resolved_input or supplied
+    model = input.model_override if input is not None else None
+    if not model:
+        if resolved_input is not None:
+            input = resolved_input
+        elif supplied is not None and supplied.message is not None and supplied.start_reason == "user":
+            # Fresh user input can only inherit plugin refs, which credentials do not use.
+            input = supplied
+            if "headless" not in supplied.model_fields_set:
+                input = supplied.model_copy(update={"headless": bool(getattr(session, "is_headless", False))})
+        else:
+            input = _resolve_run_input(engine, lookup)
+        model = input.model_override
+        if not model:
+            manager = engine.session_manager
+            mode_id = "executing" if input.headless else input.mode_override or _prepare_mode(engine, lookup.session_id, input.branch_tip)
+            mode = manager.mode_manager.get_spec(mode_id)
+            config = manager.get_session_config(lookup.session_id)
+            model = mode.model_override or config.model or engine.runtime_services.config.default_model
     profile = profile or _read_model_profile(engine, model, lookup.user_id)
     env = deps.compose_blade_cli_env(lookup.user_id, session_id=lookup.session_id)
     return {
@@ -1317,6 +1430,7 @@ class PrefixConfiguration(BaseModel):
 
 
 class PrepareLookup(ToolEnvLookup):
+    root_memory_in_go: bool = False
     section: Literal["all", "spec", "credential", "env", "context"] = "all"
     prefix_config: PrefixConfiguration | None = None
     cached_prefix_key: str = ""
@@ -1375,7 +1489,10 @@ async def prepare_run(
         def read() -> tuple[dict[str, Any], Any, ChatInput | None, PrepareHistoryStore | None]:
             with phase("session_history_open"):
                 _owned_session(engine, lookup)
-                history = history_reader(lookup.session_id) if history_reader is not None else None
+                uses_history = lookup.section in {"all", "spec", "context"} or (
+                    lookup.section == "credential" and not (lookup.input and lookup.input.model_override)
+                )
+                history = history_reader(lookup.session_id) if uses_history and history_reader is not None else None
             value: dict[str, Any] = {}
             prompt = None
             resolved_input = None
@@ -1446,7 +1563,10 @@ async def prepare_run(
                 if "env" in value:
                     context_fields["environment_keys"] = sorted(value["env"])
                 lookup = lookup.model_copy(update=context_fields)
-                value.update(await load_context_atoms(lookup, engine=engine, prepared=(value["spec"], prompt), resolved_input=resolved_input))
+                value.update(await load_context_atoms(
+                    lookup, engine=engine, prepared=(value["spec"], prompt), resolved_input=resolved_input,
+                    root_memory_in_go=lookup.root_memory_in_go,
+                ))
         if history is not None:
             with phase("final_validate"):
                 await asyncio.to_thread(history.validate)

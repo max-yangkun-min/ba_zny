@@ -20,6 +20,7 @@ from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConfli
 from blade_agent.host.llm import ProviderLLMError
 from blade_agent.host.sandbox import SandboxError
 from blade_agent.host.sessions.access import is_owner_or_shared, is_session_owner
+from blade_agent.host.sessions.anonymous import anonymous_session_id
 from blade_agent.host.runner_port import (
     RunDeliveryError,
     RunDeliveryRejected,
@@ -37,15 +38,13 @@ from blade_agent.server.agent_board_socket import register_agent_board_socket_ha
 from blade_agent.server.chat_room_socket import (
     register_chat_room_socket_handlers,
 )
-from blade_agent.server.api_keys import KEY_V3_PREFIX as API_KEY_V3_PREFIX
-from blade_agent.server._socketio_common import socket_trace, validate_socket_payload
+from blade_agent.server._socketio_common import validate_socket_payload
 from blade_agent.services.license_client import LicenseCheckFailed, get_license_client
 from blade_agent.server.bridge import (
     shared_viewer_room,
     shared_viewer_token_room,
     status_room,
     token_room,
-    user_room,
 )
 from blade_agent.server.gis_analysis import (
     gis_analysis_session_lock as _gis_analysis_session_lock,
@@ -57,16 +56,15 @@ from blade_agent.server.gis_analysis import (
     validate_gis_analysis_request_payload as _validate_gis_analysis_request_payload,
 )
 from blade_agent.server.deps import (
+    get_agent_board_store_optional,
     get_background_sessions,
     get_engine,
-    get_registry_pat_for_user,
     get_runner_adapter,
     get_session_access_host_store,
     get_session_message_queue,
     get_user_db,
 )
 from blade_agent.server.env_validation import coerce_runtime_env
-from blade_agent.server.session_access import extract_session_access_host
 from blade_agent.server.routes.sessions_helpers import (
     _is_session_project_member,
     ensure_session_user_home,
@@ -239,6 +237,47 @@ async def _resolve_session_access_level(
     return None
 
 
+def _resolve_batch_access(session_ids: list[str], user_id: str) -> dict[str, str]:
+    anonymous_id = anonymous_session_id(user_id)
+    valid_ids = [
+        sid for sid in session_ids
+        if _SESSION_ID_RE.fullmatch(sid) and (anonymous_id is None or sid == anonymous_id)
+    ]
+    if not valid_ids:
+        return {}
+    metadata = get_engine().session_manager.index.access_metadata(valid_ids)
+    access = {}
+    project_candidates = []
+    for session_id, (owner, shared, readonly) in metadata.items():
+        if is_session_owner(owner, user_id):
+            access[session_id] = "owner"
+        elif not readonly and anonymous_id is None:
+            if is_owner_or_shared(owner, shared, user_id):
+                access[session_id] = "viewer"
+            else:
+                project_candidates.append(session_id)
+    if project_candidates and (store := get_agent_board_store_optional()) is not None:
+        try:
+            members = store.member_session_ids(project_candidates, user_id)
+        except Exception:
+            log.warning("batch project membership lookup failed", exc_info=True)
+        else:
+            access.update(dict.fromkeys(members, "viewer"))
+    return access
+
+
+def _runner_subscription_fields(item: InternalSessionSubscribe, access_level: str) -> dict[str, Any]:
+    return {
+        "session_id": item.session_id,
+        "after_log_seq": item.after_log_seq or 0,
+        "event_format": item.event_format,
+        "resume": item.resume,
+        "include_context": access_level == "owner",
+        "mode": item.mode,
+        "stream_tokens": item.internal_stream_tokens,
+    }
+
+
 async def _require_session_owner(
     sio: BusinessSocket, sid: str, session_id: str
 ) -> bool:
@@ -262,9 +301,10 @@ async def _license_ok(sio: BusinessSocket, sid: str) -> bool:
 
 
 async def _refresh_session_access_host(
-    sio: BusinessSocket, sid: str, session_id: str
+    sio: BusinessSocket, sid: str, session_id: str, *, socket_session: dict[str, Any] | None = None,
 ) -> None:
-    socket_session = await sio.get_session(sid)
+    if socket_session is None:
+        socket_session = await sio.get_session(sid)
     access_host = (
         socket_session.get("access_host") if isinstance(socket_session, dict) else None
     )
@@ -301,6 +341,8 @@ def register_handlers(sio: BusinessSocket) -> None:
         sid: str,
         item: InternalSessionSubscribe,
         access_level: str,
+        *,
+        socket_session: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         session_id = item.session_id
         if item.mode == "status" and access_level != "owner":
@@ -331,7 +373,7 @@ def register_handlers(sio: BusinessSocket) -> None:
                 else shared_viewer_room(session_id)
             )
             await sio.enter_room(sid, room)
-            await _refresh_session_access_host(sio, sid, session_id)
+            await _refresh_session_access_host(sio, sid, session_id, socket_session=socket_session)
         if log_subscription_generations.get(key) is not generation:
             return {
                 "ok": False,
@@ -341,13 +383,7 @@ def register_handlers(sio: BusinessSocket) -> None:
         await sio.control(
             "runner_subscribe",
             sid,
-            session_id=session_id,
-            after_log_seq=item.after_log_seq or 0,
-            event_format=item.event_format,
-            resume=item.resume,
-            include_context=access_level == "owner",
-            mode=item.mode,
-            stream_tokens=item.internal_stream_tokens,
+            **_runner_subscription_fields(item, access_level),
         )
         if log_subscription_generations.get(key) is generation:
             if item.mode == "full":
@@ -379,64 +415,7 @@ def register_handlers(sio: BusinessSocket) -> None:
             await workspace_watchers.unsubscribe(sid, session_id)
 
     @sio.event
-    async def connect(sid: str, environ: dict, auth: dict | None = None) -> bool | None:
-        """Authenticate on connect via shared auth token or auth cookie."""
-        started = time.monotonic()
-        identity = environ["blade_identity"]
-        token = identity["token"]
-        user_id = identity["user_id"]
-        username = identity["username"]
-        engine = get_engine()
-        engine.remember_git_user_name(user_id, identity.get("name"))
-        from blade_agent.host.sessions.anonymous import anonymous_session_id
-
-        anonymous_id = anonymous_session_id(user_id)
-        registry_token = None if anonymous_id else await asyncio.to_thread(
-            get_registry_pat_for_user, user_id, bearer_token=token
-        )
-        if registry_token is None and token.startswith(API_KEY_V3_PREFIX):
-            registry_token = token
-        access_host = extract_session_access_host(environ)
-        await sio.save_session(
-            sid,
-            {
-                "user_id": user_id,
-                "username": username,
-                "registry_token": registry_token,
-                "access_host": access_host,
-                "auth_token": None if anonymous_id else token,
-                "connected_at_monotonic": started,
-            },
-        )
-        await sio.enter_room(sid, user_room(user_id))
-        log.info("authenticated user=%s sid=%s", username, sid)
-        socket_trace(
-            _SOCKET_TRACE_ENABLED,
-            "socket trace connect sid=%s user=%s auth_ms=%.3f",
-            sid,
-            username,
-            (time.monotonic() - started) * 1000.0,
-        )
-
-    @sio.event
     async def disconnect(sid: str) -> None:
-        socket_session = await sio.get_session(sid)
-        connected_at = (
-            socket_session.get("connected_at_monotonic")
-            if isinstance(socket_session, dict)
-            else None
-        )
-        lifetime_ms = (
-            (time.monotonic() - float(connected_at)) * 1000.0
-            if isinstance(connected_at, (int, float))
-            else None
-        )
-        socket_trace(
-            _SOCKET_TRACE_ENABLED,
-            "socket trace disconnect sid=%s lifetime_ms=%s",
-            sid,
-            None if lifetime_ms is None else round(lifetime_ms, 3),
-        )
         for key in tuple(log_subscription_generations):
             if key[0] == sid:
                 log_subscription_generations.pop(key, None)
@@ -477,49 +456,98 @@ def register_handlers(sio: BusinessSocket) -> None:
         )
         if payload is None:
             return
-        results: list[dict[str, Any] | None] = [None] * len(payload.sessions)
-        local_tasks: list[asyncio.Task[None]] = []
-        local_task_limit = asyncio.Semaphore(_BATCH_SUBSCRIBE_MAX_CONCURRENCY)
-        local_task_tails: dict[str, asyncio.Task[None]] = {}
+        socket_session = await sio.get_session(sid)
+        user_id = socket_session.get("user_id") if isinstance(socket_session, dict) else None
+        session_ids = list(dict.fromkeys(item.session_id for item in payload.sessions))
+        access = {}
+        if isinstance(user_id, str):
+            try:
+                access = await asyncio.to_thread(_resolve_batch_access, session_ids, user_id)
+            except Exception:
+                log.warning("batch session access lookup failed", exc_info=True)
 
-        async def subscribe_local(
-            index: int, item: InternalSessionSubscribe
-        ) -> None:
-            session_id = item.session_id
-            access_level = await _resolve_session_access_level(sio, sid, session_id)
-            if access_level is None:
-                results[index] = {
-                    "session_id": session_id,
-                    "ok": False,
-                    "message": "Access denied",
-                }
-                return
-            async with local_task_limit:
-                results[index] = await subscribe_runner(sid, item, access_level)
-            return
+        def failure(item: InternalSessionSubscribe, message: str) -> dict[str, Any]:
+            return {"session_id": item.session_id, "ok": False, "message": message}
 
+        results = [failure(item, "Access denied") for item in payload.sessions]
+        waves: list[list[int]] = []
+        depths: dict[str, int] = {}
         for index, item in enumerate(payload.sessions):
-            session_id = item.session_id
-            previous_task = local_task_tails.get(session_id)
+            level = access.get(item.session_id)
+            if level is None:
+                continue
+            if item.mode == "status" and level != "owner":
+                results[index] = failure(item, "Status subscription requires owner access")
+                continue
+            # Runner log cursors are uint64 on the internal bridge.
+            if item.after_log_seq is not None and item.after_log_seq >= 1 << 64:
+                results[index] = failure(item, "Invalid log cursor")
+                continue
+            depth = depths.get(item.session_id, 0)
+            depths[item.session_id] = depth + 1
+            if depth == len(waves):
+                waves.append([])
+            waves[depth].append(index)
 
-            async def run_in_session_order(
-                item_index: int = index,
-                session_item: InternalSessionSubscribe = item,
-                predecessor: asyncio.Task[None] | None = previous_task,
-            ) -> None:
-                if predecessor is not None:
-                    await predecessor
-                await subscribe_local(item_index, session_item)
+        full_limit = asyncio.Semaphore(_BATCH_SUBSCRIBE_MAX_CONCURRENCY)
 
-            task = asyncio.create_task(run_in_session_order())
-            local_task_tails[session_id] = task
-            local_tasks.append(task)
-        if local_tasks:
-            await asyncio.gather(*local_tasks)
-        return {
-            "ok": True,
-            "results": [result for result in results if result is not None],
-        }
+        async def subscribe_full(index: int) -> None:
+            item = payload.sessions[index]
+            try:
+                async with full_limit:
+                    results[index] = await subscribe_runner(
+                        sid, item, access[item.session_id], socket_session=socket_session,
+                    )
+            except Exception:
+                log.warning("full subscription failed for %s", item.session_id, exc_info=True)
+                results[index] = failure(item, "Subscription temporarily unavailable")
+
+        async def subscribe_status(indices: list[int]) -> None:
+            items = [payload.sessions[index] for index in indices]
+            generations = [object() for _ in items]
+            for item, generation in zip(items, generations, strict=True):
+                log_subscription_generations[sid, item.session_id] = generation
+            try:
+                replies = await sio.subscribe_status_batch(
+                    sid, [_runner_subscription_fields(item, "owner") for item in items],
+                )
+            except Exception:
+                log.warning("status subscription control failed", exc_info=True)
+                replies = [{} for _ in items]
+
+            async def apply_reply(index: int, item: InternalSessionSubscribe, generation: object,
+                                  reply: dict[str, Any]) -> None:
+                session_id = item.session_id
+                if log_subscription_generations.get((sid, session_id)) is not generation:
+                    results[index] = failure(item, "Subscription replaced or closed")
+                    return
+                try:
+                    if reply.get("left_full") or reply.get("ok"):
+                        await workspace_watchers.unsubscribe(sid, session_id)
+                    if reply.get("ok"):
+                        results[index] = {
+                            "session_id": session_id, "ok": True,
+                            "room": status_room(session_id), "is_running": reply["is_running"],
+                        }
+                        return
+                except Exception:
+                    log.warning("status subscription failed for %s", session_id, exc_info=True)
+                results[index] = failure(item, "Subscription temporarily unavailable")
+
+            await asyncio.gather(*(
+                apply_reply(index, item, generation, reply)
+                for index, item, generation, reply in zip(indices, items, generations, replies, strict=True)
+            ))
+
+        # Only repeated sessions have ordering dependencies. Each wave contains
+        # at most one operation per session and keeps each result's input index.
+        for wave in waves:
+            status = [index for index in wave if payload.sessions[index].mode == "status"]
+            tasks = [subscribe_full(index) for index in wave if payload.sessions[index].mode == "full"]
+            if status:
+                tasks.append(subscribe_status(status))
+            await asyncio.gather(*tasks)
+        return {"ok": True, "results": results}
 
     @sio.on("session:unsubscribe")  # type: ignore[misc]
     async def unsubscribe(sid: str, data: dict[str, Any]) -> None:

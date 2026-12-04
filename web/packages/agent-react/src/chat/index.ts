@@ -107,8 +107,7 @@ export { getResultText, getResultImages, parseJsonValue, isPlainObject, getStrin
 export { shouldFollowWritePreview, scrollWritePreviewToLatest } from "./tool-renderers/write-preview-scroll"
 export { skillDisplayName } from "./lib/skill-name"
 export {
-  type ConnectorComputerSectionProps,
-  type ConnectorPhoneSectionProps,
+  type ConnectorDevicesSectionProps,
   type InputConnection,
   type InputDataState,
   type InputModelCatalog,

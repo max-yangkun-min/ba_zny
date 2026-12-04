@@ -1,3 +1,6 @@
+import { useChatGroupsEnabled } from "@/agent/hooks/use-chat-groups-enabled"
+import { openRechargeDialog, useRechargeAvailable } from "@/components/recharge/recharge-dialog-store"
+import { Button } from "@blade-hq/ui/components/button"
 import { useCopy } from "@/agent/lib/pack-copy"
 import { isReadOnlySession } from "@blade-hq/agent-client/internal"
 import { ChatPanel, type ChatPanelProps } from "@blade-hq/agent-react/internal"
@@ -48,6 +51,12 @@ export function ChatView(props: ChatViewProps) {
   const readOnly = useSessionState(sessionId, (state) => isReadOnlySession(state, session))
   const publicSharingEnabled = useRuntimeFeaturesStore((state) => state.publicSharingEnabled)
   const isOwner = Boolean(session) && !readOnly
+  const rechargeAvailable = useRechargeAvailable()
+  const balanceError = useSessionState(sessionId, (state) =>
+    Boolean(state.errorMessage?.includes("当前模型服务余额不足")),
+  )
+  const showRecharge = isOwner && rechargeAvailable && balanceError &&
+    (!restProps.errorMessage || restProps.errorMessage.includes("当前模型服务余额不足"))
 
   const hasHeaderMenu = useSessionSurfaceRegistry(
     (state) => (state.headerMenuCountBySession[sessionId] ?? 0) > 0,
@@ -60,7 +69,8 @@ export function ChatView(props: ChatViewProps) {
     sessionId: string
     anchorRect: DOMRect | null
   } | null>(null)
-  const canDefaultRewind = !isSkillEditorSession(session) && isOwner
+  const groupsEnabled = useChatGroupsEnabled()
+  const canDefaultRewind = groupsEnabled && !isSkillEditorSession(session) && isOwner
 
   useEffect(() => {
     if (!canDefaultRewind) return
@@ -97,6 +107,14 @@ export function ChatView(props: ChatViewProps) {
       ) : null}
       <ChatPanel
         {...restProps}
+        header={showRecharge ? (
+          <>
+            <div className="flex justify-end border-b bg-card px-4 py-2">
+              <Button size="sm" variant="outline" onClick={openRechargeDialog}>去充值</Button>
+            </div>
+            {restProps.header}
+          </>
+        ) : restProps.header}
         placeholder={restProps.placeholder ?? placeholder}
         planningPlaceholder={restProps.planningPlaceholder ?? planningPlaceholder}
         sessionId={sessionId}
@@ -119,7 +137,7 @@ export function ChatView(props: ChatViewProps) {
           publicSharingEnabled={publicSharingEnabled}
         />
       ) : null}
-      {rewind?.sessionId === sessionId ? (
+      {canDefaultRewind && rewind?.sessionId === sessionId ? (
         <SessionRewindPopover
           sessionId={rewind.sessionId}
           anchorRect={rewind.anchorRect}

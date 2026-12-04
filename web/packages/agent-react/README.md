@@ -60,7 +60,7 @@ const host: BladeHost = {
 
 每个动作都可选：**没提供的动作，对应的按钮和菜单项不显示**。`host` 请传稳定引用（模块常量或 `useMemo`）。
 
-> 当前版本的 `ChatView` 还没有调用这些动作，传入后界面暂时没有变化；聊天组件与内置 Web 统一后（#3061）会接入。
+已发送消息的技能标签支持 `BladeHost.resolveSkillName(skillId)`。宿主可从技能目录缓存返回显示名，缺少缓存时使用消息携带的名称或技能 ID。自定义消息气泡可复用 `UserMessageText`，传入 `text`、可选 `skillRefs` 和 `renderText` 正文渲染函数。
 
 ## useBladeClient
 
@@ -181,6 +181,10 @@ await replay.exitToAutonomous()                // 退出回放，之后真的运
 
 `selectPlanPresentation(plan)` 提供相同的布局判定。可选的 `planAgentActions` 让宿主按会话提供绑定执行的查询和只读查看入口，类型为 `PlanAgentActions` 和 `PlanAgentExecution`。旧版 `update_plan` 的渲染器和历史进度继续可用。
 
+聊天输入框的「连接器」菜单展示服务和插件。宿主提供电脑或手机选择器时，「设备」会作为单独的菜单项显示。嵌入组件的默认轻输入使用同一个「＋」菜单，提供文件上传、模式、技能和连接器。纯 LLM 对话仍由宿主的 LLM 配置提供模型和发送能力。
+
+`CaseDemoPlayer` 的 `CaseDemoPlayerProps` 接收已发布快照的 `events`。每条 `CaseDemoEvent` 含 `role`、`content` 和可选 `step`。它支持暂停、重播和倍速，使用本地事件数组，无需会话或 SDK 客户端。
+
 `onFollowupInteraction` 使用 `FollowupInteractionEvent`，覆盖下一步建议展示/采纳、成果展示/打开/下载以及结果评分。SDK 不内置分析服务；宿主回调抛错也不会中断用户点击或下载。
 文件成果以文件名为文本的标准下载链接展示；Vue / 纯 HTML 使用的 `<blade-chat>` 与 `ChatView` 行为一致。
 
@@ -293,6 +297,18 @@ models.filter((m) => m.serviceModelId)
 
 ```tsx
 <MarkdownContent sessionId={sessionId}>{markdownText}</MarkdownContent>
+```
+
+## McpAppCard
+
+独立渲染一张标准 MCP Apps 卡片（按需懒加载，不增加首屏体积）。`ChatView` 默认已内置消费；自建时间线或宿主页面可直接渲染 `McpAppCard`（属性类型为 `McpAppCardProps`），并通过 `onMessage`（参数类型为 `McpAppMessage`）接收应用发回的草稿消息。
+
+直连 BA 时传入 `sessionId`、`sourceId`（默认复用 `BladeProvider` 的 `BladeClient`）；后端代理宿主（如不向浏览器暴露 BA Token 的独立应用）可注入自定义 `McpAppTransport`：
+
+```tsx
+<Suspense fallback={null}>
+  <McpAppCard sourceId={cardId} transport={hostTransport} onMessage={handleAppMessage} />
+</Suspense>
 ```
 
 ## 选择模型
@@ -544,13 +560,8 @@ PA 等只需要授权界面的宿主可从 `@blade-hq/agent-react/connectors` �
 
 `useCapabilities(client)` 消费共享 SDK 的能力快照，在有效期届满时刷新，失败不保留过期的 allow。返回 `null` 或 `status: "unknown"` 时表示暂时无法确认，known 且缺少对应 key 才表示未开通。内置 Web 的平台浏览器入口使用同一 hook；外部宿主可据此提供自己的入口，实际调用仍由资源服务鉴权。
 
-`ComposerPlacement` arranges each built-in `ComposerControl`.
-Pass `controlPlacement.extra` to add host-defined buttons to the composer.
-Each `ComposerAction` supplies an `id`, `title`, optional `icon`, an
-`onSelect` callback, and a `region` of `direct` or `more`. An optional
-zero-based `index` positions the action among other controls in that region.
+直接使用富输入 `ChatInput` 的宿主可以传 `controlPlacement`（`ComposerMenuPlacement`）。`items` 按显示顺序接收 `ComposerMenuItem`（`files`、`mode`、`skills`、`connectors`、`devices`）。省略时显示宿主支持的默认项，空数组会隐藏这些菜单项。`toolbar.model` 和 `toolbar.voice` 控制模型和语音按钮的显示，当前模型等发送设置仍然生效。
 
-`ComposerPlacement.presentation` accepts optional `ComposerControlPresentation`
-labels and icons for built-in composer controls, keyed by control ID.
+`actions` 接收一组 `ComposerAction`，按顺序显示在「＋」菜单底部的「快捷操作」。每项提供 `id`、`title`、可选的 `icon` 和 `onSelect`。
 
 聊天宿主可用 `planningPlaceholder` 设置规划模式的输入提示，默认提示保持原样。自定义 `ComposerProps` 和直接使用富输入的宿主可读取或传入 `planningPlaceholderText`。

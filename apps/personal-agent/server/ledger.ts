@@ -1,3 +1,4 @@
+import { isMcpAppData } from '@blade-hq/agent-client';
 import { backfillScheduleRuns } from './schedule-run-migration.js';
 import { isMemoryTool } from './memory.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -14,7 +15,7 @@ export function workerOutcome(run: { status: string; result: string }, browserIn
   const error = submitted.err_msg || (run.status === 'failed' ? submitted.runtime_error || '任务执行失败' : run.status === 'completed' && !browserInput && (typeof submitted.result !== 'string' || typeof submitted.err_msg !== 'string') ? '任务未通过 submit_result 提交结果' : '');
   return { status: run.status === 'completed' && !error ? 'succeeded' : run.status === 'interrupted' ? 'stopped' : 'failed', error };
 }
-export interface LedgerEntry { id?: string; kind: string; input_run_id?: string; input_request_id?: string; client_request_id?: string; run_id?: string; model_recovery_from?: string; timestamp?: string; status?: string; output?: string; error?: string; structured_result?: { result?: string; err_msg?: string }; result?: unknown; data?: { status?: string; output?: string; tool_call_id?: string }; message?: { role?: string; content?: unknown; tool_calls?: { id: string; function?: { name?: string; arguments?: string } }[]; tool_call_id?: string; _error?: boolean } }
+export interface LedgerEntry { id?: string; kind: string; input_run_id?: string; input_request_id?: string; client_request_id?: string; run_id?: string; model_recovery_from?: string; timestamp?: string; status?: string; output?: string; error?: string; structured_result?: { result?: string; err_msg?: string }; result?: unknown; data?: { status?: string; output?: string; tool_call_id?: string; ui?: Record<string, unknown> }; message?: { role?: string; content?: unknown; tool_calls?: { id: string; function?: { name?: string; arguments?: string } }[]; tool_call_id?: string; _error?: boolean } }
 const active = new Set(['pending', 'running', 'waiting']);
 
 /** Associations are written with the command, never inferred from titles or the latest session. */
@@ -209,7 +210,21 @@ export class Ledger {
     const requests = new Set(inputs.flatMap(input => input.request_id ? [input.request_id] : []));
     const initial = !!run.task_id || !run.request_id || entries.some(e => e.input_run_id === executionId && e.client_request_id === run.request_id && !e.run_id && e.message?.role === 'user');
     const tools = new Map<string, { description: string; status: string; at: string; detail: WorkToolDetail }>();
+    const mcpAppEntries = new Map<string, { sourceId: string; title: string; height: number }>();
     for (const entry of entries) {
+      if (entry.kind === 'tool_ui' && entry.data?.tool_call_id) {
+        if (entry.input_run_id && entry.input_run_id !== executionId) continue;
+        const ownerTool = tools.get(entry.data.tool_call_id);
+        const ui = entry.data.ui;
+        if (ownerTool && ui && typeof ui === 'object' && isMcpAppData(ui.mcpApp)) {
+          mcpAppEntries.set(entry.data.tool_call_id, {
+            sourceId: ui.mcpApp.sourceId,
+            title: typeof ui.title === 'string' && ui.title.trim() ? ui.title.trim() : ownerTool.description,
+            height: typeof ui.height === 'number' && ui.height > 0 ? ui.height : 320,
+          });
+        }
+        continue;
+      }
       if (entry.input_run_id !== executionId) continue;
       const belongs = entry.input_request_id
         ? entry.input_request_id === run.request_id || !run.request_id && !requests.has(entry.input_request_id)
@@ -238,11 +253,27 @@ export class Ledger {
       }
     }
     this.transaction(() => {
+      const owner = runOwner(this.store, commandId);
+      const conv = this.store.get<{ ba_id: string | null }>('SELECT ba_id FROM conversations WHERE id=?', run.conversation_id);
+      if (conv?.ba_id) {
+        for (const [toolId, app] of mcpAppEntries) {
+          const tool = tools.get(toolId);
+          if (!tool) continue;
+          tool.detail.mcpApp = this.store.upsertMcpAppCard(owner, {
+            conversationId: run.conversation_id,
+            baSessionId: conv.ba_id,
+            toolCallId: toolId,
+            sourceId: app.sourceId,
+            title: app.title,
+            height: app.height,
+          });
+        }
+      }
       const payload = this.store.get<{payload: string}>('SELECT payload FROM commands WHERE id=?', commandId);
       const browserInput = payload && JSON.parse(payload.payload).baObserved === true;
       this.store.run('UPDATE activity_runs SET execution_id=?,status=?,output=?,result=? WHERE command_id=?', executionId, run.status === 'steered' ? 'interrupted' : end.status!, run.status === 'steered' ? '' : run.task_id && !browserInput ? end.structured_result?.result ?? '' : end.structured_result?.result ?? end.output ?? (end.status === 'failed' ? end.error ?? '执行失败' : ''), JSON.stringify(run.status === 'steered' ? {} : { ...end.structured_result, runtime_error: end.error }), commandId);
-      for (const toolId of tools.keys()) this.store.run("INSERT OR IGNORE INTO activity_publications SELECT q.message_id,?, ?, ? FROM ask_user_questions q WHERE q.conversation_id=? AND q.tool_call_id=?", runOwner(this.store, commandId), run.activity_id, commandId, run.conversation_id, toolId);
-      for (const [toolId, tool] of tools) this.store.run('INSERT INTO activity_steps(owner,command_id,tool_id,description,status,created_at,detail) VALUES(?,?,?,?,?,?,?) ON CONFLICT(command_id,tool_id) DO UPDATE SET status=excluded.status,description=excluded.description,detail=excluded.detail', runOwner(this.store, commandId), commandId, toolId, tool.description, tool.status === 'running' ? 'cancelled' : tool.status, tool.at, JSON.stringify(tool.detail));
+      for (const toolId of tools.keys()) this.store.run("INSERT OR IGNORE INTO activity_publications SELECT q.message_id,?, ?, ? FROM ask_user_questions q WHERE q.conversation_id=? AND q.tool_call_id=?", owner, run.activity_id, commandId, run.conversation_id, toolId);
+      for (const [toolId, tool] of tools) this.store.run('INSERT INTO activity_steps(owner,command_id,tool_id,description,status,created_at,detail) VALUES(?,?,?,?,?,?,?) ON CONFLICT(command_id,tool_id) DO UPDATE SET status=excluded.status,description=excluded.description,detail=excluded.detail', owner, commandId, toolId, tool.description, tool.status === 'running' ? 'cancelled' : tool.status, tool.at, JSON.stringify(tool.detail));
     });
   }
   private runs(owner: string, activityId: string) {

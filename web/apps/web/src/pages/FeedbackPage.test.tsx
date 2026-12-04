@@ -525,7 +525,7 @@ describe("反馈的问题页面地址（选填）", () => {
     expect((post!.body as FormData).get("page_url")).toBe("")
   })
 
-  it("填了地址就带进 FormData", async () => {
+  it("将地址、类型和主动勾选的对话带进 FormData", async () => {
     const calls: FormData[] = []
     mocks.apiFetch.mockImplementation(async (_path: string, init?: RequestInit) => {
       if (init?.method === "POST") {
@@ -537,7 +537,7 @@ describe("反馈的问题页面地址（选填）", () => {
     await act(async () => {
       root.render(
         <QueryClientProvider client={queryClient}>
-          <FeedbackWorkspace />
+          <FeedbackWorkspace sessionId="current-session" />
         </QueryClientProvider>,
       )
     })
@@ -561,6 +561,10 @@ describe("反馈的问题页面地址（选填）", () => {
         "https://blade.example.com/apps/42/edit",
       )
       input.dispatchEvent(new Event("input", { bubbles: true }))
+      const consent = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+      expect(consent.checked).toBe(false)
+      consent.click()
+      container.querySelector<HTMLInputElement>('input[value="feature"]')!.click()
     })
     await act(async () => {
       buttonByText("提交反馈")!.click()
@@ -568,6 +572,8 @@ describe("反馈的问题页面地址（选填）", () => {
     })
 
     expect(calls[0].get("page_url")).toBe("https://blade.example.com/apps/42/edit")
+    expect(calls[0].get("kind")).toBe("feature")
+    expect(calls[0].get("session_id")).toBe("current-session")
   })
 
   it("地址写得不像网址时拦住提交并说明原因", async () => {

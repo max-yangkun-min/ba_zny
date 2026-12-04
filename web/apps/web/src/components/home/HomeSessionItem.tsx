@@ -1,3 +1,4 @@
+import { useChatGroupsEnabled } from "@/agent/hooks/use-chat-groups-enabled"
 import { TopicAddButton } from "../chat-groups/TopicAddToChat"
 import { HoverRowActions } from "@/components/common/HoverRowActions"
 import { cn } from "@/lib/utils"
@@ -111,6 +112,7 @@ export function HomeSessionItem({
   onConfirmDelete,
   moveOptions = [], currentGroupId = null, onMove, onReference,
 }: HomeSessionItemProps) {
+  const groupsEnabled = useChatGroupsEnabled()
   const [menuOpen, setMenuOpen] = useState(false)
   const [pinning, setPinning] = useState(false)
   const [branchesOpen, setBranchesOpen] = useState(false)
@@ -178,9 +180,9 @@ export function HomeSessionItem({
   return (
     <>
       <div
-        draggable={!isEditing}
+        draggable={groupsEnabled && !isEditing}
         onDragStart={(event) => {
-          if (isEditing) return
+          if (!groupsEnabled || isEditing) return
           if ((event.target as HTMLElement).closest("button, input, a")) {
             event.preventDefault()
             return
@@ -298,6 +300,11 @@ export function HomeSessionItem({
                   临时
                 </span>
               ) : null}
+              {session.runtime_kind === "lite" ? (
+                <span className="shrink-0">
+                  <StatusBadge status="lite" />
+                </span>
+              ) : null}
               {session.is_example ? (
                 <span className="shrink-0">
                   <StatusBadge status="example" />
@@ -361,7 +368,7 @@ export function HomeSessionItem({
                     <Pencil size={14} aria-hidden="true" />
                     <span>修改名称</span>
                   </DropdownMenuItem>
-                  {onMove ? (
+                  {groupsEnabled && onMove ? (
                     <DropdownMenuSub>
                       <DropdownMenuSubTrigger disabled={moving}>
                         <FolderInput size={14} aria-hidden="true" />
@@ -395,7 +402,7 @@ export function HomeSessionItem({
                       </DropdownMenuSubContent>
                     </DropdownMenuSub>
                   ) : null}
-                  {canBranch ? (
+                  {groupsEnabled && canBranch ? (
                     <DropdownMenuItem
                       onSelect={() => {
                         setBranchesOpen(true)
@@ -438,7 +445,7 @@ export function HomeSessionItem({
         ) : null}
       </div>
 
-      {branchesOpen ? (
+      {groupsEnabled && branchesOpen ? (
         <Suspense fallback={null}>
           <SessionBranchesDialog
             sessionId={session.id}

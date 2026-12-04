@@ -297,7 +297,7 @@ func (c *localAuthChain) socketIdentity(ctx context.Context, request *http.Reque
 	identity := identityFromClaims(claims)
 	trustedOwner, _ := request.Context().Value(authenticatedOwnerCredentialKey{}).(bool)
 	credential := auth.SelectCredential(request, c.cookieName, false)
-	result := socketiogateway.Identity{TrustedOwner: trustedOwner, UserID: id, Username: identity.Username, Name: claims.Name, Token: credential.Token}
+	result := socketiogateway.Identity{TrustedOwner: trustedOwner, UserID: id, Username: identity.Username, Token: credential.Token}
 	if trustedOwner && !strings.HasPrefix(credential.Token, serviceauth.PurposePrefix) {
 		result.VerifyBrowserLogin = func(ctx context.Context) error {
 			verified, err := c.verifier.Verify(ctx, credential)

@@ -115,11 +115,12 @@ func TestCommittedNginxIncludesMatchRouteAuthority(t *testing.T) {
 }
 
 func TestSessionRoutesMatchOnlySupportedMethodsAndSegments(t *testing.T) {
-	if !ownsRoute(httptest.NewRequest(http.MethodGet, "/api/sessions", nil)) {
-		t.Fatal("GET /api/sessions should be owned by Go")
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		if !ownsRoute(httptest.NewRequest(method, "/api/sessions", nil)) {
+			t.Fatalf("%s /api/sessions should be owned by Go", method)
+		}
 	}
 	for _, request := range []*http.Request{
-		httptest.NewRequest(http.MethodPost, "/api/sessions", nil),
 		httptest.NewRequest(http.MethodDelete, "/api/sessions/s1", nil),
 		httptest.NewRequest(http.MethodGet, "/api/sessions/s1/not-a-registered-subroute", nil),
 		httptest.NewRequest(http.MethodGet, "//api/sessions", nil),
@@ -153,7 +154,7 @@ func TestSessionRoutesOwnQueriesAndKeepSpecialPathsOnFallback(t *testing.T) {
 		{name: "list content search", method: http.MethodGet, path: "/api/sessions?q=budget", want: true},
 		{name: "list repeated last empty", method: http.MethodGet, path: "/api/sessions?q=budget&q=", want: true},
 		{name: "list repeated last search", method: http.MethodGet, path: "/api/sessions?q=&q=budget", want: true},
-		{name: "list write", method: http.MethodPost, path: "/api/sessions", want: false},
+		{name: "session creation", method: http.MethodPost, path: "/api/sessions", want: true},
 		{name: "detail", method: http.MethodGet, path: "/api/sessions/session-1", want: true},
 		{name: "detail delete", method: http.MethodDelete, path: "/api/sessions/session-1", want: false},
 		{name: "console special route", method: http.MethodGet, path: "/api/sessions/console", want: true},
@@ -237,30 +238,29 @@ func TestRunRouteSnapshotDoesNotMutateGlobalDeclarations(t *testing.T) {
 	}
 }
 
-func TestRouterKeepsSessionWritesOnFallback(t *testing.T) {
-	var calls int
+func TestRouterKeepsSessionCreationInGo(t *testing.T) {
 	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if r.URL.Path != "/api/sessions" || (r.Method != http.MethodPost && r.Method != http.MethodGet) {
-			t.Errorf("unexpected fallback request: %s %s", r.Method, r.URL.Path)
-		}
-		if r.Method == http.MethodPost {
-			w.WriteHeader(http.StatusCreated)
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
+		t.Errorf("unexpected fallback request: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusBadGateway)
 	}))
 	defer python.Close()
 	proxy, _, err := fallbackTarget(python.URL, "18020")
 	if err != nil {
 		t.Fatal(err)
 	}
-	post := httptest.NewRecorder()
-	router(proxy).ServeHTTP(post, httptest.NewRequest(http.MethodPost, "/api/sessions", nil))
-	if post.Code != http.StatusCreated || calls != 1 {
-		t.Fatalf("post status=%d calls=%d", post.Code, calls)
+	table := cloneRoutes(routes)
+	for i := range table {
+		if table[i].name == "sessions_create" {
+			table[i].handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusCreated)
+			})
+		}
 	}
-
+	post := httptest.NewRecorder()
+	routerWithRoutes(table, proxy).ServeHTTP(post, httptest.NewRequest(http.MethodPost, "/api/sessions", nil))
+	if post.Code != http.StatusCreated {
+		t.Fatalf("post status=%d", post.Code)
+	}
 }
 
 func TestNginxLocationRendersSessionPatterns(t *testing.T) {
@@ -986,6 +986,9 @@ func TestHistoryRoutesAreRegisteredAsGetOnly(t *testing.T) {
 	}
 	seenCount := 0
 	for _, candidate := range routes {
+		if candidate.name == "sessions_create" {
+			continue
+		}
 		seen, ok := want[candidate.path]
 		if !ok {
 			continue
@@ -1429,4 +1432,28 @@ func TestTrailingSlashRedirectStaysOnCurrentOrigin(t *testing.T) {
 			t.Fatalf("redirected to %q", response.Header().Get("Location"))
 		}
 	})
+}
+
+func TestRouterFallsBackToPythonForRecharge(t *testing.T) {
+	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer python.Close()
+	proxy, _, err := fallbackTarget(python.URL, "18020")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range [][2]string{
+		{http.MethodGet, "/api/recharge/config"},
+		{http.MethodPost, "/api/recharge/notify"},
+		{http.MethodGet, "/api/admin/recharge"},
+		{http.MethodPut, "/api/admin/recharge"},
+		{http.MethodPost, "/api/admin/recharge/test"},
+	} {
+		response := httptest.NewRecorder()
+		router(proxy).ServeHTTP(response, httptest.NewRequest(route[0], route[1], nil))
+		if response.Code != http.StatusNoContent {
+			t.Fatalf("%s %s: status=%d, expected Python fallback", route[0], route[1], response.Code)
+		}
+	}
 }

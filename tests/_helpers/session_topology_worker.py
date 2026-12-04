@@ -23,7 +23,7 @@ from blade_agent.server.routes import app_cli
 from blade_agent.server.runner_adapter import RunnerAdapter
 from blade_agent.server.runner_client import RunnerInternalClient
 from blade_agent.server.socketio_bridge import BusinessSocket
-from blade_agent.server.session_access import extract_session_access_host, SessionAccessHostStore
+from blade_agent.server.session_access import SessionAccessHostStore
 from blade_agent.server.session_message_queue import SessionMessageQueueService, SessionMessageQueueStore
 from tests._helpers.history import bind_offline_history
 from tests._helpers.replay import make_context_engine
@@ -49,12 +49,6 @@ app_cli.reconcile_app_background_refs = AsyncMock()
 app_cli._session_paths = lambda _, sid: (manager.runtime_state_dir(sid), str(manager.runtime_state_display_path(sid)))
 app_cli.get_app_cli_runtime = lambda _, sid, **kwargs: ({"BLADE_APP_CONTEXT_FILE": f"{manager.runtime_state_display_path(sid)}/app-cli/contexts/{kwargs['context_snapshot_id']}.json"} if "context_snapshot_id" in kwargs else {})
 handlers.register_handlers(sio)
-
-@sio.on("connect")
-async def connect(sid, environ, auth):
-    await sio.save_session(sid, {"user_id": "u", "access_host": extract_session_access_host(environ)})
-    return True
-
 sio.on("disconnect", AsyncMock())
 
 @asynccontextmanager
@@ -139,5 +133,27 @@ if len(sys.argv) > 4 and sys.argv[4] == "latency":
     patch.setattr(session_mcp, "httpx2", SimpleNamespace(AsyncClient=FixtureDiscoveryClient))
     app.include_router(session_configuration.router)
     app.include_router(runner_maintenance.router)
+    if os.environ.get("BLADE_PA_CREATE_FIXTURE") == "1":
+        from blade_agent.host.solutions import SolutionInitFailed
+        from blade_agent.server.routes import _go_session_creation, sessions
+
+        run_init = engine._run_solution_init_async
+
+        async def run_probe_init(session_id, solution, role_id, **kwargs):
+            if solution.id != "creation-init-probe":
+                return await run_init(session_id, solution, role_id, **kwargs)
+            assert solution.role(role_id).setup_dir.joinpath("init", "run.sh").is_file()
+            assert manager.index.get(session_id) is not None
+            from blade_agent.server.session_computer_store import SessionComputerStore
+
+            links = await asyncio.to_thread(SessionComputerStore(workspace / ".sessions.db").links, session_id)
+            assert links == {"fixture-computer-u": False}
+            (workspace.parent / "failed-init-session").write_text(session_id, encoding="utf-8")
+            raise SolutionInitFailed(exit_code=17, stdout_tail="fixture init failure", stderr_tail="")
+
+        patch.setattr(engine, "_run_solution_init_async", run_probe_init)
+        deps._user_db = UserDB(workspace / ".sessions.db")
+        patch.setattr(sessions, "get_engine", lambda: engine)
+        app.include_router(_go_session_creation.router)
 
 uvicorn.run(app, host="127.0.0.1", port=port, log_level="error", ws="none")

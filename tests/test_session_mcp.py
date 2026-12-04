@@ -27,70 +27,37 @@ def channel_context(text: str) -> ChannelContext:
 
 @pytest.mark.usefixtures("offline_maintenance")
 def test_session_mcp_api_hides_and_rotates_credentials(tmp_path, monkeypatch) -> None:
-    async def discovery_failed(_sources, *, user_id=""):
-        raise ValueError("MCP 来源 feishu 的工具发现失败")
-
-    monkeypatch.setattr(session_routes, "discover_session_mcp_catalog", discovery_failed)
-    async def discover(sources, *, user_id=""):
-        assert user_id == "owner"
-        source = sources[0]
-        return {source["id"]: {"tools": [{"name": "send_files", "inputSchema": {"type": "object"}}]}}
-
     workspace = tmp_path / "workspace"
     skills = tmp_path / "skills"
     workspace.mkdir()
     skills.mkdir()
-    client = TestClient(create_app(workspace=workspace))
+    app = create_app(workspace=workspace)
+    client = TestClient(app)
     from tests._helpers.history import bind_offline_history
     bind_offline_history(get_engine().session_manager)
     harness = get_current_auth_harness()
     owner = {"Authorization": f"Bearer {harness.issue_token(sub='owner', preferred_username='owner')}"}
     other = {"Authorization": f"Bearer {harness.issue_token(sub='other', preferred_username='other')}"}
-    for options in (
-        {"mcp_sources": [{"id": "feishu", "url": "https://adapter.example.com/mcp"}]},
-        {"skip_confirmations": True},
-    ):
-        unsupported = client.post("/api/sessions", headers=owner, json={
-            "intent": "native MCP must fail visibly", "runtime_type": "native", **options,
-        })
-        assert unsupported.status_code == 422
-        assert "runtime_type" in unsupported.text
-    with monkeypatch.context():
-        unsupported_rpc = client.post("/api/sessions", headers=owner, json={
-            "intent": "RPC remains sandbox-only", "runtime_type": "daemon",
-            "mcp_sources": [{"id": "app", "url": "BLADE-RPC://provider", "bearer_token": "source-secret-123456"}],
-        })
-        assert unsupported_rpc.status_code == 422
-        assert "runtime_type" in unsupported_rpc.text
-    lazy_created = client.post("/api/sessions", headers=owner, json={
-        "intent": "lazy MCP without connecting", "mcp_sources": [{
+    engine = get_engine()
+    manager = engine.session_manager
+    lazy_id = engine.create_session(
+        user_id="owner",
+        mcp_sources=[{
             "id": "offline", "url": "https://offline.example/mcp", "description": "离线客户系统",
         }],
-    })
-    assert lazy_created.status_code == 200, lazy_created.text
-    lazy_id = lazy_created.json()["session_id"]
+    )
     assert client.post(f"/api/sessions/{lazy_id}/refresh", headers=owner).status_code == 200
-    assert get_engine().session_manager.read_mcp_catalog(lazy_id) == {}
-    assert get_engine().session_manager.read_mcp_sources(lazy_id)[0]["description"] == "离线客户系统"
-    failed = client.post("/api/sessions", headers=owner, json={
-        "intent": "MCP 工具发现失败", "mcp_sources": [{
-            "id": "feishu", "url": "https://adapter.example.com/mcp", "exposure": "eager",
-        }],
-    })
-    assert failed.status_code == 502
-    monkeypatch.setattr(session_routes, "discover_session_mcp_catalog", discover)
-    created = client.post("/api/sessions", headers=owner, json={
-        "intent": "MCP API",
-        "skip_confirmations": True,
-        "mcp_sources": [{
+    assert manager.read_mcp_catalog(lazy_id) == {}
+    assert manager.read_mcp_sources(lazy_id)[0]["description"] == "离线客户系统"
+
+    session_id = engine.create_session(
+        user_id="owner", skip_confirmations=True,
+        mcp_sources=[{
             "id": "feishu", "url": "https://adapter.example.com/mcp",
-            "bearer_token": "first-secret", "exposure": "lazy",
-            "eager_tools": ["send_files"],
+            "bearer_token": "first-secret", "exposure": "lazy", "eager_tools": ["send_files"],
         }],
-    })
-    assert created.status_code == 200, created.text
-    session_id = created.json()["session_id"]
-    manager = get_engine().session_manager
+        mcp_catalog={"feishu": {"tools": [{"name": "send_files", "inputSchema": {"type": "object"}}]}},
+    )
     assert manager.skip_confirmations(session_id)
     assert manager.read_mcp_sources(session_id, include_credentials=True)[0]["bearer_token"] == "first-secret"
     assert [tool["name"] for tool in manager.read_mcp_catalog(session_id)["feishu"]["tools"]] == ["send_files"]

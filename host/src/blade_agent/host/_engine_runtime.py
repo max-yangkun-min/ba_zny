@@ -50,11 +50,8 @@ _SANDBOX_WARMUP_READY_TTL_SECONDS = 600.0
 _PLATFORM_SESSION_ID = ".warmup"
 
 
-_USER_HOME_FAIL_TTL = 30.0
-_USER_HOME_REQUEST_TIMEOUT = 1.5
+_USER_HOME_REQUEST_TIMEOUT = 5.0
 _USER_HOME_RETRY_DELAYS = (0.2, 0.5)
-_user_home_fail_cache: dict[str, float] = {}
-_user_home_cache_lock = threading.Lock()
 _blade_os_client: Any = None
 _blade_os_client_lock = threading.Lock()
 
@@ -127,23 +124,8 @@ def _resolve_user_home_host_path(session: Any | None) -> Path | None:
         return None
 
     user_id = session.user_id
-    now = time.monotonic()
-    with _user_home_cache_lock:
-        fail_until = _user_home_fail_cache.get(user_id)
-        if fail_until is not None and now < fail_until:
-            raise UserHomeUnavailableError(
-                "用户文件目录尚未就绪，请稍后重试；已配置 Blade OS，"
-                "不会降级到本地 UUID 目录"
-            )
-
     service_token = os.environ.get("BLADE_OS_SERVICE_TOKEN", "").strip()
     result = _resolve_user_home_uncached(user_id, base_url, service_token)
-
-    with _user_home_cache_lock:
-        if result is None:
-            _user_home_fail_cache[user_id] = time.monotonic() + _USER_HOME_FAIL_TTL
-        else:
-            _user_home_fail_cache.pop(user_id, None)
     if result is None:
         raise UserHomeUnavailableError(
             "用户文件目录尚未就绪，请稍后重试；已配置 Blade OS，"
@@ -226,19 +208,6 @@ class EngineRuntimeMixin:
             "cookie_path": SDK_PAT_COOKIE_PATH,
             "urls": list(dict.fromkeys(urls)),
         }
-
-    def remember_git_user_name(self, user_id: str, user_name: str | None) -> None:
-        """Cache only a display name explicitly confirmed by authentication claims."""
-        if not user_id or not isinstance(user_name, str) or not user_name.strip():
-            return
-        names = getattr(self, "_git_user_names", None)
-        if names is None:
-            names = self._git_user_names = {}
-        names[user_id] = user_name.strip()
-
-    def _resolve_git_user_name(self, user_id: str) -> str | None:
-        names = getattr(self, "_git_user_names", None)
-        return names.get(user_id) if isinstance(names, dict) else None
 
     def _runtime_user_home(self, user_id: str) -> Path:
         if not optional_service_url("os") and not optional_service_url("sandbox"):

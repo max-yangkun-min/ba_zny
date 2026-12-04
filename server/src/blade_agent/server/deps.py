@@ -49,6 +49,7 @@ from .daemon_registry import DaemonRegistry
 from .session_computer_store import SessionComputerStore, build_views
 from .auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from .customization import CustomizationSource
+from .onboarding_settings import QuestionnaireSettingsStore
 from .auth_setup import authenticate_request, init_auth, get_auth
 from .scheduled_tasks import ScheduledTaskStore
 from .scheduler import SchedulerService
@@ -334,21 +335,6 @@ def _make_session_api_key_resolver(engine: Engine):
         return seal(_load_or_create_key(), "runtime", token) if token else None
 
     return resolve
-
-
-def _ensure_session_user_ports(
-    engine: Engine,
-    port_pool: SandboxPortPool,
-    session_id: str,
-) -> None:
-    session = engine.session_manager.index.get(session_id)
-    if session is None:
-        return
-    previous = port_pool.list_user_block(session.user_id)
-    current = port_pool.ensure_user_block(session.user_id)
-    drop = getattr(engine._execution_runtime, "drop_cached_runtime", None)
-    if previous != current and callable(drop):
-        drop(session_id)
 
 
 def _resolve_engine_default_model(
@@ -638,7 +624,7 @@ def init_deps(workspace: Path) -> None:
         return released
 
     engine.set_sandbox_port_resolver(
-        lambda user_id: get_sandbox_port_pool().ensure_user_block(user_id, renew=True),
+        lambda user_id: get_sandbox_port_pool().ensure_user_block(user_id, allocate=False),
         releaser=_release_user_ports_and_revoke_bss,
     )
     _analytics_store = AnalyticsStore(workspace / ".sessions.db")
@@ -699,11 +685,6 @@ def init_deps(workspace: Path) -> None:
         "init_deps finished in %.1f ms", (time.perf_counter() - init_start) * 1000.0
     )
 
-    def _ensure_ports_and_refresh_runtime(sid: str) -> None:
-        _ensure_session_user_ports(engine, get_sandbox_port_pool(), sid)
-
-    engine._runner_port_allocator = _ensure_ports_and_refresh_runtime
-
 
 def get_runner_adapter() -> Any:
     assert _runner_adapter is not None, "Runner adapter not initialized"
@@ -733,6 +714,12 @@ def get_user_db() -> UserDB:
 
 def get_customization_source() -> CustomizationSource:
     return _customization_source
+
+
+def get_questionnaire_settings_store() -> QuestionnaireSettingsStore:
+    return QuestionnaireSettingsStore(
+        get_user_db(), get_customization_source().read_legacy_questionnaire
+    )
 
 
 def get_user_profile_provider() -> UserProfileProvider:
@@ -1364,17 +1351,17 @@ def get_registry_pat_for_user(
     store = _api_key_store
     with _pat_sync_lock(user_id):
         synced = _pat_synced_tokens.get(user_id)
-        stored = store.first_active_v3_plaintext(user_id) if store is not None else None
         synced_at = _pat_synced_at.get(user_id)
         recently_synced = (
             synced is not None
             and synced_at is not None
             and time.monotonic() - synced_at < _PAT_SYNC_TTL_SECONDS
         )
-        if bearer_token is None and (synced is not None or stored is not None):
-            return synced or stored
         if recently_synced:
             return synced
+        stored = store.first_active_v3_plaintext(user_id) if store is not None else None
+        if bearer_token is None and (synced is not None or stored is not None):
+            return synced or stored
 
         plaintext = _fetch_runtime_pat(user_id, bearer_token=bearer_token)
         if plaintext is None or store is None:
@@ -1406,6 +1393,23 @@ async def get_registry_pat_for_user_async(
         user_id,
         bearer_token=bearer_token,
     )
+
+
+async def resolve_interactive_registry_pat(
+    user_id: str | None, bearer_token: str | None, registry_token: str | None = None
+) -> str | None:
+    from blade_agent.host.sessions.anonymous import anonymous_session_id
+
+    from .api_keys import KEY_V3_PREFIX
+
+    if user_id and anonymous_session_id(user_id):
+        return None
+    if registry_token or not user_id:
+        return registry_token
+    token = await get_registry_pat_for_user_async(user_id, bearer_token=bearer_token)
+    if token is None and bearer_token and bearer_token.startswith(KEY_V3_PREFIX):
+        return bearer_token
+    return token
 
 
 def build_registry_auth_headers(auth_user: AuthenticatedUser) -> dict[str, str] | None:

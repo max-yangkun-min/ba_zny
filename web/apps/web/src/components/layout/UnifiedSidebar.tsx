@@ -1,3 +1,4 @@
+import { useChatGroupsEnabled } from "@/agent/hooks/use-chat-groups-enabled"
 import { useCopy } from "@/agent/lib/pack-copy"
 import { sessionListQueryOptions } from "@/lib/session-list-query"
 import { HoverRowActions } from "@/components/common/HoverRowActions"
@@ -18,6 +19,7 @@ import {
 import { queryKeys } from "@/lib/query-keys"
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
+  ChevronDown,
   ChevronRight,
   Import,
   ListTodo,
@@ -44,6 +46,8 @@ import {
   getPersonalAgentRole,
   getSessionTitleWithoutInternalId,
   groupSessionsByTime,
+  groupFlatSessions,
+  mergeActivitySessionPages,
   sortPersonalAgentSessions,
   withCurrentSession,
   withPersonalAgentIntentPrefix,
@@ -55,6 +59,7 @@ import { useSessionImport } from "../session/useSessionImport"
 import { HomeSessionItem } from "../home/HomeSessionItem"
 import { createSessionInGroupAndEnter } from "../home/use-create-session"
 import { SidebarUserFooter } from "./SidebarUserFooter"
+import { NewConversationMenu } from "./NewConversationMenu"
 import { SidebarViewMenu } from "./SidebarViewMenu"
 import { getSidebarView, useSidebarViewStore } from "@/stores/sidebar-view-store"
 import { StoreNavGroup } from "./StoreNavGroup"
@@ -213,7 +218,10 @@ export function UnifiedSidebar({
   const user = useAuthStore((state) => state.user)
   const isAdmin = Boolean(user?.is_admin)
   const savedView = useSidebarViewStore((state) => state.views[user?.id ?? "anonymous"])
-  const view = savedView ?? getSidebarView(user?.id ?? "anonymous")
+  const groupsEnabled = useChatGroupsEnabled()
+  const storedView = savedView ?? getSidebarView(user?.id ?? "anonymous")
+  const view = !groupsEnabled && storedView.display === "groups" ? { ...storedView, display: "time" as const } : storedView
+  const activity = !groupsEnabled && view.display === "flat"
   const updateView = (change: Partial<typeof view>) => useSidebarViewStore.getState().update(user?.id ?? "anonymous", change)
   const navEntries = useNavEntries()
   const runPackAction = usePackAction()
@@ -230,9 +238,9 @@ export function UnifiedSidebar({
     queryKey: ["chat-groups"],
     refetchOnWindowFocus: true,
     queryFn: chatGroupsApi.listChatGroups,
-    enabled: Boolean(user),
+    enabled: Boolean(user) && groupsEnabled,
   })
-  const chatGroups = (chatGroupsData ?? []).filter((group) => view.showSdk || group.initiator !== "sdk")
+  const chatGroups = (groupsEnabled ? chatGroupsData ?? [] : []).filter((group) => view.showSdk || group.initiator !== "sdk")
   const [internalExpandedGroupIds, setInternalExpandedGroupIds] = useState<Set<string>>(() =>
     readExpandedGroupIds(getBrowserLocalStorage()),
   )
@@ -252,12 +260,13 @@ export function UnifiedSidebar({
   const { data, isError, isFetching, refetch, isFetchingNextPage, isPending, hasNextPage, fetchNextPage } =
     useInfiniteQuery({
       ...sessionListQueryOptions,
-      queryKey: ["sessions", "home-sidebar", user?.id ?? "anonymous", "general_chat", "all-groups"],
+      queryKey: ["sessions", "home-sidebar", user?.id ?? "anonymous", "general_chat", "all-groups", ...(activity ? ["activity"] : [])],
       queryFn: async ({ pageParam }) =>
         reconcileSidebarSessionPage(sessionsApi.listSessionsPaginated({
           limit: SESSION_PAGE_SIZE,
           offset: pageParam,
           solution_registry_id: "general_chat",
+          ...(activity ? { sort: "activity" } as const : {}),
         })),
       initialPageParam: 0,
       getNextPageParam: (lastPage, allPages) => {
@@ -284,8 +293,10 @@ export function UnifiedSidebar({
       : null
   const routedSession = useSessionDetail(routedSessionId)
   const allLoadedSessions = useMemo(
-    () => withCurrentSession(data?.pages.flatMap((page) => page.items) ?? [], routedSession),
-    [data?.pages, routedSession],
+    () => activity
+      ? mergeActivitySessionPages(data?.pages ?? [])
+      : withCurrentSession(data?.pages.flatMap((page) => page.items) ?? [], routedSession),
+    [data?.pages, routedSession, activity],
   )
   const sessions = useMemo(
     () => filterSessionsBySelectedSolution(allLoadedSessions, null).filter((session) => view.showSdk || session.initiator !== "sdk"),
@@ -295,6 +306,7 @@ export function UnifiedSidebar({
   const { regular, miniappGroups } = useMemo(() => splitMiniappSessions(sessions, miniapps), [sessions, miniapps])
   const groupedSessions = useMemo(
     () => {
+      if (activity) return groupFlatSessions(regular)
       const buckets = groupSessionsByTime(regular, { includePinned: true, monthGroupOlder: true })
       if (view.display === "time") return buckets
       const pinned = buckets.filter((group) => group.key === "pinned")
@@ -302,7 +314,7 @@ export function UnifiedSidebar({
         .filter((session) => view.display !== "groups" || !session.chat_group_id)
       return [...pinned, ...(recent.length ? [{ key: "recent", label: view.display === "groups" ? "最近对话" : "", sessions: recent }] : [])]
     },
-    [regular, view.display],
+    [regular, view.display, activity],
   )
   const hasVisibleSessions = miniappGroups.length > 0 || groupedSessions.some((group) => group.sessions.length > 0)
   useEffect(() => {
@@ -396,7 +408,7 @@ export function UnifiedSidebar({
     return <HomeSessionItem
       compact
       showInitiator
-      topicLabel={chatGroupsData?.find((group) => group.id === displaySession.chat_group_id)?.name}
+      topicLabel={chatGroups.find((group) => group.id === displaySession.chat_group_id)?.name}
       key={session.id}
       session={displaySession}
       isActive={location === `/chat/${session.id}`}
@@ -421,7 +433,7 @@ export function UnifiedSidebar({
     return <HomeSessionItem
       compact
       showInitiator
-      topicLabel={chatGroupsData?.find((group) => group.id === session.chat_group_id)?.name}
+      topicLabel={chatGroups.find((group) => group.id === session.chat_group_id)?.name}
       key={session.id}
       session={session}
       personalAgentRole={getPersonalAgentRole(session)}
@@ -468,7 +480,7 @@ export function UnifiedSidebar({
           {view.display === "groups" ? <button type="button" aria-expanded={!view.groupsCollapsed} aria-label={view.groupsCollapsed ? "展开工作空间列表" : "收起工作空间列表"} onClick={() => updateView({ groupsCollapsed: !view.groupsCollapsed })} className="flex items-center gap-1 text-muted-foreground hover:text-sidebar-foreground"><ChevronRight size={12} aria-hidden="true" className={cn("transition-transform", !view.groupsCollapsed && "rotate-90")} />工作空间</button> : <span>最近对话</span>}
           {isVisible ? <div className="flex items-center gap-0.5">
             {view.display === "groups" ? <button type="button" aria-label="新建工作空间" title="新建工作空间" onClick={() => setCreateGroupOpen(true)} className="rounded-md p-1.5 text-muted-foreground hover:bg-sidebar-item-hover hover:text-sidebar-foreground"><Plus size={14} aria-hidden="true" /></button> : null}
-            <SidebarViewMenu view={view} onChange={updateView}
+            <SidebarViewMenu groupsEnabled={groupsEnabled} view={view} onChange={updateView}
             allExpanded={!view.groupsCollapsed && chatGroups.length > 0 && chatGroups.every((group) => expandedGroupIds.has(group.id))}
             onToggleGroups={() => {
               const allExpanded = !view.groupsCollapsed && chatGroups.length > 0 && chatGroups.every((group) => expandedGroupIds.has(group.id))
@@ -589,9 +601,11 @@ export function UnifiedSidebar({
           />
         </button>
         <div className="flex w-full flex-col items-center gap-0.5">
-          <Link href="/chat" className={railButtonClass} title={newChatLabel} aria-label={newChatLabel}>
-            <MessageSquarePlus size={18} aria-hidden="true" />
-          </Link>
+          <NewConversationMenu label={newChatLabel} onNewChat={() => navigate("/chat")}
+            trigger={<button type="button" className={railButtonClass} title={newChatLabel} aria-label={newChatLabel}>
+              <MessageSquarePlus size={18} aria-hidden="true" />
+            </button>}
+          />
           <button
             type="button"
             onClick={openSearchDialog}
@@ -657,7 +671,7 @@ export function UnifiedSidebar({
         </Popover>
         <div className="flex-1" />
         <SidebarUserFooter variant="rail" />
-        <CreateChatGroupDialog open={createGroupOpen} onOpenChange={setCreateGroupOpen} onCreated={() => queryClient.invalidateQueries({ queryKey: ["chat-groups"] })} />
+        <CreateChatGroupDialog open={groupsEnabled && createGroupOpen} onOpenChange={setCreateGroupOpen} onCreated={() => queryClient.invalidateQueries({ queryKey: ["chat-groups"] })} />
         <SessionSearchDialog open={searchDialogOpen} onClose={() => setSearchDialogOpen(false)} />
       </aside>
     )
@@ -694,37 +708,45 @@ export function UnifiedSidebar({
       </div>
 
       <nav className="mb-2.5 space-y-0.5 px-1">
-        <div className="hover-row flex items-center rounded-[9px] text-foreground/92 transition-colors hover:bg-sidebar-item-hover hover:text-foreground hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]">
-          <Link
-            href="/chat"
-            className="flex min-w-0 flex-1 items-center gap-[11px] px-[9px] py-[9px] text-[14px] font-medium"
-          >
-            <MessageSquarePlus size={18} aria-hidden="true" />
-            <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">{newChatLabel}</span>
-            <kbd className="@max-[176px]:hidden shrink-0 rounded-[5px] bg-sidebar-item-active px-1.5 py-0.5 font-mono text-[10px] font-normal text-muted-foreground">
-              {isMacPlatform() ? "⌘K" : "Ctrl K"}
-            </kbd>
-          </Link>
-          <HoverRowActions
-            className="pr-1"
-            visible={sessionImport.importing || sessionImport.previewing}
-            inlineOnTouch
-          >
-            <button
-              type="button"
-              onClick={() => sessionImport.openImportFile()}
-              disabled={sessionImport.importing || sessionImport.previewing}
-              className="grid h-7 w-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-item-active hover:text-foreground disabled:opacity-50"
-              title="导入对话"
-              aria-label="导入对话"
+        <div className="flex items-center gap-0.5">
+          <div className="hover-row flex min-w-0 flex-1 items-center rounded-[9px] text-foreground/92 transition-colors hover:bg-sidebar-item-hover hover:text-foreground hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]">
+            <Link
+              href="/chat"
+              className="flex min-w-0 flex-1 items-center gap-[11px] px-[9px] py-[9px] text-[14px] font-medium"
             >
-              {sessionImport.importing || sessionImport.previewing ? (
-                <Loader2 size={14} className="animate-spin" />
-              ) : (
-                <Import size={14} />
-              )}
-            </button>
-          </HoverRowActions>
+              <MessageSquarePlus size={18} aria-hidden="true" />
+              <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">{newChatLabel}</span>
+              <kbd className="@max-[176px]:hidden shrink-0 rounded-[5px] bg-sidebar-item-active px-1.5 py-0.5 font-mono text-[10px] font-normal text-muted-foreground">
+                {isMacPlatform() ? "⌘K" : "Ctrl K"}
+              </kbd>
+            </Link>
+            <HoverRowActions
+              className="pr-1"
+              visible={sessionImport.importing || sessionImport.previewing}
+              inlineOnTouch
+            >
+              <button
+                type="button"
+                onClick={() => sessionImport.openImportFile()}
+                disabled={sessionImport.importing || sessionImport.previewing}
+                className="grid h-7 w-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-item-active hover:text-foreground disabled:opacity-50"
+                title="导入对话"
+                aria-label="导入对话"
+              >
+                {sessionImport.importing || sessionImport.previewing ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <Import size={14} />
+                )}
+              </button>
+            </HoverRowActions>
+          </div>
+          <NewConversationMenu label={newChatLabel} onNewChat={() => navigate("/chat")}
+            trigger={<button type="button" aria-label="新建对话选项" title="新建对话选项"
+              className="grid h-9 w-7 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-sidebar-item-hover hover:text-foreground">
+              <ChevronDown size={15} aria-hidden="true" />
+            </button>}
+          />
         </div>
         {navEntries.map((entry) =>
           entry.kind === "store" ? (
@@ -776,7 +798,7 @@ export function UnifiedSidebar({
       </nav>
 
       <CreateChatGroupDialog
-        open={createGroupOpen}
+        open={groupsEnabled && createGroupOpen}
         onOpenChange={setCreateGroupOpen}
         onCreated={() => queryClient.invalidateQueries({ queryKey: ["chat-groups"] })}
       />

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
 	"github.com/redis/go-redis/v9"
 )
@@ -29,15 +30,17 @@ var ErrAdmissionAck = errors.New("durable runner admission acknowledgment uncert
 // StartClaim locks the history before claiming the Redis lease. A reclaimed
 // delivery belongs to a lost runner, while a new resume is a planned handoff.
 // A nil handle means the delivery was already finished or was interrupted.
-func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit int, claim PendingRun, spec json.RawMessage, prepare ...func(context.Context, []sessions.Entry) error) (*RunHandle, error) {
+func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit int, claim PendingRun, spec json.RawMessage, prepare ...func(context.Context, []sessions.Entry, *sessions.Writer) error) (*RunHandle, error) {
 	if claim.Request.RunID == "" || claim.Request.UserID == "" || (claim.Request.Kind != "start" && claim.Request.Kind != "resume" && claim.Request.Kind != "recover") {
 		return nil, errors.New("run identifiers and start or resume kind are required")
 	}
-	writer, err := (HistoryWrites{Workspace: workspace, Queue: r}).Open(ctx, claim.Request.SessionID)
+	writer, err := (HistoryWrites{Workspace: workspace, Queue: r}).open(ctx, claim.Request.SessionID, true)
 	if err != nil {
 		return nil, err
 	}
+	startedEntries := time.Now()
 	entries, err := writer.Entries()
+	observability.Stage("admission_entries", time.Since(startedEntries))
 	if err != nil {
 		writer.Close()
 		return nil, err
@@ -237,7 +240,7 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		_ = writer.Close()
 	}()
 	for _, ready := range prepare {
-		if err = ready(prepareCtx, entries); err != nil {
+		if err = ready(prepareCtx, entries, writer); err != nil {
 			if handle.leaseLost() {
 				return nil, ErrLeaseLost
 			}
@@ -603,7 +606,7 @@ func (h *RunHandle) finishLeaseLost(ctx context.Context, requirePending bool) er
 			return nil
 		}
 		pending, err := h.lease.Redis.Client.XPendingExt(ctx, &redis.XPendingExtArgs{
-			Stream: pendingRuns, Group: runnerGroup, Start: h.claimID, End: h.claimID,
+			Stream: h.lease.Redis.pendingRuns(), Group: runnerGroup, Start: h.claimID, End: h.claimID,
 			Count: 1, Consumer: h.lease.RunnerID,
 		}).Result()
 		if err != nil || len(pending) == 0 {
@@ -628,7 +631,7 @@ func (h *RunHandle) finishLeaseLost(ctx context.Context, requirePending bool) er
 		if err := h.lease.Redis.touchBeforeAck(ctx, h.lease.SessionID); err != nil {
 			return err
 		}
-		err = ackPendingForConsumer.Run(ctx, h.lease.Redis.Client, []string{pendingRuns}, runnerGroup, h.claimID, h.lease.RunnerID).Err()
+		err = ackPendingForConsumer.Run(ctx, h.lease.Redis.Client, []string{h.lease.Redis.pendingRuns()}, runnerGroup, h.claimID, h.lease.RunnerID).Err()
 		if err == nil {
 			h.claimID = ""
 		}

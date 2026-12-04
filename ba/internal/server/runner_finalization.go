@@ -130,10 +130,6 @@ func NewRunnerConsumer(db *sql.DB, workspace string, postgres bool) consumer.Con
 			status = sessions.BusinessRunStatus(*control)
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE sessions SET status=`+sqlBind(postgres, 1)+`,feedback_eligible_entry_id=NULL WHERE id=`+sqlBind(postgres, 2), status, sid)
-		if err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `DELETE FROM session_search_documents WHERE session_id=`+sqlBind(postgres, 1), sid)
 		return err
 	}
 	return c

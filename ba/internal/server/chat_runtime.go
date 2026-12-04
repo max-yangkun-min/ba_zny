@@ -337,7 +337,7 @@ func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid
 		Registry string            `json:"registry_token"`
 		Answer   map[string]any    `json:"askuser_answer"`
 	}
-	if err = c.prepare(ctx, map[string]any{"session_id": sid, "user_id": id.UserID, "payload": raw, "bearer_token": id.Token, "registry_token": id.RegistryToken, "admission_log_seq": state.AdmissionLogSeq}, &prepared); err != nil {
+	if err = c.prepare(ctx, map[string]any{"session_id": sid, "user_id": id.UserID, "payload": raw, "bearer_token": id.Token, "admission_log_seq": state.AdmissionLogSeq}, &prepared); err != nil {
 		if ctx.Err() != nil {
 			return map[string]any{"status": "cancelled"}, nil
 		}

@@ -29,14 +29,7 @@ export interface ConnectorPanelProps {
    * 所以由面板单向汇报；面板未挂载时宿主保留上一次的结果。
    */
   onSelectedChange?: (items: PluginConnectorItem[]) => void
-  /** 宿主注入：电脑分区。参数是搜索词，宿主自己决定怎么过滤。 */
-  renderComputerSection?: (query: string) => ReactNode
-  /** 宿主注入：手机分区，渲染在电脑下面。参数是搜索词。 */
-  renderPhoneSection?: (query: string) => ReactNode
-  /** 宿主注入：外部账号分区（飞书 / GitHub 等固定连接入口）。 */
-  renderExternalAccounts?: (query: string) => ReactNode
-  /** 宿主注入：底部操作区；不注入就不渲染这一块。 */
-  renderFooterActions?: () => ReactNode
+  onManageConnectors?: () => void
   className?: string
 }
 
@@ -52,13 +45,6 @@ function PanelTitle({ children }: { children: ReactNode }) {
   )
 }
 
-/**
- * 统一连接器面板：顶部搜索、按「电脑 / 插件 / 外部账号」分区、底部添加与管理。
- *
- * 插件分区是这一层唯一的共享实现：首页和会话用同一个列表、同一套启用判定，
- * 判定不各写一份。电脑与外部账号由宿主注入——那些入口需要宿主的路由与 CLI
- * 引导，SDK 不硬编码内部路径，也不替第三方决定跳到哪里。
- */
 export function ConnectorPanel({
   client,
   sessionId,
@@ -67,15 +53,13 @@ export function ConnectorPanel({
   pendingDisabledReason,
   onPluginsChanged,
   onSelectedChange,
-  renderComputerSection,
-  renderPhoneSection,
-  renderExternalAccounts,
-  renderFooterActions,
+  onManageConnectors,
   className,
 }: ConnectorPanelProps) {
   const [query, setQuery] = useState("")
   const [selectedConnectors, setSelectedConnectors] = useState<AccountConnector[]>([])
-  const [pendingLoading, setPendingLoading] = useState(false)
+  const [servicesEmpty, setServicesEmpty] = useState(false)
+  const [pendingLoading, setPendingLoading] = useState(true)
   const [pendingError, setPendingError] = useState(false)
 
   const activation = useSessionPluginActivation({
@@ -118,12 +102,10 @@ export function ConnectorPanel({
       active: selected.has(item.name),
     }))
   }, [pendingCatalog, selected, sessionId, sessionItems])
-  const visibleItems = useMemo(
-    () => (sessionId
-      ? filterConnectorItems(items, query)
-      : filterConnectorItems(items, query).map((item) => ({ ...item, config: undefined }))),
-    [items, query, sessionId],
-  )
+  const visibleItems = useMemo(() => {
+    const matching = filterConnectorItems(items, query).filter((item) => !isLocalConnectorName(item.name))
+    return sessionId ? matching : matching.map((item) => ({ ...item, config: undefined }))
+  }, [items, query, sessionId])
 
   const togglePending = useCallback((item: PluginConnectorItem, next: boolean) => {
     const kept = (pendingPlugins ?? []).filter((entry) => entry.name !== item.name)
@@ -159,6 +141,9 @@ export function ConnectorPanel({
   useEffect(reportSelected, [reportSelected, selectedNames])
 
   const failed = sessionId ? activation.listError : pendingError
+  const loading = sessionId ? activation.loading : pendingLoading
+  const searching = Boolean(query.trim())
+  const showPlugins = !searching || loading || failed || visibleItems.length > 0
 
   return (
     <div className={className}>
@@ -167,24 +152,14 @@ export function ConnectorPanel({
         <input
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="搜索连接器"
-          aria-label="搜索连接器"
+          placeholder="搜索连接器和插件"
+          aria-label="搜索连接器和插件"
           className="min-w-0 flex-1 bg-transparent text-[11px] outline-none placeholder:text-[hsl(var(--muted-foreground))]"
         />
       </div>
 
-      {renderComputerSection ? (
-        <>
-          <PanelTitle>电脑</PanelTitle>
-          {renderComputerSection(query)}
-        </>
-      ) : null}
-
-      {renderPhoneSection ? renderPhoneSection(query) : null}
-
-      <PanelDivider />
-      <AccountConnectors
-        client={client} query={query} sessionId={sessionId} pending={selected}
+      <AccountConnectors client={client} query={query} sessionId={sessionId} pending={selected}
+        sectionLabel="服务" onSearchEmptyChange={setServicesEmpty}
         onSelectedChange={setSelectedConnectors} disabledReason={pendingDisabledReason}
         onUse={async (name, label, enabled, icon) => {
           if (sessionId) {
@@ -196,65 +171,56 @@ export function ConnectorPanel({
           }
         }}
       />
-      <PanelDivider />
-      <PanelTitle>插件</PanelTitle>
-      {!sessionId ? (
-        <div className="px-3 pb-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
-          先选中，发送这条消息时会一并启用
-        </div>
-      ) : null}
-      {(sessionId ? activation.loading : pendingLoading) && visibleItems.length === 0 ? (
-        <div className="px-3 py-1.5 text-[11px] text-[hsl(var(--muted-foreground))]">
-          <Loader2 size={12} className="mr-1 inline animate-spin" />
-          正在获取插件…
-        </div>
-      ) : null}
-      {failed ? (
-        <button
-          type="button"
-          onClick={() => (sessionId ? reload() : void loadPendingCatalog())}
-          className="px-3 py-1.5 text-left text-[11px] text-[hsl(var(--muted-foreground))] underline"
-        >
-          插件列表暂不可用，点击重试
-        </button>
-      ) : null}
-      <PluginConnectorList
-        client={client}
-        sessionId={sessionId}
-        items={visibleItems.filter((item) => !isLocalConnectorName(item.name))}
-        inFlight={activation.inFlight}
-        busy={sessionId ? activation.busy : pendingLoading}
-        mutationError={sessionId ? activation.mutationError : false}
-        onToggle={toggle}
-        onRetry={activation.retry}
-        onEditConfig={activation.editConfig}
-        configuring={sessionId ? activation.configuring : null}
-        onConfigSaved={activation.onConfigSaved}
-        onConfigClose={activation.onConfigClose}
-        disabledReason={sessionId ? null : pendingDisabledReason}
-        unavailableText={
-          failed
-            ? null
-            : query.trim()
-              ? "没有匹配的插件"
-              : null
-        }
-        emptyText={sessionId ? "尚未安装插件" : "尚未安装插件，去应用市场添加一个"}
-        draft={!sessionId}
-      />
+      {showPlugins && <>
+        {!searching || !servicesEmpty ? <PanelDivider /> : null}
+        <PanelTitle>插件</PanelTitle>
+        {!sessionId ? (
+          <div className="px-3 pb-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
+            先选中，发送这条消息时会一并启用
+          </div>
+        ) : null}
+        {loading && visibleItems.length === 0 ? (
+          <div className="px-3 py-1.5 text-[11px] text-[hsl(var(--muted-foreground))]">
+            <Loader2 size={12} className="mr-1 inline animate-spin" />
+            正在获取插件…
+          </div>
+        ) : null}
+        {failed ? (
+          <button
+            type="button"
+            onClick={() => (sessionId ? reload() : void loadPendingCatalog())}
+            className="px-3 py-1.5 text-left text-[11px] text-[hsl(var(--muted-foreground))] underline"
+          >
+            插件列表暂不可用，点击重试
+          </button>
+        ) : null}
+        <PluginConnectorList
+          client={client}
+          sessionId={sessionId}
+          items={visibleItems}
+          inFlight={activation.inFlight}
+          busy={sessionId ? activation.busy : pendingLoading}
+          mutationError={sessionId ? activation.mutationError : false}
+          onToggle={toggle}
+          onRetry={activation.retry}
+          onEditConfig={activation.editConfig}
+          configuring={sessionId ? activation.configuring : null}
+          onConfigSaved={activation.onConfigSaved}
+          onConfigClose={activation.onConfigClose}
+          disabledReason={sessionId ? null : pendingDisabledReason}
+          emptyText={searching ? null : sessionId ? "尚未安装插件" : "尚未安装插件，去应用市场添加一个"}
+          draft={!sessionId}
+        />
+      </>}
 
-      {renderExternalAccounts ? (
+      {searching && servicesEmpty && !showPlugins ? (
+        <p className="px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">没有匹配的连接器或插件</p>
+      ) : null}
+      {onManageConnectors ? (
         <>
           <PanelDivider />
-          <PanelTitle>外部账号</PanelTitle>
-          {renderExternalAccounts(query)}
-        </>
-      ) : null}
-
-      {renderFooterActions ? (
-        <>
-          <PanelDivider />
-          {renderFooterActions()}
+          <button type="button" className="w-full rounded-lg px-3 py-2 text-left text-xs hover:bg-[hsl(var(--accent))]"
+            onClick={onManageConnectors}>管理连接器</button>
         </>
       ) : null}
     </div>

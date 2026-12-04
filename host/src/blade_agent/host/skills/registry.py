@@ -9,6 +9,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote
 
 import httpx
@@ -122,6 +123,9 @@ def _is_skipped_skill_dir(name: str) -> bool:
 
 
 _STORE_MAX_PAGES = 10
+
+
+StoreSort = Literal["mix", "installs", "calls", "newest"]
 
 
 class SkillRegistry:
@@ -340,7 +344,7 @@ class SkillRegistry:
             return []
 
     def list_store_skills(
-        self, token: str | None, *, limit: int = 1000
+        self, token: str | None, *, limit: int = 1000, sort: StoreSort | None = None
     ) -> dict[str, object]:
         """列出远程 registry 技能商店的可见技能（透传 ``/api/skills``）。
 
@@ -352,19 +356,30 @@ class SkillRegistry:
         failed: dict[str, object] = {"skills": [], "total": 0, "ok": False}
         if not registry_enabled(self._registry_url) or not token:
             return failed
+        def fetch_page(params: dict[str, str]) -> httpx.Response:
+            return httpx.get(
+                f"{self._registry_url}/api/skills",
+                params=params,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=10,
+                verify=get_ssl_verify(),
+            )
+
         try:
             visible: list[dict] = []
             hidden = 0
             offset = 0
             total = 0
             for _ in range(_STORE_MAX_PAGES):
-                response = httpx.get(
-                    f"{self._registry_url}/api/skills",
-                    params={"limit": str(limit), "offset": str(offset)},
-                    headers={"Authorization": f"Bearer {token}"},
-                    timeout=10,
-                    verify=get_ssl_verify(),
-                )
+                params = {"limit": str(limit), "offset": str(offset)}
+                if sort is not None:
+                    params["sort"] = sort
+                response = fetch_page(params)
+                if offset == 0 and sort is not None and response.status_code in (400, 422):
+                    # Older Hub may reject the sort option or accept only "calls".
+                    sort = None
+                    params.pop("sort")
+                    response = fetch_page(params)
                 response.raise_for_status()
                 data = response.json()
                 if not isinstance(data, dict):
@@ -393,6 +408,31 @@ class SkillRegistry:
         except Exception as exc:
             logger.warning("list_store_skills failed: %s %s", type(exc).__name__, exc)
             return failed
+
+    def preview_store_skill(self, skill_id: str, token: str | None) -> dict | None:
+        org, sep, name = skill_id.partition("/")
+        if not sep or any(
+            re.fullmatch(r"[\w][\w.-]*", part) is None for part in (org, name)
+        ):
+            return None
+        if not registry_enabled(self._registry_url) or not token:
+            return None
+        try:
+            response = httpx.get(
+                f"{self._registry_url}/api/skills/{quote(org, safe='')}/{quote(name, safe='')}",
+                params={"meta_only": "true"},
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=10,
+                verify=get_ssl_verify(),
+            )
+            response.raise_for_status()
+            detail = response.json()
+            if isinstance(detail, dict) and not detail.get("admin_view"):
+                detail.pop("content", None)
+                return detail
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("preview_store_skill failed: %s", type(exc).__name__)
+        return None
 
     def list_remote_scenario_resources(
         self,

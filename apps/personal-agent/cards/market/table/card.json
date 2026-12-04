@@ -1,0 +1,33 @@
+{
+  "key": "table",
+  "category": "check",
+  "name": "清单卡",
+  "description": "把一批条目按列摆开，方便横向对比",
+  "trigger": "要给用户看多条同结构的条目（节点、票据、项目）时使用",
+  "layout": "table",
+  "fields": [
+    {
+      "key": "column",
+      "label": "列",
+      "type": "text",
+      "required": true
+    }
+  ],
+  "actions": [],
+  "sample": {
+    "columns": [
+      "项目",
+      "状态"
+    ],
+    "rows": [
+      [
+        "第一行",
+        "正常"
+      ],
+      [
+        "第二行",
+        "注意"
+      ]
+    ]
+  }
+}

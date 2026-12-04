@@ -12,6 +12,7 @@ from .socketio_bridge import BusinessSocket
 
 from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.server.deps import (
+    resolve_interactive_registry_pat,
     get_background_sessions,
     get_engine,
 )
@@ -109,10 +110,10 @@ async def run_gis_analysis_chat_background(
     observed_terminal = False
     try:
         socket_session = await sio.get_session(sid)
-        reg_token = (
-            socket_session.get("registry_token")
-            if isinstance(socket_session, dict)
-            else None
+        reg_token = await resolve_interactive_registry_pat(
+            socket_session.get("user_id"),
+            socket_session.get("auth_token"),
+            socket_session.get("registry_token"),
         )
         await engine.chat(
             session_id,

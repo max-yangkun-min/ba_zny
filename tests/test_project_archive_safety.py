@@ -236,7 +236,8 @@ def test_export_publishes_complete_archive_after_packaging(
         messages.append(item)
     done = next(event for event in messages if event.startswith("event: done"))
     metadata = json.loads(done.split("data: ", 1)[1])
-    path, _ = archive._consume_download(metadata["download_token"])
+    path, filename = archive._consume_download(metadata["download_token"])
+    assert metadata["filename"] == filename == "demo.BASW.tar.gz"
     assert path.parent == export_dir
     assert path.stat().st_size == metadata["size_bytes"]
     assert list(export_dir.glob("*.partial")) == []

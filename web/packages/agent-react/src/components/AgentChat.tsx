@@ -7,6 +7,7 @@ import { ChatPanel } from "../chat/ChatPanel"
 import type { ChatPresentationProps } from "../chat/customization"
 import type { FollowupInteractionEvent } from "../chat/followup-interaction"
 import { type ChatEnvironment, ChatEnvironmentProvider } from "../chat/runtime/environment"
+import { RichInputServicesProvider, useRichInputServices } from "../chat/runtime/input-services"
 import { SessionSourceProvider, useSingleSessionSource } from "../chat/runtime/session-source"
 import { BladeProvider, useBladeClient, useBladeHost } from "../context"
 import { useAgentSession } from "../hooks/use-agent-session"
@@ -124,6 +125,7 @@ function ChatSessionView({
 }: AgentChatProps & { onUnauthorized: () => void }) {
   const client = useBladeClient()
   const host = useBladeHost()
+  const services = useRichInputServices()
   const { session, state, error } = useAgentSession(sessionId, {
     createOptions,
     onSessionCreated,
@@ -191,27 +193,29 @@ function ChatSessionView({
     <BladeProvider client={sessionClient} host={host}>
     <SessionSourceProvider source={source}>
       <ChatEnvironmentProvider value={environment}>
-        <ChatPanel
-          sessionId={resolvedSessionId ?? ""}
-          theme={theme}
-          classNames={classNames}
-          renderers={renderers}
-          header={slots?.header}
-          footer={slots?.footer}
-          emptyState={slots?.emptyState}
-          placeholder={placeholder}
-          onFollowupInteraction={onFollowupInteraction}
-          errorMessage={connectError ?? replay.error?.message ?? notice}
-          onExitReplay={() => void replay.exitToAutonomous()}
-          banner={
-            <>
-              {resolvedSessionId && !isViewer && (sessionPluginControls
-                ? sessionPluginControls(resolvedSessionId)
-                : (client.options.anonymousSessionId || createOptions?.anonymous ? null : <SessionPluginSelector client={client} sessionId={resolvedSessionId} />))}
-              <ReplayMismatchPrompt mismatch={replay.mismatch} />
-            </>
-          }
-        />
+        <RichInputServicesProvider value={services}>
+          <ChatPanel
+            sessionId={resolvedSessionId ?? ""}
+            theme={theme}
+            classNames={classNames}
+            renderers={renderers}
+            header={slots?.header}
+            footer={slots?.footer}
+            emptyState={slots?.emptyState}
+            placeholder={placeholder}
+            onFollowupInteraction={onFollowupInteraction}
+            errorMessage={connectError ?? replay.error?.message ?? notice}
+            onExitReplay={() => void replay.exitToAutonomous()}
+            banner={
+              <>
+                {resolvedSessionId && !isViewer && (sessionPluginControls
+                  ? sessionPluginControls(resolvedSessionId)
+                  : (client.options.anonymousSessionId || createOptions?.anonymous ? null : <SessionPluginSelector client={client} sessionId={resolvedSessionId} />))}
+                <ReplayMismatchPrompt mismatch={replay.mismatch} />
+              </>
+            }
+          />
+        </RichInputServicesProvider>
       </ChatEnvironmentProvider>
     </SessionSourceProvider>
     </BladeProvider>

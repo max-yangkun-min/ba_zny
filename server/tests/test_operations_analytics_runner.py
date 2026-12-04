@@ -6,6 +6,7 @@ import asyncio
 import threading
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import sqlalchemy as sa
@@ -13,7 +14,9 @@ from blade_agent.host.runner_port import RunResult
 from blade_agent.server.runner_dispatch import RunTimeout
 import yaml
 
+from blade_agent.host.llm.config import LLMProfile
 from blade_agent.host.operations_analytics import parse_analysis_yaml
+from blade_agent.server import model_request
 from blade_agent.server import operations_analytics_runner as module
 from blade_agent.server import runner_maintenance
 
@@ -135,9 +138,8 @@ class _Engine:
             from unittest.mock import patch
             with patch.object(runner_maintenance.deps, "get_engine", return_value=self):
                 return await runner_maintenance.session_maintenance(
-                    {"session_id": sid, "operation": operation, **payload}, None,
+                    {"session_id": sid, "operation": operation, **payload},
                 )
-        from unittest.mock import AsyncMock
         self.runner = SimpleNamespace(db=database, maintain_session=maintain_session, stop=AsyncMock(),
                                       history_path=lambda sid: root / f"{sid}.jsonl")
 
@@ -177,8 +179,8 @@ class _Engine:
             raise RunTimeout({"result_path": "分析结果.yaml"})
         return RunResult(status="completed", finish_reason="terminal_tool", structured_result={"result_path": "分析结果.yaml"})
 
-    def resolve_model_profile(self, _model: str):
-        return SimpleNamespace(model_auth_mode="fixed_key")
+    def resolve_model_profile(self, _model: str | None) -> LLMProfile:
+        return LLMProfile(model=self.model, model_auth_mode="fixed_key")
 
 
 class _StaleFallbackEngine(_Engine):
@@ -237,11 +239,8 @@ async def test_startup_cleanup_deletes_stale_sessions_through_engine(tmp_path, m
     deleted: list[str] = []
 
     class _Index:
-        def list_all(self):
-            return [
-                SimpleNamespace(id="ops-analytics-stale", is_headless=True),
-                SimpleNamespace(id="ordinary", is_headless=False),
-            ]
+        def find_stale_operations_analytics_sessions(self):
+            return ["ops-analytics-stale"]
 
     engine = _Engine(tmp_path)
     engine.session_manager = SimpleNamespace(index=_Index())
@@ -251,6 +250,8 @@ async def test_startup_cleanup_deletes_stale_sessions_through_engine(tmp_path, m
         return {"deleted": True}
     engine.runner.maintain_session = maintain
     monkeypatch.setattr(app_module, "get_engine", lambda: engine)
+    monkeypatch.setattr(app_module, "is_primary_worker", lambda: True)
+    monkeypatch.setattr(app_module, "asyncio", SimpleNamespace(sleep=AsyncMock(), to_thread=asyncio.to_thread))
 
     await app_module._run_startup_operations_analytics_session_cleanup()
 
@@ -276,7 +277,10 @@ async def test_runner_fails_and_logs_when_admin_has_no_model_token(
     store = _Store(tmp_path)
     engine = _Engine(tmp_path)
     engine._execution_runtime._resolve_session_api_key = lambda _sid: None
-    engine.resolve_model_profile = lambda _model: SimpleNamespace(model_auth_mode="current_user")
+    monkeypatch.setattr(
+        model_request, "resolve_user_model_profile",
+        lambda *_args: LLMProfile(model=engine.model, model_auth_mode="current_user"),
+    )
     monkeypatch.setattr(module, "load_analyst_prompt", lambda _path: "prompt")
     runner = module.OperationsAnalyticsRunner(engine, store, source_workspace=tmp_path)
 

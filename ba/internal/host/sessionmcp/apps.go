@@ -69,12 +69,23 @@ func (d *Dispatcher) Run(ctx context.Context, identity Identity, source, name st
 	if definition == nil {
 		return Result{}, errors.New("工具未对当前用途开放")
 	}
-	remote, err := d.AdmitAndDispatch(ctx, identity, source, name, args, purpose)
+	appOnly := purpose == WebPurpose && len(options) > 0 && options[0].AppOnly
+	ui, _ := definition.Meta["ui"].(map[string]any)
+	uri, _ := ui["resourceUri"].(string)
+	if uri == "" {
+		uri, _ = ui["resourceURI"].(string)
+	}
+	needsAppResult := appOnly || strings.HasPrefix(uri, "ui://")
+	remote, appResult, err := d.admitAndDispatch(ctx, identity, source, name, args, purpose, needsAppResult)
 	if err != nil {
 		return Result{}, err
 	}
-	if purpose == WebPurpose && len(options) > 0 && options[0].AppOnly {
-		return Result{AppResponse: remote}, nil
+	if appOnly {
+		if err := validateAppResultBudget(appResult); err != nil {
+			return Result{}, err
+		}
+		fileResult, _ := remote.Meta[Namespace+"file_result"].(map[string]any)
+		return Result{AppResponse: appResult, FileResult: fileResult}, nil
 	}
 	result := NormalizeResult(remote)
 	title := definition.Title
@@ -82,18 +93,13 @@ func (d *Dispatcher) Run(ctx context.Context, identity Identity, source, name st
 		title = name
 	}
 	result.Presentation = &Presentation{ServerID: source, ToolName: name, DisplayName: title}
-	if remote.IsError {
+	if remote.IsError && result.Metadata != nil && result.Metadata["connector_authorizations"] != nil {
 		return result, nil
-	}
-	ui, _ := definition.Meta["ui"].(map[string]any)
-	uri, _ := ui["resourceUri"].(string)
-	if uri == "" {
-		uri, _ = ui["resourceURI"].(string)
 	}
 	if !strings.HasPrefix(uri, "ui://") {
 		return result, nil
 	}
-	archived, err := d.archiveApp(ctx, identity, source, name, title, uri, args, remote, workspace)
+	archived, err := d.archiveApp(ctx, identity, source, definition, title, uri, args, appResult, workspace)
 	if err != nil {
 		if result.Metadata == nil {
 			result.Metadata = map[string]any{}
@@ -104,16 +110,19 @@ func (d *Dispatcher) Run(ctx context.Context, identity Identity, source, name st
 	result.Presentation.UI = archived
 	return result, nil
 }
-func (d *Dispatcher) archiveApp(ctx context.Context, id Identity, source, name, title, uri string, args map[string]any, result *mcp.CallToolResult, workspace string) (map[string]any, error) {
-	resource, err := d.ReadAppResource(ctx, id, source, uri)
+func (d *Dispatcher) archiveApp(ctx context.Context, id Identity, source string, definition *mcp.Tool, title, uri string, args map[string]any, result *mcp.CallToolResult, workspace string) (map[string]any, error) {
+	if err := validateAppResultBudget(result); err != nil {
+		return nil, err
+	}
+	resource, err := d.readAppResourceForPurpose(ctx, id, source, uri, AppResourcePurpose)
 	if err != nil {
 		return nil, err
 	}
-	admitted, err := d.admitted(ctx, id, source, ResourcePurpose)
+	admitted, err := d.admitted(ctx, id, source, AppResourcePurpose)
 	if err != nil {
 		return nil, err
 	}
-	tools, err := d.Inspect(ctx, id, source, WebPurpose)
+	tools, err := d.Inspect(ctx, id, source, AppWebPurpose)
 	if err != nil {
 		return nil, err
 	}
@@ -126,9 +135,14 @@ func (d *Dispatcher) archiveApp(ctx context.Context, id Identity, source, name, 
 		return nil, err
 	}
 	sourceID := hex.EncodeToString(random[:])
-	clean := *result
-	clean.Meta = nil
-	app := map[string]any{"sourceId": sourceID, "resourceUri": uri, "mimeType": resource.MIMEType, "resourceMeta": resource.Meta, "toolInput": args, "toolResult": &clean}
+	app := map[string]any{
+		"sourceId":     sourceID,
+		"resourceUri":  uri,
+		"mimeType":     resource.MIMEType,
+		"resourceMeta": resource.Meta,
+		"toolInput":    args,
+		"toolResult":   result,
+	}
 	card := map[string]any{}
 	for key, value := range app {
 		card[key] = value
@@ -136,8 +150,19 @@ func (d *Dispatcher) archiveApp(ctx context.Context, id Identity, source, name, 
 	card["html"] = resource.HTML
 	card["serverAlias"] = source
 	card["plugin"] = admitted.Plugin
-	card["toolName"] = name
+	card["toolName"] = definition.Name
 	card["appToolNames"] = names
+	toolObj := map[string]any{"name": definition.Name}
+	if definition.Title != "" {
+		toolObj["title"] = definition.Title
+	}
+	if definition.Description != "" {
+		toolObj["description"] = definition.Description
+	}
+	if definition.InputSchema != nil {
+		toolObj["inputSchema"] = definition.InputSchema
+	}
+	card["toolInfo"] = map[string]any{"tool": toolObj}
 	encoded, err := json.Marshal(card)
 	if err != nil {
 		return nil, err
@@ -166,7 +191,17 @@ func (d *Dispatcher) archiveApp(ctx context.Context, id Identity, source, name, 
 	if closeErr != nil {
 		return nil, closeErr
 	}
-	return map[string]any{"resourceHTML": resource.HTML, "mcpApp": app, "target": "inline", "height": 320, "title": title}, nil
+	// History keeps a lightweight reference without 2 MiB HTML or UI-only result._meta,
+	// while retaining fields expected by published SDK isToolUiCard/isMcpAppData guards.
+	lightRef := map[string]any{
+		"sourceId":     sourceID,
+		"resourceUri":  uri,
+		"mimeType":     resource.MIMEType,
+		"resourceMeta": resource.Meta,
+		"toolInput":    map[string]any{},
+		"toolResult":   map[string]any{},
+	}
+	return map[string]any{"resourceUri": uri, "mcpApp": lightRef, "target": "inline", "height": 320, "title": title}, nil
 }
 
 // AppResource contains only validated, redacted MCP App presentation data.
@@ -178,7 +213,11 @@ type AppResource struct {
 
 // ReadAppResource is shared by chat cards and file openers. It never archives.
 func (d *Dispatcher) ReadAppResource(ctx context.Context, id Identity, source, uri string) (*AppResource, error) {
-	resources, err := d.ReadResource(ctx, id, source, uri)
+	return d.readAppResourceForPurpose(ctx, id, source, uri, ResourcePurpose)
+}
+
+func (d *Dispatcher) readAppResourceForPurpose(ctx context.Context, id Identity, source, uri string, purpose Purpose) (*AppResource, error) {
+	resources, err := d.readResourceForPurpose(ctx, id, source, uri, purpose)
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +235,7 @@ func (d *Dispatcher) ReadAppResource(ctx context.Context, id Identity, source, u
 	if err != nil || media != "text/html" || params["profile"] != "mcp-app" {
 		return nil, errors.New("界面类型无效")
 	}
-	admitted, err := d.admitted(ctx, id, source, ResourcePurpose)
+	admitted, err := d.admitted(ctx, id, source, purpose)
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +249,12 @@ func (d *Dispatcher) ReadAppResource(ctx context.Context, id Identity, source, u
 	}
 	resourceMeta := mcp.Meta{}
 	if value, ok := resource.Meta["ui"]; ok {
-		resourceMeta["ui"] = redactValue(value, admitted.Sensitive)
+		cleaned := redactValue(value, admitted.Sensitive)
+		encoded, err := json.Marshal(cleaned)
+		if err != nil || len(encoded) > 32<<10 {
+			return nil, errors.New("界面元数据超过上限")
+		}
+		resourceMeta["ui"] = cleaned
 	}
 	return &AppResource{HTML: html, MIMEType: resource.MIMEType, Meta: resourceMeta}, nil
 }

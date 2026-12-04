@@ -39,7 +39,7 @@ export interface PluginConnectorListProps {
    * 否则会把一次故障或一次没搜到说成「你这个账号没装东西」。
    */
   unavailableText?: string | null
-  emptyText: string
+  emptyText: string | null
   /** 首页待选模式：开关的语义是"待选"，不是"已经启用"。 */
   draft?: boolean
 }
@@ -120,7 +120,7 @@ export function PluginConnectorList({
           {disabledReason}
         </div>
       ) : null}
-      {items.length === 0 ? (
+      {items.length === 0 && (unavailableText ?? emptyText) ? (
         <div className="px-3 py-1.5 text-[11px] text-[hsl(var(--muted-foreground))]">
           {unavailableText ?? emptyText}
         </div>

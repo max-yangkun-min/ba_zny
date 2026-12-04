@@ -121,6 +121,20 @@ describe("userMessage 渲染器的边界", () => {
     expect(html).not.toContain("blade-chat-user-bubble")
   })
 
+  it("在自定义正文之外显示技能标签", () => {
+    const html = renderChatStatic(
+      <ChatCustomizationProvider
+        value={{ renderers: { userMessage: () => <div data-testid="custom-bubble">自定义气泡</div> } }}
+      >
+        <UserMessageBubble message={{
+          ...message,
+          refs: [{ provider: "skill", id: "org/report", label: "周报" }],
+        }} />
+      </ChatCustomizationProvider>,
+    )
+    expect(html).toMatch(/data-skill-id="org\/report"[^>]*>周报<.*data-testid="custom-bubble"/)
+  })
+
   it("不传渲染器时仍渲染默认气泡", () => {
     const html = renderChatStatic(<UserMessageBubble message={message} />)
     expect(html).toContain("blade-chat-user-bubble")
@@ -157,5 +171,30 @@ describe("ChatPanel 错误横幅", () => {
       fake.dispose()
       resetTestEnvironment()
     }
+  })
+})
+
+describe("sent skill messages", () => {
+  it("prefers the saved label over a renamed skill in the catalog", () => {
+    const html = renderChatStatic(<BladeProvider client={{} as BladeClient} host={{
+      resolveSkillName: () => "新名称",
+    }}><UserMessageBubble message={{
+      role: "user", content: "@原名称 处理表格",
+      refs: [{ provider: "skill", id: "org/report", label: "原名称" }],
+    } as UserChatMessage} /></BladeProvider>)
+    expect(html).toMatch(/data-skill-id="org\/report"[^>]*>原名称</)
+    expect(html).not.toContain("新名称")
+  })
+
+  it.each(["streaming", "complete"] as const)("shows the same skill labels in %s messages", (status) => {
+    const html = renderChatStatic(<BladeProvider client={{} as BladeClient} host={{
+      resolveSkillName: (id) => id === "report" ? "报告技能" : undefined,
+    }}><UserMessageBubble message={{
+      role: "user", status, content: "请使用 report skill 完成任务\n<skill>chart</skill>制作图表",
+    } as UserChatMessage} /></BladeProvider>)
+    expect(html).toContain("报告技能")
+    expect(html).toContain('data-skill-id="chart"')
+    expect(html).toContain("制作图表")
+    expect(html).not.toContain("请使用 report")
   })
 })

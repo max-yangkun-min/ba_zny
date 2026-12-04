@@ -1,4 +1,4 @@
-"""Fast ASGI coverage for pool priority and wrapper ownership, without an app factory."""
+"""Fast ASGI coverage for pool priority and bypass paths, without an app factory."""
 
 import pytest
 from starlette.middleware.cors import CORSMiddleware
@@ -34,8 +34,6 @@ def test_pool_priority_and_path_boundaries():
     for path in (
         "/api/auth",
         "/api/auth/me",
-        "/socket.io",
-        "/socket.io/",
         "/api/work",
     ):
         assert request_class({"method": "OPTIONS", "path": path}) == "control"
@@ -43,8 +41,10 @@ def test_pool_priority_and_path_boundaries():
         ("GET", "/api/auth/me", "auth"),
         ("POST", "/api/auth/extension/session-token", "auth"),
         ("GET", "/api/authentic", "ordinary"),
-        ("GET", "/socket.io", "transport"),
-        ("POST", "/socket.io/", "transport"),
+        ("GET", "/socket.io", None),
+        ("POST", "/socket.io/", None),
+        ("OPTIONS", "/socket.io/", None),
+        ("POST", "/api/internal/socket/connect", None),
         ("GET", "/socket.io-other", "ordinary"),
         ("GET", "/api/sessions/s/browser/stream", "ordinary"),
         ("POST", "/api/browser-extension/sessions/s/stop", "control"),
@@ -53,68 +53,18 @@ def test_pool_priority_and_path_boundaries():
 
 
 @pytest.mark.asyncio
-async def test_options_use_control_with_real_dispatch_shape_and_nested_wrappers():
-    for dispatches_socketio in (True, False):
-        pools = HTTPBudgets(
-            {
-                "ordinary": Limits(1, 1),
-                "control": Limits(1, 1),
-                "auth": Limits(0, None),
-                "transport": Limits(0, None),
-            }
-        )
-        calls = []
+async def test_socket_paths_bypass_admission_when_pools_have_no_capacity():
+    pools = HTTPBudgets({"ordinary": Limits(0, None), "control": Limits(0, None)})
 
-        async def leaf(scope, receive, send):
-            calls.append(
-                {group: count for group, count in pools.active.items() if count}
-            )
-            await JSONResponse({"ok": True})(scope, receive, send)
+    async def downstream(scope, receive, send):
+        assert not scope.get("state")
+        await JSONResponse({"ok": True})(scope, receive, send)
 
-        inner = HTTPAdmission(leaf, budgets=pools, rejection_app=overload_response())
-
-        async def dispatcher(scope, receive, send):
-            path = scope["path"]
-            # Socket.IO handles its paths itself, bypassing FastAPI's inner wrapper.
-            if dispatches_socketio and (
-                path == "/socket.io" or path.startswith("/socket.io/")
-            ):
-                await leaf(scope, receive, send)
-            else:
-                await inner(scope, receive, send)
-
-        outer = HTTPAdmission(
-            dispatcher,
-            budgets=pools,
-            rejection_app=overload_response(),
-            socketio_only=True,
-        )
-        try:
-            for path in (
-                "/api/auth/me",
-                "/socket.io/",
-                "/api/work",
-            ):
-                assert await invoke(outer, "OPTIONS", path) == 200
-                assert calls[-1] == {
-                    "control": 1
-                }
-                assert sum(pools.active.values()) == 0
-            for path in ("/api/auth/me", "/socket.io/"):
-                before = len(calls)
-                assert await invoke(outer, "GET", path) == 429
-                assert len(calls) == before
-            held = pools.begin("control", "other")
-            assert held is not None
-            try:
-                for path in ("/api/auth/me", "/socket.io/"):
-                    before = len(calls)
-                    assert await invoke(outer, "OPTIONS", path) == 429
-                    assert len(calls) == before
-            finally:
-                held.close()
-        finally:
-            pools.flush_rejections()
+    app = HTTPAdmission(downstream, budgets=pools, rejection_app=overload_response())
+    assert await invoke(app, "GET", "/socket.io") == 200
+    assert await invoke(app, "OPTIONS", "/socket.io/") == 200
+    assert await invoke(app, "POST", "/api/internal/socket/connect") == 200
+    assert not pools.active
 
 
 @pytest.mark.asyncio

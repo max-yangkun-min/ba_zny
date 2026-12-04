@@ -6,13 +6,16 @@ package sessions
 func AdmissionLogSeq(history History) uint64 {
 	var latest uint64
 	for _, entry := range history.Entries {
-		if IsDetachedAnnotation(entry.Kind) || entry.Kind == "run_rejected" {
-			continue
-		}
-		boundary := entry.ID != "" || entry.Kind == "run_start" || entry.Kind == "run_end" || entry.Kind == "session_header" || entry.Kind == "truncate"
-		if boundary && entry.LogSeq > latest {
+		if isAdmissionBoundary(entry.Kind, entry.ID) && entry.LogSeq > latest {
 			latest = entry.LogSeq
 		}
 	}
 	return latest
+}
+
+func isAdmissionBoundary(kind, id string) bool {
+	if IsDetachedAnnotation(kind) || kind == "run_rejected" {
+		return false
+	}
+	return id != "" || kind == "run_start" || kind == "run_end" || kind == "session_header" || kind == "truncate"
 }

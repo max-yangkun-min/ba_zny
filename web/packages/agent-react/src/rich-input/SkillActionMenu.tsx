@@ -7,31 +7,32 @@ import { getSlashSuggestions } from "./lib/skill-suggestions"
 import type { SkillSuggestionItem } from "./extensions/skill-mention"
 import { InputActionSubmenu } from "./InputActionSubmenu"
 
-export function SkillActionMenu({ open, onOpenChange, renderMode, onSelect, onManage, disabled }: {
+export function SkillActionMenu({ open, onOpenChange, renderMode, onSelect, onManage, disabled, sessionId = null }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   renderMode: ChatRenderMode
   onSelect: (skill: SkillSuggestionItem) => void
-  onManage: () => void
+  onManage?: () => void
+  sessionId?: string | null
   disabled?: boolean
 }) {
   return <InputActionSubmenu label="技能" icon={<Sparkles size={16} aria-hidden="true" />} open={open} onOpenChange={onOpenChange} disabled={disabled}>
-    <SkillPicker renderMode={renderMode} onSelect={onSelect} onManage={onManage} />
+    <SkillPicker sessionId={sessionId} renderMode={renderMode} onSelect={onSelect} onManage={onManage} />
   </InputActionSubmenu>
 }
 
-function SkillPicker({ renderMode, onSelect, onManage }: Pick<Parameters<typeof SkillActionMenu>[0], "renderMode" | "onSelect" | "onManage">) {
+function SkillPicker({ renderMode, onSelect, onManage, sessionId }: Pick<Parameters<typeof SkillActionMenu>[0], "renderMode" | "onSelect" | "onManage" | "sessionId">) {
   const client = useBladeClient()
   const [query, setQuery] = useState("")
   const [skills, setSkills] = useState<SkillSuggestionItem[] | null>(null)
   useEffect(() => {
     let active = true
     setSkills(null)
-    getSlashSuggestions(query, { client, sessionId: null, renderMode })
+    getSlashSuggestions(query, { client, sessionId: sessionId ?? null, renderMode })
       .then((items) => { if (active) setSkills(items) })
       .catch(() => { if (active) setSkills([]) })
     return () => { active = false }
-  }, [client, renderMode, query])
+  }, [client, renderMode, query, sessionId])
 
   return <>
     <label className="m-1 flex items-center gap-2 rounded-lg bg-[hsl(var(--muted))] px-3 py-2">
@@ -45,7 +46,9 @@ function SkillPicker({ renderMode, onSelect, onManage }: Pick<Parameters<typeof 
         </button>
       ) : null) : <p className="px-3 py-2 text-[hsl(var(--muted-foreground))]">没有匹配的技能</p>}
     </div>
-    <div className="my-1 border-t border-[hsl(var(--border))]" />
-    <button type="button" onClick={onManage} className="w-full rounded-lg px-3 py-2 text-left hover:bg-[hsl(var(--accent))]">管理技能 →</button>
+    {onManage ? <>
+      <div className="my-1 border-t border-[hsl(var(--border))]" />
+      <button type="button" onClick={onManage} className="w-full rounded-lg px-3 py-2 text-left hover:bg-[hsl(var(--accent))]">管理技能 →</button>
+    </> : null}
   </>
 }

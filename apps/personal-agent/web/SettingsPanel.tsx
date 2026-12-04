@@ -9,15 +9,17 @@ import { ModelSettings } from './ModelSettings';
 import { useEffect, useState } from 'react';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Copy, Globe2, Grid2X2, ListChecks, LoaderCircle, LogOut, Monitor, Plus, Radio, RefreshCw, Settings, Trash2 } from 'lucide-react';
+import { Check, Copy, Globe2, Grid2X2, KanbanSquare, ListChecks, LoaderCircle, LogOut, Monitor, Plus, Radio, RefreshCw, Settings, ShieldAlert, Trash2 } from 'lucide-react';
 import { api, request, time } from './api';
 import './settings.css';
 import { BrowserExtensionPane } from './BrowserExtensionPane';
+import { CardsPane } from './CardsPane';
+import { AdminSessionsPane } from './AdminSessionsPane';
 
 const sections = [
   ['assistant', '通用', Settings], ['connectors', '连接器', Grid2X2],
-  ['devices', '设备', Monitor], ['rules', '规则', ListChecks], ['push', '推送接口', Radio],
-  ['browser', '浏览器', Globe2],
+  ['devices', '设备', Monitor], ['rules', '规则', ListChecks], ['cards', '卡片', KanbanSquare], ['push', '推送接口', Radio],
+  ['browser', '浏览器', Globe2], ['adminSessions', '会话管理', ShieldAlert],
 ] as const;
 
 export function SettingsPanel({ accountName, onError, onLogout, onReset, resetBusy, logoutBusy, logoutError, isAdmin }: {
@@ -34,14 +36,14 @@ export function SettingsPanel({ accountName, onError, onLogout, onReset, resetBu
   const [error, setError] = useState('');
   const reportError = (message: string) => { setError(message); onError(message); };
   const { enabled: developerMode } = useDeveloperMode();
-  const [requestedSection, setSection] = useState<'assistant' | 'rules' | 'push' | 'connectors' | 'devices' | 'browser'>('assistant');
-  const section = !developerMode && requestedSection === 'push' ? 'assistant' : requestedSection;
+  const [requestedSection, setSection] = useState<'assistant' | 'rules' | 'push' | 'connectors' | 'devices' | 'browser' | 'cards' | 'adminSessions'>('assistant');
+  const section = (!developerMode && requestedSection === 'push') || (!isAdmin && requestedSection === 'adminSessions') ? 'assistant' : requestedSection;
 
   const [connectorTarget, setConnectorTarget] = useState<string | null>(null);
-  useEffect(() => { if (!developerMode && requestedSection === 'push') setSection('assistant'); }, [developerMode, requestedSection]);
+  useEffect(() => { if ((!developerMode && requestedSection === 'push') || (!isAdmin && requestedSection === 'adminSessions')) setSection('assistant'); }, [developerMode, isAdmin, requestedSection]);
   return <div className="settings-shell">
     <nav className="settings-rail" aria-label="设置分组">
-      {sections.filter(([key]) => key !== 'push' || developerMode).map(([key, label, Icon]) =>
+      {sections.filter(([key]) => (key !== 'push' || developerMode) && (key !== 'adminSessions' || isAdmin === true)).map(([key, label, Icon]) =>
         <button key={key} aria-current={section === key ? 'page' : undefined} className={section === key ? 'active' : ''} onClick={() => { setConnectorTarget(null); setSection(key); }}><Icon size={20} aria-hidden="true" />{label}</button>)}
       <button className="settings-logout" disabled={logoutBusy} onClick={onLogout}><LogOut size={20} aria-hidden="true" />{logoutBusy ? '正在退出…' : '退出登录'}</button>
     </nav>
@@ -54,6 +56,8 @@ export function SettingsPanel({ accountName, onError, onLogout, onReset, resetBu
         : section === 'devices' ? <Devices />
         : section === 'connectors' ? <Connectors initialConnectorName={connectorTarget} onOpenPush={() => setSection('push')} onOpenRules={() => setSection('rules')} />
         : section === 'browser' ? <BrowserExtensionPane />
+        : section === 'cards' ? <CardsPane onError={reportError} />
+        : section === 'adminSessions' ? <AdminSessionsPane onError={reportError} />
         : section === 'rules'
           ? <RulesPane onError={reportError} />
           : <PushPane onError={reportError} onManageConnector={name => { setConnectorTarget(name); setSection('connectors'); }} />}

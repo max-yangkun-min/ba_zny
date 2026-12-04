@@ -115,10 +115,6 @@ func TestPublicModelSelectionDoesNotBlockStopOnSameSocket(t *testing.T) {
 		}
 	}
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/internal/socket/connect" {
-			json.NewEncoder(w).Encode(map[string]any{"generation": "fixture", "session": map[string]any{"user_id": "u"}})
-			return
-		}
 		json.NewEncoder(w).Encode(map[string]any{})
 	}))
 	defer worker.Close()

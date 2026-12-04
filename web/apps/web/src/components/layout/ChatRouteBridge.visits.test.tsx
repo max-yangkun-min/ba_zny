@@ -26,8 +26,6 @@ vi.mock("@/agent", () => ({
       return () => mocks.sessionUpdatedHandlers.delete(handler)
     },
   }),
-  sendSessionMessage: vi.fn(),
-  useConnectionStore: () => "disconnected",
   useSessionStore: Object.assign(
     (selector: (state: typeof mocks.sessionStore) => unknown) => selector(mocks.sessionStore),
     { getState: () => mocks.sessionStore },
@@ -37,10 +35,6 @@ vi.mock("@/agent", () => ({
 }))
 vi.mock("wouter", () => ({ useLocation: () => [mocks.location, mocks.navigate], useSearch: () => "" }))
 vi.mock("@/hooks/use-is-mobile", () => ({ useIsMobile: () => false }))
-vi.mock("@/agent/lib/connection-prompts", () => ({
-  getConnectionPrompt: vi.fn(),
-  parseConnectionProvider: () => null,
-}))
 vi.mock("../session/session-list-utils", () => ({
   isGeneralChatSolutionId: (solutionId: string | null | undefined) =>
     (solutionId ?? "").trim() === "general_chat",

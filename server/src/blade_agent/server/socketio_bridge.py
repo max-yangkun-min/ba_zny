@@ -4,17 +4,22 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from contextlib import AbstractAsyncContextManager, nullcontext
 import inspect
 import json
 import logging
 import uuid
+from weakref import WeakValueDictionary
 from typing import Any
+
+from blade_agent.host.sessions.anonymous import anonymous_session_id
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from starlette.requests import ClientDisconnect
 
 from .internal_http import internal_async_client
 from .service_auth import require_service_auth, _load_or_create_key
+from .session_access import SessionAccessHost
 
 PREFIX = "blade:socket:"
 STREAM = PREFIX + "out"
@@ -46,6 +51,22 @@ redis.call('SET', KEYS[2], id)
 redis.call('EXPIRE', KEYS[1], ARGV[3])
 redis.call('EXPIRE', KEYS[3], ARGV[3])
 return id
+"""
+
+
+# Check the lease and register this worker in one Redis operation, so a worker
+# cannot recreate its registration after the gateway has released the sid.
+_BIND_WORKER = """
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 0 end
+local identity = cjson.decode(raw)
+if identity.instance ~= ARGV[1] or identity.user_id ~= ARGV[2] then return 0 end
+if redis.call('SCARD', KEYS[2]) > 0 and redis.call('SISMEMBER', KEYS[2], ARGV[3]) == 0 then
+    return 0
+end
+redis.call('SADD', KEYS[2], ARGV[3])
+redis.call('EXPIRE', KEYS[2], ARGV[4])
+return 1
 """
 
 
@@ -91,6 +112,10 @@ class BusinessSocket:
         self.sessions: dict[str, dict[str, Any]] = {}
         self.callbacks: dict[str, tuple[str, Any]] = {}
         self.jobs: dict[str, tuple[str, asyncio.Task[Any]]] = {}
+        self.calls: dict[asyncio.Task[Any], str] = {}
+        self.closing: set[str] = set()
+        self.binding_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self.subscription_publications: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self.generation = uuid.uuid4().hex
         self.client = internal_async_client(timeout=30)
         self.key: str = ""
@@ -138,10 +163,6 @@ class BusinessSocket:
             raise KeyError(sid)
         return {"user_id": json.loads(record)["user_id"]}
 
-    async def save_session(self, sid: str, session: dict[str, Any], namespace=None):
-        self._namespace(namespace)
-        self.sessions[sid] = session
-
     async def append(self, record: dict[str, Any]):
         return await self.redis.eval(
             _APPEND, 3, STREAM, TAIL, STREAM + ":retention",
@@ -156,27 +177,35 @@ class BusinessSocket:
 
     async def control(self, op: str, sid: str | None = None, **fields) -> Any:
         request_id = uuid.uuid4().hex
-        target = fields.pop("instance", None)
-        if sid:
-            record = await self.redis.get(PREFIX + "sid:" + sid)
-            if not record:
-                if op in ("leave", "connected", "disconnect"):
-                    return False
-                raise KeyError(sid)
-            target = json.loads(record)["instance"]
-        if not target:
-            raise ValueError("missing gateway instance")
         key = PREFIX + "reply:" + request_id
+        target = fields.pop("instance", None)
+        publication: AbstractAsyncContextManager = nullcontext()
+        if sid and op in ("runner_subscribe", "runner_subscribe_batch", "runner_unsubscribe"):
+            # Keep relay order across concurrent requests for this connection.
+            # Release the lock before waiting for installation or the reply.
+            publication = self.subscription_publications.setdefault(sid, asyncio.Lock())
+        published = False
         try:
-            await self.append(
-                {
-                    "op": op,
-                    "sid": sid,
-                    "instance": target,
-                    "request_id": request_id,
-                    **fields,
-                }
-            )
+            async with publication:
+                if sid:
+                    record = await self.redis.get(PREFIX + "sid:" + sid)
+                    if not record:
+                        if op in ("leave", "connected", "disconnect"):
+                            return False
+                        raise KeyError(sid)
+                    target = json.loads(record)["instance"]
+                if not target:
+                    raise ValueError("missing gateway instance")
+                published = True
+                await self.append(
+                    {
+                        "op": op,
+                        "sid": sid,
+                        "instance": target,
+                        "request_id": request_id,
+                        **fields,
+                    }
+                )
             result = await self.redis.blpop(key, timeout=5)
             if result is None:
                 raise TimeoutError("socket control temporarily unavailable")
@@ -185,7 +214,14 @@ class BusinessSocket:
                 raise RuntimeError("socket control temporarily unavailable")
             return reply.get("data")
         finally:
-            await self.redis.delete(key)
+            if published:
+                await self.redis.delete(key)
+
+    async def subscribe_status_batch(self, sid: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        results = await self.control("runner_subscribe_batch", sid, subscriptions=items)
+        if not isinstance(results, list) or len(results) != len(items):
+            raise ValueError("invalid batch subscription reply")
+        return [result if isinstance(result, dict) else {} for result in results]
 
     async def enter_room(self, sid, room, namespace=None):
         self._namespace(namespace)
@@ -285,20 +321,51 @@ class BusinessSocket:
         response.raise_for_status()
         return response.json()
 
+    async def ensure_session(self, body: dict[str, Any]) -> None:
+        sid = body["sid"]
+        identity = body.get("identity")
+        if identity is None:
+            if (
+                body.get("generation") != self.generation
+                or sid not in self.sessions
+                or sid in self.closing
+            ):
+                raise HTTPException(409, "Connection is recovering")
+            return
+
+        async with self.binding_locks.setdefault(sid, asyncio.Lock()):
+            instance, user_id = identity["instance"], identity["user_id"]
+            existing = self.sessions.get(sid)
+            if existing is not None and (
+                existing["instance"] != instance or existing["user_id"] != user_id
+            ):
+                raise HTTPException(409, "Connection identity changed")
+
+            access_host = identity.get("access_host")
+            session = existing if existing is not None else {
+                "instance": instance,
+                "user_id": user_id,
+                "username": identity["username"],
+                "access_host": SessionAccessHost(**access_host) if access_host else None,
+                "auth_token": None if anonymous_session_id(user_id) else identity.get("auth_token"),
+            }
+            bound = await self.redis.eval(
+                _BIND_WORKER, 2, PREFIX + "sid:" + sid, PREFIX + "workers:" + sid,
+                instance, user_id, self.worker, LEASE_SECONDS,
+            )
+            if not bound:
+                raise HTTPException(409, "Connection is recovering")
+            self.sessions[sid] = session
+
     async def invoke(self, body: dict[str, Any]):
         sid, event = body["sid"], body["event"]
-        if event not in self.handlers["/"]:
+        fn = self.handlers["/"].get(event)
+        if fn is None:
             raise HTTPException(400, "Unknown socket event")
-        if event == "disconnect":
-            await self.cleanup(sid)
-            return []
-        if event != "connect" and sid not in self.sessions:
+        if sid not in self.sessions or sid in self.closing:
             raise HTTPException(409, "Connection is recovering")
         args = decode(body.get("args", encode([])))
-        fn = self.handlers["/"][event]
         value = await fn(sid, *args)
-        if event == "connect" and value is False:
-            raise HTTPException(401, "未登录")
         return (
             list(value)
             if isinstance(value, tuple)
@@ -306,18 +373,24 @@ class BusinessSocket:
         )
 
     async def cleanup(self, sid: str):
-        if sid not in self.sessions:
-            return
-        try:
-            await self.handlers["/"]["disconnect"](sid)
-        finally:
-            self.sessions.pop(sid, None)
-            for key, (owner, _) in list(self.callbacks.items()):
+        async with self.binding_locks.setdefault(sid, asyncio.Lock()):
+            if sid not in self.sessions:
+                return
+            self.closing.add(sid)
+            for task, owner in list(self.calls.items()):
                 if owner == sid:
-                    self.callbacks.pop(key, None)
-            for _, (owner, task) in list(self.jobs.items()):
+                    task.cancel()
+            for owner, task in list(self.jobs.values()):
                 if owner == sid and not task.done():
                     task.cancel()
+            try:
+                await self.handlers["/"]["disconnect"](sid)
+            finally:
+                self.sessions.pop(sid, None)
+                self.closing.discard(sid)
+                for key, (owner, _) in list(self.callbacks.items()):
+                    if owner == sid:
+                        self.callbacks.pop(key, None)
 
     async def _reap(self):
         while True:
@@ -349,29 +422,15 @@ class BusinessSocket:
             dependencies=[Depends(require_service_auth)],
         )
 
-        @router.post("/connect")
-        async def connect(request: Request):
-            body = await request.json()
-            if self.stopping:
-                raise HTTPException(503, "正在恢复")
-            sid = body["sid"]
-            if sid not in self.sessions:
-                await self.invoke(body)
-            await self.redis.sadd(PREFIX + "workers:" + sid, self.worker)
-            await self.redis.expire(PREFIX + "workers:" + sid, LEASE_SECONDS)
-            session = dict(self.sessions[sid])
-            if session.get("access_host") is not None:
-                from dataclasses import asdict
-
-                session["access_host"] = asdict(session["access_host"])
-            return {"generation": self.generation, "session": session}
-
         @router.post("/begin")
         async def begin(request: Request):
             body = await request.json()
             request_id = body["request_id"]
+            if self.stopping and request_id not in self.jobs:
+                raise HTTPException(503, "暂时不可用")
+            await self.ensure_session(body)
             if request_id in self.jobs:
-                return {"accepted": True}
+                return {"generation": self.generation}
             if self.stopping or len(self.jobs) >= 512:
                 raise HTTPException(503, "暂时不可用")
 
@@ -392,7 +451,7 @@ class BusinessSocket:
                     entry[1].cancel()
 
             asyncio.get_running_loop().call_later(35, expire)
-            return {"accepted": True}
+            return {"generation": self.generation}
 
         @router.post("/result")
         async def result(request: Request):
@@ -410,7 +469,21 @@ class BusinessSocket:
 
         @router.post("/call")
         async def call(request: Request):
-            return encode(await self.invoke(await request.json()))
+            body = await request.json()
+            sid = body["sid"]
+            if body["event"] == "disconnect":
+                await self.cleanup(sid)
+                return {"generation": self.generation}
+            if self.stopping:
+                raise HTTPException(503, "暂时不可用")
+            await self.ensure_session(body)
+            task = asyncio.current_task()
+            assert task is not None
+            self.calls[task] = sid
+            try:
+                return {"generation": self.generation, "result": encode(await self.invoke(body))}
+            finally:
+                self.calls.pop(task, None)
 
         @router.post("/heartbeat")
         async def heartbeat(request: Request):
@@ -420,7 +493,7 @@ class BusinessSocket:
                 raise HTTPException(499, "Heartbeat caller disconnected") from None
             return {
                 "generation": self.generation,
-                "missing": [sid for sid in sids if sid not in self.sessions],
+                "missing": [sid for sid in sids if sid not in self.sessions or sid in self.closing],
             }
 
         @router.post("/ack")

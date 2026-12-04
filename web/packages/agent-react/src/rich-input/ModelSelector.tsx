@@ -1,6 +1,6 @@
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
 import { Check, ChevronDown, Loader2, RotateCw, Sparkles } from "lucide-react"
-import { useEffect, useMemo, useState } from "react"
+import { type ReactNode, useEffect, useMemo, useState } from "react"
 import type { InputModelOption as ModelOption } from "../chat/runtime/input-services"
 import { useModelCatalog } from "./services"
 
@@ -9,6 +9,7 @@ export type ModelSelectorProps = {
   onValueChange: (model: string) => void
   disabled?: boolean
   compact?: boolean
+  reasoningControl?: ReactNode
   placement?: "top" | "bottom"
   variant?: "default" | "banner"
   onOpenChange?: (open: boolean) => void
@@ -256,6 +257,7 @@ function StandardModelSelector({
   compact = false,
   placement = "bottom",
   onOpenChange,
+  reasoningControl,
 }: ModelSelectorProps) {
   const { models, defaultModel, isLoading, refresh } = useModelCatalog()
   const [isOpen, setIsOpen] = useState(false)
@@ -359,6 +361,7 @@ function StandardModelSelector({
             mobileAnchor ? "w-(--radix-popover-trigger-width)" : "w-[380px]"
           }`}
         >
+          {reasoningControl ? <div className="border-b border-border text-xs">{reasoningControl}</div> : null}
           <ModelCatalogPopoverBody
             value={value}
             onSelectModel={(modelId) => {

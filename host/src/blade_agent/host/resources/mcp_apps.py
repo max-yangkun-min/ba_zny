@@ -127,6 +127,8 @@ class MCPAppToolCalls:
                 "toolInput", "toolResult", "plugin",
             )
         }
+        if isinstance(card.get("toolInfo"), dict):
+            restored["toolInfo"] = card["toolInfo"]
         request_id = card.get("lastRequestId")
         if isinstance(request_id, str):
             try:

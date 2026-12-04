@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 55 个公开声明。
+共 62 个公开声明。
 
 ## `AskUserQuestionData` (interface)
 
@@ -18,7 +18,7 @@ source_loop: { loop_name: string; description: string; } | null | undefined
 answerData: AskUserAnswerData | undefined
 answered: boolean
 data: AskUserQuestionData
-onAnswer: ((answer: string, toolCallId: string, answerData: AskUserAnswerData) => void) | undefined
+onAnswer: AskUserAnswerHandler | undefined
 sessionStatus: string
 toolCallId: string
 ```
@@ -40,6 +40,7 @@ openPreview: ((target: { sessionId: string; url?: string; port?: number; }) => v
 openProject: ((projectId: string) => void) | undefined
 openSession: ((sessionId: string) => void) | undefined
 openWorkspaceFile: ((target: { sessionId: string; path: string; line?: number; name?: string; }) => void | Promise<void>) | undefined
+resolveSkillName: ((skillId: string) => string | undefined) | undefined
 uploadAttachments: ((files: File[], context: { sessionId?: string; }) => Promise<HostAttachment[]>) | undefined
 ```
 
@@ -55,6 +56,26 @@ BladeProvider: ({ client, host, children }: BladeProviderProps) => JSX.Element
 children: ReactNode
 client: BladeClient
 host: BladeHost | undefined
+```
+
+## `CaseDemoEvent` (interface)
+
+```ts
+content: string
+role: "user" | "assistant"
+step: string | undefined
+```
+
+## `CaseDemoPlayer` (function)
+
+```ts
+CaseDemoPlayer: ({ events }: CaseDemoPlayerProps) => JSX.Element
+```
+
+## `CaseDemoPlayerProps` (interface)
+
+```ts
+events: readonly CaseDemoEvent[]
 ```
 
 ## `ChatCompletionTool` (interface)
@@ -144,32 +165,22 @@ header: ReactNode
 ```ts
 icon: ReactNode
 id: string
-index: number | undefined
 onSelect: () => void
-region: "direct" | "more"
 title: string
 ```
 
-## `ComposerControl` (type)
+## `ComposerMenuItem` (type)
 
 ```ts
-export type ComposerControl = "upload" | "reference" | "voice" | "model" | "mode" | "workspace"
+export type ComposerMenuItem = typeof composerMenuItems[number]
 ```
 
-## `ComposerControlPresentation` (interface)
+## `ComposerMenuPlacement` (interface)
 
 ```ts
-icon: ReactNode
-label: string | undefined
-```
-
-## `ComposerPlacement` (interface)
-
-```ts
-direct: ComposerControl[]
-extra: ComposerAction[] | undefined
-more: ComposerControl[]
-presentation: Partial<Record<ComposerControl, ComposerControlPresentation>> | undefined
+actions: readonly ComposerAction[] | undefined
+items: readonly ("files" | "mode" | "skills" | "connectors" | "devices")[] | undefined
+toolbar: { model: boolean; voice: boolean; } | undefined
 ```
 
 ## `ConfigConnection` (function)
@@ -349,6 +360,41 @@ export type MarkdownContentProps = MarkdownRendererProps & {
 }
 ```
 
+## `McpAppCard` (const)
+
+```ts
+McpAppCard: LazyExoticComponent<ComponentType<McpAppCardProps>>
+```
+
+## `McpAppCardProps` (interface)
+
+```ts
+client: BladeClient | undefined
+onMessage: ((message: McpAppMessage) => void) | undefined
+sessionId: string | undefined
+sourceId: string
+transport: McpAppTransport | undefined
+```
+
+## `McpAppMessage` (interface)
+
+```ts
+content: string
+label: string
+sessionId: string
+sourceId: string
+```
+
+## `McpAppTransport` (interface)
+
+```ts
+callTool: (body: McpAppCallRequest, options?: { signal?: AbortSignal; }) => Promise<McpAppCallResponse>
+getArchive: (options?: { signal?: AbortSignal; }) => Promise<McpAppArchive>
+getContext: ((options?: { signal?: AbortSignal; }) => Promise<McpAppContextState | null>) | undefined
+subscribeChanged: ((listener: () => void) => () => void) | undefined
+updateContext: ((body: McpAppContextUpdate, options?: { signal?: AbortSignal; }) => Promise<{ revision: string; }>) | undefined
+```
+
 ## `PlanAgentActions` (interface)
 
 ```ts
@@ -524,6 +570,12 @@ unsupportedReason: string | null
 
 ```ts
 message: ChatMessage
+```
+
+## `UserMessageText` (function)
+
+```ts
+UserMessageText: ({ text, skillRefs, resolveSkillName, renderText, }: { text: string; skillRefs?: readonly SkillRef[]; resolveSkillName?: (skillId: string) => string | undefined; renderText: (body: string) => ReactNode; }) => JSX.Element
 ```
 
 ## `useTopicAssetSubmissionAccess` (function)

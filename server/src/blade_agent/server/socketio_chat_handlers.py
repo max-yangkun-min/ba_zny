@@ -26,6 +26,9 @@ from blade_agent.server.bridge import (
     shared_viewer_room,
 )
 from blade_agent.server.deps import (
+    get_engine,
+    get_runner_adapter,
+    resolve_interactive_registry_pat,
     get_runtime_env_store,
     get_runner_redis,
     get_session_message_queue,
@@ -135,6 +138,120 @@ async def _handoff_to_queue(session_id: str, run_id: str, status: str | None) ->
     await get_session_message_queue().on_run_finished(
         session_id, run_id=run_id, status=status
     )
+
+
+LITE_RUNTIME_KIND = "lite"
+
+
+def _lite_session_runtime_kind(engine: Any, session_id: str) -> bool:
+    """Report whether a session runs in the lite runtime.
+
+    Read from the session record rather than from the client: a client that could
+    claim a runtime would choose which queue its message lands on, and a message
+    queued for the wrong runner is only discovered once a runner has claimed it.
+    """
+    session = engine.get_session(session_id)
+    return getattr(session, "runtime_kind", None) == LITE_RUNTIME_KIND
+
+
+async def _send_lite_message(
+    sio: BusinessSocket, sid: str | None, session_id: str,
+    message: Any, model: str | None, client_request_id: str | None,
+) -> dict[str, Any]:
+    """Queue one message for the lite runner and acknowledge the client.
+
+    The acknowledgement is the shape the socket client already understands, so
+    the chat surface needs no second send path. What differs is the destination:
+    the run goes to the lite queue, and the runner that consumes it prepares the
+    prompt from the session record instead of a sandbox.
+    """
+    import uuid
+
+    from blade_agent.host.runner_port import RunnerRequest
+
+    engine = get_engine()
+    session = await asyncio.to_thread(engine.get_session, session_id)
+    text = message if isinstance(message, str) else _message_text(message)
+    run_id = "ex_" + uuid.uuid4().hex[:12]
+
+    # The message is recorded before the run is queued, because the runner
+    # resolves what to send from history rather than from the queue payload. A
+    # queued run with no matching entry fails as invalid_request: the client was
+    # acknowledged and nothing can be sent.
+    try:
+        await asyncio.to_thread(
+            _record_lite_user_message, engine, session_id, text, client_request_id, run_id,
+        )
+    except Exception as error:  # noqa: BLE001 - reported to the client
+        log.warning("lite message could not be recorded for %s: %s", session_id, error)
+        return {"status": "error", "message": "消息未能保存，请重试。", "code": 409}
+
+    payload: dict[str, Any] = {"message": text, "start_reason": "user"}
+    if model:
+        payload["model_override"] = model
+    if client_request_id:
+        payload["client_request_id"] = client_request_id
+    adapter = get_runner_adapter()
+    try:
+        ticket = await adapter.submit(
+            RunnerRequest(
+                session_id=session_id,
+                user_id=session.user_id or "",
+                input=payload,
+                runtime_env={},
+                run_id=run_id,
+            )
+        )
+    except Exception as error:  # noqa: BLE001 - reported to the client as-is
+        log.warning("lite message delivery failed for %s: %s", session_id, error)
+        return {"status": "error", "message": "暂时无法开始这次对话，请稍后重试。", "code": 503}
+    # The acknowledgement is the handler's return value, the same shape the
+    # sandbox path uses. Reusing it keeps the client from needing a second send
+    # path for the lite runtime.
+    return {"status": "accepted", "chat_run_id": ticket.run_id}
+
+
+def _record_lite_user_message(
+    engine: Any, session_id: str, text: str, client_request_id: str | None, run_id: str,
+) -> None:
+    """Append the user's message to the session history.
+
+    The entry mirrors what the sandbox path writes: the runner, the context
+    projection and every reader derive the conversation from these records, and
+    a differently shaped entry lists as a message that cannot be sent.
+    """
+    store = engine.session_manager.history_store(session_id)
+    entry: dict[str, Any] = {
+        "kind": "message",
+        "id": "msg:" + uuid_hex(16),
+        "loop_name": "root",
+        "message": {
+            "role": "user",
+            "content": text,
+            "_display_content": text,
+            "refs": [],
+            "context_attachments": [],
+            "topic_asset_refs": [],
+        },
+        "input_run_id": run_id,
+    }
+    if client_request_id:
+        entry["client_request_id"] = client_request_id
+    store.append(entry)
+
+
+def uuid_hex(size: int) -> str:
+    import uuid
+
+    return uuid.uuid4().hex[: size * 2]
+
+
+def _message_text(message: Any) -> str:
+    """Flatten a message payload to the text the runner will read back."""
+    if isinstance(message, list):
+        parts = [item.get("text", "") for item in message if isinstance(item, dict)]
+        return "".join(parts)
+    return str(message or "")
 
 
 async def _reply(
@@ -324,6 +441,22 @@ def register_chat_send_handler(sio: BusinessSocket):
             return
         if not server_initiated:
             await _refresh_session_access_host(sio, sid, session_id)
+
+        # A lite session runs no sandbox. Its send path is the lite queue, not
+        # engine._chat: chat preparation resolves a container, stages sandbox
+        # assets and syncs a plugin registry, none of which a lite session has,
+        # and the run it queued would be handed to a runner that cannot serve it.
+        # The client is the same chat surface, so it keeps sending here.
+        engine = socketio_handlers.get_engine()
+        lite_session = await asyncio.to_thread(
+            _lite_session_runtime_kind, engine, session_id
+        )
+        if lite_session:
+            delivered = await _send_lite_message(
+                sio, sid, session_id, message, model, client_request_id,
+            )
+            _untrack_pending_chat_send(session_id, request_task)
+            return delivered
 
         cleaned_runtime_env: dict[str, str] = {}
         if runtime_env is not None:
@@ -645,15 +778,17 @@ def register_chat_send_handler(sio: BusinessSocket):
                     ) * 1000.0
 
 
-                socket_session = await sio.get_session(sid) if sid is not None else {}
+                socket_session = (await sio.get_session(sid) or {}) if sid is not None else {}
 
                 chat_kwargs = {
                     "askuser_answer": askuser_answer if has_resume_payload else None,
                     "event_handler": None,
                     "model_override": model_override,
-                    "registry_token": socket_session.get("registry_token")
-                    if socket_session
-                    else None,
+                    "registry_token": await resolve_interactive_registry_pat(
+                        socket_session.get("user_id"),
+                        socket_session.get("auth_token"),
+                        socket_session.get("registry_token"),
+                    ),
                     "headless": headless,
                     "output_schema": output_schema if isinstance(output_schema, dict) else None,
                 }

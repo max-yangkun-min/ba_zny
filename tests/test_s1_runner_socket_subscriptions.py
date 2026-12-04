@@ -26,6 +26,17 @@ async def test_runner_subscribe_authorization_cursor_and_state(monkeypatch, batc
     monkeypatch.setattr(handlers, "get_runner_adapter", lambda: adapter)
     authorize = AsyncMock(return_value=None)
     monkeypatch.setattr(handlers, "_resolve_session_access_level", authorize)
+    monkeypatch.setattr(
+        handlers, "_resolve_batch_access",
+        lambda ids, user: {sid: authorize.return_value for sid in ids},
+    )
+
+    async def control_reply(op, sid, **fields):
+        if op == "runner_subscribe_batch":
+            return [{"ok": True, "is_running": True} for _ in fields["subscriptions"]]
+        return True
+
+    control.side_effect = control_reply
     monkeypatch.setattr(handlers, "_refresh_session_access_host", AsyncMock())
     monkeypatch.setattr(
         handlers,
@@ -37,7 +48,7 @@ async def test_runner_subscribe_authorization_cursor_and_state(monkeypatch, batc
     sio.emit = AsyncMock()
     sio.enter_room = AsyncMock()
     sio.leave_room = AsyncMock()
-    sio.get_session = AsyncMock(return_value={})
+    sio.get_session = AsyncMock(return_value={"user_id": "owner"})
     handlers.register_handlers(sio)
     item = {"session_id": "session01", "after_log_seq": 41}
     if event_format:
@@ -78,13 +89,11 @@ async def test_runner_subscribe_authorization_cursor_and_state(monkeypatch, batc
                 ]
             },
         )
-        assert [
-            call.kwargs["mode"] for call in control.await_args_list[-2:]
-        ] == ["status", "full"]
-        assert [
-            call.kwargs["after_log_seq"]
-            for call in control.await_args_list[-2:]
-        ] == [41, 42]
+        status_call, full_call = control.await_args_list[-2:]
+        assert status_call.args[0] == "runner_subscribe_batch"
+        assert status_call.kwargs["subscriptions"][0]["after_log_seq"] == 41
+        assert full_call.kwargs["mode"] == "full"
+        assert full_call.kwargs["after_log_seq"] == 42
         assert control.await_args_list[-1].kwargs["stream_tokens"] is False
     await sio.handlers["/"]["session:unsubscribe"](
         "socket1", {"session_id": "session01"}

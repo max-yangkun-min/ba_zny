@@ -20,6 +20,76 @@ function setup(execute:()=>Promise<SandboxScriptResult>) {
  engine.blade.client=()=>({sandbox:{execute},fetch:async (_method:string,path:string)=>{fileReads.push(path);return new Response('报表内容');}} as unknown as BladeClient);
  return {store,engine,fileReads,close:()=>{engine.close();store.close();rmSync(directory,{recursive:true,force:true});}};
 }
+
+test('前 50 条检查仍在途时，恢复后 5 条检查且不重复派发', async () => {
+ let release!: () => void;
+ const pending = new Promise<void>(resolve => { release = resolve; });
+ let executions = 0;
+ const s = setup(async () => {
+  executions++;
+  await pending;
+  return { output: 'SKIPP_THIS_RUN', stdout: 'SKIPP_THIS_RUN', stdout_truncated: false, exit_code: 0, timed_out: false, error: null };
+ });
+ const { schedules } = s.engine;
+ try {
+  const scheduleIds = Array.from({ length: 50 }, () => schedules.create('alice', input, now).id);
+  await schedules.tick(due);
+  assert.equal(executions, 50);
+  const schedule = schedules.get('alice', scheduleIds[0]);
+  const orphanIds = Array.from({ length: 5 }, (_, index) => {
+   const runId = `orphan-${index}`;
+   s.store.run('INSERT INTO schedule_runs(id,owner,schedule_id,scheduled_at,script,snapshot) VALUES(?,?,?,?,?,?)',
+    runId, 'alice', schedule.id, new Date(+due + index + 1).toISOString(), schedule.script, JSON.stringify(schedule));
+   return runId;
+  });
+
+  let reentered = false;
+  s.store.changes.once('alice', () => {
+   reentered = true;
+   schedules.recoverChecks();
+  });
+  schedules.recoverChecks();
+  assert.equal(reentered, true);
+  const dispatched = () => s.store.all<{id: string; command_id: string}>(
+   "SELECT id,command_id FROM schedule_runs WHERE status='dispatched' ORDER BY rowid");
+  const recovered = dispatched();
+  assert.deepEqual(recovered.map(run => run.id), orphanIds);
+  assert.ok(recovered.every(run => run.command_id));
+  assert.equal(s.store.all("SELECT id FROM schedule_runs WHERE status='checking'").length, 50);
+
+  schedules.recoverChecks();
+  assert.deepEqual(dispatched(), recovered);
+  assert.equal(s.store.all('SELECT id FROM commands').length, 5);
+  assert.equal(executions, 50);
+ } finally {
+  release();
+  await schedules.wait();
+  s.close();
+ }
+});
+
+test('空在途集合时按计划时间和插入顺序恢复检查', async () => {
+ const s = setup(async () => { throw new Error('原脚本不得重跑'); });
+ const { schedules } = s.engine;
+ try {
+  for (const [runId, scheduledAt] of [
+   ['later', new Date(+due + 1).toISOString()],
+   ['same-z', due.toISOString()],
+   ['same-a', due.toISOString()],
+  ]) {
+   const schedule = schedules.create('alice', input, now);
+   s.store.run('INSERT INTO schedule_runs(id,owner,schedule_id,scheduled_at,script,snapshot) VALUES(?,?,?,?,?,?)',
+    runId, 'alice', schedule.id, scheduledAt, schedule.script, JSON.stringify(schedule));
+  }
+
+  schedules.recoverChecks();
+  await schedules.wait();
+  const recovered = s.store.all<{id: string}>(`SELECT r.id FROM commands c
+   JOIN schedule_runs r ON r.command_id=c.id WHERE r.status='dispatched' ORDER BY c.rowid`);
+  assert.deepEqual(recovered.map(run => run.id), ['same-z', 'same-a', 'later']);
+ } finally { s.close(); }
+});
+
 for(const [label,result,wake] of [
  ['skip-marker',{output:'SKIPP_THIS_RUN',stdout:'SKIPP_THIS_RUN',exit_code:0,timed_out:false,error:null},false],
  ['skip-crlf',{output:'日志',stdout:'检查中\n  SKIPP_THIS_RUN \r\n',exit_code:0,timed_out:false,error:null},false],

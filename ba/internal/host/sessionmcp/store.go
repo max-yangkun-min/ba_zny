@@ -183,7 +183,7 @@ func (s *Store) Admit(ctx context.Context, id Identity, source string, purpose P
 	if err != nil {
 		return Admission{}, err
 	}
-	if purpose != AgentPurpose && purpose != WebPurpose && purpose != ResourcePurpose && purpose != EntityPurpose && purpose != ConnectionPurpose && purpose != CatalogPurpose {
+	if purpose != AgentPurpose && purpose != WebPurpose && purpose != AppWebPurpose && purpose != ResourcePurpose && purpose != AppResourcePurpose && purpose != EntityPurpose && purpose != ConnectionPurpose && purpose != CatalogPurpose {
 		return Admission{}, domainError("插件未声明此用途")
 	}
 	if purpose == EntityPurpose && !strings.HasPrefix(source, "plugin:") {
@@ -240,8 +240,12 @@ func (s *Store) Admit(ctx context.Context, id Identity, source string, purpose P
 	// Account connector login precedes chat activation. Its lifecycle may run
 	// in an owned browser session without a chat selection; pluginSources still
 	// resolves the package from this user's catalog and validates the runtime.
+	// Standard MCP App archive/callback uses dedicated AppResourcePurpose /
+	// AppWebPurpose so exact-source connected connectors work without opening
+	// generic ResourcePurpose/WebPurpose/file-opener endpoints.
 	automaticConnector := IsLocalConnector(plugin) && (purpose == AgentPurpose || purpose == CatalogPurpose)
-	if !enabled && !automaticConnector && !(purpose == ConnectionPurpose && IsLocalConnector(plugin)) {
+	automaticAppConnector := !enabled && IsLocalConnector(plugin) && (purpose == AppResourcePurpose || purpose == AppWebPurpose)
+	if !enabled && !automaticConnector && !automaticAppConnector && !(purpose == ConnectionPurpose && IsLocalConnector(plugin)) {
 		return Admission{}, domainError("此插件尚未启用")
 	}
 	guideAvailable := true
@@ -259,6 +263,9 @@ func (s *Store) Admit(ctx context.Context, id Identity, source string, purpose P
 	}
 	for _, item := range sources {
 		if item.ID == source {
+			if automaticAppConnector && (item.Connector == nil || item.Status != "可用") {
+				return Admission{}, domainError("请先连接并验证账号")
+			}
 			if !guideAvailable {
 				item.Guide = nil
 			}

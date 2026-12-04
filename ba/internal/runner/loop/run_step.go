@@ -309,6 +309,7 @@ func (r *runState) finishTerminal(terminal map[string]any) error {
 func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBoundary) (llm.Message, bool, error) {
 	e := r.e
 
+	buildStarted := time.Now()
 	request := r.spec.Provider.Request(llm.Request{
 		URL: r.credentials.LLMAPIBase, APIKey: r.credentials.LLMAPIKey,
 		ProxyURL: r.credentials.LLMProxyURL,
@@ -316,7 +317,9 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 		Headers: r.credentials.LLMHeaders, ExtraBody: r.credentials.LLMExtraBody,
 	})
 	provider, apiBase := currentMessageConfig(r.workCtx, r.spec.Provider, request.URL)
-	if err := r.buildModelMessages(&request, provider, apiBase); err != nil {
+	buildErr := r.buildModelMessages(&request, provider, apiBase)
+	observability.Stage("prepare_model_messages", time.Since(buildStarted))
+	if err := buildErr; err != nil {
 		return llm.Message{}, true, err
 	}
 	projection := modelMessages{messageOptions(provider, apiBase), r.buildModelMessages}

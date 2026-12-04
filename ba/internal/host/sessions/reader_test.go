@@ -15,13 +15,13 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-func fixture(t *testing.T) *sql.DB {
+func fixture(t testing.TB) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
-	db.Exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY,intent TEXT NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,plan_summary TEXT,user_id TEXT,solution_id TEXT,solution_identity_json TEXT,biz_role_id TEXT,model TEXT,shared INTEGER,replay_state TEXT,is_pinned INTEGER,pinned_at TEXT,is_example INTEGER,memory_enabled INTEGER,is_persistent INTEGER,is_headless INTEGER,session_env TEXT,compaction_ratio REAL,workspace_id TEXT,workspace_path TEXT,disable_tools_json TEXT,ba_version TEXT,sandbox_version TEXT,chat_group_id TEXT,initiator TEXT,parent_session_id TEXT,subagent_name TEXT,subagent_create_request_id TEXT,subagent_isolation TEXT,subagent_readonly BOOLEAN NOT NULL DEFAULT FALSE); CREATE TABLE scheduled_task_sessions(session_id TEXT PRIMARY KEY,task_id TEXT,context_json TEXT); CREATE TABLE session_shares(token TEXT PRIMARY KEY,session_id TEXT,created_by TEXT,created_at TEXT,expires_at TEXT,revoked INTEGER); CREATE TABLE session_index_migrations(name TEXT PRIMARY KEY,version INTEGER,applied_at TEXT)`)
+	db.Exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY,intent TEXT NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,plan_summary TEXT,user_id TEXT,solution_id TEXT,solution_identity_json TEXT,biz_role_id TEXT,model TEXT,shared INTEGER,replay_state TEXT,is_pinned INTEGER,pinned_at TEXT,is_example INTEGER,memory_enabled INTEGER,is_persistent INTEGER,is_headless INTEGER,session_env TEXT,compaction_ratio REAL,workspace_id TEXT,workspace_path TEXT,disable_tools_json TEXT,ba_version TEXT,sandbox_version TEXT,chat_group_id TEXT,initiator TEXT,parent_session_id TEXT,subagent_name TEXT,subagent_create_request_id TEXT,subagent_isolation TEXT,subagent_readonly BOOLEAN NOT NULL DEFAULT FALSE,runtime_kind TEXT NOT NULL DEFAULT 'sandbox'); CREATE TABLE scheduled_task_sessions(session_id TEXT PRIMARY KEY,task_id TEXT,context_json TEXT); CREATE TABLE session_shares(token TEXT PRIMARY KEY,session_id TEXT,created_by TEXT,created_at TEXT,expires_at TEXT,revoked INTEGER); CREATE TABLE session_index_migrations(name TEXT PRIMARY KEY,version INTEGER,applied_at TEXT)`)
 	db.Exec(`INSERT INTO sessions (id,intent,status,created_at,updated_at,plan_summary,user_id,solution_id,solution_identity_json,biz_role_id,model,shared,replay_state,is_pinned,pinned_at,is_example,memory_enabled,is_persistent,is_headless,session_env,compaction_ratio,workspace_id,workspace_path,disable_tools_json,ba_version,sandbox_version,chat_group_id,initiator) VALUES ('s1','one','completed','2026-01-01T00:00:00Z','2026-01-02T00:00:00Z',NULL,'u1',NULL,'{"solution_id":"general_chat","source_ref":{"name":"general_chat","source":"builtin"}}',NULL,NULL,0,'{"x":1}',0,NULL,0,1,NULL,0,'{"A":"B"}',NULL,NULL,NULL,'["Read",2]','1','2',NULL,'sdk'),('s2','two','running','2026-01-03T00:00:00Z','2026-01-04T00:00:00Z',NULL,'u2',NULL,NULL,NULL,NULL,1,NULL,1,'2026-01-04T00:00:00Z',0,1,1,0,NULL,NULL,NULL,NULL,'[]','1','2','p','ui')`)
 	db.Exec(`INSERT INTO session_shares VALUES ('tok','s1',NULL,'2026-01-01T00:00:00Z',NULL,0); INSERT INTO session_index_migrations VALUES ('m',2,'2026-01-01T00:00:00Z')`)
 	return db
@@ -296,7 +296,9 @@ func TestScheduledSessionIsTaskOwnedAndExcludedFromList(t *testing.T) {
 func TestLegacyTemplatePrefixFiltersListCountAndSearch(t *testing.T) {
 	db := fixture(t)
 	defer db.Close()
-	_, err := db.Exec(`UPDATE sessions SET user_id='u1', solution_identity_json='{"solution_id":"skill_editor","source_ref":{"name":"skill_editor","source":"builtin"}}' WHERE id='s2'`)
+	_, err := db.Exec(`UPDATE sessions SET user_id='u1', solution_identity_json='{"solution_id":"skill_editor","source_ref":{"name":"skill_editor","source":"builtin"}}' WHERE id='s2';
+		CREATE TABLE session_search_documents (session_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,body TEXT NOT NULL,history_signature TEXT NOT NULL,indexed_at TEXT NOT NULL);
+		INSERT INTO session_search_documents SELECT id,user_id,'往年归档','missing','ready' FROM sessions`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +315,7 @@ func TestLegacyTemplatePrefixFiltersListCountAndSearch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			search, err := reader.SearchList(context.Background(), t.TempDir(), "o", opts)
+			search, err := reader.SearchList(context.Background(), "归", opts)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -324,8 +326,8 @@ func TestLegacyTemplatePrefixFiltersListCountAndSearch(t *testing.T) {
 			if count != wantCount || len(rows) != wantCount || search.Total != wantCount || len(search.Hits) != wantCount {
 				t.Fatalf("rows=%v count=%d search=%+v", rows, count, search)
 			}
-			if wantCount == 1 && rows[0].ID != tc.want {
-				t.Fatalf("id=%s want=%s", rows[0].ID, tc.want)
+			if wantCount == 1 && (rows[0].ID != tc.want || search.Hits[0].Session.ID != tc.want || search.Indexing) {
+				t.Fatalf("list id=%s search=%+v want=%s", rows[0].ID, search, tc.want)
 			}
 			opts.Offset = 1
 			page, err := reader.List(context.Background(), opts)

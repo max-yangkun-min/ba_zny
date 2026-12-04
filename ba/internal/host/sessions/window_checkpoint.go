@@ -298,11 +298,16 @@ func (w *Writer) ReadModelWindow(ctx context.Context) (entries []Entry, tip stri
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
-	history, err := w.historyLocked()
+	entries, err = w.loadEntriesLocked()
 	if err != nil {
 		return nil, "", err
 	}
-	return history.ActiveBranchEntries(), history.ActiveBranch, nil
+	history := HistoryFromEntries(entries)
+	window := CloneEntries(history.ActiveBranchEntries())
+	if err := materializeExternalEntriesWithContext(ctx, w.root.Open, window); err != nil {
+		return nil, "", err
+	}
+	return window, history.ActiveBranch, nil
 }
 
 func (w *Writer) readWindowCheckpoint(ctx context.Context) ([]Entry, string, bool) {

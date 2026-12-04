@@ -169,7 +169,7 @@ func TestRecoveredAnswerRetainsReceiptAdmissionFence(t *testing.T) {
 			}
 			prepared := false
 			spec, _ := json.Marshal(request.Input)
-			handle, err := queue.StartClaim(ctx, workspace, "worker", 1, claims[0], spec, func(context.Context, []sessions.Entry) error { prepared = true; return nil })
+			handle, err := queue.StartClaim(ctx, workspace, "worker", 1, claims[0], spec, func(context.Context, []sessions.Entry, *sessions.Writer) error { prepared = true; return nil })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -194,7 +194,10 @@ func TestRecoveredAnswerRetainsReceiptAdmissionFence(t *testing.T) {
 				}
 			}
 			handle, err = queue.StartClaim(ctx, workspace, "worker", 1, claims[0], spec,
-				func(context.Context, []sessions.Entry) error { t.Fatal("terminal delivery executed twice"); return nil })
+				func(context.Context, []sessions.Entry, *sessions.Writer) error {
+					t.Fatal("terminal delivery executed twice")
+					return nil
+				})
 			if err != nil || handle != nil {
 				t.Fatalf("terminal duplicate: %v %v", handle, err)
 			}

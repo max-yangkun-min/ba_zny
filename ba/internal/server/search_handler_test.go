@@ -28,7 +28,7 @@ solution_identity_json, biz_role_id, model, shared, replay_state, is_pinned,
 pinned_at, is_example, memory_enabled, is_persistent, is_headless, session_env,
 compaction_ratio, workspace_id, workspace_path, disable_tools_json, ba_version,
 sandbox_version, chat_group_id, initiator, parent_session_id, subagent_name,
-subagent_create_request_id, subagent_isolation, subagent_readonly
+subagent_create_request_id, subagent_isolation, subagent_readonly, runtime_kind
 )`); err != nil {
 		t.Fatal(err)
 	}

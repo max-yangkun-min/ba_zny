@@ -25,7 +25,12 @@
   let botRobotBubbleTimer = null;
   let botAgentActive = false;
   let botTaskResultText = "";
-  let botTaskResultFailed = false;
+  let botTaskResultPhase = "done";
+  const botTaskResults = {
+    done: { title: "已完成", icon: "✓", color: "#16a34a", dock: "任务已完成 · 查看结果" },
+    failed: { title: "未完成", icon: "!", color: "#dc2626", dock: "任务未完成 · 查看详情" },
+    pending_check: { title: "待核对", icon: "…", color: "#d97706", dock: "任务待核对" },
+  };
   let botExpanded = false;
   let botRobotPinned = false;
   let botAskUser = null;
@@ -562,28 +567,28 @@
     if (!card || !text) return;
     if (botTaskResultText) {
       text.textContent = botTaskResultText;
+      const result = botTaskResults[botTaskResultPhase];
       const icon = card.querySelector(".blade-bot-result-icon");
       const title = card.querySelector(".blade-bot-result-title");
       if (icon) {
-        icon.textContent = botTaskResultFailed ? "!" : "✓";
-        icon.style.background = botTaskResultFailed ? "#dc2626" : "#16a34a";
+        icon.textContent = result.icon;
+        icon.style.background = result.color;
       }
-      if (title) title.textContent = botTaskResultFailed ? "未完成" : "已完成";
+      if (title) title.textContent = result.title;
       card.style.display = "block";
     } else {
       card.style.display = "none";
     }
   }
 
-  function setBotTaskResult(summary, failed = false) {
+  function setBotTaskResult(summary, phase) {
     botTaskResultText = String(summary || "").trim();
-    botTaskResultFailed = Boolean(failed);
+    botTaskResultPhase = phase;
     renderBotPanelResult();
   }
 
   function clearBotTaskResult() {
     botTaskResultText = "";
-    botTaskResultFailed = false;
     renderBotPanelResult();
   }
 
@@ -745,8 +750,9 @@
       setBotMiniDockText("你正在操作 · 对话已保留");
       setBotMiniDockDot("#d97706");
     } else if (botMiniDockState.connected) {
-      setBotMiniDockText(botTaskResultText ? (botTaskResultFailed ? "任务未完成 · 查看详情" : "任务已完成 · 查看结果") : "打开助手 · 可拖动");
-      setBotMiniDockDot(botTaskResultText ? (botTaskResultFailed ? "#d97706" : "#4f46e5") : "#16a34a");
+      const result = botTaskResults[botTaskResultPhase];
+      setBotMiniDockText(botTaskResultText ? result.dock : "打开助手 · 可拖动");
+      setBotMiniDockDot(botTaskResultText ? result.color : "#16a34a");
     } else if (!botMiniDockState.connecting) {
       setBotMiniDockText("打开助手 · 可拖动");
       setBotMiniDockDot("#94a3b8");
@@ -1304,21 +1310,26 @@
     else if (msg.type === "BOT_TASK_UPDATE") {
       if (botMiniDockState.controlPaused) { sendResponse({ success: true }); return; }
       if (msg.phase === "askuser") {
+        if (botTaskResultPhase === "pending_check") clearBotTaskResult();
         showBotAskUser(msg.toolCallId, msg.questions);
-      } else if (msg.phase === "failed") {
+      } else if (msg.phase === "answer_accepted" && botAskUserPending?.toolCallId === msg.toolCallId) {
         hideBotAskUser();
         botAskUserPending = null;
-        setBotTaskResult(msg.text || "任务未完成或被中断，可点开面板重试。", true);
-        hideAgentWorkingLayer();
-        retractBotFromWork();
-      } else if (msg.phase === "done") {
+        botAskUserAnsweredId = msg.toolCallId;
+        if (botTaskResultPhase === "pending_check") clearBotTaskResult();
+        if (botAgentActive) showBotRobot();
+        setBotRobotBubble("正在继续处理…", 0);
+      } else if (msg.phase === "pending_check") {
+        const text = "仍在等待任务结果。";
+        setBotTaskResult(text, msg.phase);
+        if (!botAskUserPending) setBotRobotBubble(text, 0);
+      } else if (msg.phase === "failed" || msg.phase === "done") {
         hideBotAskUser();
         botAskUserPending = null;
-        if (msg.text) setBotTaskResult(msg.text);
+        const fallback = msg.phase === "failed" ? "任务未完成或被中断。" : "任务已完成。";
+        setBotTaskResult(msg.text || fallback, msg.phase);
         hideAgentWorkingLayer();
         retractBotFromWork();
-      } else if (msg.phase === "message" && !botAgentActive) {
-        setBotRobotBubble("正在处理这一页…", 0);
       }
       sendResponse({ success: true });
     }

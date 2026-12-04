@@ -1,8 +1,12 @@
 """In-memory transport double for business-handler tests."""
 import socketio
 
+from blade_agent.server.socketio_bridge import BusinessSocket
+
 
 class BusinessSocketStub(socketio.AsyncServer):
+    subscribe_status_batch = BusinessSocket.subscribe_status_batch
+
     async def control(self, op, sid=None, **fields):
         return True
 

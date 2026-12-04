@@ -122,6 +122,45 @@ func TestUnitDeliveryRoundTripAndInvalidInput(t *testing.T) {
 	}
 }
 
+func TestUnitSkillCatalogSources(t *testing.T) {
+	ctx := context.Background()
+	store := styleStore(t, false)
+	profile, err := store.Profile(ctx, "alice")
+	if err != nil || profile.SkillsMarketAndMine {
+		t.Fatal(err, profile.SkillsMarketAndMine)
+	}
+	if err := store.PatchUnit(ctx, "0", map[string]json.RawMessage{"skills_market_and_mine": json.RawMessage("true")}); err != nil {
+		t.Fatal(err)
+	}
+	exported, err := store.ExportUnit(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := styleStore(t, false)
+	preview, err := target.ImportUnit(ctx, exported, true)
+	if err != nil || !slices.Contains(preview.Entries.Added, "技能页来源") {
+		t.Fatal(err, preview)
+	}
+	if _, err := target.ImportUnit(ctx, exported, false); err != nil {
+		t.Fatal(err)
+	}
+	profile, err = target.Profile(ctx, "alice")
+	if err != nil || !profile.SkillsMarketAndMine {
+		t.Fatal(err, profile.SkillsMarketAndMine)
+	}
+	profile, err = target.SelectStyle(ctx, "alice", "clean")
+	if err != nil || !profile.SkillsMarketAndMine {
+		t.Fatal(err, profile.SkillsMarketAndMine)
+	}
+	if err := target.PatchUnit(ctx, "", map[string]json.RawMessage{"skills_market_and_mine": json.RawMessage("false")}); err != nil {
+		t.Fatal(err)
+	}
+	profile, err = target.Profile(ctx, "alice")
+	if err != nil || profile.SkillsMarketAndMine {
+		t.Fatal(err, profile.SkillsMarketAndMine)
+	}
+}
+
 func TestUnitNavigationEntryLimit(t *testing.T) {
 	s := styleStore(t, false)
 	ctx := context.Background()
@@ -337,4 +376,122 @@ func TestMiniappDelivery(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUnitHomeSettingsAndSkinVisibility(t *testing.T) {
+	ctx := context.Background()
+	s := styleStore(t, false)
+	baseline, err := s.Profile(ctx, "alice")
+	if err != nil || baseline.Home != nil {
+		t.Fatal(err, baseline.Home)
+	}
+	for _, home := range []string{
+		`{"content":"unknown"}`,
+		`{"content":"skills","featured_skills":["duplicate","duplicate"]}`,
+		`{"content":"cases","cases":["1","2","3","4","5"]}`,
+	} {
+		if err := s.PatchUnit(ctx, "0", map[string]json.RawMessage{"home": json.RawMessage(home)}); err == nil {
+			t.Fatalf("accepted invalid home: %s", home)
+		}
+	}
+	home := json.RawMessage(`{"content":"skills","featured_skills":["org/one"],"cases":["case-a"]}`)
+	if err := s.PatchUnit(ctx, "0", map[string]json.RawMessage{"home": home}); err != nil {
+		t.Fatal(err)
+	}
+	unit, err := s.UnitOverview(ctx, "alice")
+	if err != nil || unit.Settings.Home == nil || !slices.Equal(unit.Settings.Home.Cases, []string{"case-a"}) {
+		t.Fatal(err, unit.Settings.Home)
+	}
+	style, err := Parse([]byte(`{"name":"simple","kind":"style","title":"简洁","version":"1","home":{"content":"cases"},"layout":[{"op":"hide","target":"home.suggestions"}]}`), nil, TrustPlatform)
+	if err != nil || style.Home != nil || !slices.Contains(style.Warnings, "已忽略字段: home") {
+		t.Fatal(err, style)
+	}
+	profile := Resolve(s.Original, []Package{
+		{Manifest: unit.Settings, Source: "unit", Enabled: true},
+		{Manifest: style, Source: "style", Enabled: true},
+	})
+	if !reflect.DeepEqual(profile.Home, unit.Settings.Home) || !slices.Contains(profile.Hidden, "home.suggestions") {
+		t.Fatal(profile.Home, profile.Hidden)
+	}
+}
+
+func TestUnitPatchWithObsoleteComposerLayout(t *testing.T) {
+	ctx := context.Background()
+	s := styleStore(t, false)
+	legacy := map[string]json.RawMessage{
+		"layout": json.RawMessage(`[
+			{"op":"move","target":"composer.model","region":"composer.more"},
+			{"op":"hide","target":"composer.upload"},
+			{"op":"hide","target":"composer.connector.accounts"}
+		]`),
+		"locks": json.RawMessage(`{"hidden":["composer.connector.accounts"]}`),
+	}
+	if err := s.PatchUnit(ctx, "0", legacy); err != nil {
+		t.Fatal(err)
+	}
+	profile, err := s.Profile(ctx, "alice")
+	if err != nil || len(profile.Warnings) != 4 || len(profile.Regions["composer.more"]) != 0 ||
+		slices.Contains(profile.Hidden, "composer.connector.accounts") || len(profile.Regions["composer.toolbar"]) != 3 {
+		t.Fatal(err, profile.Regions, profile.Warnings, profile.Hidden)
+	}
+	if err := s.PatchUnit(ctx, "1", map[string]json.RawMessage{"default_style": json.RawMessage(`"clean"`)}); err != nil {
+		t.Fatal(err)
+	}
+	profile, err = s.Profile(ctx, "alice")
+	if err != nil || profile.Style.Name != "clean" || len(profile.Warnings) != 4 {
+		t.Fatal(err, profile.Style, profile.Warnings)
+	}
+}
+
+func TestUnitPatchRejectsShortcutsOutsideInputMenu(t *testing.T) {
+	for _, region := range []string{"composer.toolbar", "home"} {
+		t.Run(region, func(t *testing.T) {
+			for _, declared := range []string{region, "composer.more"} {
+				s := styleStore(t, false)
+				fields := map[string]json.RawMessage{
+					"components": json.RawMessage(fmt.Sprintf(`[{"id":"unit.report","title":"写报告","kind":"action","action":{"type":"new_chat"},"regions":[%q]}]`, declared)),
+					"layout":     json.RawMessage(fmt.Sprintf(`[{"op":"add","component":"unit.report","region":%q}]`, region)),
+				}
+				err := s.PatchUnit(context.Background(), "0", fields)
+				if err == nil || !strings.Contains(err.Error(), "输入框的「快捷操作」") {
+					t.Fatalf("PatchUnit with declared region %s returned %v", declared, err)
+				}
+			}
+		})
+	}
+}
+
+// Quick actions saved before the "+" menu redesign could sit in the retired composer
+// region. They are read as the menu's quick-action group so later saves keep working (I5).
+func TestUnitPatchKeepsRetiredComposerShortcutsUsable(t *testing.T) {
+	ctx := context.Background()
+	s := styleStore(t, false)
+	legacy := map[string]json.RawMessage{
+		"components": json.RawMessage(`[{"id":"unit.report","title":"写报告","kind":"action","action":{"type":"new_chat"},"regions":["nav","composer","composer.more"]}]`),
+		"layout":     json.RawMessage(`[{"op":"add","component":"unit.report","region":"composer"}]`),
+	}
+	if err := s.PatchUnit(ctx, "", legacy); err != nil {
+		t.Fatalf("legacy shortcut was rejected: %v", err)
+	}
+	if err := s.PatchUnit(ctx, "", map[string]json.RawMessage{"strings": json.RawMessage(`{"a":"b"}`)}); err != nil {
+		t.Fatalf("unrelated save after legacy shortcut failed: %v", err)
+	}
+	p, err := s.Profile(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := regionIDs(p.Regions["composer.more"]); !slices.Contains(ids, "unit.report") {
+		t.Fatalf("legacy shortcut not in quick actions: %v", ids)
+	}
+	if ids := regionIDs(p.Regions["composer"]); slices.Contains(ids, "unit.report") {
+		t.Fatalf("legacy shortcut leaked into the menu items: %v", ids)
+	}
+}
+
+func regionIDs(entries []Component) []string {
+	ids := make([]string, 0, len(entries))
+	for _, e := range entries {
+		ids = append(ids, e.ID)
+	}
+	return ids
 }

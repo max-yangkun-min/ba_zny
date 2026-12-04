@@ -125,13 +125,8 @@ async def _self_heal_browserd(session_id: str, user_id: str) -> _HealOutcome:
             return _HealOutcome(healed=False, timed_out=False)
 
         async def _heal() -> None:
-            from blade_agent.server.deps import get_sandbox_port_pool
-
-            bindings = await asyncio.to_thread(
-                get_sandbox_port_pool().ensure_user_block, user_id
-            )
             await get_engine().warmup_user_sandbox(
-                user_id, source="browser:self-heal", port_bindings=bindings, force=True
+                user_id, source="browser:self-heal", force=True
             )
 
         heal_task: asyncio.Task[None] = asyncio.ensure_future(_heal())

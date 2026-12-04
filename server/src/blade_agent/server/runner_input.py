@@ -104,13 +104,9 @@ async def prepare_chat_input(lookup: InteractiveInputLookup) -> dict[str, Any]:
     if lookup.payload is None or lookup.payload.session_id != lookup.session_id:
         raise HTTPException(422, "Session does not match input")
     result = await _prepare_input(lookup, lookup.payload)
-    from blade_agent.host.sessions.anonymous import anonymous_session_id
-    from .api_keys import KEY_V3_PREFIX
-    if not anonymous_session_id(lookup.user_id):
-        token = lookup.registry_token or await asyncio.to_thread(deps.get_registry_pat_for_user, lookup.user_id, bearer_token=lookup.bearer_token)
-        if token is None and lookup.bearer_token and lookup.bearer_token.startswith(KEY_V3_PREFIX):
-            token = lookup.bearer_token
-        result["registry_token"] = token
+    result["registry_token"] = await deps.resolve_interactive_registry_pat(
+        lookup.user_id, lookup.bearer_token, lookup.registry_token
+    )
     result["askuser_answer"] = lookup.payload.askuser_answer
     return result
 

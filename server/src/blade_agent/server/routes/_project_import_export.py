@@ -749,7 +749,7 @@ def _export_in_thread(
                     )
                 )
 
-            filename = f"{project.name}.tar.gz"
+            filename = f"{project.name}.BASW.tar.gz"
             tmp.flush()
             size_bytes = tmp_path.stat().st_size
             published = tmp_path.with_suffix(".tar.gz")
@@ -857,12 +857,20 @@ def build_download_response(token: str) -> StreamingResponse:
     )
 
 
+def _read_project_manifest(tf: tarfile.TarFile, prefix: str) -> dict[str, Any]:
+    manifest = _read_tar_json(tf, f"{prefix}manifest.json")
+    if not isinstance(manifest, dict) or not manifest:
+        raise HTTPException(400, "归档缺少 manifest.json")
+    version = manifest.get("version", 0)
+    if version != _MANIFEST_VERSION:
+        raise HTTPException(400, f"不支持的归档版本: {version}")
+    return manifest
+
+
 def preview_project_import(file: UploadFile, user_home: Path | None = None) -> dict[str, Any]:
     with _open_project_archive(file) as tf:
         prefix = _tar_strip_prefix(tf)
-        manifest = _read_tar_json(tf, f"{prefix}manifest.json")
-        if not manifest:
-            raise HTTPException(400, "归档缺少 manifest.json")
+        manifest = _read_project_manifest(tf, prefix)
 
         project_meta = manifest.get("project", {})
         sessions = _read_tar_json(tf, f"{prefix}board_sessions.json") or []
@@ -977,12 +985,7 @@ def _restore_project_from_tar(
 ) -> dict[str, Any]:
     prefix = _tar_strip_prefix(tf)
 
-    manifest = _read_tar_json(tf, f"{prefix}manifest.json")
-    if not manifest:
-        raise HTTPException(400, "归档缺少 manifest.json")
-    version = manifest.get("version", 0)
-    if version != _MANIFEST_VERSION:
-        raise HTTPException(400, f"不支持的归档版本: {version}")
+    manifest = _read_project_manifest(tf, prefix)
 
     project_meta = manifest.get("project", {})
 

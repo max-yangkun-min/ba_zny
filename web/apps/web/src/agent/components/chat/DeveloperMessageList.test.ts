@@ -600,7 +600,7 @@ describe("开发者模式消息块", () => {
     expect(html).toContain("内层实时回复")
   })
 
-  it("仅有 tool_use block 的暂停提问也会展开子智能体卡片", () => {
+  it("仅有 tool_use block 的提问保持子智能体卡片折叠", () => {
     const html = renderDeveloperTurns([
       turn({
         turn_id: "root-block-question-agent",
@@ -623,8 +623,8 @@ describe("开发者模式消息块", () => {
       }),
     ])
     const card = detailsWithSummary(html, "子智能体")
-    expect(card?.open).toBe(true)
-    expect(html).toContain("等待回答")
+    expect(card?.open).toBe(false)
+    expect(html).not.toContain("等待回答")
   })
 
   it("不在界面标题或常驻信息中展示投影序号", () => {
@@ -692,7 +692,7 @@ describe("开发者模式消息块", () => {
     ])
 
     expect(detailsWithSummary(html, "提问 · 等待回答")?.open).toBe(true)
-    expect(detailsWithSummary(html, "提问 · 已完成")?.open).toBe(false)
+    expect(detailsWithSummary(html, "提问 · 已结束")?.open).toBe(false)
     expect(detailsWithSummary(html, "读取文件")?.open).toBe(false)
   })
 
@@ -716,7 +716,7 @@ describe("开发者模式消息块", () => {
     expect(html).not.toContain("blade-chat-ask-card")
   })
 
-  it("暂停投影中尚未补齐工具状态的提问也默认展开", () => {
+  it("缺少等待回答工具状态时不展开提问", () => {
     const html = renderDeveloperTurns([
       turn({
         status: "paused",
@@ -730,7 +730,7 @@ describe("开发者模式消息块", () => {
         }],
       }),
     ])
-    expect(detailsWithSummary(html, "提问 · 等待回答")?.open).toBe(true)
+    expect(detailsWithSummary(html, "提问 · 已结束")?.open).toBe(false)
   })
 })
 

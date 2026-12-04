@@ -4,35 +4,37 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/blade-hq/blade-agent/ba/internal/runnerstream"
+	"log"
+	"sync"
+	"time"
+
 	"github.com/redis/go-redis/v9"
 	"github.com/zishang520/socket.io/servers/socket/v3"
-	"log"
-	"time"
 )
 
 var snapshot = redis.NewScript(`return {redis.call('XRANGE', KEYS[1], '(' .. ARGV[1], '+', 'COUNT', 256), redis.call('GET', KEYS[2]) or '0-0'}`)
 
 type record struct {
-	Op          string    `json:"op"`
-	Event       string    `json:"event"`
-	SID         string    `json:"sid"`
-	Room        string    `json:"room"`
-	UserID      string    `json:"user_id"`
-	Instance    string    `json:"instance"`
-	RequestID   string    `json:"request_id"`
-	Args        wireValue `json:"args"`
-	To          any       `json:"to"`
-	Skip        any       `json:"skip_sid"`
-	Correlation string    `json:"correlation"`
-	Worker      string    `json:"worker"`
-	SessionID   string    `json:"session_id"`
-	After       uint64    `json:"after_log_seq"`
-	Format      string    `json:"event_format"`
-	Resume      bool      `json:"resume"`
-	Context     bool      `json:"include_context"`
-	Mode        string    `json:"mode"`
-	Tokens      bool      `json:"stream_tokens"`
+	Op            string                `json:"op"`
+	Event         string                `json:"event"`
+	SID           string                `json:"sid"`
+	Room          string                `json:"room"`
+	UserID        string                `json:"user_id"`
+	Instance      string                `json:"instance"`
+	RequestID     string                `json:"request_id"`
+	Args          wireValue             `json:"args"`
+	To            any                   `json:"to"`
+	Skip          any                   `json:"skip_sid"`
+	Correlation   string                `json:"correlation"`
+	Worker        string                `json:"worker"`
+	SessionID     string                `json:"session_id"`
+	After         uint64                `json:"after_log_seq"`
+	Format        string                `json:"event_format"`
+	Resume        bool                  `json:"resume"`
+	Context       bool                  `json:"include_context"`
+	Mode          string                `json:"mode"`
+	Tokens        bool                  `json:"stream_tokens"`
+	Subscriptions []subscriptionRequest `json:"subscriptions"`
 }
 type streamRow struct {
 	id, prev string
@@ -173,40 +175,56 @@ func (g *Gateway) deliver(r record) {
 		return
 	}
 	to, skip := stringsOf(r.To), stringsOf(r.Skip)
-	allowed := map[string]map[string]bool{}
-	unavailable := map[string]bool{}
-	for target := range to {
-		members, err := g.members(target)
-		if err != nil {
-			members = map[string]bool{}
-			unavailable[target] = true
-		}
-		allowed[target] = members
+	type candidate struct {
+		peer   *peer
+		direct bool
+		rooms  []string
 	}
+	type roomAccess struct {
+		members map[string]bool
+		err     error
+	}
+	var candidates []candidate
+	localRooms := make(map[string]roomAccess)
 	g.mu.RLock()
-	peers := make(map[string]*peer, len(g.peers))
 	for sid, p := range g.peers {
-		peers[sid] = p
-	}
-	g.mu.RUnlock()
-	for sid, p := range peers {
-		if skip[sid] {
+		if skip[sid] || !p.receivesRelay() {
 			continue
 		}
-		match := r.To == nil || to[sid]
-		if !match {
-			for _, room := range p.rooms() {
-				name := string(room)
-				if unavailable[name] {
-					p.close()
-				}
-				if to[name] && (allowed[name] == nil || allowed[name][p.user]) {
-					match = true
-					break
+		c := candidate{peer: p, direct: r.To == nil || to[sid]}
+		if len(to) != 0 {
+			rooms := p.rooms()
+			for _, room := range rooms {
+				if room != sid && to[room] {
+					c.rooms = append(c.rooms, room)
+					localRooms[room] = roomAccess{}
 				}
 			}
 		}
-		if !match {
+		if c.direct || len(c.rooms) != 0 {
+			candidates = append(candidates, c)
+		}
+	}
+	g.mu.RUnlock()
+
+	// Keep access checks in relay order and only query rooms with local recipients.
+	for room := range localRooms {
+		members, err := g.members(room)
+		localRooms[room] = roomAccess{members: members, err: err}
+	}
+	for _, c := range candidates {
+		p := c.peer
+		match := c.direct
+		for _, room := range c.rooms {
+			access := localRooms[room]
+			if access.err != nil {
+				p.close()
+				match = false
+				break
+			}
+			match = match || access.members == nil || access.members[p.user]
+		}
+		if !match || !p.receivesRelay() {
 			continue
 		}
 		send := append([]any(nil), args...)
@@ -239,44 +257,43 @@ func (g *Gateway) control(r record) {
 	case "runner_subscribe":
 		if p == nil || g.runner == nil {
 			ok = false
-		} else {
-			p.runnerWrite.Lock()
-			if p.runnerOutput == nil {
-				p.runnerOutput = map[string]runnerOutput{}
-			}
-			p.runnerOutput[r.SessionID] = runnerOutput{format: r.Format, resume: r.Resume}
-			p.runnerWrite.Unlock()
-			ctx, cancel := context.WithTimeout(g.ctx, 4*time.Second)
-			wait, err := g.runner.BeginSubscribe(ctx, r.SID, p.user, r.SessionID, runnerstream.Scope{Context: r.Context, Status: r.Mode == "status", Tokens: r.Tokens}, r.After)
-			if err == nil {
-				g.wg.Add(1)
-				go func() {
-					defer g.wg.Done()
-					defer cancel()
-					ok := wait() == nil
-					g.replyControl(r, ok, ok)
-				}()
-				return
-			}
+			break
+		}
+		ctx, cancel := context.WithTimeout(g.ctx, 4*time.Second)
+		item := subscriptionRequest{SessionID: r.SessionID, After: r.After, Format: r.Format,
+			Resume: r.Resume, Context: r.Context, Mode: r.Mode, Tokens: r.Tokens}
+		wait, err := g.beginSubscription(ctx, r.SID, p, item, nil, nil)
+		if err != nil {
 			cancel()
 			ok, data = false, false
+			break
 		}
+		g.wg.Add(1)
+		go func() {
+			defer g.wg.Done()
+			defer cancel()
+			installed := wait() == nil
+			g.replyControl(r, installed, installed)
+		}()
+		return
+	case "runner_subscribe_batch":
+		if p != nil && g.runner != nil && g.subscriptionRunning != nil &&
+			len(r.Subscriptions) > 0 && len(r.Subscriptions) <= 200 {
+			g.subscribeStatusBatch(r, p)
+			return
+		}
+		ok = false
 	case "runner_unsubscribe":
 		if g.runner != nil {
 			g.runner.Unsubscribe(r.SID, r.SessionID)
-		}
-		if p != nil {
-			p.runnerWrite.Lock()
-			delete(p.runnerOutput, r.SessionID)
-			p.runnerWrite.Unlock()
 		}
 		data = true
 	case "participants":
 		members := []map[string]string{}
 		g.mu.RLock()
 		for sid, p := range g.peers {
-			if p.hasRoom(r.Room) {
-				members = append(members, map[string]string{"sid": sid, "user_id": p.user, "worker": p.worker})
+			if p.receivesRelay() && p.hasRoom(r.Room) {
+				members = append(members, map[string]string{"sid": sid, "user_id": p.user, "worker": p.pythonWorker()})
 			}
 		}
 		g.mu.RUnlock()
@@ -351,6 +368,23 @@ func (g *Gateway) replyControl(r record, ok bool, data any) {
 		_, _ = pipe.Exec(ctx)
 	}
 }
+
+// Existing leases are extended in place. A snapshot taken before detach must
+// never recreate a sid or extend another owner's lease.
+const renewLease = `
+if redis.call("GET", KEYS[1]) ~= ARGV[1] then
+    return 0
+end
+redis.call("EXPIRE", KEYS[1], ARGV[2])
+if ARGV[3] ~= "" then
+    if redis.call("SISMEMBER", KEYS[2], ARGV[3]) == 0 then
+        return -1
+    end
+    redis.call("EXPIRE", KEYS[2], ARGV[2])
+end
+return 1
+`
+
 func (g *Gateway) heartbeat() {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
@@ -359,72 +393,73 @@ func (g *Gateway) heartbeat() {
 		case <-g.ctx.Done():
 			return
 		case <-ticker.C:
+			g.renewPeers()
 		}
-		ctx, cancel := context.WithTimeout(g.ctx, 4*time.Second)
-		_ = g.redis.Set(ctx, prefix+"instance:"+g.instance, "1", lease).Err()
-		g.mu.RLock()
-		peers := make(map[string]*peer, len(g.peers))
-		for sid, p := range g.peers {
-			peers[sid] = p
-		}
-		g.mu.RUnlock()
-		byWorker := map[string][]string{}
-		for sid, p := range peers {
-			if p.generation.Load() == nil {
-				continue
-			}
+	}
+}
 
-			if exists, err := g.redis.Exists(ctx, prefix+"sid:"+sid).Result(); err == nil && exists == 0 {
-				p.close()
-				continue
-			}
-			if err := g.register(ctx, sid, p); err != nil {
-				continue
-			}
-			workers, err := g.redis.SMembers(ctx, prefix+"workers:"+sid).Result()
-			if err != nil {
-				continue
-			}
-			if len(workers) == 0 {
-				p.close()
-				continue
-			}
-			_ = g.redis.Expire(ctx, prefix+"workers:"+sid, lease).Err()
-			for _, worker := range workers {
-				byWorker[worker] = append(byWorker[worker], sid)
-			}
+func (g *Gateway) renewPeers() {
+	type renewal struct {
+		peer    *peer
+		binding *pythonBinding
+		result  *redis.Cmd
+	}
+	ctx, cancel := context.WithTimeout(g.ctx, 4*time.Second)
+	pipe := g.redis.Pipeline()
+	pipe.Set(ctx, prefix+"instance:"+g.instance, "1", lease)
+	g.mu.RLock()
+	peers := make(map[string]renewal, len(g.peers))
+	for sid, p := range g.peers {
+		binding := p.python.Load()
+		worker := ""
+		if binding != nil && binding.generation != "" {
+			worker = binding.worker
 		}
-		cancel()
-		for worker, sids := range byWorker {
-			ctx, cancel := context.WithTimeout(g.ctx, 2*time.Second)
+		result := pipe.Eval(ctx, renewLease, []string{prefix + "sid:" + sid, prefix + "workers:" + sid}, p.leaseValue, int(lease.Seconds()), worker)
+		peers[sid] = renewal{p, binding, result}
+	}
+	g.mu.RUnlock()
+	_, _ = pipe.Exec(ctx)
+	cancel()
+
+	byWorker := map[string][]string{}
+	for sid, entry := range peers {
+		status, err := entry.result.Int()
+		if err != nil {
+			continue
+		}
+		if status <= 0 {
+			entry.peer.close()
+			continue
+		}
+		if entry.binding != nil && entry.binding.generation != "" {
+			byWorker[entry.binding.worker] = append(byWorker[entry.binding.worker], sid)
+		}
+	}
+	ctx, cancel = context.WithTimeout(g.ctx, 2*time.Second)
+	defer cancel()
+	var checks sync.WaitGroup
+	for worker, sids := range byWorker {
+		checks.Go(func() {
 			var response struct {
 				Generation string   `json:"generation"`
 				Missing    []string `json:"missing"`
 			}
 			err := g.call(ctx, worker, "heartbeat", map[string]any{"sids": sids}, &response)
-			cancel()
-			if err != nil {
-				if workerDialFailed(err) {
-					for _, sid := range sids {
-						if p := peers[sid]; p != nil {
-							p.close()
-						}
-					}
-				}
-				continue
+			if err != nil && !workerDialFailed(err) {
+				return
+			}
+			missing := make(map[string]bool, len(response.Missing))
+			for _, sid := range response.Missing {
+				missing[sid] = true
 			}
 			for _, sid := range sids {
-				if p := peers[sid]; p != nil {
-					if generation := p.generation.Load(); p.worker == worker && generation != nil && generation != response.Generation {
-						p.close()
-					}
+				entry := peers[sid]
+				if err != nil || missing[sid] || entry.binding.generation != response.Generation {
+					entry.peer.close()
 				}
 			}
-			for _, sid := range response.Missing {
-				if p := peers[sid]; p != nil {
-					p.close()
-				}
-			}
-		}
+		})
 	}
+	checks.Wait()
 }

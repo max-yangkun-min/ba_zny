@@ -298,6 +298,15 @@ const url = URL.createObjectURL(blob)
 用它"——那是会话接口 (`client.computers.list`) 的回答。两者混着说，用户就会把在线当成
 已授权。
 
+### MCP Apps 卡片与归档契约
+
+标准 MCP Apps 卡片通过 `tool_ui` 投影到消息中，使用 `isMcpAppData` 校验 `McpAppData`。
+
+会话留档、回调与上下文接口由 `client.sessions` 提供：
+- 归档响应类型为 `McpAppArchive`（含可选的 `McpAppToolInfo`）
+- 工具回调请求/响应类型为 `McpAppCallRequest`、`McpAppCallResponse`
+- 模型上下文读写类型为 `McpAppContextState`、`McpAppContextUpdate`
+
 插件可以在包内 `cn.com.bladeai.agent/config.schema.json` 用标准 JSON Schema
 （Draft 2020-12）声明账号、token 或任意业务配置。声明了配置的插件用
 `client.sessions.getSessionPluginConfig(id, name)` 读取声明与当前值，用
@@ -786,6 +795,8 @@ session.send("@org/data-analysis 这是什么？", {
 
 技能引用仅属于本条消息。`transformSlashCommand` 只把 `<skill>名称</skill>` 标记转换为 `@名称`，不会增加执行或安装指令；调用方仍需单独发送 `refs`。
 
+自定义消息界面可调用 `parseSkillMessage(text, refs)`，获得去重的技能身份与供展示的正文。它识别当前消息引用和 2610 消息中的技能指令、内联标记。
+
 ## 运行错误说明：userFacingErrorText
 
 运行失败时，服务端通过 `system:error` 推送错误说明，同一段说明也会随失败回合写进历史（回合上的 `error_message`）。自己渲染消息时，实时与历史两条路径都应经过 `userFacingErrorText(message)`：平台确认沙盒内存超限的原始报错会换成统一的友好说明，普通进程退出码 137 及其他错误原样返回。`AgentSession` 自带的状态已经做了这一转换，只用 `getState()` 时不需要再调用。
@@ -1160,6 +1171,8 @@ SDK 的 `UnitResource` 与 `UnitStylesResource` 分别负责底版和皮肤管�
 
 `client.packs.emitEvent(name, {type, payload, dedupe_key})` submits an event for the authenticated account; `event(name, id)` reads its durable status (`PackEvent`). A `delivered` status means consumed by the reliable input queue, not execution completed. `hookKey(name)` returns the public URL and whether a key exists; `hookKey(name, true)` rotates it and returns the new key once. `clearSimulated(name, collection)` only deletes records explicitly marked `simulated: true`, keeping conversations and formal records. See [Pack pages](docs/pack-pages.md) for iframe actions.
 
+
+`HomeSettings` 描述单位底版和生效界面中的首页展示模式、精选技能和案例顺序。未提供该字段时，内置 Web 显示场景。会话列表 `listSessionsPaginated` 可传入 `sort: "activity"`，按最近活跃顺序分页并保留置顶项。
 
 `ProfileResource` 与 `PacksResource` 分别提供上述清单和包操作；`PackProfile`、`ProfileComponent` 描述最终界面，`PackManifest`、`PackLayoutOperation` 和 `InstalledPack` 描述保存/安装的数据形状。完整字段见同目录生成的 `public-api.md` 与 `src/resources/profile.ts`。
 

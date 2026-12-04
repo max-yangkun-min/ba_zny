@@ -1,0 +1,33 @@
+{
+  "key": "todo",
+  "category": "check",
+  "name": "待办清单卡",
+  "description": "把要做到的事列出来，标出谁做、做到哪",
+  "trigger": "要交付一组待办事项、分工安排或交接清单时使用",
+  "layout": "table",
+  "fields": [
+    {
+      "key": "column",
+      "label": "列",
+      "type": "text",
+      "required": true
+    }
+  ],
+  "actions": [],
+  "sample": {
+    "columns": [
+      "项目",
+      "状态"
+    ],
+    "rows": [
+      [
+        "第一行",
+        "正常"
+      ],
+      [
+        "第二行",
+        "注意"
+      ]
+    ]
+  }
+}

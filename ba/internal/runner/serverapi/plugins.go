@@ -273,3 +273,7 @@ func capabilityPlatformSources(sources []lazytools.Source, snapshot CapabilitySn
 	}
 	return sources
 }
+
+// PlatformSourcesForTest exposes the lazy platform catalog so a test can assert
+// which tools lazy discovery can reach.
+func PlatformSourcesForTest() []lazytools.Source { return platformSources(true) }

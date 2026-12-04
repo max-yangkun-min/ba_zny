@@ -8,6 +8,7 @@ require (
 	github.com/blade-hq/blade-agent/daemonrpc v0.0.0
 	github.com/blade-hq/blade-oauth/sdk/go v0.4.22
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.3.0
+	github.com/go-ego/gse v1.0.2
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/google/jsonschema-go v0.4.2
 	github.com/google/uuid v1.6.0
@@ -68,6 +69,7 @@ require (
 	github.com/rogpeppe/go-internal v1.14.1 // indirect
 	github.com/segmentio/asm v1.1.3 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
+	github.com/vcaesar/cedar v0.30.0 // indirect
 	github.com/vmihailenco/msgpack/v5 v5.4.1 // indirect
 	github.com/vmihailenco/tagparser/v2 v2.0.0 // indirect
 	github.com/xo/terminfo v1.2.0 // indirect

@@ -111,8 +111,17 @@ def _make_engine(url: str) -> Engine:
     if url.startswith("sqlite"):
         connect_args["check_same_thread"] = False
     else:
-        engine_kwargs["pool_size"] = 2
-        engine_kwargs["max_overflow"] = 1
+        try:
+            workers = max(1, int(os.environ.get("BLADE_AGENT_PYTHON_WORKERS", "1")))
+        except ValueError:
+            workers = 1
+        # The launcher supports up to 16 workers. Keep their shared business
+        # pools within 20 connections, with up to 10 for a single worker.
+        capacity = max(1, min(10, 20 // workers))
+        overflow = min(4, capacity // 2)
+        engine_kwargs["pool_size"] = capacity - overflow
+        engine_kwargs["max_overflow"] = overflow
+        engine_kwargs["pool_timeout"] = 5
         engine_kwargs["pool_pre_ping"] = True
 
     engine = create_engine(url, future=True, connect_args=connect_args, **engine_kwargs)

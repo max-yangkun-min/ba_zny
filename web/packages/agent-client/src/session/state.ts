@@ -640,12 +640,7 @@ function reconcileUserTurns(
   keepUnclaimedOptimistic: boolean,
 ): TurnProjection[] {
   const preservedTurns = preserveClientRenderIds(currentTurns, incomingTurns)
-  const optimisticUserTurns = currentTurns.filter(
-    (turn) =>
-      turn.role === "user" &&
-      (turn.kind ?? "message") === "message" &&
-      turn.turn_id.startsWith("local-user-"),
-  )
+  const optimisticUserTurns = currentTurns.filter(isOptimisticUserTurn)
   const optimisticByRequestId = new Map(
     optimisticUserTurns.map((turn) => [
       turn.turn_id.slice("local-user-".length),
@@ -701,6 +696,12 @@ function reconcileUserTurns(
   return unclaimedOptimisticTurns.length === 0
     ? result
     : orderTurns([...result, ...unclaimedOptimisticTurns])
+}
+
+function isOptimisticUserTurn(turn: TurnProjection): boolean {
+  return turn.role === "user" &&
+    (turn.kind ?? "message") === "message" &&
+    turn.turn_id.startsWith("local-user-")
 }
 
 function isUserConfirmation(turn: TurnProjection): boolean {
@@ -899,6 +900,37 @@ export function upsertTurn(state: SessionState, turn: TurnProjection): SessionSt
     existing.push(nextTurn)
   }
   return withTurns({ ...state, turns: existing }, existing)
+}
+
+/** Commit projection-only updates in arrival order, then materialize the sorted timeline. */
+export function upsertTurns(state: SessionState, updates: readonly TurnProjection[]): SessionState {
+  if (!updates.length) return state
+  const byId = new Map(state.turns.map((turn) => [turn.turn_id, turn]))
+  const optimistic = state.turns.filter(isOptimisticUserTurn)
+  let nextUnclaimed = 0
+
+  for (const update of updates) {
+    const previous = byId.get(update.turn_id)
+    let turn = preserveLocalTurnMetadata(update, previous)
+    if (isUserConfirmation(turn) && !turn.turn_id.startsWith("local-user-")) {
+      if (typeof turn.client_request_id === "string") {
+        const exact = byId.get(`local-user-${turn.client_request_id}`)
+        if (exact && isOptimisticUserTurn(exact)) turn = { ...turn, client_render_id: exact.turn_id }
+      } else if (!previous) {
+        // Legacy live confirmations claim the first remaining optimistic turn in timeline order.
+        while (nextUnclaimed < optimistic.length && !byId.has(optimistic[nextUnclaimed].turn_id)) {
+          nextUnclaimed += 1
+        }
+        const fallback = optimistic[nextUnclaimed]
+        if (fallback) turn = { ...turn, client_render_id: fallback.turn_id }
+      }
+    }
+    if (turn.client_render_id?.startsWith("local-user-")) byId.delete(turn.client_render_id)
+    byId.set(turn.turn_id, turn)
+  }
+
+  const turns = [...byId.values()]
+  return withTurns({ ...state, turns }, turns)
 }
 
 export function addErrorMessage(state: SessionState, content: string): SessionState {

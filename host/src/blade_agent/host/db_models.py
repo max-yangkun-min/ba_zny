@@ -52,6 +52,10 @@ class SessionRow(Base):
     subagent_create_request_id = sa.Column(sa.Text, nullable=True)
     subagent_isolation = sa.Column(sa.Text, nullable=True)
     subagent_readonly = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
+    # Which runtime this session runs in: "sandbox" (a container) or "lite"
+    # (files only, no command execution). The server default is "sandbox"
+    # because every existing row was created by that runtime.
+    runtime_kind = sa.Column(sa.Text, nullable=False, server_default="sandbox")
     intent = sa.Column(sa.Text, nullable=False)
     status = sa.Column(sa.Text, nullable=False, server_default="created")
     created_at = sa.Column(sa.Text, nullable=False)
@@ -400,6 +404,10 @@ class RoomSubscription(Base):
 
 class MemoryRow(Base):
     __tablename__ = "memories"
+    __table_args__ = (
+        sa.Index("ix_memories_recall_role", "record_type", "scope", "owner", "created_at", "id"),
+        sa.Index("ix_memories_recall_user", "record_type", "scope", "owner", "user_id", "created_at", "id"),
+    )
 
     id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
     type = sa.Column(sa.Text, nullable=False)

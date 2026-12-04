@@ -14,6 +14,7 @@ import re
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
+from blade_agent.host._engine_runtime import UserHomeUnavailableError
 from blade_agent.server import deps, service_auth
 from blade_agent.services.sandbox_port_reclaimer import release_user_sandbox_ports
 
@@ -53,13 +54,17 @@ async def release_user_ports(
     payload = body or ReleaseSandboxPortsRequest()
     port_pool = deps.get_sandbox_port_pool()
     engine = deps.get_engine()
-    released, bss_revoked = await release_user_sandbox_ports(
-        port_pool,
-        engine._workspace,
-        user_id,
-        all_hosts=payload.all_hosts,
-        revoke_bss=payload.revoke_bss,
-    )
+    try:
+        released, bss_revoked = await release_user_sandbox_ports(
+            port_pool,
+            engine._workspace,
+            user_id,
+            resolve_subject=engine._sandbox_subject_for_user,
+            all_hosts=payload.all_hosts,
+            revoke_bss=payload.revoke_bss,
+        )
+    except UserHomeUnavailableError as exc:
+        raise HTTPException(409, str(exc)) from exc
     return {
         "userId": user_id,
         "releasedPorts": released,

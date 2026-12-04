@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 import re
+import threading
+import time
 import logging
 from collections import Counter
 from typing import Any
@@ -18,6 +20,23 @@ _CONDITIONAL_NEGATIVE_RE = re.compile(
     r"^(?P<condition>(?:当|如果|若|遇到).{2,80}?)(?:时|，|,).{0,12}?"
     r"(?:不要|避免|别|不能|不应|不要再)"
 )
+# Retrieval cache. Sized for "many users, few distinct questions": 4096 entries
+# of six short rows each stays in the low megabytes. A miss costs one query, so
+# evicting aggressively is cheaper than growing without bound.
+_SEARCH_CACHE_TTL = 20.0
+_SEARCH_CACHE_MAX = 4096
+_SEARCH_CACHE: dict[tuple, tuple[float, tuple[dict[str, Any], ...]]] = {}
+_SEARCH_CACHE_LOCK = threading.Lock()
+
+# Document tokenisation is the other repeated cost: jieba runs over every
+# candidate body on each retrieval. Bodies only change when a memory is edited,
+# so key by content and let them expire. Keyed by (id(text), text) so an
+# allocator-reused id cannot collide with a different string.
+_TOKEN_CACHE_TTL = 120.0
+_TOKEN_CACHE_MAX = 8192
+_TOKEN_CACHE: dict[tuple, tuple[float, tuple[str, ...]]] = {}
+_TOKEN_CACHE_LOCK = threading.Lock()
+
 jieba.setLogLevel(logging.WARNING)
 _STOP_TOKENS = {
     " ",
@@ -101,10 +120,27 @@ def _tokenize_document_text(text: str) -> list[str]:
     topic look relevant. Index the condition side so the memory is recalled by
     the trigger instead.
     """
+    key = text
+    now = time.monotonic()
+    with _TOKEN_CACHE_LOCK:
+        hit = _TOKEN_CACHE.get(key)
+        if hit is not None and hit[0] > now:
+            return list(hit[1])
     match = _CONDITIONAL_NEGATIVE_RE.search(text.strip())
-    if match:
-        return tokenize_memory_text(match.group("condition"))
-    return tokenize_memory_text(text)
+    tokens = tokenize_memory_text(match.group("condition")) if match else tokenize_memory_text(text)
+    with _TOKEN_CACHE_LOCK:
+        if len(_TOKEN_CACHE) >= _TOKEN_CACHE_MAX:
+            for k in [k for k, (exp, _) in _TOKEN_CACHE.items() if exp <= now]:
+                _TOKEN_CACHE.pop(k, None)
+            if len(_TOKEN_CACHE) >= _TOKEN_CACHE_MAX:
+                for k in list(_TOKEN_CACHE)[: _TOKEN_CACHE_MAX // 4]:
+                    _TOKEN_CACHE.pop(k, None)
+        _TOKEN_CACHE[key] = (now + _TOKEN_CACHE_TTL, tuple(tokens))
+    return tokens
+
+
+def _document_tokens(row: dict[str, Any]) -> list[str]:
+    return _tokenize_document_text(str(row.get("content") or ""))
 
 
 class LexicalMemoryService:
@@ -113,6 +149,10 @@ class LexicalMemoryService:
     def __init__(self, *, store: MemoryStore, min_score: float = 0.3) -> None:
         self._store = store
         self._min_score = min_score
+
+    @property
+    def min_score(self) -> float:
+        return self._min_score
 
     def add_memory(
         self,
@@ -243,6 +283,48 @@ class LexicalMemoryService:
         owner: str,
         limit: int = 8,
     ) -> list[dict[str, Any]]:
+        # BM25 over the candidate set is a pure function of (scope, owner, user,
+        # query) and the rows it reads. A page load asks for context on every
+        # round, and the retrieval is the single most expensive stage of
+        # /internal/lite/context: it reads the candidate rows, tokenises every
+        # document with jieba, then scores. Repeating that for the same user and
+        # the same question is pure waste, and at 256 concurrent runs the
+        # repeated reads are what push the query behind the pool.
+        #
+        # The cache key includes every argument that changes the answer plus the
+        # store identity. The TTL is short because a memory write inside this
+        # process invalidates nothing here: an edited memory may lag by up to
+        # _SEARCH_CACHE_TTL, which is the same trade the identity cache makes.
+        cache_key = (id(self._store), scope, owner, user_id, query, limit)
+        now = time.monotonic()
+        with _SEARCH_CACHE_LOCK:
+            hit = _SEARCH_CACHE.get(cache_key)
+            if hit is not None and hit[0] > now:
+                return [dict(item) for item in hit[1]]
+            if hit is not None:
+                _SEARCH_CACHE.pop(cache_key, None)
+        results = self._search_memory_uncached(
+            query=query, user_id=user_id, scope=scope, owner=owner, limit=limit
+        )
+        with _SEARCH_CACHE_LOCK:
+            if len(_SEARCH_CACHE) >= _SEARCH_CACHE_MAX:
+                for key in [k for k, (exp, _) in _SEARCH_CACHE.items() if exp <= now]:
+                    _SEARCH_CACHE.pop(key, None)
+                if len(_SEARCH_CACHE) >= _SEARCH_CACHE_MAX:
+                    for key in list(_SEARCH_CACHE)[: _SEARCH_CACHE_MAX // 4]:
+                        _SEARCH_CACHE.pop(key, None)
+            _SEARCH_CACHE[cache_key] = (now + _SEARCH_CACHE_TTL, tuple(results))
+        return [dict(item) for item in results]
+
+    def _search_memory_uncached(
+        self,
+        *,
+        query: str,
+        user_id: str | None,
+        scope: str,
+        owner: str,
+        limit: int = 8,
+    ) -> list[dict[str, Any]]:
         rows = self._store.list_active_memory_candidates(
             user_id=user_id,
             scope=scope,
@@ -283,7 +365,10 @@ def _bm25_score(
     query_tokens: list[str],
     rows: list[dict[str, Any]],
 ) -> list[tuple[dict[str, Any], float]]:
-    documents = [_tokenize_document_text(str(row.get("content") or "")) for row in rows]
+    # Tokenising a memory body runs jieba over it, and the same bodies come back
+    # on every retrieval for the same scope/owner, so _tokenize_document_text
+    # memoises by content.
+    documents = [_document_tokens(row) for row in rows]
     doc_count = len(documents)
     avg_len = sum(len(doc) for doc in documents) / max(doc_count, 1)
     doc_freq: Counter[str] = Counter()

@@ -13,6 +13,7 @@
 type Id = string | number | null | undefined
 
 const id = (value: Id) => (value == null ? value : String(value))
+const bladehubCatalog = (userId: Id) => ["bladehub-store-skills", id(userId)] as const
 
 export const queryKeys = {
   knowledge: {
@@ -47,6 +48,8 @@ export const queryKeys = {
     developing: ["skill-editor", "developing-skills"] as const,
     orgs: ["skill-orgs"] as const,
     bladehubInstalled: ["bladehub-installed-skills"] as const,
+    bladehubCatalog,
+    bladehubCatalogSorted: (userId: Id, sort: string) => [...bladehubCatalog(userId), sort] as const,
   },
   solutionEditor: {
     skillDirs: (sessionId: Id, scope?: string) =>

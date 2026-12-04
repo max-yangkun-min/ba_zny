@@ -1,0 +1,25 @@
+{
+  "key": "change",
+  "category": "record",
+  "name": "变更记录卡",
+  "description": "按时间记下改了什么、谁改的",
+  "trigger": "需要给用户看一条操作、配置或方案的变更轨迹时使用",
+  "layout": "timeline",
+  "fields": [],
+  "actions": [],
+  "sample": {
+    "entries": [
+      {
+        "time": "09:00",
+        "category": "分类",
+        "text": "这里写一条记录"
+      },
+      {
+        "time": "10:30",
+        "category": "分类",
+        "text": "再来一条",
+        "badge": "warn"
+      }
+    ]
+  }
+}

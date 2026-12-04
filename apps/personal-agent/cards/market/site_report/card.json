@@ -1,0 +1,75 @@
+{
+  "key": "site_report",
+  "category": "ask",
+  "name": "现场上报卡",
+  "description": "组合进度概览与结构化表单，支持选择、日期与勾选提交",
+  "trigger": "需要边看当前状态边填写结构化上报信息时使用",
+  "layout": "blocks",
+  "fields": [],
+  "actions": [],
+  "sample": {
+    "blocks": [
+      {
+        "type": "row",
+        "align": "between",
+        "children": [
+          {
+            "type": "title",
+            "text": "现场巡检上报",
+            "level": 2
+          },
+          {
+            "type": "badge",
+            "text": "待填报",
+            "tone": "warning"
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "text": "请核对现场情况并填写以下信息，提交后助手会自动归档。",
+        "tone": "muted"
+      },
+      {
+        "type": "divider"
+      },
+      {
+        "type": "input",
+        "key": "site",
+        "label": "点位名称",
+        "placeholder": "例如：东区配电房",
+        "required": true
+      },
+      {
+        "type": "row",
+        "columns": 2,
+        "gap": "sm",
+        "children": [
+          {
+            "type": "select",
+            "key": "level",
+            "label": "风险等级",
+            "options": [
+              "低",
+              "中",
+              "高"
+            ],
+            "required": true
+          },
+          {
+            "type": "date",
+            "key": "check_date",
+            "label": "巡检日期",
+            "required": true
+          }
+        ]
+      },
+      {
+        "type": "checkbox",
+        "key": "need_followup",
+        "label": "需要安排复查"
+      }
+    ],
+    "submitLabel": "提交上报"
+  }
+}

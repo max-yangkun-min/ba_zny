@@ -1,3 +1,4 @@
+import { useChatGroupsEnabled } from "@/agent/hooks/use-chat-groups-enabled"
 import { getSessionTitleWithoutInternalId, withPersonalAgentIntentPrefix } from "@/components/session/session-list-utils"
 import { sessionListQueryOptions } from "@/lib/session-list-query"
 import {
@@ -32,7 +33,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import { Folder, Loader2, LogOut, MessageSquarePlus, MoreHorizontal, Pencil, Trash2 } from "lucide-react"
 import { useCallback, useState } from "react"
 import { toast } from "sonner"
-import { useLocation, useParams } from "wouter"
+import { Redirect, useLocation, useParams } from "wouter"
 import { TopicAssets, TopicAssetPreview } from "../components/chat-groups/TopicAssets"
 import { TopicMembers } from "../components/chat-groups/TopicMembers"
 import { HomeInput } from "../components/home/HomeInput"
@@ -49,6 +50,8 @@ import { useCreateSession, createSessionInGroupAndEnter } from "../components/ho
 
 export function ChatGroupPage() {
   const { groupId = "" } = useParams<{ groupId: string }>()
+  const groupsEnabled = useChatGroupsEnabled()
+  if (!groupsEnabled) return <Redirect to="/chat" replace />
   return <ChatGroupContent key={groupId} groupId={groupId} />
 }
 

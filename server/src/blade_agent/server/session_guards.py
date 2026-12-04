@@ -58,19 +58,6 @@ def validate_creation_limits(
     return 0
 
 
-def guard_session_creation(engine: Any, user_id: str, body: Any) -> int:
-    try:
-        return validate_creation_limits(
-            engine,
-            user_id,
-            parent_session_id=body.parent_session_id,
-        )
-    except ValueError as exc:
-        from fastapi import HTTPException
-
-        raise HTTPException(409, str(exc)) from exc
-
-
 def record_sandbox_session(engine: Any, session_id: str, parent_session_id: str | None, depth: int) -> None:
     index = getattr(getattr(engine, "session_manager", None), "index", None)
     if index is None or not callable(getattr(index, "upsert_extra_info", None)):

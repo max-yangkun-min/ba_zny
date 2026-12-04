@@ -88,7 +88,6 @@ async def test_bootstrap_observer_cancel_preserves_actual_run(
         "u1",
         solution_id="app-dev",
         biz_role_id="default",
-        pre_init_hook=lambda _sid, _path: None,
         resolve_dir_path=lambda _path, root: root,
         get_user_home=lambda _user_id: Path("/root"),
         refs=refs,

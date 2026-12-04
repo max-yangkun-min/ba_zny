@@ -22,7 +22,7 @@ from blade_agent.host.agent_board.task_workspace import (
     task_workspace_is_registered,
 )
 
-from ..deps import get_agent_board_store, get_engine, get_runner_internal_client, get_sandbox_port_pool
+from ..deps import get_agent_board_store, get_engine, get_runner_internal_client
 from ._agent_board_bootstrap import resolve_bootstrap_model
 from ._agent_board_messages import build_task_message
 from ._agent_board_projection import emit_board_task_changed
@@ -146,7 +146,6 @@ async def dispatch_task(
             source = index.get(source_id) if source_id else None
             initiator = source.initiator if source else ("unknown" if source_id else "ui")
             index.record_initiator(session_id, initiator)
-            get_sandbox_port_pool().ensure_user_block(project.user_id)
 
         sid = await asyncio.to_thread(
             engine.create_session,

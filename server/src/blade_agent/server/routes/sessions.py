@@ -39,12 +39,10 @@ from blade_agent.host.sessions.channel_context import ChannelContext
 from blade_agent.host.solutions.constants import (
     BUILTIN_SOLUTION_IDS,
 )
-from blade_agent.host.session_asset_store import SessionAssetError
 from blade_agent.host.skills import SessionSkillFile
 from blade_agent.host._async_io import run_sync_cancellation_safe
 from blade_agent.host.tool_host.session_mcp import discover_session_mcp_catalog
 from blade_agent.host.sessions.mcp_sources import eager_mcp_sources
-from blade_agent.host.resources.store import ResourceStore
 from blade_agent.host.sandbox.listener_probe import (
     LISTENER_PROBE_COMMAND,
     PortListener,
@@ -52,7 +50,6 @@ from blade_agent.host.sandbox.listener_probe import (
 )
 from blade_agent.host.solutions import (
     BuiltinSolutionRef,
-    CorruptedSessionError,
     CreateFromSessionSnapshot,
     CreateWithLatestSolution,
     CreateWithSolutionPackage,
@@ -60,29 +57,18 @@ from blade_agent.host.solutions import (
     SessionSolutionIdentity,
     SessionSolutionInput,
     Solution,
-    SolutionInitFailed,
     SolutionManifestIdFilter,
-    SolutionNotFound,
     SolutionRef,
     solution_ref_from_external_id,
     solution_ref_manifest_id,
-)
-from blade_agent.host.solutions.remote_sync import (
-    RemoteSolutionError,
-    RemoteSolutionManifestError,
 )
 from blade_agent.server.auth import AuthenticatedUser, resolve_admin
 from blade_agent.server.internal_http import (
     internal_async_client,
     internal_urlopen,
 )
-from blade_agent.server.bridge import (
-    broadcast_user_session_created,
-)
-from blade_agent.server.deps import get_current_auth, get_current_user_id, get_agent_board_store, get_agent_board_store_optional, get_background_sessions, get_engine, get_registry_pat_for_user_async, get_runtime_env_store, get_session_message_queue, get_socketio_server, get_session_access_host_store, get_sandbox_port_pool, get_user_db, validate_model_selection
-from blade_agent.server.deps import get_daemon_store, get_session_computer_store
+from blade_agent.server.deps import get_current_auth, get_current_user_id, get_agent_board_store, get_agent_board_store_optional, get_background_sessions, get_engine, get_registry_pat_for_user_async, get_runtime_env_store, get_session_message_queue, get_socketio_server, get_session_access_host_store, get_sandbox_port_pool, get_user_db
 from blade_agent.server.env_validation import coerce_runtime_env
-from blade_agent.server.session_guards import guard_session_creation, record_sandbox_session
 from blade_agent.server.routes._session_import_export import (
     _resolve_import_target as _session_import_target,
 )
@@ -173,20 +159,8 @@ class McpSourceRequest(BaseModel):
         return value
 
 
-@functools.lru_cache(maxsize=6)
-def _warn_deprecated_create_parameter(parameter: str) -> None:
-    logging.getLogger(__name__).warning(
-        "Deprecated session create parameter %s; use Solution references and sandbox execution",
-        parameter,
-    )
-
-
-class CreateSessionRequest(BaseModel):
+class SessionSolutionSelection(BaseModel):
     model_config = {"extra": "forbid"}
-    intent: str = ""
-    # Application ownership, independent of interactive/headless execution.
-    initiator: Literal["ui", "sdk"] = "sdk"
-    anonymous: bool = False
     solution_ref: BuiltinSolutionRefRequest | HubSolutionRefRequest | None = Field(
         None,
         discriminator="source",
@@ -196,6 +170,14 @@ class CreateSessionRequest(BaseModel):
     session_solution_files: list[SessionSkillFile] | None = Field(None, min_length=1, max_length=10_000)
     solution_snapshot_session_id: str | None = None
     biz_role_id: str | None = None
+    anonymous: bool = False
+    chat_group_id: str | None = None
+
+
+class CreateSessionRequest(SessionSolutionSelection):
+    intent: str = ""
+    # Application ownership, independent of interactive/headless execution.
+    initiator: Literal["ui", "sdk"] = "sdk"
     model: str | None = None
     enable_thinking: bool | None = None
     memory_enabled: bool | None = None
@@ -205,88 +187,14 @@ class CreateSessionRequest(BaseModel):
     skip_confirmations: bool = False
     compaction_ratio: float | None = Field(None, ge=0, lt=1)
     compaction_preference: Literal["default", "economical"] = "default"
-    chat_group_id: str | None = None
     parent_session_id: str | None = None
     enabled_plugin_ids: list[str] = Field(default_factory=list)
     disabled_plugin_ids: list[str] = Field(default_factory=list)
     excluded_computers: list[str] = Field(default_factory=list)
-
-    @model_validator(mode="before")
-    @classmethod
-    def normalize_legacy_parameters(cls, value: Any) -> Any:
-        if not isinstance(value, dict):
-            return value
-        body = dict(value)
-        if isinstance(body.get("solution_id"), str) and body["solution_id"].strip() == "default":
-            _warn_deprecated_create_parameter("solution_id=default")
-            body["solution_id"] = "general_chat"
-        for name in ("runtime_type", "daemon_id", "agent_runtime_id", "primary_skill_id"):
-            if name not in body:
-                continue
-            legacy = body.pop(name)
-            _warn_deprecated_create_parameter(name)
-            if name == "runtime_type":
-                if legacy not in (None, "sandbox"):
-                    raise ValueError("runtime_type 已废弃；智能体仅支持 sandbox，请通过远程电脑工具访问 Daemon")
-            elif legacy not in (None, ""):
-                raise ValueError(f"{name} 已废弃，无法保持旧执行语义，请改用 Solution 和沙盒工具")
-        if "template_id" in body:
-            template = body.pop("template_id")
-            _warn_deprecated_create_parameter("template_id")
-            if template not in (None, ""):
-                aliases = {"default": "general_chat", "skill_editor": "skill_editor"}
-                if not isinstance(template, str) or template.strip() not in aliases:
-                    raise ValueError("template_id 已废弃且无等价 Solution，请指定 solution_ref")
-                if any(body.get(name) is not None for name in (
-                    "solution_ref", "solution_id", "session_solution_asset_id",
-                    "session_solution_files", "solution_snapshot_session_id",
-                )):
-                    raise ValueError("template_id 不能与其他 Solution 来源同时填写")
-                body["solution_ref"] = {"source": "builtin", "name": aliases[template.strip()]}
-        return body
-
-    @model_validator(mode="after")
-    def validate_top_level_ids(self) -> CreateSessionRequest:
-        if self.anonymous:
-            if self.chat_group_id or self.parent_session_id:
-                raise ValueError("匿名会话不能绑定已有分组或父会话")
-            if self.memory_enabled:
-                raise ValueError("匿名会话不使用个人记忆")
-        ids = [source.id for source in self.mcp_sources]
-        if len(ids) != len(set(ids)):
-            raise ValueError("MCP 来源 ID 不能重复")
-        if self.solution_ref and self.solution_id:
-            raise ValueError("solution_ref 和 solution_id 不能同时填写")
-        if self.session_solution_files is not None and any((
-            self.solution_ref, self.solution_id, self.session_solution_asset_id,
-            self.solution_snapshot_session_id,
-        )):
-            raise ValueError("只能指定一个 Solution 来源")
-        if self.session_solution_asset_id:
-            if (
-                self.solution_id
-                or self.solution_ref
-                or self.solution_snapshot_session_id
-            ):
-                raise ValueError(
-                    "session_solution_asset_id 不能与其他 Solution 参数同时填写"
-                )
-        if self.solution_snapshot_session_id:
-            if self.solution_id or self.solution_ref:
-                raise ValueError(
-                    "solution_snapshot_session_id 不能与其他 Solution 引用同时填写"
-                )
-        if self.biz_role_id and not (
-            self.solution_id
-            or self.solution_ref
-            or self.session_solution_asset_id
-            or self.session_solution_files
-            or self.solution_snapshot_session_id
-        ):
-            raise ValueError(
-                "填写 biz_role_id 时，必须提供 Solution 引用或临时上传的 Solution"
-            )
-        return self
+    # Which runtime the session runs in. "sandbox" is a container with command
+    # execution; "lite" has files only. The default keeps every existing caller
+    # on the sandbox runtime.
+    runtime_kind: Literal["sandbox", "lite"] = "sandbox"
 
 
 class McpCredentialUpdate(BaseModel):
@@ -301,7 +209,7 @@ class ChannelContextUpdate(BaseModel):
 
 
 def _create_request_solution_ref(
-    body: CreateSessionRequest,
+    body: SessionSolutionSelection,
     *,
     builtin_names: set[str] | frozenset[str],
 ) -> SolutionRef | None:
@@ -310,7 +218,7 @@ def _create_request_solution_ref(
     if body.solution_id is None:
         return None
     return solution_ref_from_external_id(
-        body.solution_id,
+        "general_chat" if body.solution_id.strip() == "default" else body.solution_id,
         builtin_names=builtin_names,
     )
 
@@ -417,7 +325,9 @@ def _require_app_dev_owner(session_id: str, user_id: str):
     return session
 
 
-async def _sandbox_listeners(session_id: str) -> tuple[PortListener, ...]:
+async def _sandbox_listeners(
+    session_id: str, *, prepare_preview: bool = False
+) -> tuple[PortListener, ...]:
     """Read listeners inside the user's shared sandbox.
 
     Host-side TCP probes are intentionally not used: Docker's published port
@@ -428,7 +338,11 @@ async def _sandbox_listeners(session_id: str) -> tuple[PortListener, ...]:
         runtime = await asyncio.to_thread(
             engine._execution_runtime.runtime_for_session, session_id
         )
-        state, result = await runtime.sandbox.provider.probe_existing_container(
+        provider = runtime.sandbox.provider
+        if prepare_preview:
+            # The listener probe is read-only; apply the preview block before leasing.
+            await provider._ensure_container()
+        state, result = await provider.probe_existing_container(
             LISTENER_PROBE_COMMAND,
             cwd=".",
             env={"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
@@ -691,7 +605,7 @@ def _validate_snapshot_solution_role(
 
 async def _resolve_session_solution_input(
     engine: Any,
-    body: CreateSessionRequest,
+    body: SessionSolutionSelection,
     user_id: str,
     *,
     auth: AuthenticatedUser,
@@ -705,7 +619,7 @@ async def _resolve_session_solution_input(
     requested_role_id = body.biz_role_id
 
     if body.solution_snapshot_session_id:
-        source_session = engine.get_session(body.solution_snapshot_session_id)
+        source_session = await asyncio.to_thread(engine.get_session, body.solution_snapshot_session_id)
         if source_session is None or source_session.user_id != user_id:
             raise HTTPException(404, "用于复制方案的会话不存在")
         session_input = await asyncio.to_thread(
@@ -804,21 +718,6 @@ async def _resolve_session_solution_input(
         raise
 
 
-def _base_create_kwargs(body: CreateSessionRequest, user_id: str, model: Any) -> dict[str, Any]:
-    return {
-        "user_id": user_id,
-        "model": model,
-        "enable_thinking": body.enable_thinking,
-        "session_env": _validate_session_env(body.env) if body.env is not None else None,
-        "disable_tools": body.disable_tools,
-        "mcp_sources": [source.model_dump() for source in body.mcp_sources],
-        "skip_confirmations": body.skip_confirmations,
-        "compaction_ratio": body.compaction_ratio,
-        "compaction_preference": body.compaction_preference,
-        "chat_group_id": body.chat_group_id,
-    }
-
-
 async def _create_off_loop(
     create: Callable[..., Any], *args: Any, **kwargs: Any
 ) -> Any:
@@ -828,33 +727,6 @@ async def _create_off_loop(
         return await asyncio.shield(task)
     except asyncio.CancelledError:
         return await asyncio.shield(task)
-
-
-async def _create_sandbox_with_cleanup(
-    engine: Any, create: Callable[[], str], anonymous_id: str | None, user_id: str,
-) -> str:
-    from blade_agent.host.sessions.anonymous import AnonymousSessionStore, OWNER_PREFIX
-    from blade_agent.host._async_io import run_async_cancellation_safe
-    try:
-        await engine.ensure_user_home_async(user_id)
-        return await _create_off_loop(create)
-    except BaseException:
-        if anonymous_id:
-            try:
-                registered = await asyncio.to_thread(
-                    AnonymousSessionStore(engine._workspace / ".sessions.db").creator, anonymous_id
-                )
-                if registered is not None:
-                    await run_async_cancellation_safe(delete_session_owned(
-                        anonymous_id, user_id=OWNER_PREFIX + anonymous_id, delete_workspace=False,
-                    ))
-                else:
-                    await run_async_cancellation_safe(asyncio.to_thread(
-                        engine.session_manager.purge_persistent_user_workspace, user_id,
-                    ))
-            except Exception:
-                log.warning("匿名会话初始化清理失败: %s", anonymous_id, exc_info=True)
-        raise
 
 
 def _validate_anonymous_solution(resolved: _ResolvedSessionSolution) -> None:
@@ -871,7 +743,7 @@ async def _prepare_anonymous_model(engine: Any, model: str | None, auth: Authent
     if model:
         from .. import personal_models
 
-        if personal_models.owns_model(auth.user_id, model):
+        if await asyncio.to_thread(personal_models.owns_model, auth.user_id, model):
             raise HTTPException(422, "匿名会话无法使用个人模型，请选择平台模型")
     profile = await asyncio.to_thread(engine.resolve_model_profile, model)
     if profile.model_auth_mode != "current_user":
@@ -882,181 +754,6 @@ async def _prepare_anonymous_model(engine: Any, model: str | None, auth: Authent
     token = await asyncio.to_thread(store.first_active_v3_plaintext, auth.user_id) if store is not None else None
     if not token:
         raise HTTPException(422, "当前账号没有可用访问令牌，暂时无法创建匿名会话，请先在设置页面生成访问令牌")
-
-
-async def _make_anonymous_session_room(engine: Any, creator_id: str) -> None:
-    from blade_agent.host.sessions.anonymous import AnonymousSessionStore, MAX_ANONYMOUS_SESSIONS, OWNER_PREFIX
-    from blade_agent.host._async_io import run_async_cancellation_safe
-
-    sessions = await asyncio.to_thread(
-        lambda: AnonymousSessionStore(engine._workspace / ".sessions.db").list_for_creator(creator_id),
-    )
-    if len(sessions) < MAX_ANONYMOUS_SESSIONS:
-        return
-    for session in reversed(sessions):
-        state = await engine.runner.state(session["id"])
-        if state.running or state.busy:
-            continue
-        # Never stop a live run to make room. The engine rechecks before entering
-        # the runner's history-locked delete; concurrent admission can reject it.
-        result = await run_async_cancellation_safe(delete_session_owned(
-            session["id"], user_id=OWNER_PREFIX + session["id"], delete_workspace=False,
-            require_idle=True,
-        ))
-        if not result["deleted"]:
-            raise HTTPException(409, "旧匿名对话清理未完成，请稍后重试")
-        return
-    raise HTTPException(409, "匿名对话已达上限，当前都在运行，请先停止一个后重试")
-
-
-@router.post("")
-async def create_session(
-    body: CreateSessionRequest,
-    auth: AuthenticatedUser = Depends(get_current_auth),
-):
-    from uuid import uuid4
-    from blade_agent.host.sessions.anonymous import AnonymousSessionStore, AnonymousSessionLimitError, OWNER_PREFIX
-
-    creator_id = auth.user_id
-    if body.anonymous and (body.enabled_plugin_ids or body.disabled_plugin_ids or body.excluded_computers):
-        raise HTTPException(422, "匿名会话不能配置个人插件或电脑")
-    anonymous_id = str(uuid4()) if body.anonymous else None
-    user_id = OWNER_PREFIX + anonymous_id if anonymous_id else creator_id
-    engine = get_engine()
-    if body.chat_group_id is not None:
-        group_store = getattr(engine, "_chat_group_store", None)
-        if group_store is None or await asyncio.to_thread(
-            group_store.get, body.chat_group_id, user_id
-        ) is None:
-            raise HTTPException(404, "聊天分组不存在")
-
-    staged_solution: Solution | None = None
-    solution_scope = ExitStack()
-    try:
-        if isinstance(body.model, str) and body.model.strip():
-            selected_model = await asyncio.to_thread(
-                validate_model_selection, body.model, creator_id
-            )
-        else:
-            default_resolver = getattr(engine, "resolve_default_model", None)
-            selected_model = (
-                await asyncio.to_thread(cast(Callable[[str], str | None], default_resolver), creator_id)
-                if callable(default_resolver)
-                else None
-            )
-        if anonymous_id:
-            await _prepare_anonymous_model(engine, selected_model, auth)
-        resolved_solution = await _resolve_session_solution_input(
-            engine,
-            body,
-            creator_id,
-            auth=auth,
-            solution_scope=solution_scope,
-        )
-        staged_solution = resolved_solution.staged_solution
-        if anonymous_id:
-            _validate_anonymous_solution(resolved_solution)
-        create_kwargs = _base_create_kwargs(body, user_id, selected_model)
-        if body.enabled_plugin_ids or body.disabled_plugin_ids:
-            enabled = {ResourceStore.validate_resource_name("plugins", name) for name in body.enabled_plugin_ids}
-            disabled = {ResourceStore.validate_resource_name("plugins", name) for name in body.disabled_plugin_ids}
-            create_kwargs["enabled_plugin_ids"] = tuple(sorted(
-                name for name in enabled - disabled
-                if name.startswith(("connector.builtin.", "connector.personal."))
-            ))
-        if anonymous_id:
-            create_kwargs["session_id"] = anonymous_id
-        if resolved_solution.session_input is not None:
-            create_kwargs["solution_input"] = resolved_solution.session_input
-        if _session_solution_imports_skills(resolved_solution):
-            create_kwargs["registry_token"] = (
-                resolved_solution.viewer_token or await _registry_token(auth)
-            )
-        memory_enabled = False if anonymous_id else body.memory_enabled
-        if memory_enabled is None:
-            pref = await asyncio.to_thread(
-                lambda: get_user_db().get_preference(user_id, "memory.enabled")
-            )
-            memory_enabled = pref != "false"
-        create_kwargs["memory_enabled"] = memory_enabled
-        if resolved_solution.biz_role_id is not None:
-            create_kwargs["biz_role_id"] = resolved_solution.biz_role_id
-        port_pool = get_sandbox_port_pool()
-
-        def _prepare_session_resources(sid: str, workspace: Path) -> None:
-            del workspace
-            engine.session_manager.index.record_initiator(sid, body.initiator)
-            if anonymous_id:
-                AnonymousSessionStore(engine._workspace / ".sessions.db").register(sid, creator_id)
-            port_pool.ensure_user_block(user_id)
-            if body.excluded_computers:
-                excluded = set(body.excluded_computers)
-                for computer in get_daemon_store().list_instances(user_id):
-                    if computer.id in excluded:
-                        get_session_computer_store().set_enabled(sid, computer.id, user_id, False)
-
-        create_kwargs["pre_init_hook"] = _prepare_session_resources
-
-        session_depth = guard_session_creation(engine, user_id, body)
-        eager_sources = eager_mcp_sources(create_kwargs.get("mcp_sources", []))
-        if eager_sources:
-            try:
-                create_kwargs["mcp_catalog"] = await discover_session_mcp_catalog(
-                    eager_sources, user_id=user_id
-                )
-            except ValueError as exc:
-                raise HTTPException(502, str(exc)) from exc
-        def create_sandbox():
-            created_session_id = engine.create_session(body.intent, **create_kwargs)
-            record_sandbox_session(
-                engine, created_session_id, body.parent_session_id, session_depth
-            )
-            return created_session_id
-
-        if anonymous_id:
-            await _make_anonymous_session_room(engine, creator_id)
-        session_id = await _create_sandbox_with_cleanup(engine, create_sandbox, anonymous_id, user_id)
-    except RemoteSolutionManifestError as exc:
-        log.warning(
-            "invalid remote solution manifest while creating session: registry_id=%s",
-            exc.registry_id,
-        )
-        raise HTTPException(422, exc.user_message) from exc
-    except RemoteSolutionError as exc:
-        raise HTTPException(502, str(exc)) from exc
-    except SolutionInitFailed as exc:
-        log.warning("solution init failed while creating session: %s", exc)
-        raise HTTPException(422, exc.user_message) from exc
-    except SolutionNotFound as exc:
-        raise HTTPException(422, str(exc)) from exc
-    except CorruptedSessionError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    except SessionAssetError as exc:
-        raise HTTPException(getattr(exc, "status_code", 400), str(exc)) from exc
-    except AnonymousSessionLimitError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    except SandboxPortPoolExhausted as exc:
-        raise HTTPException(409, str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
-    finally:
-        try:
-            await _release_staged_solution(engine, staged_solution)
-        finally:
-            await run_sync_cancellation_safe(solution_scope.close)
-
-    if not anonymous_id:
-        from blade_agent.host.resources.default_plugins import enable_default_plugins
-
-        await enable_default_plugins(
-            engine.resources, engine._workspace / ".sessions.db", session_id, user_id,
-            registry_token_for=lambda: _registry_token(auth),
-            enabled_plugin_ids=frozenset(body.enabled_plugin_ids),
-            disabled_plugin_ids=frozenset(body.disabled_plugin_ids),
-        )
-    await broadcast_user_session_created(user_id, session_id)
-
-    return {"session_id": session_id}
 
 
 @router.get("/{session_id}/solution-files/{file_path:path}")
@@ -1313,11 +1010,8 @@ async def list_session_ports(
     user_id: str = Depends(get_current_user_id),
 ):
     session = await run_in_threadpool(_require_app_dev_owner, session_id, user_id)
-    await run_in_threadpool(
-        _ensure_session_port_bindings,
-        session_id,
-        session.user_id,
-    )
+    if not await run_in_threadpool(get_sandbox_port_pool().list_user_block, session.user_id):
+        return await run_in_threadpool(_session_port_payload, session_id, session.user_id, set())
     listeners = await _sandbox_listeners(session_id)
     await run_in_threadpool(
         _sync_port_observations,
@@ -1458,21 +1152,6 @@ async def reconcile_app_dev_port_leases() -> None:
             )
 
 
-def _ensure_session_port_bindings(
-    session_id: str,
-    runtime_user_id: str,
-):
-    port_pool = get_sandbox_port_pool()
-    bindings = port_pool.list_user_block(runtime_user_id)
-    if bindings:
-        return bindings
-    bindings = port_pool.ensure_user_block(runtime_user_id)
-    drop = getattr(get_engine()._execution_runtime, "drop_cached_runtime", None)
-    if callable(drop):
-        drop(session_id)
-    return bindings
-
-
 def _acquire_session_port_sync(
     session_id: str,
     runtime_user_id: str,
@@ -1480,7 +1159,7 @@ def _acquire_session_port_sync(
 ) -> Any:
     engine = get_engine()
     _get_owned_session(engine, session_id, runtime_user_id)
-    bindings = _ensure_session_port_bindings(session_id, runtime_user_id)
+    bindings = get_sandbox_port_pool().list_user_block(runtime_user_id)
     scope_kind, scope_id = _app_dev_port_scope(session_id)
     store = get_agent_board_store()
     listening_ports = {listener.port for listener in listeners}
@@ -1565,12 +1244,11 @@ async def acquire_session_port(
     user_id: str = Depends(get_current_user_id),
 ):
     session = await run_in_threadpool(_require_app_dev_owner, session_id, user_id)
-    await run_in_threadpool(
-        _ensure_session_port_bindings,
-        session_id,
-        session.user_id,
-    )
-    listeners = await _sandbox_listeners(session_id)
+    try:
+        await run_in_threadpool(get_sandbox_port_pool().ensure_user_block, session.user_id)
+    except SandboxPortPoolExhausted as exc:
+        raise HTTPException(409, str(exc)) from exc
+    listeners = await _sandbox_listeners(session_id, prepare_preview=True)
     await run_in_threadpool(
         _sync_port_observations,
         session_id,

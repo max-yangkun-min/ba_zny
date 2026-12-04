@@ -264,7 +264,12 @@ test("Embedded chat uploads and sends a file attachment", async ({ page }) => {
   await waitChatReady(page)
 
   const chat = chatLocator(page)
-  await chat.locator('input[type="file"]').setInputFiles({
+  await chat.getByRole("button", { name: "添加内容" }).click()
+  await expect(chat.getByRole("button", { name: "设备" })).toHaveCount(0)
+  await chat.getByRole("button", { name: "添加文件" }).click()
+  const chooser = page.waitForEvent("filechooser")
+  await chat.getByRole("button", { name: "上传文件", exact: true }).click()
+  await (await chooser).setFiles({
     name: "report.txt",
     mimeType: "text/plain",
     buffer: Buffer.from("A report"),

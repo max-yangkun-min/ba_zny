@@ -31,11 +31,26 @@ def _pool(tmp_path: Path, *, users: int = 2) -> SandboxPortPool:
     )
 
 
+def test_resolving_sandbox_ports_renews_existing_blocks_without_allocating(tmp_path: Path) -> None:
+    from blade_agent.host.db_models import SandboxPortPoolRow
+
+    pool = _pool(tmp_path, users=1)
+    assert pool.ensure_user_block("chat-only", allocate=False) == []
+    block = pool.ensure_user_block("preview-user", unavailable_host_ports=set())
+    assert pool.ensure_user_block("chat-only", allocate=False) == []
+
+    with pool._sessionmaker() as session:
+        session.execute(sa.update(SandboxPortPoolRow).values(allocated_at=100.0))
+        session.commit()
+    assert pool.ensure_user_block("preview-user", allocate=False) == block
+    assert pool.release_if_stale("preview-user") == 0
+
+
 def test_user_block_skips_an_occupied_port(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from blade_agent.services import sandbox_port_pool
 
     start = 21000
-    occupied = start + 5
+    occupied = start + DEFAULT_USER_BLOCK_SIZE - 1
     monkeypatch.setattr(
         sandbox_port_pool,
         "_can_bind_port",
@@ -44,7 +59,7 @@ def test_user_block_skips_an_occupied_port(monkeypatch: pytest.MonkeyPatch, tmp_
     pool = SandboxPortPool(
         tmp_path / "sessions.db",
         host_port_start=start,
-        host_port_end=start + DEFAULT_USER_BLOCK_SIZE * 2 - 1,
+        host_port_end=occupied + DEFAULT_USER_BLOCK_SIZE,
     )
 
     block = pool.ensure_user_block("u1")

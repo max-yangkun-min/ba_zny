@@ -178,9 +178,11 @@ own="$root/$task"
 scope="$root"
 pattern='*/combined.log'
 depth=2
+idle_limit=300
+idle=0
 same_wrapper() {
   local current
-  current=$(tr '\0' ' ' < "/proc/$pgid/cmdline" 2>/dev/null) || return 1
+  current=$(tr '\0' ' ' 2>/dev/null < "/proc/$pgid/cmdline") || return 1
   [[ "$current" == *"$task $nonce"* ]]
 }
 if [[ "${root##*/}" == bg_logs ]]; then
@@ -193,7 +195,17 @@ while [[ ! -f "$own/result.json" && ! -f "$own/result.synthesized.json" ]]; do
   [[ -f "$own/stop_request.json" ]] && exit 0
   pgid=$(cat "$own/pgid" 2>/dev/null) || continue
   [[ "$pgid" =~ ^[0-9]+$ ]] || continue
-  same_wrapper || exit 0
+  if same_wrapper; then
+    idle=0
+  elif [[ -d "/proc/$pgid" ]]; then
+    continue
+  elif (( idle ++ >= idle_limit )); then
+    printf '{"run_nonce":"%%s","exit_code":null,"signal_forwarded":false,"ended_at":%%s,"synthesized":true,"synthesized_reason":"monitor_orphaned"}\n' "$nonce" "$(date +%%s)" > "$own/result.synthesized.json.tmp" &&
+      mv "$own/result.synthesized.json.tmp" "$own/result.synthesized.json"
+    exit 0
+  else
+    continue
+  fi
   largest=''
   largest_size=-1
   while IFS= read -r -d '' log; do

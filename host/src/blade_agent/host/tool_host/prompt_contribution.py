@@ -60,13 +60,19 @@ def build_tool_guidance(tools: Sequence[ToolSpec | dict[str, Any]]) -> str:
         else:
             lines.append(f"- `{escaped_name}`")
     if "Read" in llm_visible_names:
-        lines.extend(
-            [
-                "- 查看文件内容时，优先使用 `Read` 而非 `Bash`。",
-                '- 读取 PDF、Word、PowerPoint、Excel 先用 `Read`。小型 Office 文档会直接返回完整内容；较大或复杂的 Office 文档按 Read 指引使用 OfficeCLI，只有大量表格聚合、SQL 过滤或跨数据源关联才使用 DuckDB。大文本按 Read 指引使用 rg、jq 或 DuckDB。不要通过 offset/limit 搬运全文；只有推荐 CLI 不可用或需要自定义处理时才写有界 Python。PDF 可用 `pages="1-3"` 指定页码范围（最多 20 页）。',
-                "- 仅在 `Read` 无法处理该格式、或需要对读取结果做自定义计算时，才回退到 `Bash`。",
-            ]
+        lines.append(
+            '- 读取 PDF、Word、PowerPoint、Excel 先用 `Read`。小型 Office 文档会直接返回完整内容；较大或复杂的 Office 文档按 Read 指引使用 OfficeCLI，只有大量表格聚合、SQL 过滤或跨数据源关联才使用 DuckDB。大文本按 Read 指引使用 rg、jq 或 DuckDB。不要通过 offset/limit 搬运全文；只有推荐 CLI 不可用或需要自定义处理时才写有界 Python。PDF 可用 `pages="1-3"` 指定页码范围（最多 20 页）。'
         )
+        # The fallback advice names Bash, so it only applies where Bash exists.
+        # Telling a session without a shell to "fall back to Bash" points the
+        # model at a tool the session was never given.
+        if "Bash" in llm_visible_names:
+            lines.extend(
+                [
+                    "- 查看文件内容时，优先使用 `Read` 而非 `Bash`。",
+                    "- 仅在 `Read` 无法处理该格式、或需要对读取结果做自定义计算时，才回退到 `Bash`。",
+                ]
+            )
     if "Write" in llm_visible_names:
         lines.extend(
             [

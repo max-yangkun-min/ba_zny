@@ -1,5 +1,5 @@
 import { BladeApiError } from "@blade-hq/agent-client"
-import { ComposerControls, ComposerControlMenu, hasCustomComposerPlacement, type ComposerPlacement } from "./ComposerControls"
+import { ComposerAddMenu, type ComposerMenuPlacement } from "./ComposerAddMenu"
 import { isQueueShortcut, queueShortcutLabel } from "../lib/message-shortcuts"
 import { PluginMention, isPluginSuggestionItem } from "./extensions/plugin-mention"
 import { getPluginSuggestionItems, pluginRefsForSend } from "./lib/plugin-suggestions"
@@ -14,7 +14,6 @@ import {
   type SuggestionProps,
   exitSuggestion,
 } from "@tiptap/suggestion"
-import { Popover as PopoverPrimitive } from "radix-ui"
 import {
   Archive,
   ArrowUp,
@@ -23,17 +22,13 @@ import {
   FileCode2,
   FileText,
   Film,
-  FolderUp,
   Import,
   ListPlus,
   Loader2,
   Mic,
   Music,
-  Paperclip,
   Play,
   Plus,
-  SlidersHorizontal,
-  Sparkles,
   Square,
   X,
 } from "lucide-react"
@@ -71,7 +66,6 @@ import { useComposerModel } from "./model/use-composer-model"
 import { ModelSelector } from "./ModelSelector"
 import { SkillStatusBar } from "./SkillStatusBar"
 import { BackgroundTasksPill } from "./BackgroundTasksPill"
-import { ConnectButton } from "./ConnectButton"
 import { InputActionSubmenu } from "./InputActionSubmenu"
 import { getSlashSuggestions } from "./lib/skill-suggestions"
 import { useVoiceInput } from "./voice/use-voice-input"
@@ -120,7 +114,6 @@ import {
   skillMentionSuggestionKey,
 } from "./extensions/skill-mention"
 import { ReasoningModeSelect } from "./ReasoningModeSelect"
-import { PlanningToggle } from "./PlanningToggle"
 import {
   isImeCompositionKey,
   shouldHandleHistoryKey,
@@ -140,7 +133,7 @@ export interface EnsureSessionResult {
 }
 
 export interface ChatInputProps extends ComposerProps {
-  controlPlacement?: ComposerPlacement
+  controlPlacement?: ComposerMenuPlacement
   /**
    * Creates (or returns) a session to upload pending attachments into when
    * the composer has files but no active session yet. The returned id is
@@ -150,7 +143,7 @@ export interface ChatInputProps extends ComposerProps {
    */
   ensureSession?: (
     draftText: string,
-    options?: Pick<ChatSendOptions, "model" | "thinkingOverride" | "reasoningLevel">,
+    options?: Pick<ChatSendOptions, "model" | "thinkingOverride" | "reasoningLevel" | "refs">,
   ) => Promise<string | EnsureSessionResult>
   /** Optional slot rendered directly above the textarea (below any file-pill bar). */
   slotAboveTextarea?: ReactNode
@@ -1029,8 +1022,6 @@ export function ChatInput({
   useEffect(() => {
     actionMenuOpenRef.current = actionMenuOpen
   }, [actionMenuOpen])
-  const [connectMenuOpen, setConnectMenuOpen] = useState(false)
-  const [moreOptionsOpen, setMoreOptionsOpen] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const editorRef = useRef<TiptapEditor | null>(null)
@@ -1713,6 +1704,7 @@ export function ChatInput({
           try {
             const ensured = await ensureSession(text || "新会话", {
               model: submitModels.newSessionModel,
+              refs: refs.length ? refs : undefined,
               thinkingOverride:
                 thinkingAvailable && selectedReasoningLevel ? true : undefined,
               reasoningLevel:
@@ -1868,7 +1860,8 @@ export function ChatInput({
             thinkingAvailable && selectedReasoningLevel ? true : undefined,
           reasoningLevel:
             thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
-          refs: pluginRefsForSend(refs, sessionHandle?.getState().turns), topicAssetRefs: topicAssetRefs.length > 0 ? topicAssetRefs : undefined,
+          refs: pluginRefsForSend(refs, sessionHandle?.getState().turns),
+          topicAssetRefs: topicAssetRefs.length > 0 ? topicAssetRefs : undefined,
         })
       } catch (error) {
         notifyChat(environment, "error", error instanceof Error ? error.message : "发送失败，请重试")
@@ -2012,67 +2005,23 @@ export function ChatInput({
     connectionStatus === "connected" &&
     !isModelLoading &&
     hasAvailableModel
-  const uploadControls = (<><button
-                      type="button"
-                      onClick={() => {
-                        setActionMenuOpen(false)
-                        fileInputRef.current?.click()
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm transition-colors hover:bg-[hsl(var(--accent))]"
-                    >
-                      <Paperclip size={16} />
-                      上传文件
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActionMenuOpen(false)
-                        folderInputRef.current?.click()
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm transition-colors hover:bg-[hsl(var(--accent))]"
-                    >
-                      <FolderUp size={16} />
-                      上传文件夹
-                    </button></>)
-  const modeControls = (<>{onToggleMode ? (
-                              <PlanningToggle
-                                enabled={isPlanning}
-                                onChange={() => {
-                                  setMoreOptionsOpen(false)
-                                  setActionMenuOpen(false)
-                                  onToggleMode()
-                                }}
-                                disabled={isBusy}
-                              />
-                            ) : null}
-                            {thinkingAvailable && reasoningLevels.length > 0 ? (
-                              <ReasoningModeSelect
-                                level={selectedReasoningLevel}
-                                levels={reasoningLevels}
-                                disabled={isCompacting}
-                                disabledReason={developer ? "对话整理完成后可调整" : "处理完成后可调整"}
-                                onChange={model.setReasoningLevel}
-                              />
-                            ) : null}</>)
-  const presentation = controlPlacement?.presentation
-  const modelControl = (<><div className="flex items-center gap-2 rounded-lg px-3 py-2">
-                              {presentation?.model?.icon ?? <Sparkles size={14} className="shrink-0" aria-hidden="true" />}
-                              <span className="shrink-0">{presentation?.model?.label ?? "模型"}</span>
-                              <ModelSelector
-                                disabled={isModelLoading}
-                                value={selectedModel}
-                                onValueChange={model.selectModel}
-                                compact
-                                placement="top"
-                              />
-                            </div></>)
+  const reasoningControl = thinkingAvailable && reasoningLevels.length > 0 ? (
+    <ReasoningModeSelect
+      level={selectedReasoningLevel}
+      levels={reasoningLevels}
+      disabled={isCompacting}
+      disabledReason={developer ? "对话整理完成后可调整" : "处理完成后可调整"}
+      onChange={model.setReasoningLevel}
+    />
+  ) : null
+  const showModel = controlPlacement?.toolbar?.model ?? true
   const voiceControl = (!isStreaming && !isCompacting && asrEnabled && (isRecording || isVoiceStarting || !hasComposerContent) ? (
                   <button
                     type="button"
                     onClick={voice.toggle}
-                    aria-label={isRecording || isVoiceStarting ? "停止语音输入" : presentation?.voice?.label ?? "开始语音输入"}
-                    title={isVoiceStarting ? "正在连接语音输入，点击取消" : isRecording ? "停止语音输入" : presentation?.voice?.label ?? "语音输入"}
-                    className={`flex h-9 ${presentation?.voice?.label ? "gap-1 px-2 text-xs" : "w-9"} shrink-0 items-center justify-center rounded-full transition-colors duration-150 disabled:opacity-40 ${
+                    aria-label={isRecording || isVoiceStarting ? "停止语音输入" : "开始语音输入"}
+                    title={isVoiceStarting ? "正在连接语音输入，点击取消" : isRecording ? "停止语音输入" : "语音输入"}
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors duration-150 disabled:opacity-40 ${
                       isRecording
                         ? "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
                         : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
@@ -2083,12 +2032,12 @@ export function ChatInput({
                     ) : isRecording ? (
                       <VoiceWaveform level={voiceLevel} size={18} />
                     ) : (
-                      presentation?.voice?.icon ?? <Mic size={19} strokeWidth={1.85} />
+                      <Mic size={19} strokeWidth={1.85} />
                     )}
-                    {presentation?.voice?.label}
                   </button>
                 ) : null)
-  const customPlacement = hasCustomComposerPlacement(controlPlacement)
+  const showSessionOptions = controlPlacement?.items?.length !== 0 || Boolean(controlPlacement.actions?.length)
+  const createBoardTask = onCommand && canCreateBoardTask ? () => { void onCommand("create_board_task") } : undefined
 
   const isWaitingForInput = useSessionState(activeSessionId ?? "", (state) => state.status === "waiting_for_input")
   const showQueueShortcut = (isStreaming || isWaitingForInput) && queueWhileRunning &&
@@ -2274,7 +2223,17 @@ export function ChatInput({
                 {slotAboveTextarea}
               </div>
             ) : null}
-            <div className="flex items-end gap-1.5 px-2.5 py-2">
+            <div className="px-2.5 pt-2">
+              <div className="relative min-w-0">
+                {input.length === 0 && (
+                  <div className="pointer-events-none absolute left-2 right-2 top-1/2 -translate-y-1/2 select-none truncate text-[15px] leading-6 text-[hsl(var(--muted-foreground)/0.65)]">
+                    {placeholder}
+                  </div>
+                )}
+                <EditorContent editor={editor} />
+              </div>
+            </div>
+            <div className="flex items-end justify-between gap-1.5 px-2.5 pb-2">
               <div className="flex shrink-0 items-center self-end">
                 <input
                   ref={fileInputRef}
@@ -2303,151 +2262,38 @@ export function ChatInput({
                   // biome-ignore lint/suspicious/noExplicitAny: webkitdirectory is a non-standard HTML attribute
                   {...({ webkitdirectory: "" } as any)}
                 />
-                <ComposerControls placement={controlPlacement} controls={{
-                  upload: <ComposerControlMenu label={presentation?.upload?.label ?? "上传"} icon={presentation?.upload?.icon ?? <Paperclip size={16} />}>
-                    {uploadControls}
-</ComposerControlMenu>,
-                  reference: <ComposerControlMenu label={presentation?.reference?.label ?? "引用与技能"} icon={presentation?.reference?.icon ?? <Sparkles size={16} />}>                    <ConnectButton
-                      variant="submenu"
-                      sessionId={activeSessionId}
-                      open={connectMenuOpen}
-                      onOpenChange={(open) => {
-                        setConnectMenuOpen(open)
-                        if (open) setMoreOptionsOpen(false)
-                      }}
-                    />
-
-                    <button type="button" onClick={() => editor?.chain().focus().insertContent("@").run()} className="block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-[hsl(var(--accent))]">引用文件</button>
-                    <button type="button" onClick={() => editor?.chain().focus().insertContent("/").run()} className="block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-[hsl(var(--accent))]">选择技能</button>
-                  </ComposerControlMenu>,
-                  mode: <ComposerControlMenu label={presentation?.mode?.label ?? "模式"} icon={presentation?.mode?.icon ?? <SlidersHorizontal size={16} />}>{modeControls}</ComposerControlMenu>,
-                  model: modelControl,
-                  voice: (voiceControl),
-                }} moreContent={((onCommand && canCreateBoardTask) || activeSessionId) ? (
-                  <>
-                    {onCommand && canCreateBoardTask ? (
-                      <PopoverPrimitive.Close asChild>
-                        <button
-                          type="button"
-                          onClick={() => { void onCommand("create_board_task") }}
-                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs transition-colors hover:bg-[hsl(var(--accent))]"
-                        >
-                          <ListPlus size={14} className="shrink-0" />
-                          <span>创建后台任务</span>
-                        </button>
-                      </PopoverPrimitive.Close>
-                    ) : null}
-                    {activeSessionId ? (
-                      <div className="border-t border-[hsl(var(--border))] px-3 py-2.5">
-                        <SkillStatusBarComponent
-                          sessionId={activeSessionId}
-                          onOpenSkills={onOpenSkills}
-                          vertical
-                          className={skillStatusBarClassName}
-                          innerClassName={skillStatusBarInnerClassName}
-                        />
-                        {composerHint ? (
-                          <div className="mt-2 border-t border-[hsl(var(--border))] pt-2 text-[hsl(var(--muted-foreground))]">
-                            {composerHint}
-                          </div>
-                        ) : null}
-                      </div>
-                    ) : null}
-                  </>
-                ) : null}>
-                <PopoverPrimitive.Root
+                <ComposerAddMenu
+                  placement={controlPlacement}
+                  editor={editor}
+                  onUploadFiles={() => fileInputRef.current?.click()}
+                  onUploadFolder={() => folderInputRef.current?.click()}
+                  mode={onToggleMode ? { planning: Boolean(isPlanning), onChange: (planning) => { if (planning !== isPlanning) onToggleMode() }, disabled: isBusy } : undefined}
+                  renderMode={environment.includeBuiltinSkills ? "developer" : (environment.renderMode ?? "normal")}
+                  onManageSkills={onOpenSkills}
+                  connector={{ sessionId: activeSessionId }}
                   open={actionMenuOpen}
-                  onOpenChange={(open) => {
-                    setActionMenuOpen(open)
-                    if (!open) {
-                      setConnectMenuOpen(false)
-                      setMoreOptionsOpen(false)
-                    }
-                  }}
-                >
-                  <PopoverPrimitive.Trigger asChild>
-                    <button
-                      type="button"
-                      aria-label="添加内容"
-                      title="添加内容"
-                      className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] data-[state=open]:bg-[hsl(var(--accent))] data-[state=open]:text-[hsl(var(--foreground))]"
-                    >
-                      <Plus size={20} strokeWidth={1.85} />
-                    </button>
-                  </PopoverPrimitive.Trigger>
-                  <PopoverPrimitive.Portal>
-                  <PopoverPrimitive.Content
-                    side="top"
-                    align="start"
-                    sideOffset={8}
-                    className="z-30 w-[min(240px,calc(100vw-2rem))] origin-(--radix-popover-content-transform-origin) overflow-visible rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-1.5 text-sm text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)] outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95">
-                    {uploadControls}
-                    <ConnectButton
-                      variant="submenu"
-                      sessionId={activeSessionId}
-                      open={connectMenuOpen}
-                      onOpenChange={(open) => {
-                        setConnectMenuOpen(open)
-                        if (open) setMoreOptionsOpen(false)
-                      }}
-                    />
-                    <div className="my-1 h-px bg-[hsl(var(--border)/0.75)]" />
-                    <InputActionSubmenu
-                      label="更多选项"
-                      icon={<SlidersHorizontal size={16} aria-hidden="true" />}
-                      open={moreOptionsOpen}
-                      onOpenChange={(open) => {
-                        setMoreOptionsOpen(open)
-                        if (open) setConnectMenuOpen(false)
-                      }}
-                    >
-                      <div className="flex flex-col gap-0.5 py-0.5 text-xs">
-                        {onCommand && canCreateBoardTask ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setMoreOptionsOpen(false)
-                              setActionMenuOpen(false)
-                              void onCommand("create_board_task")
-                            }}
-                            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs transition-colors hover:bg-[hsl(var(--accent))]"
-                          >
-                            <ListPlus size={14} className="shrink-0" />
-                            <span>创建后台任务</span>
-                          </button>
-                        ) : null}
-                        {modeControls}
-                        {modelControl}
-                        {activeSessionId && moreOptionsOpen ? (
-                          <div className="border-t border-[hsl(var(--border))] px-3 py-2.5">
-                            <SkillStatusBarComponent
-                              sessionId={activeSessionId}
-                              onOpenSkills={onOpenSkills}
-                              vertical
-                              className={skillStatusBarClassName}
-                              innerClassName={skillStatusBarInnerClassName}
-                            />
-                            {composerHint ? (
-                              <div className="mt-2 border-t border-[hsl(var(--border))] pt-2 text-[hsl(var(--muted-foreground))]">
-                                {composerHint}
-                              </div>
-                            ) : null}
-                          </div>
-                        ) : null}
-                      </div>
-                    </InputActionSubmenu>
-                  </PopoverPrimitive.Content>
-                  </PopoverPrimitive.Portal>
-                </PopoverPrimitive.Root>
-                </ComposerControls>
-              </div>
-              <div className="relative min-w-0 flex-1 self-center">
-                {input.length === 0 && (
-                  <div className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 select-none truncate text-[15px] leading-6 text-[hsl(var(--muted-foreground)/0.65)]">
-                    {placeholder}
-                  </div>
-                )}
-                <EditorContent editor={editor} />
+                  onOpenChange={setActionMenuOpen}
+                  footer={showSessionOptions && (createBoardTask || activeSessionId) ? (close, status) => (
+                    <>
+                      {createBoardTask ? <button type="button" onClick={() => { close(); createBoardTask() }}
+                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm hover:bg-[hsl(var(--accent))]">
+                        <ListPlus size={16} aria-hidden="true" />创建后台任务
+                      </button> : null}
+                      {activeSessionId ? <InputActionSubmenu label="本对话的技能与状态" icon={<Archive size={16} />} {...status}>
+                        <div className="px-3 py-2.5">
+                          <SkillStatusBarComponent
+                            sessionId={activeSessionId}
+                            onOpenSkills={onOpenSkills ? () => { close(); onOpenSkills() } : undefined}
+                            vertical
+                            className={skillStatusBarClassName}
+                            innerClassName={skillStatusBarInnerClassName}
+                          />
+                          {composerHint ? <div className="mt-2 border-t border-[hsl(var(--border))] pt-2 text-[hsl(var(--muted-foreground))]">{composerHint}</div> : null}
+                        </div>
+                      </InputActionSubmenu> : null}
+                    </>
+                  ) : undefined}
+                />
               </div>
               <div className="flex shrink-0 items-center gap-1.5 self-end">
                 {showQueueShortcut && (
@@ -2456,7 +2302,11 @@ export function ChatInput({
                   </span>
                 )}
                 {slotBeforeSend}
-                {!customPlacement ? (voiceControl) : null}
+                {showModel ? <div className="max-w-28 sm:max-w-48">
+                  <ModelSelector disabled={isModelLoading} value={selectedModel} onValueChange={model.selectModel}
+                    compact placement="top" reasoningControl={reasoningControl} />
+                </div> : null}
+                {controlPlacement?.toolbar?.voice !== false ? voiceControl : null}
                 {isStreaming ? (
                   <>
                     {submitWhileRunning && hasComposerContent && !isSendDisabled && !isRecording ? (

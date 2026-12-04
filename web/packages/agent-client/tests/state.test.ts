@@ -9,6 +9,7 @@ import {
   reconcileHistoricalUserTurns,
   reconcileOptimisticUserTurns,
   upsertTurn,
+  upsertTurns,
   withTurns,
   type SessionState,
 } from "../src/session/state"
@@ -21,6 +22,58 @@ function stateWith(turns: Parameters<typeof withTurns>[1]): SessionState {
 }
 
 describe("addUserMessage / upsertTurn 乐观更新", () => {
+  it("批量认领与逐条相同，并保留子回路、问题答案和活动压缩", () => {
+    const child = makeTurn({
+      turn_id: "child",
+      sequence: 2,
+      loop_id: "agent:child",
+      parent_fork_tool_call_id: "fork",
+      blocks: [textBlock("处理中")],
+      status: "streaming",
+      memory_refs: [{ id: 7, content_preview: "经验" }],
+    })
+    const initial = stateWith([
+      makeTurn({ sequence: 1, tool_calls: [makeToolCall({
+        id: "fork", tool_name: "fork:Agent", arguments: '{"description":"分析数据"}',
+      })] }),
+      child,
+      makeTurn({ sequence: 3, blocks: [{
+        type: "ask_user_answer", tool_call_id: "ask", content: { selections: { 0: [1] } },
+      }] }),
+      makeTurn({ sequence: 4, kind: "compaction", compaction_id: "compact", status: "streaming" }),
+    ])
+    const state = ["first", "exact", "pending"].reduce(
+      (parent, requestId) => addUserMessage(parent, requestId, requestId), initial,
+    )
+    const exact = makeTurn({
+      turn_id: "confirmed-exact", sequence: 10, role: "user", client_request_id: "exact",
+      blocks: [textBlock("exact")],
+    })
+    const fallback = makeTurn({
+      turn_id: "confirmed-first", sequence: 8, role: "user", blocks: [textBlock("first")],
+    })
+    const updates = [
+      exact,
+      fallback,
+      { ...exact, client_request_id: undefined },
+      { ...child, sequence: 9, status: "completed" as const, memory_refs: undefined },
+    ]
+    const batched = upsertTurns(state, updates)
+    expect(batched).toEqual(updates.reduce(upsertTurn, state))
+    expect(batched.turns.slice(-4).map((turn) => turn.turn_id)).toEqual([
+      "local-user-pending", "confirmed-first", "child", "confirmed-exact",
+    ])
+    expect(batched.messages.find((message) => message.entry_id === exact.turn_id)?.render_id)
+      .toBe("local-user-exact")
+    expect(batched.messages.find((message) => message.entry_id === fallback.turn_id)?.render_id)
+      .toBe("local-user-first")
+    expect(batched.turns.find((turn) => turn.turn_id === "child")?.memory_refs).toEqual(child.memory_refs)
+    expect(batched.agentLoops["agent:child"]?.status).toBe("done")
+    expect(batched.askAnswers.ask).toEqual({ selections: { 0: [1] }, custom: {} })
+    expect(batched.activeCompaction?.compaction_id).toBe("compact")
+    expect(state.turns).toContain(child)
+  })
+
   it("addUserMessage 注入 local-user 前缀的乐观 turn 并物化为 user 消息", () => {
     const state = addUserMessage(createInitialSessionState("s1"), "你好")
     expect(state.turns).toHaveLength(1)

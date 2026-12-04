@@ -73,7 +73,7 @@ func (s *Store) UnitOverview(ctx context.Context, user string) (UnitOverview, er
 
 func unitPatchField(key string) bool {
 	switch key {
-	case "default_style", "locks", "strings", "layout", "components", "styles", "miniapps":
+	case "default_style", "locks", "strings", "layout", "components", "styles", "miniapps", "home", "skills_market_and_mine":
 		return true
 	default:
 		return false

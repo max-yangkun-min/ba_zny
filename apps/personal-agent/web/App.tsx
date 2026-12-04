@@ -29,16 +29,20 @@ const ScheduleRunRow = lazy(() => import('./ScheduleRunRow'));
 import { useEffect, useLayoutEffect, useRef, useState, useTransition, type ReactNode, lazy, Suspense } from 'react';
 const ModPreview = lazy(() => import('./ModPreview'));
 const ModWorkspace = lazy(() => import('./ModWorkspace'));
+const CardMarket = lazy(() => import('./CardMarket').then(module => ({ default: module.CardMarket })));
+import { MARKET_PATH } from './CardMarket';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { MessageCircle, Menu, Settings, ArrowUp, Plus, X, FileText, ArrowUpRight, Download, Check, Clock3, ChevronDown, LoaderCircle, Reply, Copy, PanelRight, CircleDot, Shapes, Monitor } from 'lucide-react';
 import { Markdown } from './Markdown';
 import { SettingsPanel } from './SettingsPanel'
 import { api, describeError, login, request, setRequestAccount } from './api';
 import { BrowserCard, BrowserPanel, releaseReloadedBrowserControls } from './Browser';
+import { McpAppView } from './McpAppView';
 import { ConnectorAuthorizationCard } from './ConnectorAuthorizationCard';
 import { createRequestId } from './request-id';
 import { Avatar, type AvatarState } from './Avatar';
 import { ConfirmationCard } from './ConfirmationCard';
+import { MessageCard } from './MessageCard';
 import { CHANNEL_STATUS_LABELS, TASK_LABELS, type BrowserCard as BrowserCardData, type Attachment, type DebugEntry, type Profile, type Task, type WorkSummary, type WorkStep, type UserMessage, type Conversation } from '../shared/types';
 
 const BuiltinToolDetails = lazy(() => import('./BuiltinToolDetails'));
@@ -64,8 +68,11 @@ function RefreshWarning({ pending, onRetry, children }: { pending: boolean; onRe
 }
 
 export function App() {
-  return location.pathname === '/mod-preview' ? <Suspense fallback={<p>正在打开草稿预览…</p>}><ModPreview /></Suspense> : <AuthenticatedApp />;
+  if (location.pathname === '/mod-preview') return <Suspense fallback={<p>正在打开草稿预览…</p>}><ModPreview /></Suspense>;
+  if (location.pathname === MARKET_PATH) return <Suspense fallback={<div className="loading-screen"><LoaderCircle className="spin" /><span>正在打开卡片市场</span></div>}><CardMarketPage /></Suspense>;
+  return <AuthenticatedApp />;
 }
+
 function AuthenticatedApp() {
   useEffect(() => {
     document.documentElement.classList.toggle('pa-windows', desktop?.isWindows === true);
@@ -87,6 +94,16 @@ function AuthenticatedApp() {
   if (profile.error && !profile.data) return <div className="loading-screen" role="alert"><span>连接未完成，请重试</span><button className="secondary-button" disabled={profile.isFetching} onClick={() => { void profile.refetch(); }}>{profile.isFetching ? '正在连接…' : '重新连接'}</button></div>;
   if (!user) return <div className="login-screen"><div className="login-panel"><Avatar /><div className="login-eyebrow">你的个人助手</div><h1>交代一件事，<br />接着做你的事。</h1><p>消息、任务进展和文件，都会留在这里。</p><button className="login-button" disabled={logging.isPending} onClick={() => logging.mutate()}>{logging.isPending ? <LoaderCircle className="spin" size={17} /> : <ArrowUpRight size={17} />}{logging.isPending ? '等待登录' : '登录并开始'}</button>{logging.isPending && desktop && <button onClick={() => void desktop?.cancelLogin()}>取消登录</button>}{(loginError || profile.error) && <p className="error" role="alert">{loginError || '连接未完成，请刷新重试'}</p>}<small>使用 Blade 账号登录</small></div></div>;
   return <>{offline && <div className="offline-banner" role="status">网络已断开，输入已保留。恢复网络后会重新连接。</div>}<DeveloperModeProvider key={user.id} accountId={user.id}><AssistantWorkspace user={user} /></DeveloperModeProvider></>;
+}
+
+/**
+ * The card market is its own page with a real URL, so it can be linked and
+ * reloaded. It renders outside the workspace shell: a catalogue does not need
+ * the chat around it.
+ */
+function CardMarketPage() {
+  const close = () => { window.location.assign('/'); };
+  return <CardMarket onClose={close} />;
 }
 
 function AssistantWorkspace({user}:{user:Profile}) {
@@ -281,6 +298,26 @@ function WorkspaceContent({ user, assistantId, onSelectAssistant }: WorkspacePro
     setPage('chat');setBrowser(null);setFullArtifact(null);setChatCollapsed(false);setShowRight(false);setShowSettings(false);setShowSchedules(false);
   }
   useEffect(()=>{const close=()=>{changeModRef.current(undefined);setPage('chat');setBrowser(null);setFullArtifact(null);setChatCollapsed(false);setShowRight(false);};window.addEventListener('pa:close-mods',close);return()=>window.removeEventListener('pa:close-mods',close);},[]);
+  // Settings asks the assistant on the user's behalf instead of editing fields by hand.
+  useEffect(() => {
+    const ask = (event: Event) => { const prompt = (event as CustomEvent<string>).detail; setShowSettings(false); openChat(); setText(prompt); requestAnimationFrame(() => textarea.current?.focus()); };
+    const appDraft = (event: Event) => {
+      const detail = (event as CustomEvent<{ label?: string; content?: string }>).detail;
+      const content = detail?.content?.trim();
+      if (!content) return;
+      const snippet = detail?.label ? `[${detail.label}] ${content}` : content;
+      setShowSettings(false);
+      openChat();
+      setText(previous => previous.trim() ? `${previous.trimEnd()}\n\n${snippet}` : snippet);
+      requestAnimationFrame(() => textarea.current?.focus());
+    };
+    window.addEventListener('pa:ask', ask);
+    window.addEventListener('pa:mcp-app-draft', appDraft);
+    return () => {
+      window.removeEventListener('pa:ask', ask);
+      window.removeEventListener('pa:mcp-app-draft', appDraft);
+    };
+  }, []);
   useEffect(() => {
     const saved = drafts.current[modViewKey(mod.current.current)];
     if (saved?.text || saved?.files.length) { setText(saved.text); setFiles(saved.files); setQuote(saved.quote); }
@@ -421,6 +458,10 @@ function WorkspaceContent({ user, assistantId, onSelectAssistant }: WorkspacePro
         if (event.data.kind === 'mod-data') invalidate('modData');
         if (event.data.kind === 'mods') { invalidate('mods'); invalidate('modDrafts'); }
         if (event.data.kind === 'preferences') invalidate('uiPreferences');
+        if (event.data.kind.startsWith('mcp-app:')) {
+          window.dispatchEvent(new CustomEvent('pa:mcp-app-changed', { detail: event.data.kind.slice('mcp-app:'.length) }));
+          return;
+        }
         if (event.data.kind === 'rules') { invalidate('rules'); invalidate('connectorQuestionnaire'); invalidate('feishuForwarding'); }
         if (event.data.kind === 'feishu-bot') invalidate('feishuBot');
         if (event.data.kind === 'push') invalidate('pushTokens');
@@ -704,12 +745,18 @@ function WorkspaceContent({ user, assistantId, onSelectAssistant }: WorkspacePro
               {message.feishuSource && <div className="message-operation-target" title={`飞书消息：${message.feishuSource.chatId} / ${message.feishuSource.senderId}`}>来自飞书 · {message.feishuSource.chatName} · {message.feishuSource.senderName}</div>}
               {message.role === 'user' && message.operationTarget && <div className="message-operation-target" title={`本条消息的操作位置：${message.operationTarget.label}`}><Monitor size={11} aria-hidden="true" />{message.operationTarget.label}</div>}
               {images.map(file => <article className={`message message-image ${message.role}`} key={file.id}><button type="button" className="chat-image" aria-label={`查看大图 ${file.name}`} onClick={() => openArtifact(file)}><AttachmentImage file={file} onLoad={() => { if (nearBottom.current) scroll.current?.scrollTo({ top: scroll.current.scrollHeight }); }} /></button>{actions}</article>)}
-              {message.askUserQuestion ? <article className={`message ask-user-question-message ${message.role}`}><Suspense fallback={<div className="question-loading" role="status"><LoaderCircle className="spin" size={17} /><span>正在加载问题…</span></div>}><AskUserQuestionCard getInterface={() => ({ mod: mod.current.current })} messageId={message.id} question={message.askUserQuestion} /></Suspense>{actions}</article> : message.confirmation ? <article className={`message confirmation-message ${message.role}`}><ConfirmationCard messageId={message.id} confirmation={message.confirmation}>
+              {message.askUserQuestion ? <article className={`message ask-user-question-message ${message.role}`}><Suspense fallback={<div className="question-loading" role="status"><LoaderCircle className="spin" size={17} /><span>正在加载问题…</span></div>}><AskUserQuestionCard getInterface={() => ({ mod: mod.current.current })} messageId={message.id} question={message.askUserQuestion} /></Suspense>{actions}</article> : message.card ? <article className={`message chat-card-message ${message.role}`}><MessageCard messageId={message.id} card={message.card} onOpenFile={openArtifact}>
+                {message.content && <div className="markdown"><Markdown>{message.content}</Markdown></div>}
+              </MessageCard>{actions}</article> : message.confirmation ? <article className={`message confirmation-message ${message.role}`}><ConfirmationCard messageId={message.id} confirmation={message.confirmation}>
                 {message.content && <div className="markdown"><Markdown>{message.content}</Markdown></div>}
               </ConfirmationCard>{actions}</article> : (message.content || message.replyTo) && <article className={`message ${message.role}`}><div className="message-bubble">
                 {message.replyTo && <button className="quoted-message" onClick={() => locateQuote(message.replyTo!)}>↩ {(quotedMessage?.askUserQuestion?.questions[0]?.question || quotedMessage?.content || quotedMessage?.confirmation?.title)?.slice(0, 80) || '引用的消息'}</button>}
                 {message.content && <div className="markdown"><Markdown>{message.content}</Markdown></div>}
               </div>{actions}</article>}
+              {message.mcpApp && <article className={`message mcp-app-message ${message.role}`}>
+                <McpAppView card={message.mcpApp} />
+                {!message.card && !message.content && !message.askUserQuestion && !message.confirmation && actions}
+              </article>}
               {documents.map(file => <article className={`message message-file ${message.role}`} key={file.id}><button className="attachment" onClick={() => openArtifact(file)}><div className="file-badge">{file.name.split('.').pop()?.slice(0, 5).toUpperCase() || 'FILE'}</div><div><strong title={file.name}>{file.name}</strong><small>{formatSize(file.size)} · 点击预览</small></div><ArrowUpRight size={17} /></button>{actions}</article>)}
               {message.role === 'user' && <div className="delivery-status" role="status">{message.delivery !== 'sent' && <>{message.delivery !== 'failed' && <LoaderCircle className="spin" size={11} />}{message.deliveryError ?? (message.delivery === 'pending' ? '发送中' : '发送未完成')}</>}</div>}
             </div>;

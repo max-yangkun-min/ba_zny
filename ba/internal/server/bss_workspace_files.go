@@ -186,7 +186,7 @@ func (d *bssWorkspaceFiles) ListDirWithHidden(ctx context.Context, raw string, s
 		if name == "" || name == ".blade" || (!showHidden && strings.HasPrefix(name, ".")) {
 			continue
 		}
-		items = append(items, workspace.ListEntry{Name: name, Path: path.Join(full, name), IsDir: entry.GetIsDir(), Tags: workspace.NormalizeFileTags(entry.GetTags())})
+		items = append(items, workspace.ListEntry{Name: name, Path: path.Join(full, name), IsDir: entry.GetIsDir(), Size: entry.GetSizeBytes(), Tags: workspace.NormalizeFileTags(entry.GetTags())})
 	}
 	return items, nil
 }
