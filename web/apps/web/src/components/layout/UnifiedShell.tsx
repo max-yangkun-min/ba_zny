@@ -1,8 +1,6 @@
 import type { FocusEvent, ReactNode } from "react"
 import { useCallback, useEffect, useRef, useState } from "react"
 import {
-  type Layout,
-  type LayoutChangedMeta,
   ResizablePanel,
   ResizablePanelGroup,
   usePanelRef,
@@ -25,11 +23,7 @@ import { useSidebarPreference } from "./use-sidebar-preference"
 const HOVER_PEEK_CLOSE_DELAY_MS = 150
 
 const SIDEBAR_PANEL_ID = "unified-shell-sidebar"
-const RAIL_WIDTH_PX = 68
-const EXPANDED_MIN_PX = 220
 const EXPANDED_DEFAULT_PX = 280
-const EXPANDED_MAX_PX = 420
-const EXPANDED_MAX_RATIO = 0.34
 
 export type SidebarMode = "expanded" | "rail"
 
@@ -54,27 +48,12 @@ function MobileUnifiedShell({ children }: { children: ReactNode }) {
 }
 
 function DesktopUnifiedShell({ children }: UnifiedShellProps) {
-  const {
-    sidebarMode,
-    desktopSidebarExpandedSize,
-    handleSidebarModeChange,
-    handleSidebarExpandedSizeChange,
-  } = useSidebarPreference()
+  const { sidebarMode, handleSidebarModeChange } = useSidebarPreference()
   const sidebarRef = usePanelRef()
   const canHoverPeek = sidebarMode === "rail"
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
-  const expandedMaxPx = Math.min(EXPANDED_MAX_RATIO * viewportWidth, EXPANDED_MAX_PX)
-  const expandedMinPx = Math.min(EXPANDED_MIN_PX, expandedMaxPx)
-  const expandedTargetPx =
-    desktopSidebarExpandedSize !== undefined
-      ? (desktopSidebarExpandedSize / 100) * viewportWidth
-      : EXPANDED_DEFAULT_PX
-  const toPercent = (px: number) => `${Number(((px / viewportWidth) * 100).toPrecision(3))}%`
-  const expandedTarget =
-    desktopSidebarExpandedSize !== undefined
-      ? `${desktopSidebarExpandedSize}%`
-      : toPercent(EXPANDED_DEFAULT_PX)
-  const initialSidebarModeRef = useRef(sidebarMode)
+  const toPercent = (px: number) => `${((px / viewportWidth) * 100).toFixed(4)}%`
+  const expandedTarget = toPercent(EXPANDED_DEFAULT_PX)
   const initialExpandedTargetRef = useRef(expandedTarget)
   const [isSidebarResizing, setIsSidebarResizing] = useState(false)
   const isSyncingPanelRef = useRef(false)
@@ -155,36 +134,34 @@ function DesktopUnifiedShell({ children }: UnifiedShellProps) {
 
   const setPanelCollapsed = useCallback(
     (collapsed: boolean) => {
+      if (collapsed) return
       const panel = sidebarRef.current
-      if (!panel) return
+      if (!panel?.isCollapsed()) return
       isSyncingPanelRef.current = true
-      if (collapsed) {
-        panel.collapse()
-      } else if (panel.isCollapsed()) {
-        panel.resize(expandedTarget)
-      }
+      panel.resize(expandedTarget)
       isSyncingPanelRef.current = false
     },
     [expandedTarget, sidebarRef],
   )
 
   const toggleSidebar = useCallback(() => {
-    const panel = sidebarRef.current
-    if (!panel) return
-    const nextMode: SidebarMode = panel.isCollapsed() ? "expanded" : "rail"
-    setPanelCollapsed(nextMode === "rail")
-    handleSidebarModeChange(nextMode)
-  }, [handleSidebarModeChange, setPanelCollapsed, sidebarRef])
+    setPanelCollapsed(false)
+    handleSidebarModeChange("expanded")
+  }, [handleSidebarModeChange, setPanelCollapsed])
 
   useEffect(() => {
     const panel = sidebarRef.current
-    if (!panel) return
-    if (sidebarMode === "rail" && !panel.isCollapsed()) {
-      setPanelCollapsed(true)
-    } else if (sidebarMode === "expanded" && panel.isCollapsed()) {
-      setPanelCollapsed(false)
-    }
-  }, [sidebarMode, setPanelCollapsed, sidebarRef])
+    if (!panel?.isCollapsed()) return
+    setPanelCollapsed(false)
+  }, [setPanelCollapsed, sidebarRef])
+
+  useEffect(() => {
+    const panel = sidebarRef.current
+    if (!panel || panel.isCollapsed()) return
+    isSyncingPanelRef.current = true
+    panel.resize(expandedTarget)
+    isSyncingPanelRef.current = false
+  }, [expandedTarget, sidebarRef])
 
   const handleLayoutChange = useCallback(() => {
     const collapsed = sidebarRef.current?.isCollapsed()
@@ -192,23 +169,14 @@ function DesktopUnifiedShell({ children }: UnifiedShellProps) {
     const isInitialLayout = lastCollapsedRef.current === null
     lastCollapsedRef.current = collapsed
     if (isInitialLayout || isSyncingPanelRef.current) return
-    handleSidebarModeChange(collapsed ? "rail" : "expanded")
-  }, [handleSidebarModeChange, sidebarRef])
+    if (collapsed) {
+      setPanelCollapsed(false)
+      return
+    }
+    handleSidebarModeChange("expanded")
+  }, [handleSidebarModeChange, setPanelCollapsed, sidebarRef])
 
-  const handleLayoutChanged = useCallback(
-    (layout: Layout, meta: LayoutChangedMeta) => {
-      if (!meta.isUserInteraction) return
-      if (sidebarRef.current?.isCollapsed()) return
-      const size = layout[SIDEBAR_PANEL_ID]
-      if (size !== undefined) handleSidebarExpandedSizeChange(size)
-    },
-    [handleSidebarExpandedSizeChange, sidebarRef],
-  )
-
-  const initialDefaultSize =
-    initialSidebarModeRef.current === "rail"
-      ? toPercent(RAIL_WIDTH_PX)
-      : initialExpandedTargetRef.current
+  const initialDefaultSize = initialExpandedTargetRef.current
 
   return (
     <div
@@ -218,7 +186,6 @@ function DesktopUnifiedShell({ children }: UnifiedShellProps) {
       <ResizablePanelGroup
         orientation="horizontal"
         onLayoutChange={handleLayoutChange}
-        onLayoutChanged={handleLayoutChanged}
       >
         <ResizablePanel
           id={SIDEBAR_PANEL_ID}
@@ -226,10 +193,8 @@ function DesktopUnifiedShell({ children }: UnifiedShellProps) {
           data-motion-panel={isSidebarResizing ? undefined : "true"}
           style={{ overflow: "hidden" }}
           defaultSize={initialDefaultSize}
-          minSize={toPercent(expandedMinPx)}
-          maxSize={toPercent(expandedMaxPx)}
-          collapsedSize={toPercent(RAIL_WIDTH_PX)}
-          collapsible
+          minSize={expandedTarget}
+          maxSize={expandedTarget}
           onMouseEnter={canHoverPeek ? openHoverPeek : undefined}
         >
           <div ref={railBoundaryRef} className="h-full">
@@ -242,6 +207,7 @@ function DesktopUnifiedShell({ children }: UnifiedShellProps) {
           </div>
         </ResizablePanel>
         <PanelSeparator
+          disabled
           disableDoubleClick
           className={isHoverPeeking ? "z-30" : "z-50"}
           data-suppress-hover-line={canHoverPeek ? "true" : undefined}
@@ -268,7 +234,7 @@ function DesktopUnifiedShell({ children }: UnifiedShellProps) {
             isHoverPeeking ? "translate-x-0" : "pointer-events-none -translate-x-full",
           )}
           style={{
-            width: `${Math.min(expandedMaxPx, Math.max(expandedMinPx, expandedTargetPx))}px`,
+            width: `${EXPANDED_DEFAULT_PX}px`,
           }}
           onMouseEnter={openHoverPeek}
           onMouseLeave={scheduleHoverPeekClose}

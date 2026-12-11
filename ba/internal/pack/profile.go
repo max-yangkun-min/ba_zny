@@ -357,7 +357,7 @@ func Parse(raw []byte, files map[string]string, trust Trust) (Manifest, error) {
 		}
 		seenApps[app.Name] = true
 	}
-	if m.Appearance != nil && (!slices.Contains([]string{"default", "military", "win98"}, m.Appearance.Theme) || !slices.Contains([]string{"normal", "lite"}, m.Appearance.Detail)) {
+	if m.Appearance != nil && (!slices.Contains([]string{"default", "military", "win98", "zny"}, m.Appearance.Theme) || !slices.Contains([]string{"normal", "lite"}, m.Appearance.Detail)) {
 		return m, fmt.Errorf("皮肤外观设置无效")
 	}
 	need := func(p string) bool { _, ok := files[p]; return FilePath(p) && ok }

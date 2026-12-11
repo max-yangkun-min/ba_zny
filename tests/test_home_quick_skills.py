@@ -18,7 +18,9 @@ def test_legacy_personal_shortcuts_and_restore(user_db: UserDB) -> None:
     with TestClient(app) as client:
         assert client.get(path).json() == {"personal": ["org/old"]}
         assert client.put(path, json={"skill_ids": ["org/one", "org/one"]}).status_code == 422
-        assert client.put(path, json={"skill_ids": ["1", "2", "3", "4", "5"]}).status_code == 422
+        twelve = [f"org/{i}" for i in range(12)]
+        assert client.put(path, json={"skill_ids": twelve}).json() == {"personal": twelve}
+        assert client.put(path, json={"skill_ids": [*twelve, "org/extra"]}).status_code == 422
         assert client.put(path, json={"skill_ids": ["org/new"]}).json() == {"personal": ["org/new"]}
         assert client.get(path).json() == {"personal": ["org/new"]}
         assert client.put(path, json={"skill_ids": None}).json() == {"personal": None}

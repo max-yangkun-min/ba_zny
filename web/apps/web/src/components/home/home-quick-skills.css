@@ -1,0 +1,50 @@
+/* 旧版 blade-ui-theme-ba.css 的 [data-blade-ui-scene]（0.2.175 前后仍是这套）：
+   白底、1px #e8ecf3 边、4px 圆角、字色 #323233、14px/22px，左侧 3×16 色条。
+   色条颜色由 HomeSuggestions 写在 --home-skill-bar 上。
+   不放进 @layer，好压过 Button 的 outline / ghost。只打首页这一节的直接子按钮。 */
+section[aria-label="首页常用技能"] > button[data-slot="button"][data-variant="outline"],
+section[aria-label="首页常用技能"] > button[data-slot="button"][data-variant="ghost"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 32px;
+  min-height: 32px;
+  max-height: 32px;
+  padding: 0 12px;
+  border: 1px solid #e8ecf3;
+  border-radius: 4px;
+  background: #ffffff;
+  box-shadow: none;
+  color: #323233;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 22px;
+  gap: 8px;
+}
+
+section[aria-label="首页常用技能"] > button[data-slot="button"][data-variant="outline"]::before,
+section[aria-label="首页常用技能"] > button[data-slot="button"][data-variant="ghost"]::before {
+  content: "";
+  width: 3px;
+  height: 16px;
+  border-radius: 2px;
+  background: var(--home-skill-bar, #237cff);
+  flex: none;
+}
+
+section[aria-label="首页常用技能"] > button[data-slot="button"][data-variant="outline"]:hover,
+section[aria-label="首页常用技能"] > button[data-slot="button"][data-variant="ghost"]:hover {
+  border-color: #237cff;
+  background: #ffffff;
+  color: #237cff;
+}
+
+section[aria-label="首页常用技能"] > button[data-slot="button"][data-variant="outline"]:focus,
+section[aria-label="首页常用技能"] > button[data-slot="button"][data-variant="ghost"]:focus,
+section[aria-label="首页常用技能"] > button[data-slot="button"][data-variant="outline"]:focus-visible,
+section[aria-label="首页常用技能"] > button[data-slot="button"][data-variant="ghost"]:focus-visible {
+  outline: none;
+  box-shadow: none;
+  border-color: #237cff;
+}

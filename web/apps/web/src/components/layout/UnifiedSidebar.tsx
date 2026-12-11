@@ -22,10 +22,8 @@ import {
   ChevronDown,
   ChevronRight,
   Import,
-  ListTodo,
   Loader2,
   MessageSquarePlus,
-  PanelLeft,
   Pin,
   Plus,
   Search,
@@ -40,7 +38,6 @@ import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
 import { toast } from "sonner"
-import { SidebarBrandMark } from "../layout/SidebarBrandMark"
 import {
   filterSessionsBySelectedSolution,
   getPersonalAgentRole,
@@ -59,13 +56,15 @@ import { useSessionImport } from "../session/useSessionImport"
 import { HomeSessionItem } from "../home/HomeSessionItem"
 import { createSessionInGroupAndEnter } from "../home/use-create-session"
 import { SidebarUserFooter } from "./SidebarUserFooter"
+import { EmbedSpaceEntry } from "./EmbedSpaceEntry"
+import { useEmbedSpaceEntry } from "@/lib/embed-space-entry"
 import { NewConversationMenu } from "./NewConversationMenu"
+import { RecentSessionBatchActions } from "./RecentSessionBatchActions"
 import { SidebarViewMenu } from "./SidebarViewMenu"
+import { useRecentBatchDelete } from "./use-recent-batch-delete"
 import { getSidebarView, useSidebarViewStore } from "@/stores/sidebar-view-store"
 import { StoreNavGroup } from "./StoreNavGroup"
-import { BrandLogos } from "./BrandLogos"
 import type { SidebarMode } from "./UnifiedShell"
-import { Popover, PopoverAnchor, PopoverContent } from "@blade-hq/ui/composites/popover"
 import { CreateChatGroupDialog } from "../chat-groups/create-chat-group"
 import {
   readExpandedGroupIds,
@@ -206,8 +205,6 @@ interface UnifiedSidebarProps {
 }
 
 export function UnifiedSidebar({
-  mode = "expanded",
-  onToggleMode,
   installGlobalShortcuts = true,
   isHoverPeekOverlay = false,
   isVisible = true,
@@ -215,6 +212,7 @@ export function UnifiedSidebar({
   onExpandedGroupIdsChange,
 }: UnifiedSidebarProps) {
   const newChatLabel = useCopy("sidebar.new_chat")
+  const spaceEntry = useEmbedSpaceEntry()
   const user = useAuthStore((state) => state.user)
   const isAdmin = Boolean(user?.is_admin)
   const savedView = useSidebarViewStore((state) => state.views[user?.id ?? "anonymous"])
@@ -233,7 +231,6 @@ export function UnifiedSidebar({
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
   const [titleDraft, setTitleDraft] = useState("")
   const [titleSaving, setTitleSaving] = useState(false)
-  const [historyOpen, setHistoryOpen] = useState(false)
   const { data: chatGroupsData, isPending: chatGroupsPending, isError: chatGroupsError, refetch: refetchChatGroups } = useQuery({
     queryKey: ["chat-groups"],
     refetchOnWindowFocus: true,
@@ -317,6 +314,16 @@ export function UnifiedSidebar({
     [regular, view.display, activity],
   )
   const hasVisibleSessions = miniappGroups.length > 0 || groupedSessions.some((group) => group.sessions.length > 0)
+  const batchScopeIds = useMemo(() => {
+    if (view.display === "groups") {
+      return groupedSessions.find((group) => group.key === "recent")?.sessions.map((session) => session.id) ?? []
+    }
+    return [
+      ...miniappGroups.flatMap((group) => group.sessions.map((session) => session.id)),
+      ...groupedSessions.flatMap((group) => group.sessions.map((session) => session.id)),
+    ]
+  }, [view.display, groupedSessions, miniappGroups])
+  const batch = useRecentBatchDelete(batchScopeIds, view.display, location, navigate, allLoadedSessions)
   useEffect(() => {
     if (!hasNextPage || isFetchingNextPage || isError) return
     if (!inView) return
@@ -403,6 +410,10 @@ export function UnifiedSidebar({
     }
   }
 
+  function openSession(sessionId: string) {
+    void navigate(`/chat/${sessionId}`)
+  }
+
   function renderGroupSession(session: SessionInfo) {
     const displaySession = session
     return <HomeSessionItem
@@ -415,7 +426,7 @@ export function UnifiedSidebar({
       isEditing={editingSessionId === session.id}
       titleDraft={titleDraft}
       titleSaving={titleSaving}
-      onNavigate={() => { setHistoryOpen(false); void navigate(`/chat/${session.id}`) }}
+      onNavigate={() => openSession(session.id)}
       onBeginEdit={() => beginEditTitle(displaySession)}
       onCancelEdit={cancelEditTitle}
       onDraftChange={setTitleDraft}
@@ -425,6 +436,7 @@ export function UnifiedSidebar({
       moveOptions={chatGroups}
       currentGroupId={displaySession.chat_group_id}
       onMove={(groupId) => handleMoveSession(displaySession, groupId)}
+      batch={batch.propsFor(session.id)}
     />
   }
 
@@ -441,7 +453,7 @@ export function UnifiedSidebar({
       isEditing={editingSessionId === session.id}
       titleDraft={titleDraft}
       titleSaving={titleSaving}
-      onNavigate={() => { setHistoryOpen(false); void navigate(`/chat/${session.id}`) }}
+      onNavigate={() => openSession(session.id)}
       onBeginEdit={() => beginEditTitle(session)}
       onCancelEdit={cancelEditTitle}
       onDraftChange={setTitleDraft}
@@ -476,19 +488,22 @@ export function UnifiedSidebar({
 
   const conversationList = (
       <section className="group/history flex min-h-0 flex-1 flex-col">
-        <div className="flex h-9 shrink-0 items-center justify-between px-2 text-[14px] font-medium text-sidebar-foreground">
-          {view.display === "groups" ? <button type="button" aria-expanded={!view.groupsCollapsed} aria-label={view.groupsCollapsed ? "展开工作空间列表" : "收起工作空间列表"} onClick={() => updateView({ groupsCollapsed: !view.groupsCollapsed })} className="flex items-center gap-1 text-muted-foreground hover:text-sidebar-foreground"><ChevronRight size={12} aria-hidden="true" className={cn("transition-transform", !view.groupsCollapsed && "rotate-90")} />工作空间</button> : <span>最近对话</span>}
-          {isVisible ? <div className="flex items-center gap-0.5">
+        <div className="flex h-9 shrink-0 items-center justify-between gap-1 px-2 text-[14px] font-medium text-sidebar-foreground">
+          {view.display === "groups" ? <button type="button" aria-expanded={!view.groupsCollapsed} aria-label={view.groupsCollapsed ? "展开工作空间列表" : "收起工作空间列表"} onClick={() => updateView({ groupsCollapsed: !view.groupsCollapsed })} className="flex items-center gap-1 text-muted-foreground hover:text-sidebar-foreground"><ChevronRight size={12} aria-hidden="true" className={cn("transition-transform", !view.groupsCollapsed && "rotate-90")} />工作空间</button> : <span className="shrink-0">最近对话</span>}
+          {isVisible ? <div className="flex min-w-0 items-center justify-end gap-0.5">
+            {view.display !== "groups" ? <RecentSessionBatchActions selecting={batch.selecting} busy={batch.busy} selectedCount={batch.selectedCount} onToggle={batch.toggleMode} onSelectAll={batch.selectAll} onClear={batch.clearAll} onConfirm={() => void batch.confirm()} /> : null}
             {view.display === "groups" ? <button type="button" aria-label="新建工作空间" title="新建工作空间" onClick={() => setCreateGroupOpen(true)} className="rounded-md p-1.5 text-muted-foreground hover:bg-sidebar-item-hover hover:text-sidebar-foreground"><Plus size={14} aria-hidden="true" /></button> : null}
-            <SidebarViewMenu groupsEnabled={groupsEnabled} view={view} onChange={updateView}
+            {view.display === "groups" || !batch.selecting ? <SidebarViewMenu groupsEnabled={groupsEnabled} view={view} onChange={updateView}
             allExpanded={!view.groupsCollapsed && chatGroups.length > 0 && chatGroups.every((group) => expandedGroupIds.has(group.id))}
             onToggleGroups={() => {
               const allExpanded = !view.groupsCollapsed && chatGroups.length > 0 && chatGroups.every((group) => expandedGroupIds.has(group.id))
               if (view.groupsCollapsed) updateView({ groupsCollapsed: false })
               setExpandedGroupIds(allExpanded ? new Set() : new Set(chatGroups.map((group) => group.id)))
             }}
-            onCreateGroup={() => setCreateGroupOpen(true)} /></div> : null}
+            onCreateGroup={() => setCreateGroupOpen(true)} /> : null}
+          </div> : null}
         </div>
+        {view.display !== "groups" && batch.error ? <p data-recent-batch="error">{batch.error}</p> : null}
         <div ref={setScrollRoot} className="hover-scrollbar min-h-0 flex-1 overflow-y-auto pr-1">
           {view.display === "groups" ? <>
             {groupedSessions.filter((group) => group.key === "pinned").map((group) => <div key={group.key} className="mb-2">
@@ -544,9 +559,11 @@ export function UnifiedSidebar({
                   {miniappGroups.map((group) => <MiniappSessionSection key={`${user?.id}:${group.app.name}`} group={group} userId={user?.id ?? ""} renderSession={renderGroupSession} />)}
                   {groupedSessions.filter((group) => view.display !== "groups" || group.key !== "pinned").map((group) => (
                     <div key={group.key}>
-                      {group.label ? <div className="flex items-center gap-1 px-2 pb-1 text-[11px] font-normal text-muted-foreground">
+                      {group.label ? <div className="flex flex-wrap items-center gap-1 px-2 pb-1 text-[11px] font-normal text-muted-foreground">
                         {group.key === "pinned" ? <Pin size={12} aria-hidden="true" /> : null}
-                        {group.label}
+                        <span className="shrink-0">{group.label}</span>
+                        {group.key === "recent" && group.label === "最近对话" ? <RecentSessionBatchActions selecting={batch.selecting} busy={batch.busy} selectedCount={batch.selectedCount} onToggle={batch.toggleMode} onSelectAll={batch.selectAll} onClear={batch.clearAll} onConfirm={() => void batch.confirm()} /> : null}
+                        {group.key === "recent" && group.label === "最近对话" && batch.error ? <span data-recent-batch="error">{batch.error}</span> : null}
                       </div> : null}
                       <div className="space-y-0.5">
                         {group.sessions.map(renderGroupSession)}
@@ -569,123 +586,11 @@ export function UnifiedSidebar({
       </section>
   )
 
-  if (mode === "rail") {
-    const railButtonLayoutClass =
-      "flex h-9 w-full items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-    const railButtonClass = cn(
-      railButtonLayoutClass,
-      "text-foreground/92 hover:bg-sidebar-item-hover hover:text-foreground",
-    )
-
-    const openSearchDialog = () => setSearchDialogOpen(true)
-
-    return (
-      <aside className="group/rail flex h-full w-full flex-col items-center border-r border-sidebar-border bg-sidebar-bg px-2 py-3">
-        <button
-          type="button"
-          onClick={onToggleMode}
-          className="group/brand relative mb-2 grid h-9 w-9 place-items-center rounded-lg transition-colors hover:bg-sidebar-item-hover"
-          title="展开侧边栏"
-          aria-label="展开侧边栏"
-        >
-          <span
-            className="block h-6 w-6 overflow-hidden transition-opacity group-hover/rail:opacity-0 group-focus-visible/brand:opacity-0"
-            aria-hidden="true"
-          >
-            <BrandLogos className="h-6 max-w-none" compact />
-          </span>
-          <PanelLeft
-            size={16}
-            aria-hidden="true"
-            className="absolute text-foreground opacity-0 transition-opacity group-hover/rail:opacity-100 group-focus-visible/brand:opacity-100"
-          />
-        </button>
-        <div className="flex w-full flex-col items-center gap-0.5">
-          <NewConversationMenu label={newChatLabel} onNewChat={() => navigate("/chat")}
-            trigger={<button type="button" className={railButtonClass} title={newChatLabel} aria-label={newChatLabel}>
-              <MessageSquarePlus size={18} aria-hidden="true" />
-            </button>}
-          />
-          <button
-            type="button"
-            onClick={openSearchDialog}
-            className={railButtonClass}
-            title="搜索历史"
-            aria-label="搜索历史"
-          >
-            <Search size={16} aria-hidden="true" />
-          </button>
-          {navEntries.map((entry) =>
-            entry.kind === "store" ? (
-              <StoreNavGroup
-                key={entry.id}
-                group={entry}
-                variant="rail"
-                triggerClassName={railButtonLayoutClass}
-              />
-            ) : entry.kind === "miniapps" ? (
-              <MiniappSidebarGroup key={entry.id} group={entry} location={location} linkClass={railButtonClass} rail />
-            ) : entry.component ? (
-              <button key={entry.id} type="button" onClick={() => entry.component && void runPackAction(entry.component)} className={railButtonClass} title={entry.name} aria-label={entry.name}>
-                <entry.Icon size={16} aria-hidden="true" />
-              </button>
-            ) : entry.openMode === "window" ? (
-              <a key={entry.id} href={entry.href} target="_blank" rel="noreferrer" className={railButtonClass} title={entry.name} aria-label={entry.name}>
-                <entry.Icon size={16} aria-hidden="true" />
-              </a>
-            ) : (
-              <Link key={entry.id} href={entry.href} className={railButtonClass} title={entry.name} aria-label={entry.name}>
-                <entry.Icon size={16} aria-hidden="true" />
-              </Link>
-            ),
-          )}
-          {isAdmin ? (
-            <a href="/admin" target="_blank" rel="noreferrer" className={railButtonClass} title="运营中心（仅管理员可见）" aria-label="运营中心（仅管理员可见）">
-              <ShieldCheck size={16} aria-hidden="true" />
-            </a>
-          ) : null}
-        </div>
-        <div className="my-3 w-full border-t border-sidebar-border" aria-hidden="true" />
-        <Popover open={historyOpen} onOpenChange={setHistoryOpen}>
-          <PopoverAnchor asChild>
-            <button
-              type="button"
-              onClick={() => setHistoryOpen((open) => !open)}
-              className={cn(railButtonClass, historyOpen && "bg-sidebar-item-active")}
-              title="历史会话"
-              aria-label="历史会话"
-              aria-expanded={historyOpen}
-            >
-              <ListTodo size={18} aria-hidden="true" />
-            </button>
-          </PopoverAnchor>
-          <PopoverContent
-            side="right"
-            align="start"
-            sideOffset={2}
-            onOpenAutoFocus={(event) => event.preventDefault()}
-            className="h-[min(72vh,640px)] w-[336px] gap-0 overflow-hidden p-2"
-          >
-            {conversationList}
-          </PopoverContent>
-        </Popover>
-        <div className="flex-1" />
-        <SidebarUserFooter variant="rail" />
-        <CreateChatGroupDialog open={groupsEnabled && createGroupOpen} onOpenChange={setCreateGroupOpen} onCreated={() => queryClient.invalidateQueries({ queryKey: ["chat-groups"] })} />
-        <SessionSearchDialog open={searchDialogOpen} onClose={() => setSearchDialogOpen(false)} />
-      </aside>
-    )
-  }
-
   return (
     <aside className="@container flex h-full w-full flex-col border-r border-sidebar-border bg-sidebar-bg px-2.5 py-3">
-      <div className="flex items-center justify-between gap-2 px-1 pb-3">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <Link href="/chat" className="flex min-w-0 items-center">
-            <SidebarBrandMark />
-          </Link>
-        </div>
-        <div className="flex shrink-0 items-center gap-0.5">
+      <EmbedSpaceEntry entry={spaceEntry} variant="expanded" />
+      <div className="flex items-center gap-2 px-1 pb-3">
+        <div className="flex min-w-0 flex-1 items-center justify-end gap-0.5">
           <button
             type="button"
             onClick={() => setSearchDialogOpen(true)}
@@ -695,28 +600,25 @@ export function UnifiedSidebar({
           >
             <Search size={16} aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            onClick={onToggleMode}
-            className="grid h-8 w-8 place-items-center rounded-lg text-foreground/92 transition-colors hover:bg-sidebar-item-hover hover:text-foreground"
-            title={isHoverPeekOverlay ? "固定展开侧边栏" : "收起侧边栏"}
-            aria-label={isHoverPeekOverlay ? "固定展开侧边栏" : "收起侧边栏"}
-          >
-            <PanelLeft size={16} aria-hidden="true" />
-          </button>
         </div>
       </div>
 
       <nav className="mb-2.5 space-y-0.5 px-1">
-        <div className="flex items-center gap-0.5">
-          <div className="hover-row flex min-w-0 flex-1 items-center rounded-[9px] text-foreground/92 transition-colors hover:bg-sidebar-item-hover hover:text-foreground hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]">
+        <div
+          data-sidebar-new-chat=""
+          className={cn(
+            SIDEBAR_NAV_ITEM_CLASS,
+            "w-full font-medium text-foreground/92 hover:bg-sidebar-item-hover hover:text-foreground",
+          )}
+        >
+          <div className="hover-row flex min-w-0 flex-1 items-center hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]">
             <Link
               href="/chat"
-              className="flex min-w-0 flex-1 items-center gap-[11px] px-[9px] py-[9px] text-[14px] font-medium"
+              className="flex min-w-0 flex-1 items-center gap-[11px] text-inherit"
             >
-              <MessageSquarePlus size={18} aria-hidden="true" />
+              <MessageSquarePlus size={18} className="shrink-0" aria-hidden="true" />
               <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">{newChatLabel}</span>
-              <kbd className="@max-[176px]:hidden shrink-0 rounded-[5px] bg-sidebar-item-active px-1.5 py-0.5 font-mono text-[10px] font-normal text-muted-foreground">
+              <kbd className="@max-[176px]:hidden shrink-0 rounded-[5px] bg-sidebar-item-active px-1.5 py-0.5 font-mono text-[10px] font-normal leading-none text-muted-foreground">
                 {isMacPlatform() ? "⌘K" : "Ctrl K"}
               </kbd>
             </Link>
@@ -743,7 +645,7 @@ export function UnifiedSidebar({
           </div>
           <NewConversationMenu label={newChatLabel} onNewChat={() => navigate("/chat")}
             trigger={<button type="button" aria-label="新建对话选项" title="新建对话选项"
-              className="grid h-9 w-7 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-sidebar-item-hover hover:text-foreground">
+              className="relative z-20 grid w-7 shrink-0 self-stretch place-items-center rounded-md text-muted-foreground hover:text-foreground">
               <ChevronDown size={15} aria-hidden="true" />
             </button>}
           />

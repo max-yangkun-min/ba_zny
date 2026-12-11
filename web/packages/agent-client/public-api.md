@@ -2722,7 +2722,7 @@ export type SolutionDefinition =
 
 ```ts
 detail: "normal" | "lite"
-theme: "default" | "military" | "win98"
+theme: "default" | "military" | "win98" | "zny"
 ```
 
 ## `StyleSummary` (interface)

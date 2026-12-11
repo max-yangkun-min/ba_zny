@@ -8,7 +8,7 @@ export function BrandingThemeProvider({ children, styleEnabled }: { children: Re
   const branding = useAgentAppearance()
 
   const customStyle = usePackProfileStore((state) => styleEnabled &&
-    (state.profile?.appearance.theme === "military" || state.profile?.appearance.theme === "win98"))
+    (state.profile?.appearance.theme === "military" || state.profile?.appearance.theme === "win98" || state.profile?.appearance.theme === "zny"))
 
   useEffect(() => {
     applyBrandingTheme(customStyle ? null : resolveBrandingTheme(branding.theme))

@@ -1,0 +1,86 @@
+/* 只作用于 EmbedSpaceEntry 打上的节点，对齐插件 #blade-space-tabs-host。
+   外轨和按钮的尺寸写在这里，是因为 zny 把所有 button 收成 4px，军旅风把 tablist 收成 --radius。
+   选择器挂在 data-embed-space-tab 上，不碰到侧栏其它导航行。 */
+
+html [data-embed-space-tabs] {
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  align-self: stretch;
+  width: 100%;
+  margin: 0;
+  padding: 9px 12px 8px;
+}
+
+html [data-embed-space-tabs="rail"] {
+  width: calc(100% + 16px);
+  margin-left: -8px;
+  margin-right: -8px;
+  padding: 4px 2px 8px;
+}
+
+html [data-embed-space-tabs] [data-embed-space-bar] {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  margin: 0;
+  padding: 4px;
+  background: #eaf0f9;
+  border: 1px solid #e2eaf6;
+  border-radius: 11px !important;
+}
+
+html [data-embed-space-tabs][data-cols="1"] [data-embed-space-bar] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+html [data-embed-space-tabs][data-cols="3"] [data-embed-space-bar] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+html [data-embed-space-tabs="rail"] [data-embed-space-bar] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+html [data-embed-space-tabs] button[data-embed-space-tab],
+html [data-embed-space-tabs] a[data-embed-space-tab] {
+  display: block;
+  min-width: 0;
+  height: auto !important;
+  min-height: 0 !important;
+  margin: 0;
+  padding: 9px 0 !important;
+  border: 0 !important;
+  border-radius: 8px !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: #8293ae !important;
+  font-family: inherit;
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  line-height: 20px !important;
+  letter-spacing: 0 !important;
+  text-align: center;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+html [data-embed-space-tabs] button[data-embed-space-tab][aria-selected="true"] {
+  background: #fff !important;
+  color: #397bdd !important;
+  font-weight: 500 !important;
+  box-shadow: 0 2px 7px #38639813 !important;
+}
+
+html [data-embed-space-tabs] button[data-embed-space-tab]:focus-visible,
+html [data-embed-space-tabs] a[data-embed-space-tab]:focus-visible {
+  outline: 2px solid #7aa6ed;
+  outline-offset: 1px;
+}
+
+@media (max-width: 760px) {
+  html [data-embed-space-tabs] button[data-embed-space-tab],
+  html [data-embed-space-tabs] a[data-embed-space-tab] {
+    font-size: 12px !important;
+  }
+}

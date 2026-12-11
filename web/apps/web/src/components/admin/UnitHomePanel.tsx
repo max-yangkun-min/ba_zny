@@ -31,7 +31,7 @@ export function UnitHomePanel({ settings, update, busy }: {
       )}
     </div>
     {home.content === "skills" && <div className="space-y-2">
-      <p className="text-sm">精选技能（最多 4 个）</p>
+      <p className="text-sm">精选技能（最多 12 个）</p>
       {catalog.isPending ? <p className="text-sm text-muted-foreground">正在加载精选技能</p> :
         catalog.isError ? <p role="alert" className="text-sm text-destructive">精选技能暂不可用</p> :
           <HomeSuggestionPicker items={catalog.data.map((skill) => ({ id: skill.id, name: skill.display_name?.trim() || skill.name }))}

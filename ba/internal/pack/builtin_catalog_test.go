@@ -18,7 +18,7 @@ func TestBuiltinCatalog(t *testing.T) {
 		}
 		names = append(names, item.Name)
 	}
-	if !slices.Equal(names, []string{"clean", "full", "military", "win98"}) {
+	if !slices.Equal(names, []string{"clean", "full", "military", "win98", "zny"}) {
 		t.Fatal("built-in styles:", names)
 	}
 	unit, err := s.UnitOverview(t.Context(), "alice")

@@ -165,6 +165,8 @@ export interface ChatInputProps extends ComposerProps {
   }
   /** 首屏打字机效果：占位符挂载后逐字打出一遍，只在真正的"首页入口"用。 */
   typewriterPlaceholder?: boolean
+  /** 加号旁边的正式入口。编辑器由输入栏交给调用方，不在页面加载后再找节点。 */
+  catalogTools?: (editor: TiptapEditor | null) => ReactNode
 }
 
 export type FileComposerAttachment = {
@@ -920,6 +922,7 @@ export function ChatInput({
   placeholderText,
   planningPlaceholderText,
   typewriterPlaceholder = false,
+  catalogTools,
   onDoubleEscape,
   composerHint,
   statusBarAddon,
@@ -2066,7 +2069,7 @@ export function ChatInput({
                 value={selectedModel}
                 onValueChange={model.selectModel}
                 onOpenChange={setBannerModelPickerOpen}
-                placement="top"
+                placement="bottom"
               />
             </div>
           ) : null}
@@ -2294,6 +2297,7 @@ export function ChatInput({
                     </>
                   ) : undefined}
                 />
+                {catalogTools?.(editor)}
               </div>
               <div className="flex shrink-0 items-center gap-1.5 self-end">
                 {showQueueShortcut && (
@@ -2304,7 +2308,7 @@ export function ChatInput({
                 {slotBeforeSend}
                 {showModel ? <div className="max-w-28 sm:max-w-48">
                   <ModelSelector disabled={isModelLoading} value={selectedModel} onValueChange={model.selectModel}
-                    compact placement="top" reasoningControl={reasoningControl} />
+                    compact placement="bottom" reasoningControl={reasoningControl} />
                 </div> : null}
                 {controlPlacement?.toolbar?.voice !== false ? voiceControl : null}
                 {isStreaming ? (

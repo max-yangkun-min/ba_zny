@@ -3,6 +3,22 @@ import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
+
+// 页面依赖链会读系统主题，jsdom 默认没有 matchMedia。这段要在任何 import 解析之前跑。
+vi.hoisted(() => {
+  if (typeof window !== "undefined" && !window.matchMedia) {
+    window.matchMedia = (query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }) as unknown as MediaQueryList
+  }
+})
 import type { StoreSkill } from "@/agent/api/resources/skills"
 import { SkillsCatalogPage } from "./SkillsCatalogPage"
 
@@ -70,10 +86,34 @@ async function renderCatalog() {
   await vi.waitFor(() => expect(button("改一份")).toBeDefined())
 }
 
-it("默认显示所有来源，切换排序后发起目录请求", async () => {
+it("默认列出全部技能，只显示市场和我的技能页签", async () => {
   await renderCatalog()
   expect(container.textContent).toContain("组织分享")
   expect(container.textContent).toContain("我的报表")
+  expect(container.textContent).toContain("周报助手")
+  expect(container.textContent).not.toContain("全部来源")
+  expect(container.textContent).not.toContain("全部分类")
+  expect(container.querySelector('[aria-label="技能来源"]')).not.toBeNull()
+  expect(button("市场").getAttribute("aria-pressed")).toBe("false")
+  expect(button("我的技能").getAttribute("aria-pressed")).toBe("false")
+  for (const card of container.querySelectorAll("article")) {
+    expect(card.textContent).not.toContain("已安装")
+    expect(card.textContent).toContain("改一份")
+    expect(card.textContent).toContain("置顶")
+  }
+  expect(button("去使用")).toBeDefined()
+  const skillNav = container.querySelector("nav[aria-label='技能分类']")?.textContent ?? ""
+  expect(skillNav).toContain("公文办理")
+  expect(skillNav).toContain("内部管理")
+  expect(skillNav).toContain("其他")
+  expect(skillNav).not.toContain("业务领域")
+  const otherGroup = [...container.querySelectorAll("nav[aria-label='技能分类'] button")].find((element) =>
+    [...element.querySelectorAll("span")].some((span) => span.textContent === "其他"),
+  )
+  expect(otherGroup?.getAttribute("aria-expanded")).toBeNull()
+  expect(otherGroup?.closest("section")?.querySelectorAll("button").length).toBe(1)
+  expect(button("新建技能")).toBeDefined()
+  expect(container.querySelector('[aria-label="搜索技能"]')).not.toBeNull()
   expect(container.querySelector('[aria-label="安装状态"]')).not.toBeNull()
   const sort = container.querySelector<HTMLSelectElement>('[aria-label="技能排序"]')!
   expect(sort.value).toBe("mix")
@@ -82,22 +122,36 @@ it("默认显示所有来源，切换排序后发起目录请求", async () => {
     sort.dispatchEvent(new Event("change", { bubbles: true }))
   })
   expect(mocks.listStoreSkills).toHaveBeenLastCalledWith(expect.anything(), "newest")
+  await act(async () => button("市场").click())
+  expect(container.textContent).toContain("周报助手")
+  expect(container.textContent).not.toContain("组织分享")
+  expect(container.textContent).not.toContain("我的报表")
+  await act(async () => button("我的技能").click())
+  expect(container.textContent).toContain("组织分享")
+  expect(container.textContent).toContain("我的报表")
+  expect(container.textContent).not.toContain("周报助手")
+  await act(async () => button("我的技能").click())
+  expect(container.textContent).toContain("周报助手")
+  expect(container.textContent).toContain("组织分享")
+  expect(container.textContent).not.toContain("全部来源")
 })
 
-it("单位限制来源时只展示市场和我的，旧版 Hub 详情使用列表摘要", async () => {
+it("单位限制时仍按全部来源列出技能，并隐藏安装状态；旧版 Hub 详情使用列表摘要", async () => {
   mocks.restricted = true
   mocks.listStoreSkills.mockResolvedValue({
     ok: true, total: entries.length, skills: entries.map(({ ...skill }) => ({ ...skill, recent_call_count: undefined })),
   })
   await renderCatalog()
-  expect(container.textContent).not.toContain("组织分享")
-  expect(container.querySelector('[aria-label="安装状态"]')).toBeNull()
-  await act(async () => button("我的技能").click())
+  expect(container.textContent).toContain("组织分享")
   expect(container.textContent).toContain("我的报表")
+  expect(container.textContent).toContain("周报助手")
+  expect(container.querySelector('[aria-label="安装状态"]')).toBeNull()
+  expect(container.textContent).not.toContain("全部来源")
+  expect(button("市场")).toBeDefined()
+  expect(button("我的技能")).toBeDefined()
   expect(container.textContent).not.toContain("我创建的")
-  expect(container.textContent).not.toContain("周报助手")
-  const skill = container.querySelector<HTMLElement>("article button")!
-  await act(async () => skill.click())
+  const mine = [...container.querySelectorAll("article")].find((card) => card.textContent?.includes("我的报表"))!
+  await act(async () => mine.querySelector("button")!.click())
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("我的报表")
   expect(mocks.previewStoreSkill).not.toHaveBeenCalled()
 })

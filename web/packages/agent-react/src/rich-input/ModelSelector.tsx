@@ -1,6 +1,7 @@
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
+import { composerPopoverSide } from "@blade-hq/ui/lib/composer-popover-side"
 import { Check, ChevronDown, Loader2, RotateCw, Sparkles } from "lucide-react"
-import { type ReactNode, useEffect, useMemo, useState } from "react"
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react"
 import type { InputModelOption as ModelOption } from "../chat/runtime/input-services"
 import { useModelCatalog } from "./services"
 
@@ -50,10 +51,12 @@ function ModelCatalogPopoverBody({
   value,
   onSelectModel,
   refreshOnMount = false,
+  listMaxHeight,
 }: {
   value: string
   onSelectModel: (modelId: string) => void
   refreshOnMount?: boolean
+  listMaxHeight?: number
 }) {
   const { models, isFetching, refresh } = useModelCatalog()
   const [query, setQuery] = useState("")
@@ -101,7 +104,11 @@ function ModelCatalogPopoverBody({
       </div>
       <div
         className="overflow-y-auto p-1"
-        style={{ maxHeight: "min(220px, max(0px, calc(var(--radix-popover-content-available-height) - 49px)))" }}
+        style={{
+          maxHeight: listMaxHeight != null
+            ? listMaxHeight
+            : "min(220px, max(0px, calc(var(--radix-popover-content-available-height) - 49px)))",
+        }}
       >
         {isFetching ? (
           <output className="flex items-center justify-center gap-2 px-3 py-6 text-xs text-muted-foreground">
@@ -171,10 +178,11 @@ function BannerModelSelector({
   value,
   onValueChange,
   disabled = false,
-  placement = "top",
   onOpenChange,
 }: Omit<ModelSelectorProps, "variant" | "compact">) {
   const [isOpen, setIsOpen] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const [menuBox, setMenuBox] = useState({ side: "bottom" as const, maxHeight: 320 })
   const [mobileAnchor, setMobileAnchor] = useState<{
     current: { getBoundingClientRect: () => DOMRect }
   } | null>(null)
@@ -189,6 +197,8 @@ function BannerModelSelector({
       setMobileAnchor({ current: { getBoundingClientRect: () => rect } })
     } else {
       setMobileAnchor(null)
+      const rect = triggerRef.current?.getBoundingClientRect()
+      if (rect) setMenuBox(composerPopoverSide(rect, 8))
     }
   }
 
@@ -198,6 +208,7 @@ function BannerModelSelector({
         {mobileAnchor ? <PopoverAnchor virtualRef={mobileAnchor} /> : null}
         <PopoverTrigger asChild>
           <button
+            ref={triggerRef}
             type="button"
             disabled={disabled}
             aria-label="选择模型"
@@ -211,11 +222,13 @@ function BannerModelSelector({
         </PopoverTrigger>
         {isOpen ? (
           <PopoverContent
-            side={mobileAnchor ? "top" : placement}
+            side={mobileAnchor ? "top" : menuBox.side}
             align={mobileAnchor ? "start" : "end"}
             sideOffset={mobileAnchor ? 0 : 8}
+            avoidCollisions={Boolean(mobileAnchor)}
             collisionPadding={8}
             onOpenAutoFocus={(event) => event.preventDefault()}
+            style={mobileAnchor ? undefined : { maxHeight: menuBox.maxHeight }}
             className={`block gap-0 overflow-hidden rounded-xl border border-border bg-popover p-0 text-base text-foreground shadow-[var(--swf-shadow-overlay)] ring-0 ${
               mobileAnchor ? "w-(--radix-popover-trigger-width)" : "w-[380px]"
             }`}
@@ -223,6 +236,7 @@ function BannerModelSelector({
             <ModelCatalogPopoverBody
               value={value}
               refreshOnMount
+              listMaxHeight={mobileAnchor ? undefined : Math.min(220, Math.max(0, menuBox.maxHeight - 49))}
               onSelectModel={(modelId) => {
                 onValueChange(modelId)
                 handleOpenChange(false)
@@ -255,12 +269,13 @@ function StandardModelSelector({
   onValueChange,
   disabled = false,
   compact = false,
-  placement = "bottom",
   onOpenChange,
   reasoningControl,
 }: ModelSelectorProps) {
   const { models, defaultModel, isLoading, refresh } = useModelCatalog()
   const [isOpen, setIsOpen] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const [menuBox, setMenuBox] = useState({ side: "bottom" as const, maxHeight: 320 })
   const [mobileAnchor, setMobileAnchor] = useState<{
     current: { getBoundingClientRect: () => DOMRect }
   } | null>(null)
@@ -275,6 +290,8 @@ function StandardModelSelector({
       setMobileAnchor({ current: { getBoundingClientRect: () => rect } })
     } else {
       setMobileAnchor(null)
+      const rect = triggerRef.current?.getBoundingClientRect()
+      if (rect) setMenuBox(composerPopoverSide(rect, 8))
     }
     void refresh()
   }
@@ -327,6 +344,7 @@ function StandardModelSelector({
         {mobileAnchor ? <PopoverAnchor virtualRef={mobileAnchor} /> : null}
         <PopoverTrigger asChild>
           <button
+            ref={triggerRef}
             type="button"
             disabled={disabled}
             className={`flex w-full min-w-0 items-center gap-1 rounded-lg py-[5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 ${compact ? "px-1.5" : "px-2.5"}`}
@@ -352,11 +370,13 @@ function StandardModelSelector({
         </PopoverTrigger>
 
         <PopoverContent
-          side={mobileAnchor ? "top" : placement}
+          side={mobileAnchor ? "top" : menuBox.side}
           align={mobileAnchor ? "start" : compact ? "end" : "start"}
           sideOffset={mobileAnchor ? 0 : 8}
+          avoidCollisions={Boolean(mobileAnchor)}
           collisionPadding={8}
           onOpenAutoFocus={(event) => event.preventDefault()}
+          style={mobileAnchor ? undefined : { maxHeight: menuBox.maxHeight }}
           className={`block gap-0 overflow-hidden rounded-xl border border-border bg-popover p-0 text-base text-foreground shadow-[var(--swf-shadow-overlay)] ring-0 ${
             mobileAnchor ? "w-(--radix-popover-trigger-width)" : "w-[380px]"
           }`}
@@ -364,6 +384,7 @@ function StandardModelSelector({
           {reasoningControl ? <div className="border-b border-border text-xs">{reasoningControl}</div> : null}
           <ModelCatalogPopoverBody
             value={value}
+            listMaxHeight={mobileAnchor ? undefined : Math.min(220, Math.max(0, menuBox.maxHeight - 49))}
             onSelectModel={(modelId) => {
               onValueChange(modelId)
               handleOpenChange(false)

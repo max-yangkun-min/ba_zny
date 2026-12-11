@@ -1,0 +1,12 @@
+{
+  "name": "zny",
+  "kind": "style",
+  "version": "1",
+  "title": "智能模型",
+  "summary": "浅蓝白底的浅色办公界面。",
+  "preview": "preview.svg",
+  "appearance": {
+    "theme": "zny",
+    "detail": "normal"
+  }
+}

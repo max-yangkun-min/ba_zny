@@ -4,10 +4,11 @@ const ui = vi.hoisted(() => ({ setStyleTheme: vi.fn() }))
 vi.mock("../stores/ui-store", () => ui)
 vi.mock("./styles/win98.css?url", () => ({ default: "/win98.css" }))
 vi.mock("./styles/military.css?url", () => ({ default: "/military.css" }))
+vi.mock("./styles/zny.css?url", () => ({ default: "/zny.css" }))
 import { applyStyleTheme } from "./style-theme"
 afterEach(() => { document.documentElement.removeAttribute("data-style-theme"); for (const n of document.querySelectorAll("link[data-style-theme]")) n.remove(); vi.clearAllMocks() })
 
-it.each(["military", "win98"])("loads only %s while retaining the mounted content", (theme) => {
+it.each(["military", "win98", "zny"])("loads only %s while retaining the mounted content", (theme) => {
   const cleanup = applyStyleTheme("default", vi.fn())
   expect(document.querySelector("link[data-style-theme]")).toBeNull()
   cleanup()

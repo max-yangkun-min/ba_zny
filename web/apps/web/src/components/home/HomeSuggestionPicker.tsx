@@ -16,7 +16,7 @@ export function HomeSuggestionPicker({ items, selected, onChange }: {
     {items.map((item) => {
       const checked = selected.includes(item.id)
       return <label key={item.id} className="flex items-start gap-2 rounded-md p-2 text-sm hover:bg-accent">
-        <input type="checkbox" className="mt-1" checked={checked} disabled={!checked && selected.length >= 4}
+        <input type="checkbox" className="mt-1" checked={checked} disabled={!checked && selected.length >= 12}
           onChange={(event) => onChange(event.target.checked ? [...selected, item.id] : selected.filter((id) => id !== item.id))} />
         <span>{item.name}<span className="ml-2 text-xs text-muted-foreground">{item.id}</span></span>
       </label>

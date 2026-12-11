@@ -55,8 +55,13 @@ const groups = [
 vi.mock("@/agent", () => ({
   useAuthStore: (selector: (state: { user: { id: string } | null }) => unknown) =>
     selector({ user: { id: "user-1" } }),
-  useSessionStore: (selector: (state: Record<string, unknown>) => unknown) =>
-    selector(currentSessionState),
+  useSessionStore: Object.assign(
+    (selector: (state: Record<string, unknown>) => unknown) =>
+      selector({ ...currentSessionState, setActiveSession: () => {}, clearActiveSession: () => {} }),
+    {
+      getState: () => ({ ...currentSessionState, setActiveSession: () => {}, clearActiveSession: () => {} }),
+    },
+  ),
   useSessionDetail: (sessionId: string | null) =>
     currentSessionState.sessions.find((session) => session.id === sessionId),
   findCachedSession: (sessionId: string) =>
@@ -83,11 +88,19 @@ vi.mock("../session/useSessionImport", () => ({ useSessionImport: () => ({}) }))
 vi.mock("../session/SessionSearchDialog", () => ({ SessionSearchDialog: () => null }))
 vi.mock("../layout/SidebarBrandMark", () => ({ SidebarBrandMark: () => null }))
 vi.mock("../layout/SidebarUserFooter", () => ({ SidebarUserFooter: () => null }))
-vi.mock("../home/HomeSessionItem", () => ({ HomeSessionItem: ({ session }: { session: { id: string; intent: string } }) => <div data-session-id={session.id}>{session.intent}</div> }))
+vi.mock("../home/HomeSessionItem", () => ({
+  HomeSessionItem: ({ session, batch }: { session: { id: string; intent: string }; batch?: { checked: boolean; onToggle: (checked: boolean) => void } }) => (
+    <div data-session-id={session.id}>
+      {batch ? <input type="checkbox" aria-label="选择这条对话" checked={batch.checked} onChange={(event) => batch.onToggle(event.target.checked)} /> : null}
+      {session.intent}
+    </div>
+  ),
+}))
 vi.mock("../layout/BrandLogos", () => ({ BrandLogos: () => null }))
 vi.mock("../chat-groups/create-chat-group", () => ({ CreateChatGroupDialog: () => null }))
 
 
+import { deleteSessionEverywhere } from "@/agent"
 import { UnifiedSidebar } from "./UnifiedSidebar"
 import { useSidebarViewStore } from "@/stores/sidebar-view-store"
 
@@ -316,6 +329,29 @@ it("悬浮侧栏收回时关闭列表菜单和子菜单，重新展开不恢复�
   expect(host!.querySelector('[aria-label="对话列表设置"]')).not.toBeNull()
 })
 
+
+it("最近对话标题行可以批量删除当前用户的会话", async () => {
+  sidebarSessions.items = [{
+    id: "recent", intent: "最近会话", status: "completed", solution_id: "general_chat",
+    created_at: "2026-09-22T00:00:00Z", updated_at: "2026-09-22T00:00:00Z",
+  }]
+  await renderSidebar()
+  const toggle = [...host!.querySelectorAll("button")].find((button) => button.textContent === "批量删除")
+  expect(toggle).toBeTruthy()
+  expect(host!.textContent).toContain("最近对话")
+  await act(async () => { toggle!.click() })
+  expect([...host!.querySelectorAll("button")].some((button) => button.textContent === "取消")).toBe(true)
+  expect([...host!.querySelectorAll("button")].some((button) => button.textContent === "全选")).toBe(true)
+  expect([...host!.querySelectorAll("button")].find((button) => button.textContent === "删除所选")?.disabled).toBe(true)
+  await act(async () => {
+    ;[...host!.querySelectorAll("button")].find((button) => button.textContent === "全选")!.click()
+  })
+  expect(host!.querySelector('input[aria-label="选择这条对话"]')).not.toBeNull()
+  await act(async () => {
+    ;[...host!.querySelectorAll("button")].find((button) => button.textContent === "删除所选")!.click()
+  })
+  expect(deleteSessionEverywhere).toHaveBeenCalledWith("recent", { deleteWorkspace: false })
+})
 
 it("SDK 空文件夹沿用会话开关，普通与未知来源文件夹保持显示", async () => {
   await renderSidebar()

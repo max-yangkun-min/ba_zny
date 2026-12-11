@@ -1,0 +1,152 @@
+/* 只打在 data-recent-batch 上，对齐旧插件批量删除条。
+   zny 把所有 button 收成 4px，这里把这一排改回 6px。不改其它按钮。 */
+
+#unified-shell-sidebar [data-recent-batch="actions"] {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  margin-left: auto;
+  min-width: 0;
+}
+
+#unified-shell-sidebar [data-recent-batch="toggle"],
+#unified-shell-sidebar [data-recent-batch="all"],
+#unified-shell-sidebar [data-recent-batch="none"],
+#unified-shell-sidebar [data-recent-batch="confirm"] {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 28px;
+  min-height: 28px;
+  margin: 0;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 6px !important;
+  background: transparent;
+  box-shadow: none;
+  color: #646566;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 20px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+#unified-shell-sidebar [data-recent-batch="toggle"]:not(:disabled):hover,
+#unified-shell-sidebar [data-recent-batch="all"]:not(:disabled):hover,
+#unified-shell-sidebar [data-recent-batch="none"]:not(:disabled):hover {
+  background: #f5f7fa;
+  color: #323233;
+}
+
+#unified-shell-sidebar [data-recent-batch="toggle"]:not(:disabled):active,
+#unified-shell-sidebar [data-recent-batch="all"]:not(:disabled):active,
+#unified-shell-sidebar [data-recent-batch="none"]:not(:disabled):active {
+  background: #e8ecf3;
+  color: #323233;
+}
+
+#unified-shell-sidebar [data-recent-batch="toggle"][aria-pressed="true"]:not(:disabled) {
+  background: #f5f7fa;
+  color: #323233;
+}
+
+#unified-shell-sidebar [data-recent-batch="confirm"]:not(:disabled) {
+  color: #d94a4a;
+  background: transparent;
+}
+
+#unified-shell-sidebar [data-recent-batch="confirm"]:not(:disabled):hover {
+  background: rgba(217, 74, 74, 0.08);
+  color: #c94040;
+}
+
+#unified-shell-sidebar [data-recent-batch="confirm"]:not(:disabled):active {
+  background: rgba(217, 74, 74, 0.14);
+  color: #c94040;
+}
+
+#unified-shell-sidebar [data-recent-batch="toggle"]:disabled,
+#unified-shell-sidebar [data-recent-batch="all"]:disabled,
+#unified-shell-sidebar [data-recent-batch="none"]:disabled,
+#unified-shell-sidebar [data-recent-batch="confirm"]:disabled {
+  color: #c8c9cc;
+  background: transparent;
+  cursor: default;
+}
+
+#unified-shell-sidebar [data-recent-batch="error"] {
+  flex: 1 0 100%;
+  margin: 0;
+  padding: 0 8px 4px;
+  color: #d94a4a;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 16px;
+  text-align: right;
+}
+
+#unified-shell-sidebar [data-recent-batch="check"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  flex: none;
+}
+
+#unified-shell-sidebar [data-recent-batch="check"] input {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+  border: 1px solid #c8c9cc;
+  border-radius: 3px;
+  background-color: #ffffff;
+  background-image: none;
+  cursor: pointer;
+}
+
+#unified-shell-sidebar [data-recent-batch="check"] input:hover {
+  border-color: #969799;
+  background-color: #f5f7fa;
+}
+
+#unified-shell-sidebar [data-recent-batch="check"] input:checked {
+  border-color: #646566;
+  background-color: #646566;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.2 6.2 4.7 8.6 9.8 3.4' fill='none' stroke='%23fff' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 10px 10px;
+}
+
+#unified-shell-sidebar [data-recent-batch="check"][data-failed="1"] input {
+  border-color: #d94a4a;
+}
+
+#unified-shell-sidebar [data-recent-batch="check"][data-failed="1"] input:checked {
+  border-color: #d94a4a;
+  background-color: #d94a4a;
+}
+
+#unified-shell-sidebar [data-recent-batch="check"] input:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] [role="button"][class*="hover-row"] [data-recent-batch="row-error"] {
+  flex: none;
+  color: #d94a4a !important;
+  font-size: 12px !important;
+  font-weight: 400 !important;
+  line-height: 14px !important;
+}

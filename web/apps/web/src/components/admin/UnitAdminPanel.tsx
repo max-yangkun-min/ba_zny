@@ -236,7 +236,7 @@ function ImportChanges({ preview }: { preview: UnitImportPreview }) {
 }
 
 const appearanceLabels: Record<SkinUploadPreview["appearance"]["theme"], string> = {
-  default: "跟随系统外观", military: "军旅风", win98: "Windows 98 风",
+  default: "跟随系统外观", military: "军旅风", win98: "Windows 98 风", zny: "智能模型",
 }
 
 const hiddenRegionLabels: Record<SkinHiddenGroup["region"], string> = {

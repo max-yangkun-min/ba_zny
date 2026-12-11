@@ -15,7 +15,7 @@ SkillID = Annotated[str, Field(strict=True, min_length=1, max_length=256)]
 
 
 class QuickSkillSelection(BaseModel):
-    skill_ids: list[SkillID] | None = Field(max_length=4)
+    skill_ids: list[SkillID] | None = Field(max_length=12)
 
     @field_validator("skill_ids")
     @classmethod

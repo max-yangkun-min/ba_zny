@@ -116,7 +116,7 @@ export function SidebarUserFooter({ variant = "expanded", pollFeedback = true }:
           </span>
         ) : null}
       </button>
-      {styleTheme !== "win98" && <button
+      {styleTheme !== "win98" && styleTheme !== "zny" && <button
         type="button"
         onClick={() => {
           setTheme(effectiveTheme === "dark" ? "light" : "dark")
@@ -127,17 +127,19 @@ export function SidebarUserFooter({ variant = "expanded", pollFeedback = true }:
         {effectiveTheme === "dark" ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}
         {effectiveTheme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
       </button>}
-      <button
-        type="button"
-        onClick={() => {
-          setMenuOpen(false)
-          logout()
-        }}
-        className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-destructive transition-colors hover:bg-[hsl(var(--destructive))/0.1]"
-      >
-        <LogOut size={16} aria-hidden="true" />
-        退出登录
-      </button>
+      <div className="flex justify-end px-1 pt-0.5">
+        <button
+          type="button"
+          onClick={() => {
+            setMenuOpen(false)
+            logout()
+          }}
+          aria-label="退出登录"
+          className="grid h-5 w-5 place-items-center rounded text-muted-foreground/30 transition-colors hover:text-muted-foreground/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          <LogOut size={12} aria-hidden="true" />
+        </button>
+      </div>
     </PopoverContent>
   )
 
@@ -159,22 +161,11 @@ export function SidebarUserFooter({ variant = "expanded", pollFeedback = true }:
           <PopoverTrigger asChild>
             <button
               type="button"
-              className="group/account flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-sidebar-item-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="group/account flex w-full items-center justify-end rounded-lg px-1.5 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               title={`账号详情${adminSuffix}`}
               aria-label={`账号详情：${displayName}${adminSuffix}`}
             >
-              {avatar}
-              <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                <span className="min-w-0 truncate text-[14px] font-medium text-foreground">
-                  {displayName}
-                </span>
-                {isAdmin ? (
-                  <span className="shrink-0 rounded-full bg-[hsl(var(--swf-fill-dark))] px-1.5 py-0.5 text-[10px] font-medium leading-none text-secondary-foreground">
-                    管理员
-                  </span>
-                ) : null}
-              </span>
-              <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-muted-foreground transition-colors group-hover/account:text-foreground">
+              <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-muted-foreground transition-colors group-hover/account:bg-sidebar-item-hover group-hover/account:text-foreground">
                 <MoreHorizontal size={18} aria-hidden="true" />
               </span>
             </button>

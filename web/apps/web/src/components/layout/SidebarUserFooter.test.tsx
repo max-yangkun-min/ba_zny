@@ -52,20 +52,26 @@ beforeEach(() => {
 })
 
 describe("侧栏底部账号区", () => {
-  it("管理员账号在名字旁显示管理员徽标", () => {
+  it("展开态不渲染头像和用户名，只留三个点菜单", () => {
     authState.user = { display_name: "张三", username: "zhangsan", is_admin: true }
 
     const html = renderFooter()
 
-    expect(html).toContain("张三")
-    expect(html).toMatch(/张三<\/span><span[^>]*>管理员<\/span>/)
+    expect(html).not.toMatch(/>张三</)
+    expect(html).not.toMatch(/>管理员</)
+    expect(html).not.toContain("rounded-full bg-[hsl(var(--brand))]")
     expect(html).toContain('aria-label="账号详情：张三（管理员）"')
+    expect(html).toContain("我的资料")
+    expect(html).toContain("设置")
+    expect(html).not.toMatch(/>\s*退出登录\s*</)
+    expect(html).toContain('aria-label="退出登录"')
+    expect(html).not.toContain("text-destructive")
   })
 
   it("普通账号不显示管理员徽标", () => {
     const html = renderFooter()
 
-    expect(html).toContain("张三")
+    expect(html).not.toMatch(/>张三</)
     expect(html).not.toContain("管理员")
     expect(html).toContain('aria-label="账号详情：张三"')
   })
@@ -75,8 +81,9 @@ describe("侧栏底部账号区", () => {
 
     const html = renderFooter()
 
-    expect(html).toContain("未登录")
+    expect(html).not.toMatch(/>未登录</)
     expect(html).not.toContain("管理员")
+    expect(html).toContain('aria-label="账号详情：未登录"')
   })
 
   it("登录后在头像菜单显示我的资料", () => {
@@ -105,8 +112,10 @@ describe("侧栏底部账号区", () => {
   })
 })
 
-it("hides the mode switch in Win98 and restores it for other appearances", () => {
+it("hides the mode switch in Win98 and zny and restores it for other appearances", () => {
   appearance.styleTheme = "win98"
+  expect(renderFooter()).not.toContain("切换到深色模式")
+  appearance.styleTheme = "zny"
   expect(renderFooter()).not.toContain("切换到深色模式")
   expect(renderFooter()).toContain("设置")
   appearance.styleTheme = "military"

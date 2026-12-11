@@ -143,10 +143,11 @@ async def list_knowledge_bases(
     和导航知识库页"我的库"同口径），market=市场上架的库。"""
     if scope not in _KB_SCOPES:
         raise HTTPException(422, "invalid scope")
-    return await _proxy(
+    rows = await _proxy(
         f"kb?{urlencode({'scope': scope})}",
         registry_token=await _registry_token(auth),
     )
+    return _mark_document_access(rows, await _hub_actor_id(auth))
 
 
 # 必须注册在 /kb/{kb_id} 之前：两者都是两段路径，先注册的 {kb_id} 会拿 "platforms"
@@ -170,6 +171,57 @@ async def get_knowledge_base(
     return await _proxy(f"kb/{kb_id}", registry_token=await _registry_token(auth))
 
 
+def _owner_matches(owner: Any, actor_id: str | None) -> bool:
+    """和 bh ``can_edit`` 同一条：无主放行，有主必须是 Hub 当前用户。
+
+    ``owner_user_id`` 和 Hub ``GET /api/auth/me`` 的 ``id`` 都是 Hub 内部用户 id。
+    BA ``/api/auth/me`` 的 ``id`` 是 Casdoor sub，不能拿来比。认不出 Hub 用户时，
+    有主库不放行，避免把文档开给所有人。
+    """
+    if owner is None:
+        return True
+    return actor_id is not None and str(owner) == actor_id
+
+
+async def _hub_actor_id(auth: AuthenticatedUser) -> str | None:
+    """当前请求在 Hub 里的用户 id，也就是 ``can_edit`` 用来和 ``owner_user_id`` 比较的那个。"""
+    try:
+        me = await _proxy("auth/me", registry_token=await _registry_token(auth))
+    except HTTPException:
+        return None
+    if not isinstance(me, dict):
+        return None
+    actor = me.get("id")
+    if actor is None or str(actor).strip() == "":
+        return None
+    return str(actor)
+
+
+def _mark_document_access(rows: Any, actor_id: str | None) -> Any:
+    items = rows if isinstance(rows, list) else None
+    if items is None and isinstance(rows, dict) and isinstance(rows.get("items"), list):
+        items = rows["items"]
+    if items is None:
+        return rows
+    for row in items:
+        if isinstance(row, dict):
+            row["can_open_documents"] = _owner_matches(row.get("owner_user_id"), actor_id)
+    return rows
+
+
+async def _require_document_creator(kb_id: int, auth: AuthenticatedUser) -> None:
+    """文档目录和正文只给创建者。
+
+    比对库上的 owner_user_id 和 Hub 当前用户 id，和 bh ``can_edit`` 同一条：
+    无主库放行，有主必须是本人。不看平台管理员。库对当前用户不可见时，
+    详情接口自己返回 404，这里不再改可见范围。
+    """
+    kb = await get_knowledge_base(kb_id, auth)
+    owner = kb.get("owner_user_id") if isinstance(kb, dict) else None
+    if not _owner_matches(owner, await _hub_actor_id(auth)):
+        raise HTTPException(403, "只有创建者可以查看该知识库的文档")
+
+
 @router.get("/api/registry/kb/{kb_id}/documents")
 async def list_knowledge_base_documents(
     kb_id: int,
@@ -177,6 +229,7 @@ async def list_knowledge_base_documents(
     limit: Annotated[int, Query(ge=1, le=1000)] = 200,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
+    await _require_document_creator(kb_id, auth)
     return await _proxy(
         f"kb/{kb_id}/documents?offset={offset}&limit={limit}", registry_token=await _registry_token(auth)
     )
@@ -576,6 +629,7 @@ async def plugin_rpc(body: PluginRPC):
             if args.doc_id is None:
                 raise HTTPException(422, "请选择文档")
             if args.action == "read":
+                await _require_document_creator(args.kb_id, auth)
                 result = await _proxy(f"kb/{args.kb_id}/documents/{args.doc_id}/chunks?offset={args.offset}&limit={args.limit}", registry_token=token)
                 return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]}
             response = await {"delete": delete_knowledge_base_document, "reindex": reindex_knowledge_base_document,

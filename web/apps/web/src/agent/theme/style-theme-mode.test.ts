@@ -28,6 +28,17 @@ it("uses the saved default preference during appearance mode and restores deploy
   expect(document.documentElement.dataset.theme).toBe("dark")
 })
 
+it("forces zny to light without overwriting a saved dark preference", () => {
+  useUiStore.getState().setTheme("dark")
+  setStyleTheme("zny")
+  expect(document.documentElement.dataset.theme).toBe("light")
+  expect(useUiStore.getState().theme).toBe("dark")
+  expect(useUiStore.getState().effectiveTheme).toBe("light")
+  expect(localStorage.getItem("blade-theme")).toBe("dark")
+  setStyleTheme("default")
+  expect(document.documentElement.dataset.theme).toBe("dark")
+})
+
 it("forces Win98 to light without overwriting a saved dark preference", () => {
   useUiStore.getState().setTheme("dark")
   setStyleTheme("win98")
@@ -48,7 +59,7 @@ it("removes branding colors for a custom style and restores the palette afterwar
   const root = document.documentElement
   applyBrandingTheme(THEME_PRESETS.green)
   expect(root.style.getPropertyValue("--branding-primary-light")).toBe(THEME_PRESETS.green.lightPrimary)
-  for (const style of ["military", "win98"] as const) {
+  for (const style of ["military", "win98", "zny"] as const) {
     setStyleTheme(style)
     applyBrandingTheme(null)
     expect(root.dataset.brandingTheme).toBeUndefined()

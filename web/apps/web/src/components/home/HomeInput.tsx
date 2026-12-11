@@ -4,6 +4,7 @@ import { useChatGroupsEnabled } from "@/agent/hooks/use-chat-groups-enabled"
 import { useCopy } from "@/agent/lib/pack-copy"
 import { useAgentAppearance } from "@/agent/api/public-config"
 import { ComposerAddMenu } from "@blade-hq/agent-react/rich-input"
+import { ComposerCatalogButtons } from "@/catalog/ComposerCatalogButtons"
 import { useComposerPlacement } from "@/agent/hooks/use-composer-placement"
 import { PluginMention, isPluginSuggestionItem, getPluginSuggestionItems, collectMessageMentions } from "@blade-hq/agent-react/rich-input"
 import type { TopicAssetRef } from "@blade-hq/agent-client"
@@ -1080,7 +1081,7 @@ export function HomeInput({
                     }}
                     onOpenChange={setBannerModelPickerOpen}
                     disabled={isSubmitting || (isModelLoading && !bannerModelPickerOpen)}
-                    placement="top"
+                    placement="bottom"
                   />
                 </div>
               ) : null}
@@ -1235,12 +1236,13 @@ export function HomeInput({
                 open={actionMenuOpen}
                 onOpenChange={setActionMenuOpen}
               />
+              <ComposerCatalogButtons editor={editor} disabled={isSubmitting} />
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
               {showModel ? <div className="max-w-32 sm:max-w-48">
                 <ModelSelector value={selectedModel} onValueChange={setPreferredModel} disabled={isSubmitting}
-                  compact placement="top" reasoningControl={reasoningControl} />
+                  compact placement="bottom" reasoningControl={reasoningControl} />
               </div> : null}
               {controlPlacement?.toolbar?.voice !== false ? voiceControl : null}
               <button

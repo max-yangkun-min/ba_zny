@@ -43,7 +43,7 @@ export interface ProfileAdjustment {
   visible: boolean
 }
 export interface StyleAppearance {
-  theme: "default" | "military" | "win98"
+  theme: "default" | "military" | "win98" | "zny"
   detail: "normal" | "lite"
 }
 export interface StyleSummary {

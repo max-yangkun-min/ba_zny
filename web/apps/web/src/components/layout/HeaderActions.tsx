@@ -109,7 +109,7 @@ export function HeaderActions({
                 我的记忆
               </DropdownMenuItem>
             )}
-            {styleTheme !== "win98" && <DropdownMenuItem
+            {styleTheme !== "win98" && styleTheme !== "zny" && <DropdownMenuItem
               onSelect={() => setTheme(effectiveTheme === "dark" ? "light" : "dark")}
               className={MENU_ITEM_CLASS}
             >

@@ -1,3 +1,4 @@
+import { composerPopoverSide } from "@blade-hq/ui/lib/composer-popover-side"
 import { usePortalContainer } from "@blade-hq/ui/lib/overlay-container"
 import type { Editor } from "@tiptap/react"
 import { AtSign, Check, FolderUp, Laptop, ListChecks, Paperclip, Plus } from "lucide-react"
@@ -58,13 +59,18 @@ export function ComposerAddMenu({
   const focusTriggerOnClose = useRef(true)
   const openRef = useRef(open)
   openRef.current = open
+  const triggerRef = useRef<HTMLButtonElement>(null)
   const portalContainer = usePortalContainer()
   const [active, setActive] = useState<ComposerMenuItem | "status" | null>(null)
+  const [menuBox, setMenuBox] = useState({ side: "bottom" as const, maxHeight: 320 })
   const { ConnectorDevicesSection } = useRichInputServices()
 
   function setOpen(next: boolean) {
-    if (next) focusTriggerOnClose.current = true
-    else setActive(null)
+    if (next) {
+      focusTriggerOnClose.current = true
+      const rect = triggerRef.current?.getBoundingClientRect()
+      if (rect) setMenuBox(composerPopoverSide(rect, 8))
+    } else setActive(null)
     onOpenChange(next)
   }
 
@@ -133,15 +139,16 @@ export function ComposerAddMenu({
 
   return <Popover.Root open={open} onOpenChange={setOpen}>
     <Popover.Trigger asChild>
-      <button type="button" aria-label="添加内容" title="添加内容"
+      <button ref={triggerRef} type="button" aria-label="添加内容" title="添加内容"
         className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] data-[state=open]:bg-[hsl(var(--accent))]">
         <Plus size={20} strokeWidth={1.85} />
       </button>
     </Popover.Trigger>
     <Popover.Portal container={portalContainer}>
-      <Popover.Content side="top" align="start" sideOffset={8} collisionPadding={12} aria-label="添加内容"
+      <Popover.Content side={menuBox.side} align="start" sideOffset={8} avoidCollisions={false} aria-label="添加内容"
         onCloseAutoFocus={(event) => { if (openRef.current || !focusTriggerOnClose.current) event.preventDefault() }}
-        className="z-30 w-[min(240px,calc(100vw-2rem))] rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-1.5 text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)] outline-none">
+        style={{ maxHeight: menuBox.maxHeight }}
+        className="z-30 w-[min(240px,calc(100vw-2rem))] overflow-y-auto rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-1.5 text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)] outline-none">
         {items.map((item, index) => <div key={item}>
           {index > 0 && (item === "files") !== (items[index - 1] === "files") ? separator : null}
           {entries[item]}

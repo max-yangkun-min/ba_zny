@@ -7,12 +7,12 @@ type SidebarModeValue = "expanded" | "rail"
 
 const isBrowser = typeof window !== "undefined" && typeof document !== "undefined"
 
-let styleTheme: "default" | "military" | "win98" = "default"
+let styleTheme: "default" | "military" | "win98" | "zny" = "default"
 
 let brandingThemeMode: "light" | "dark" | null = null
 
 export function resolveEffectiveTheme(theme: ThemeValue): "light" | "dark" {
-  if (styleTheme === "win98") return "light"
+  if (styleTheme === "win98" || styleTheme === "zny") return "light"
   if (styleTheme === "default" && brandingThemeMode) return brandingThemeMode
   if (theme !== "system") return theme
   return isBrowser && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"
@@ -29,11 +29,10 @@ const storedTheme = isBrowser
   : "light"
 applyTheme(storedTheme)
 
-// 侧栏展开/图标栏、以及展开时的拖拽宽度都是用户偏好，跨浏览器刷新、重新登录都要
-// 记住——只在用户真的手动切换/拖拽过才写盘，代码自己根据会话状态自动决定的展开/
-// 收起不算数，不能把这类自动决策误存成"用户选择"。这是这份宽度记忆唯一的权威来源：
-// UnifiedShell.tsx 里的 PanelGroup 不用 react-resizable-panels 自带的 autoSaveId——
-// 两套互不知情的持久化并存时，谁先落地谁又被谁事后纠正，会在挂载时闪一下。
+// 侧栏固定展开，不再记住图标窄轨。本地若还留着 rail，读出来就改回 expanded。
+// expandedSize 可能还在 blade-sidebar-pref 里，桌面壳不再用它定宽度。
+// UnifiedShell 固定 280px，拖动也不再写回这里。
+// PanelGroup 不用 react-resizable-panels 自带的 autoSaveId，避免另一套宽度记录把固定宽度改回去。
 const SIDEBAR_PREF_STORAGE_KEY = "blade-sidebar-pref"
 
 interface StoredSidebarPref {
@@ -52,7 +51,9 @@ function readStoredSidebarPref(): StoredSidebarPref | null {
       typeof parsed.expandedSize === "number" && Number.isFinite(parsed.expandedSize)
         ? parsed.expandedSize
         : undefined
-    return { sidebarMode: parsed.sidebarMode, expandedSize }
+    const pref: StoredSidebarPref = { sidebarMode: "expanded", expandedSize }
+    if (parsed.sidebarMode === "rail") writeStoredSidebarPref(pref)
+    return pref
   } catch {
     return null
   }
@@ -369,8 +370,9 @@ export const useUiStore = create<UiState>()((set, get) => ({
   setRightPanelAutoJump: (enabled) => set({ rightPanelAutoJump: enabled, autoJumpForcedOff: false }),
   setDesktopSidebarMode: (mode) =>
     set((state) => {
-      writeStoredSidebarPref({ sidebarMode: mode, expandedSize: state.desktopSidebarExpandedSize })
-      return { desktopSidebarMode: mode }
+      void mode
+      writeStoredSidebarPref({ sidebarMode: "expanded", expandedSize: state.desktopSidebarExpandedSize })
+      return { desktopSidebarMode: "expanded" }
     }),
   setDesktopSidebarExpandedSize: (size) =>
     set((state) => {
@@ -489,7 +491,7 @@ export function setBrandingThemeMode(mode: "light" | "dark" | null) {
 }
 
 /** Appearance styles own color and mode while preserving the user preference. */
-export function setStyleTheme(theme: "default" | "military" | "win98") {
+export function setStyleTheme(theme: "default" | "military" | "win98" | "zny") {
   styleTheme = theme
   setBrandingThemeMode(brandingThemeMode)
 }

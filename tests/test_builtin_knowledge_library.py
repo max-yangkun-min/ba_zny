@@ -55,8 +55,10 @@ def library(monkeypatch):
             return httpx.Response(202, json={"status": "queued"})
         if request.method == "DELETE":
             return httpx.Response(204)
+        if request.url.path == "/api/auth/me":
+            return httpx.Response(200, json={"id": "alice"})
         if request.url.path == "/api/kb/4":
-            return httpx.Response(200, json={"id": 4, "name": "资料", "description": "已有库"})
+            return httpx.Response(200, json={"id": 4, "name": "资料", "description": "已有库", "owner_user_id": "alice"})
         return httpx.Response(200, json=[{"id": 4, "name": "资料", "description": None}])
 
     original = httpx.AsyncClient
@@ -118,6 +120,63 @@ def test_tool_catalog_matches_plugin_schemas(library):
                                for name, (model, description) in plugin.TOOL_ARGUMENTS.items()]}
 
 
+def test_document_list_rejects_other_creator(library, monkeypatch):
+    plugin, client, requests = library
+
+    async def foreign(kb_id, auth):
+        assert auth.user_id == "alice"
+        return {"id": kb_id, "name": "资料", "owner_user_id": "bob"}
+
+    monkeypatch.setattr(plugin, "get_knowledge_base", foreign)
+    before = len(requests)
+    response = client.get("/api/registry/kb/4/documents")
+    assert response.status_code == 403
+    assert response.json()["detail"] == "只有创建者可以查看该知识库的文档"
+    denied = client.post("/internal/runner/knowledge-library", json={
+        "session_id": "owned", "user_id": "alice", "method": "tools/call",
+        "params": {"name": "documents", "arguments": {"action": "read", "kb_id": 4, "doc_id": 1}},
+    })
+    assert denied.status_code == 403
+    assert requests[before:]
+    assert all("/documents" not in request.url.path for request in requests[before:])
+
+
+def test_owner_match_uses_hub_id_not_ba_user_id(library):
+    plugin, _, _ = library
+    assert plugin._owner_matches("34f544ca2867", "34f544ca2867")
+    assert not plugin._owner_matches("34f544ca2867", "c29ea100-0cc2-4763-8250-93218c51cf76")
+    assert plugin._owner_matches(None, None)
+    assert not plugin._owner_matches("34f544ca2867", None)
+    rows = plugin._mark_document_access(
+        [
+            {"id": 1, "owner_user_id": "34f544ca2867"},
+            {"id": 2, "owner_user_id": "aaaaaaaaaaaa"},
+            {"id": 3, "owner_user_id": None},
+        ],
+        "34f544ca2867",
+    )
+    assert [row["can_open_documents"] for row in rows] == [True, False, True]
+
+
+def test_creator_can_list_documents_when_only_hub_id_matches(library, monkeypatch):
+    plugin, client, requests = library
+
+    async def kb(kb_id, auth):
+        assert auth.user_id == "alice"
+        return {"id": kb_id, "name": "资料", "owner_user_id": "34f544ca2867"}
+
+    async def actor(auth):
+        assert auth.user_id == "alice"
+        return "34f544ca2867"
+
+    monkeypatch.setattr(plugin, "get_knowledge_base", kb)
+    monkeypatch.setattr(plugin, "_hub_actor_id", actor)
+    before = len(requests)
+    response = client.get("/api/registry/kb/4/documents")
+    assert response.status_code == 200, response.text
+    assert [request.url.path for request in requests[before:]] == ["/api/kb/4/documents"]
+
+
 def test_document_listing_crosses_page_boundary_with_same_account(library):
     _, client, requests = library
     for tool in (False, True):
@@ -136,6 +195,11 @@ def test_document_listing_crosses_page_boundary_with_same_account(library):
                 page = response.json()
             collected.extend(item["id"] for item in page)
         assert collected == list(range(201))
-    assert len(requests) == 4
+    assert [request.url.path for request in requests] == [
+        "/api/kb/4", "/api/auth/me", "/api/kb/4/documents",
+        "/api/kb/4", "/api/auth/me", "/api/kb/4/documents",
+        "/api/kb/4", "/api/auth/me", "/api/kb/4/documents",
+        "/api/kb/4", "/api/auth/me", "/api/kb/4/documents",
+    ]
     assert client.get("/api/registry/kb/4/documents?offset=-1").status_code == 422
     assert client.get("/api/registry/kb/4/documents?limit=1001").status_code == 422

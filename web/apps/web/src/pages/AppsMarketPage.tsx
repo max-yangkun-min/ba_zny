@@ -14,11 +14,17 @@ import {
 import { cn } from "@/lib/utils"
 import { Button } from "@blade-hq/ui/composites/button"
 import { Tabs, TabsList, TabsTrigger } from "@blade-hq/ui/composites/tabs"
+import { CategoryRail } from "@/catalog/CategoryRail"
+import { catalogCardGridClass } from "@/catalog/catalog-layout"
+import { PinButton } from "@/catalog/PinButton"
+import { usePins } from "@/catalog/pins"
+import { AGENT_GROUPS, matchOfficeItems, matchesFocus, textTags, type CatalogFocus } from "@/catalog/taxonomy"
+import { useCatalogFocus } from "@/catalog/use-catalog-focus"
 
 export function AppsMarketPage() {
   return (
     <main className="h-full min-w-0 overflow-y-auto bg-background">
-      <div className="mx-auto max-w-5xl px-8 py-9">
+      <div className="w-full px-8 py-9">
         <AppsMarketContent />
       </div>
     </main>
@@ -47,9 +53,44 @@ export function AppsMarketContent() {
   const [userTab, setUserTab] = useState<SourceTab | null>(null)
   const tab: SourceTab = userTab ?? (osEnabled ? "market" : "own")
   const [keyword, setKeyword] = useState("")
+  const q = useDebouncedValue(keyword.trim())
+  const marketCatalog = useQuery({
+    queryKey: ["market-listings", q],
+    queryFn: () => apiFetch<{ items: MarketListing[] }>(`/api/market-publish/listings?limit=200${q ? `&q=${encodeURIComponent(q)}` : ""}`),
+    enabled: tab === "market" && osEnabled,
+    staleTime: 60_000,
+  })
+  const ownCatalog = useQuery({
+    queryKey: ["published-apps"],
+    queryFn: () => publishedAppsApi.listPublishedApps(),
+    enabled: !(tab === "market" && osEnabled),
+  })
+  const officeRows = useMemo(() => {
+    if (tab === "market" && osEnabled) {
+      return (marketCatalog.data?.items ?? []).map((listing) => ({
+        id: `listing:${listing.id}`,
+        catIds: matchOfficeItems(listing.name, listing.summary || "", [...textTags((listing as { tags?: unknown }).tags), listing.category || ""].filter(Boolean)),
+      }))
+    }
+    const term = keyword.trim().toLowerCase()
+    return (ownCatalog.data ?? [])
+      .filter((app) => !term || app.name.toLowerCase().includes(term))
+      .map((app) => ({ id: `app:${app.session_id}`, catIds: matchOfficeItems(app.name, "", []) }))
+  }, [tab, osEnabled, marketCatalog.data, ownCatalog.data, keyword])
+  const catalog = useCatalogFocus(AGENT_GROUPS, officeRows.map((row) => row.catIds))
 
   return (
-    <div className="space-y-6">
+    <div className="flex w-full items-start gap-6">
+      <CategoryRail
+        label="应用分类"
+        groups={AGENT_GROUPS}
+        counts={catalog.counts}
+        focus={catalog.focus}
+        openId={catalog.openId}
+        onFocus={catalog.setFocus}
+        onOpen={catalog.setOpenId}
+      />
+      <div className="min-w-0 flex-1 space-y-6">
       <div className="flex flex-wrap items-center gap-3 sm:gap-4">
         <div className="min-w-0 flex-1 space-y-1.5">
           <h1 className="text-[22px] font-semibold text-foreground">应用市场</h1>
@@ -95,10 +136,11 @@ export function AppsMarketContent() {
       ) : null}
 
       {tab === "market" && osEnabled ? (
-        <MarketListingsGrid keyword={keyword} />
+        <MarketListingsGrid keyword={keyword} focus={catalog.focus} />
       ) : (
-        <OwnAppsGrid keyword={keyword} onManage={() => navigate("/apps")} />
+        <OwnAppsGrid keyword={keyword} focus={catalog.focus} onManage={() => navigate("/apps")} />
       )}
+      </div>
     </div>
   )
 }
@@ -139,7 +181,7 @@ function useDebouncedValue(value: string, delayMs = 300): string {
   return debounced
 }
 
-function MarketListingsGrid({ keyword }: { keyword: string }) {
+function MarketListingsGrid({ keyword, focus }: { keyword: string; focus: CatalogFocus | null }) {
   const { softwareFactoryTitle } = useAgentAppearance()
   const q = useDebouncedValue(keyword.trim())
   const query = useQuery({
@@ -157,6 +199,15 @@ function MarketListingsGrid({ keyword }: { keyword: string }) {
   })
   const [openingId, setOpeningId] = useState<MarketListing["id"] | null>(null)
   const listings = query.data?.items ?? []
+  const pins = usePins("agent")
+  const visible = pins.order(
+    listings.filter((listing) => matchesFocus(
+      matchOfficeItems(listing.name, listing.summary || "", [...textTags((listing as { tags?: unknown }).tags), listing.category || ""].filter(Boolean)),
+      AGENT_GROUPS,
+      focus,
+    )),
+    (listing) => `listing:${listing.id}`,
+  )
 
   const openListing = async (listing: MarketListing) => {
     setOpeningId(listing.id)
@@ -202,22 +253,18 @@ function MarketListingsGrid({ keyword }: { keyword: string }) {
       />
     )
   }
+  if (!visible.length) return <p className="text-sm text-muted-foreground">这一分类下没有应用</p>
   return (
-    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-      {listings.map((listing) => {
+    <div className={catalogCardGridClass}>
+      {visible.map((listing) => {
         const openable = listing.available !== false
+        const pinId = `listing:${listing.id}`
         return (
-        <button
+        <article
           key={listing.id}
-          type="button"
-          onClick={() => void openListing(listing)}
-          disabled={!openable || openingId !== null}
-          title={openable ? `打开「${listing.name}」` : `「${listing.name}」暂不可用`}
           className={cn(
-            "group flex flex-col gap-3 rounded-xl border border-border bg-card p-[18px] text-left transition-colors",
-            openable
-              ? "hover:border-[hsl(var(--swf-border-strong))] hover:bg-accent/40 disabled:opacity-60"
-              : "cursor-default opacity-80",
+            "group flex flex-col gap-3 rounded-xl border border-border bg-card p-[18px] text-left",
+            openable ? "" : "opacity-80",
           )}
         >
           <div className="flex w-full items-center gap-2.5">
@@ -225,6 +272,7 @@ function MarketListingsGrid({ keyword }: { keyword: string }) {
             <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-foreground">
               {listing.name}
             </span>
+            <PinButton pinned={pins.isPinned(pinId)} onToggle={() => pins.toggle(pinId)} />
             {listing.featured ? (
               <span className="shrink-0 rounded-full bg-[hsl(var(--swf-warning-soft))] px-2 py-0.5 text-[11px] text-[hsl(var(--swf-warning))]">
                 精选
@@ -247,42 +295,53 @@ function MarketListingsGrid({ keyword }: { keyword: string }) {
                 <span className="ml-2">{listing.install_total} 人用过</span>
               ) : null}
             </span>
-            <span
+            <button
+              type="button"
+              disabled={!openable || openingId !== null}
+              onClick={() => void openListing(listing)}
+              title={openable ? `打开「${listing.name}」` : `「${listing.name}」暂不可用`}
               className={cn(
                 "ml-auto flex shrink-0 items-center gap-1",
                 openable
-                  ? "text-muted-foreground transition-colors group-hover:text-foreground"
-                  : "text-[hsl(var(--swf-disabled-foreground))]",
+                  ? "text-muted-foreground hover:text-foreground disabled:opacity-60"
+                  : "cursor-default text-[hsl(var(--swf-disabled-foreground))]",
               )}
             >
               <ExternalLink size={12} aria-hidden="true" />
               {!openable ? "暂不可用" : openingId === listing.id ? "打开中…" : "打开"}
-            </span>
+            </button>
           </div>
-        </button>
+        </article>
         )
       })}
     </div>
   )
 }
 
-function OwnAppsGrid({ keyword, onManage }: { keyword: string; onManage: () => void }) {
+function OwnAppsGrid({ keyword, focus, onManage }: { keyword: string; focus: CatalogFocus | null; onManage: () => void }) {
   const { softwareFactoryTitle } = useAgentAppearance()
   const query = useQuery({
     queryKey: ["published-apps"],
     queryFn: () => publishedAppsApi.listPublishedApps(),
   })
 
+  const pins = usePins("agent")
   const apps = useMemo(() => {
     const items = query.data ?? []
     const trimmed = keyword.trim().toLowerCase()
-    if (!trimmed) return items
-    return items.filter((app) => app.name.toLowerCase().includes(trimmed))
-  }, [query.data, keyword])
+    const matched = trimmed ? items.filter((app) => app.name.toLowerCase().includes(trimmed)) : items
+    return pins.order(
+      matched.filter((app) => matchesFocus(matchOfficeItems(app.name, "", []), AGENT_GROUPS, focus)),
+      (app) => `app:${app.session_id}`,
+    )
+  }, [query.data, keyword, focus, pins])
 
   if (query.isPending) return <CardSkeletons />
   if (query.isError) {
     return <RetryBlock text="自有应用暂时无法读取" onRetry={() => void query.refetch()} />
+  }
+  if (apps.length === 0 && (query.data?.length ?? 0) > 0 && !keyword.trim()) {
+    return <p className="text-sm text-muted-foreground">这一分类下没有应用</p>
   }
   if (apps.length === 0) {
     return (
@@ -295,10 +354,11 @@ function OwnAppsGrid({ keyword, onManage }: { keyword: string; onManage: () => v
   }
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {apps.map((app) => (
-          <OwnAppCard key={app.session_id} app={app} />
-        ))}
+      <div className={catalogCardGridClass}>
+        {apps.map((app) => {
+          const pinId = `app:${app.session_id}`
+          return <OwnAppCard key={app.session_id} app={app} pinned={pins.isPinned(pinId)} onTogglePin={() => pins.toggle(pinId)} />
+        })}
       </div>
       <button
         type="button"
@@ -311,7 +371,7 @@ function OwnAppsGrid({ keyword, onManage }: { keyword: string; onManage: () => v
   )
 }
 
-function OwnAppCard({ app }: { app: PublishedApp }) {
+function OwnAppCard({ app, pinned, onTogglePin }: { app: PublishedApp; pinned: boolean; onTogglePin: () => void }) {
   const url = resolveAppUrl(app.url)
   const openable = app.status === "running" && Boolean(url)
   const cardClass =
@@ -325,6 +385,7 @@ function OwnAppCard({ app }: { app: PublishedApp }) {
         <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-foreground">
           {app.name}
         </span>
+        <PinButton pinned={pinned} onToggle={onTogglePin} />
         <span
           className={cn(
             "shrink-0 rounded-full px-2 py-0.5 text-[11px] ring-1",
@@ -372,7 +433,7 @@ function OwnAppCard({ app }: { app: PublishedApp }) {
 
 function CardSkeletons() {
   return (
-    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+    <div className={catalogCardGridClass}>
       {Array.from({ length: 6 }).map((_, index) => (
         <div
           key={`app-skeleton-${index}`}

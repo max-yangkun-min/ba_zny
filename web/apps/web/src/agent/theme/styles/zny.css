@@ -1,0 +1,1430 @@
+/* Loaded only by the built-in Web when appearance.theme is zny.
+   Light administrative palette taken from the UI plugin's tokens.
+   Selectors are limited to nodes and variables already used by military.css,
+   win98.css, and appearance.md. Plugin marks (data-blade-ui-*) are not used. */
+html[data-style-theme="zny"],
+html[data-style-theme="zny"][data-theme="dark"] {
+  color-scheme: light;
+  --background: 216 33% 97%;
+  --card: 0 0% 100%;
+  --popover: 0 0% 100%;
+  --input: 0 0% 100%;
+  --muted: 216 33% 97%;
+  --secondary: 216 33% 97%;
+  --foreground: 240 1% 20%;
+  --card-foreground: 240 1% 20%;
+  --popover-foreground: 240 1% 20%;
+  --secondary-foreground: 210 1% 40%;
+  --muted-foreground: 210 1% 40%;
+  --swf-disabled-foreground: 220 4% 79%;
+  --primary: 216 100% 57%;
+  --primary-foreground: 0 0% 100%;
+  --swf-primary-hover: 215 80% 50%;
+  --brand: var(--primary);
+  --brand-foreground: var(--primary-foreground);
+  --ring: var(--primary);
+  --border: 218 31% 93%;
+  --swf-border-strong: 240 1% 20% / 0.16;
+  --accent: 216 33% 97%;
+  --accent-foreground: 240 1% 20%;
+  --swf-surface-active: 211 100% 95%;
+  --swf-fill-light: 216 100% 57% / 0.04;
+  --swf-fill-main: 216 100% 57% / 0.08;
+  --swf-fill-dark: 216 100% 57% / 0.12;
+  --swf-line-light: 240 1% 20% / 0.06;
+  --swf-line-main: 240 1% 20% / 0.1;
+  --swf-line-dark: 240 1% 20% / 0.16;
+  --swf-link: 216 100% 57%;
+  --swf-link-text: 216 100% 45%;
+  --swf-link-soft: 216 100% 57% / 0.1;
+  --swf-selection: 211 100% 90%;
+  --sidebar: 0 0% 100%;
+  --sidebar-bg: 0 0% 100%;
+  --sidebar-foreground: 240 1% 20%;
+  --sidebar-border: 218 31% 93%;
+  --sidebar-item-hover: 216 33% 97%;
+  --sidebar-item-active: 211 100% 95%;
+  --user-msg-bg: 211 100% 95%;
+  --user-msg-fg: 240 1% 20%;
+  --user-msg-border: 211 60% 86%;
+  --header-bg: 216 33% 97%;
+  --swf-success: 150 70% 43%;
+  --swf-success-soft: 150 70% 43% / 0.12;
+  --swf-warning: 43 100% 50%;
+  --swf-warning-soft: 43 100% 50% / 0.16;
+  --swf-danger: 0 100% 66%;
+  --swf-danger-soft: 0 100% 66% / 0.12;
+  --swf-info: 216 100% 57%;
+  --swf-info-soft: 216 100% 57% / 0.1;
+  --swf-on-semantic: 0 0% 100%;
+  --destructive: 0 100% 66%;
+  --destructive-foreground: 0 0% 100%;
+  --radius: 4px;
+  --radius-sm: 4px;
+  --radius-md: 4px;
+  --swf-radius-sm: 4px;
+  --swf-radius-md: 4px;
+  --swf-radius-nav: 4px;
+  --swf-radius-lg: 4px;
+  --swf-radius-xl: 4px;
+  --swf-shadow-overlay: 0 12px 32px hsl(240 1% 20% / 0.16);
+  --swf-shadow-raised: 0 1px 2px hsl(240 1% 20% / 0.06);
+  --font-sans: "Microsoft YaHei", "微软雅黑", "PingFang SC", "Noto Sans SC", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", monospace;
+  --ui-input-border-width: 1px;
+  --ui-input-border-color: #dcdfe6;
+  --ui-input-shadow: none;
+  --ui-window-shadow: 0 12px 32px hsl(240 1% 20% / 0.16);
+  --ui-menu-shadow: 0 8px 24px hsl(240 1% 20% / 0.12);
+  --settings-surface: hsl(var(--card));
+  --settings-success: #21b96c;
+  --settings-warn: #ad7b00;
+  --settings-danger: #ff5454;
+}
+
+html[data-style-theme="zny"] body {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 22px;
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+}
+html[data-style-theme="zny"] :is(h1, h2, h3, .swf-serif) {
+  font-family: var(--font-sans);
+  letter-spacing: normal;
+  color: hsl(var(--foreground));
+}
+html[data-style-theme="zny"] h1 {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 26px;
+}
+html[data-style-theme="zny"] h2 {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
+html[data-style-theme="zny"] :is(button, input, textarea, select, [role="dialog"], [role="alertdialog"], [role="menu"], [role="tablist"], [class*="rounded-"]):not(.rounded-full) {
+  border-radius: var(--radius);
+}
+html[data-style-theme="zny"] :is(button[aria-label="发送"], button[aria-label="正在发送"]) {
+  border-radius: 4px;
+}
+
+html[data-style-theme="zny"] :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]), textarea, select) {
+  color: hsl(var(--foreground));
+  font-size: 14px;
+}
+html[data-style-theme="zny"] :is(input, textarea)::placeholder {
+  color: #c8c9cc;
+}
+html[data-style-theme="zny"] :is(input[type="checkbox"], input[type="radio"]) {
+  accent-color: hsl(var(--primary));
+}
+
+html[data-style-theme="zny"] .home-input-card {
+  border-radius: var(--radius);
+  border: 1px solid var(--ui-input-border-color);
+  background: hsl(var(--card));
+  box-shadow: var(--swf-shadow-raised);
+}
+html[data-style-theme="zny"] .home-input-card:focus-within {
+  border-color: hsl(var(--primary));
+  background: hsl(var(--card));
+}
+
+html[data-style-theme="zny"] aside.bg-sidebar-bg {
+  --foreground: var(--sidebar-foreground);
+  --color-foreground: hsl(var(--sidebar-foreground));
+  --color-background: hsl(var(--sidebar-bg));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+  --muted-foreground: 210 1% 40%;
+  --background: var(--sidebar-bg);
+  --hover-row-surface: hsl(var(--sidebar-bg));
+  color: hsl(var(--sidebar-foreground));
+  background: hsl(var(--sidebar-bg));
+  border-right: 1px solid hsl(var(--sidebar-border));
+  box-shadow: none;
+}
+
+html[data-style-theme="zny"] :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [role="dialog"], [role="alertdialog"]) {
+  border-radius: var(--radius);
+  background: hsl(var(--card));
+  color: hsl(var(--foreground));
+  border: 1px solid hsl(var(--border));
+  box-shadow: var(--ui-window-shadow);
+}
+html[data-style-theme="zny"] :is([data-slot="dropdown-menu-content"], [data-slot="select-content"], [data-slot="popover-content"], [role="menu"], [role="listbox"]) {
+  background: hsl(var(--popover));
+  color: hsl(var(--popover-foreground));
+  border: 1px solid hsl(var(--border));
+  border-radius: var(--radius);
+  box-shadow: var(--ui-menu-shadow);
+}
+html[data-style-theme="zny"] :is([role="menuitem"], [role="option"]):hover,
+html[data-style-theme="zny"] :is([role="menuitem"], [role="option"])[data-highlighted] {
+  background: hsl(var(--accent));
+  color: hsl(var(--foreground));
+}
+html[data-style-theme="zny"] [role="tab"] {
+  color: hsl(var(--muted-foreground));
+}
+html[data-style-theme="zny"] :is([role="tab"][aria-selected="true"], [role="tab"][data-state="active"]) {
+  color: hsl(var(--primary));
+  font-weight: 600;
+}
+
+html[data-style-theme="zny"] table {
+  border-collapse: collapse;
+  background: hsl(var(--card));
+  color: hsl(var(--foreground));
+  font-size: 14px;
+}
+html[data-style-theme="zny"] th {
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  font-weight: 600;
+  border-bottom: 1px solid hsl(var(--border));
+}
+html[data-style-theme="zny"] td {
+  border-bottom: 1px solid #eeeeee;
+}
+html[data-style-theme="zny"] hr {
+  border-color: hsl(var(--border));
+}
+
+html[data-style-theme="zny"] :is(.prose, .prose-invert) {
+  --tw-prose-body: hsl(var(--foreground));
+  --tw-prose-headings: hsl(var(--foreground));
+  --tw-prose-links: hsl(var(--swf-link-text));
+  --tw-prose-bold: hsl(var(--foreground));
+  --tw-prose-code: hsl(var(--foreground));
+  --tw-prose-pre-bg: hsl(var(--muted));
+  --tw-prose-pre-code: hsl(var(--foreground));
+  --tw-prose-quotes: hsl(var(--muted-foreground));
+  --tw-prose-counters: hsl(var(--muted-foreground));
+  --tw-prose-bullets: hsl(var(--muted-foreground));
+}
+
+html[data-style-theme="zny"] :is(.bg-zinc-50, .bg-zinc-100, .bg-zinc-200, .bg-zinc-700, .bg-zinc-800, .bg-zinc-900, .bg-zinc-950, .bg-gray-50, .bg-gray-100, .bg-gray-200, .bg-gray-700, .bg-gray-800, .bg-gray-900, .bg-gray-950, .bg-slate-50, .bg-slate-100, .bg-slate-200, .bg-slate-700, .bg-slate-800, .bg-slate-900, .bg-slate-950, .bg-neutral-50, .bg-neutral-100, .bg-neutral-200, .bg-neutral-700, .bg-neutral-800, .bg-neutral-900, .bg-neutral-950) {
+  background-color: hsl(var(--card));
+}
+html[data-style-theme="zny"] :is(.text-zinc-50, .text-zinc-100, .text-zinc-200, .text-zinc-300, .text-zinc-700, .text-zinc-800, .text-zinc-900, .text-zinc-950, .text-gray-50, .text-gray-100, .text-gray-200, .text-gray-300, .text-gray-700, .text-gray-800, .text-gray-900, .text-gray-950, .text-slate-50, .text-slate-100, .text-slate-200, .text-slate-300, .text-slate-700, .text-slate-800, .text-slate-900, .text-slate-950, .text-neutral-50, .text-neutral-100, .text-neutral-200, .text-neutral-300, .text-neutral-700, .text-neutral-800, .text-neutral-900, .text-neutral-950) {
+  color: hsl(var(--foreground));
+}
+html[data-style-theme="zny"] :is(.text-zinc-400, .text-zinc-500, .text-zinc-600, .text-gray-400, .text-gray-500, .text-gray-600, .text-slate-400, .text-slate-500, .text-slate-600, .text-neutral-400, .text-neutral-500, .text-neutral-600) {
+  color: hsl(var(--muted-foreground));
+}
+html[data-style-theme="zny"] :is(.border-zinc-100, .border-zinc-200, .border-zinc-300, .border-zinc-600, .border-zinc-700, .border-zinc-800, .border-gray-100, .border-gray-200, .border-gray-300, .border-gray-600, .border-gray-700, .border-gray-800, .border-slate-100, .border-slate-200, .border-slate-300, .border-slate-600, .border-slate-700, .border-slate-800, .border-neutral-100, .border-neutral-200, .border-neutral-300, .border-neutral-600, .border-neutral-700, .border-neutral-800) {
+  border-color: hsl(var(--border));
+}
+html[data-style-theme="zny"] :is(.bg-blue-500, .bg-blue-600, .bg-sky-500, .bg-sky-600, [class*="bg-teal-600"], [class*="bg-emerald-600"], [class*="bg-green-600"]) {
+  background-color: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+}
+html[data-style-theme="zny"] :is(.text-blue-400, .text-blue-500, .text-blue-600, .text-sky-400, .text-sky-500, .text-teal-500, .text-teal-600) {
+  color: hsl(var(--swf-link-text));
+}
+html[data-style-theme="zny"] :is(.hover\:bg-zinc-800:hover, .hover\:bg-zinc-700:hover, .hover\:bg-gray-100:hover, .hover\:bg-gray-800:hover) {
+  background-color: hsl(var(--accent));
+}
+html[data-style-theme="zny"] :is(h1[class*="text-teal-"], h2[class*="text-teal-"], h3[class*="text-teal-"], h4[class*="text-teal-"]) {
+  color: hsl(var(--foreground));
+}
+html[data-style-theme="zny"] svg[class*="text-teal-"] {
+  color: hsl(var(--primary));
+}
+
+html[data-style-theme="zny"] .blade-mcp-app {
+  background: hsl(var(--card)) !important;
+  border-color: hsl(var(--border)) !important;
+  border-radius: var(--radius) !important;
+}
+html[data-style-theme="zny"] .blade-mcp-app > div {
+  color: hsl(var(--foreground)) !important;
+}
+html[data-style-theme="zny"] iframe.bg-white {
+  background-color: hsl(var(--card));
+}
+
+html[data-style-theme="zny"] ::selection {
+  background: hsl(var(--swf-selection));
+  color: hsl(var(--foreground));
+}
+
+/* 0.2.175 浅色办公界面里、能挂在产品节点上的规则。选择器仍是 html[data-style-theme="zny"]。
+   依赖 data-blade-ui-* 或脚本插入节点的外观在 UI 插件里。 */
+html[data-style-theme="zny"],
+html[data-style-theme="zny"] body,
+html[data-style-theme="zny"] button,
+html[data-style-theme="zny"] input,
+html[data-style-theme="zny"] textarea,
+html[data-style-theme="zny"] select {
+  font-family: "Microsoft YaHei", "微软雅黑", "PingFang SC", "Noto Sans SC", sans-serif;
+}
+
+html[data-style-theme="zny"] body {
+  font-size: 14px;
+  line-height: 22px;
+  background: #f5f7fa;
+  color: #323233;
+}
+
+html[data-style-theme="zny"] h1 {
+  font-family: "Microsoft YaHei", "微软雅黑", sans-serif;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 26px;
+  color: #323233;
+}
+
+html[data-style-theme="zny"] h2 {
+  font-family: "Microsoft YaHei", "微软雅黑", sans-serif;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+  color: #323233;
+}
+
+html[data-style-theme="zny"] button {
+  border-radius: 4px !important;
+}
+
+html[data-style-theme="zny"] [class~="rounded-full"] {
+  border-radius: 9999px !important;
+}
+
+html[data-style-theme="zny"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([aria-label="编辑对话名称"]),
+html[data-style-theme="zny"] select {
+  min-height: 32px;
+  border-radius: 4px !important;
+  font-size: 14px;
+  color: #323233;
+}
+
+html[data-style-theme="zny"] input::placeholder,
+html[data-style-theme="zny"] textarea::placeholder {
+  color: #c8c9cc !important;
+}
+
+html[data-style-theme="zny"] input[type="checkbox"],
+html[data-style-theme="zny"] input[type="radio"] {
+  accent-color: #237cff;
+  min-height: 0;
+}
+
+html[data-style-theme="zny"] table {
+  border-collapse: collapse;
+  background: #ffffff;
+  color: #323233;
+  font-size: 14px;
+}
+
+html[data-style-theme="zny"] th {
+  height: 40px;
+  background: #f5f7fa !important;
+  color: #323233 !important;
+  font-size: 14px !important;
+  font-weight: 600 !important;
+  border-bottom: 1px solid #e8ecf3 !important;
+}
+
+html[data-style-theme="zny"] td {
+  background: #ffffff;
+  color: #323233;
+  font-size: 14px;
+  line-height: 22px;
+  border-bottom: 1px solid #eeeeee !important;
+}
+
+html[data-style-theme="zny"] [role="dialog"] {
+  border-radius: 4px !important;
+  background: #ffffff !important;
+  color: #323233 !important;
+  border: 1px solid #e8ecf3 !important;
+  box-shadow: 0 12px 32px rgba(50, 50, 51, 0.16) !important;
+}
+
+html[data-style-theme="zny"] [role="dialog"] h1,
+html[data-style-theme="zny"] [role="dialog"] h2,
+html[data-style-theme="zny"] [role="dialog"] h3 {
+  font-family: "Microsoft YaHei", "微软雅黑", sans-serif !important;
+  font-size: 16px !important;
+  font-weight: 600 !important;
+  line-height: 24px !important;
+  color: #323233 !important;
+}
+
+html[data-style-theme="zny"] [role="menu"],
+html[data-style-theme="zny"] [role="listbox"] {
+  background: #ffffff !important;
+  color: #323233 !important;
+  border: 1px solid #e8ecf3 !important;
+  border-radius: 4px !important;
+  box-shadow: 0 8px 24px rgba(50, 50, 51, 0.12) !important;
+}
+
+html[data-style-theme="zny"] [role="menuitem"],
+html[data-style-theme="zny"] [role="option"] {
+  min-height: 32px;
+  border-radius: 4px !important;
+  font-size: 14px !important;
+  line-height: 22px !important;
+  color: #323233 !important;
+}
+
+html[data-style-theme="zny"] [role="menuitem"][data-highlighted],
+html[data-style-theme="zny"] [role="menuitem"]:hover,
+html[data-style-theme="zny"] [role="option"][data-highlighted],
+html[data-style-theme="zny"] [role="option"]:hover {
+  background: #f5f7fa !important;
+  color: #323233 !important;
+}
+
+html[data-style-theme="zny"] [role="tab"] {
+  height: 36px;
+  font-size: 14px !important;
+  line-height: 22px !important;
+  color: #646566 !important;
+}
+
+html[data-style-theme="zny"] [role="tab"][aria-selected="true"],
+html[data-style-theme="zny"] [role="tab"][data-state="active"] {
+  color: #237cff !important;
+  font-weight: 600 !important;
+}
+
+html[data-style-theme="zny"] hr {
+  border-color: #e8ecf3 !important;
+}
+
+html[data-style-theme="zny"] span[class*="rounded-full"][class*="px-2"] {
+  display: inline-flex;
+  align-items: center;
+  height: 22px !important;
+  padding: 0 8px !important;
+  border-radius: 4px !important;
+  font-size: 12px !important;
+  line-height: 20px !important;
+}
+
+html[data-style-theme="zny"] span[class*="swf-success"],
+html[data-style-theme="zny"] span[class*="text-green-"],
+html[data-style-theme="zny"] span[class*="bg-green-"],
+html[data-style-theme="zny"] span[class*="text-emerald-"] {
+  background: rgba(33, 185, 108, 0.12) !important;
+  color: #21b96c !important;
+}
+
+html[data-style-theme="zny"] span[class*="text-red-"],
+html[data-style-theme="zny"] span[class*="bg-red-"] {
+  background: rgba(255, 84, 84, 0.12) !important;
+  color: #ff5454 !important;
+}
+
+html[data-style-theme="zny"] span[class*="text-amber-"],
+html[data-style-theme="zny"] span[class*="text-yellow-"],
+html[data-style-theme="zny"] span[class*="bg-amber-"] {
+  background: rgba(255, 182, 0, 0.16) !important;
+  color: #ad7b00 !important;
+}
+
+html[data-style-theme="zny"] h1[class*="text-teal-"],
+html[data-style-theme="zny"] h2[class*="text-teal-"],
+html[data-style-theme="zny"] h3[class*="text-teal-"],
+html[data-style-theme="zny"] h4[class*="text-teal-"] {
+  color: #323233 !important;
+}
+
+html[data-style-theme="zny"] span[class*="text-teal-"],
+html[data-style-theme="zny"] span[class*="bg-teal-"] {
+  background: #e8f3ff !important;
+  color: #237cff !important;
+}
+
+html[data-style-theme="zny"] svg[class*="text-teal-"] {
+  color: #237cff !important;
+}
+
+html[data-style-theme="zny"] [class*="bg-teal-600"],
+html[data-style-theme="zny"] [class*="bg-emerald-600"],
+html[data-style-theme="zny"] [class*="bg-green-600"] {
+  background-color: #237cff !important;
+  color: #ffffff !important;
+}
+
+html[data-style-theme="zny"] h1.home-greeting-in {
+  font-family: "Microsoft YaHei", "微软雅黑", sans-serif !important;
+  font-size: 18px !important;
+  font-weight: 600 !important;
+  line-height: 26px !important;
+  color: #323233 !important;
+}
+
+html[data-style-theme="zny"] .home-scenario-in > button[class*="h-[34px]"]:not([class*="w-[34px]"]) {
+  height: 32px !important;
+  min-height: 32px !important;
+  padding: 0 12px !important;
+  border-radius: 4px !important;
+  border-color: #dcdfe6 !important;
+  color: #323233 !important;
+  font-size: 14px !important;
+  line-height: 22px !important;
+  gap: 8px !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar [class*="text-[11px]"]:not(span[aria-hidden="true"]) {
+  font-size: 12px !important;
+  line-height: 20px !important;
+  color: #646566 !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar span[class*="text-[10px]"]:not([class*="destructive"]):not([class*="bg-red-"]) {
+  display: inline-flex !important;
+  align-items: center !important;
+  height: 22px !important;
+  padding: 0 8px !important;
+  border-radius: 4px !important;
+  background: #f2f3f5 !important;
+  color: #646566 !important;
+  font-size: 12px !important;
+  line-height: 20px !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar div[class*="h-9"][class*="font-medium"] {
+  height: 36px !important;
+  font-size: 14px !important;
+  font-weight: 600 !important;
+  line-height: 22px !important;
+  color: #323233 !important;
+}
+
+html[data-style-theme="zny"] span[class*="h-1.5"][class*="w-1.5"][class*="swf-success"] {
+  width: 6px !important;
+  height: 6px !important;
+  padding: 0 !important;
+  border-radius: 9999px !important;
+  background: #21b96c !important;
+  color: #21b96c !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar,
+html[data-style-theme="zny"] #unified-shell-sidebar > div {
+  background: #ffffff !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar aside:not([class*="group/rail"]) {
+  padding: 8px 0 !important;
+  background: #ffffff !important;
+  border-right: 1px solid #e8ecf3 !important;
+  box-shadow: none !important;
+  outline: none !important;
+}
+
+html[data-style-theme="zny"] .resize-line[aria-controls="unified-shell-sidebar"] {
+  position: relative !important;
+  z-index: 50 !important;
+  flex: 0 0 6px !important;
+  width: 6px !important;
+  min-width: 6px !important;
+  max-width: none !important;
+  pointer-events: auto !important;
+  cursor: col-resize !important;
+  touch-action: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+}
+
+html[data-style-theme="zny"] .resize-line[aria-controls="unified-shell-sidebar"]::before {
+  content: "" !important;
+  position: absolute !important;
+  top: 0 !important;
+  bottom: 0 !important;
+  left: 50% !important;
+  width: 6px !important;
+  transform: translateX(-50%) !important;
+  pointer-events: auto !important;
+  background: transparent !important;
+}
+
+html[data-style-theme="zny"] .resize-line[aria-controls="unified-shell-sidebar"]::after {
+  content: "" !important;
+  opacity: 0 !important;
+  width: 1px !important;
+  background: rgba(35, 124, 255, 0.22) !important;
+  box-shadow: none !important;
+  pointer-events: none !important;
+}
+
+html[data-style-theme="zny"] .resize-line[aria-controls="unified-shell-sidebar"]:hover::after,
+html[data-style-theme="zny"] .resize-line[aria-controls="unified-shell-sidebar"]:focus-visible::after,
+html[data-style-theme="zny"] .resize-line[aria-controls="unified-shell-sidebar"][data-resize-handle-state="hover"]::after,
+html[data-style-theme="zny"] .resize-line[aria-controls="unified-shell-sidebar"][data-resize-handle-state="drag"]::after,
+html[data-style-theme="zny"] .resize-line[aria-controls="unified-shell-sidebar"][data-active="true"]::after {
+  opacity: 1 !important;
+  width: 1px !important;
+  background: rgba(35, 124, 255, 0.28) !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar button[aria-label="搜索对话"] {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  box-sizing: border-box !important;
+  flex: 1 1 auto !important;
+  width: auto !important;
+  min-width: 0 !important;
+  height: 32px !important;
+  min-height: 32px !important;
+  max-height: 32px !important;
+  margin: 0 !important;
+  padding: 0 8px !important;
+  border: 1px solid #dcdfe6 !important;
+  border-radius: 4px !important;
+  background: #ffffff !important;
+  color: #c8c9cc !important;
+  font-size: 14px !important;
+  font-weight: 400 !important;
+  line-height: 22px !important;
+  gap: 8px !important;
+  box-shadow: none !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar button[aria-label="搜索对话"]::after {
+  content: "搜索对话";
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #c8c9cc;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 22px;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar button[aria-label="搜索对话"] svg {
+  width: 16px !important;
+  height: 16px !important;
+  flex: none;
+  color: #969799 !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar button[aria-label="搜索对话"]:hover {
+  background: #ffffff !important;
+  border-color: #237cff !important;
+  color: #c8c9cc !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar button[aria-label="收起侧边栏"] {
+  display: grid !important;
+  place-items: center !important;
+  flex: none !important;
+  width: 32px !important;
+  min-width: 32px !important;
+  height: 32px !important;
+  min-height: 32px !important;
+  max-height: 32px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 4px !important;
+  background: transparent !important;
+  color: #646566 !important;
+  box-shadow: none !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar button[aria-label="收起侧边栏"]::after {
+  content: none !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar button[aria-label="收起侧边栏"]:hover {
+  background: #f5f7fa !important;
+  color: #323233 !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar button[aria-label="收起侧边栏"] svg,
+html[data-style-theme="zny"] #unified-shell-sidebar button[aria-label="收起侧边栏"]:hover svg {
+  width: 16px !important;
+  height: 16px !important;
+  color: inherit !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar nav {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar nav > * {
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar nav > a[class*="gap-[11px]"],
+html[data-style-theme="zny"] #unified-shell-sidebar nav > a[class*="rounded-[9px]"],
+html[data-style-theme="zny"] #unified-shell-sidebar nav > button[class*="gap-[11px]"],
+html[data-style-theme="zny"] #unified-shell-sidebar nav > button[class*="rounded-[9px]"],
+html[data-style-theme="zny"] #unified-shell-sidebar nav > [data-sidebar-new-chat] {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  box-sizing: border-box !important;
+  width: 100% !important;
+  height: 36px !important;
+  min-height: 36px !important;
+  max-height: 36px !important;
+  margin: 0 !important;
+  padding: 0 16px !important;
+  border: 0 !important;
+  border-left: 3px solid transparent !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: #323233 !important;
+  font-size: 14px !important;
+  font-weight: 400 !important;
+  line-height: 22px !important;
+  gap: 8px !important;
+  box-shadow: none !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar nav > a[class*="gap-[11px]"]:hover,
+html[data-style-theme="zny"] #unified-shell-sidebar nav > a[class*="rounded-[9px]"]:hover,
+html[data-style-theme="zny"] #unified-shell-sidebar nav > button[class*="gap-[11px]"]:hover,
+html[data-style-theme="zny"] #unified-shell-sidebar nav > button[class*="rounded-[9px]"]:hover,
+html[data-style-theme="zny"] #unified-shell-sidebar nav > [data-sidebar-new-chat]:hover {
+  background: #f5f7fa !important;
+  color: #323233 !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar nav > a[class~="bg-sidebar-item-active"],
+html[data-style-theme="zny"] #unified-shell-sidebar nav > button[class~="bg-sidebar-item-active"] {
+  background: #f0f6ff !important;
+  color: #237cff !important;
+  border-left-color: #237cff !important;
+  border-radius: 0 !important;
+  font-weight: 500 !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar nav > a svg,
+html[data-style-theme="zny"] #unified-shell-sidebar nav > [data-sidebar-new-chat] a svg {
+  width: 16px !important;
+  height: 16px !important;
+  flex: none;
+  color: currentColor !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar nav > [data-sidebar-new-chat] a {
+  gap: 8px !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar nav > a span[class*="text-[10px]"] {
+  display: inline-flex !important;
+  align-items: center !important;
+  height: 20px !important;
+  margin-left: auto !important;
+  padding: 0 8px !important;
+  border-radius: 4px !important;
+  background: #f0f6ff !important;
+  color: #237cff !important;
+  font-size: 12px !important;
+  font-weight: 400 !important;
+  line-height: 20px !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] > div:first-child {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  box-sizing: border-box !important;
+  height: 36px !important;
+  min-height: 36px !important;
+  padding: 0 8px !important;
+  overflow: visible !important;
+  font-size: 14px !important;
+  font-weight: 500 !important;
+  line-height: normal !important;
+  color: #646566 !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] > div:first-child > button,
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] > div:first-child > div {
+  display: flex !important;
+  align-items: center !important;
+  height: auto !important;
+  min-height: 0 !important;
+  overflow: visible !important;
+  line-height: normal !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] > div:first-child button {
+  overflow: visible !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] div[class*="text-[11px]"][class*="font-normal"] {
+  margin: 4px 0 !important;
+  padding-left: 12px !important;
+  padding-right: 12px !important;
+  color: #969799 !important;
+  font-size: 12px !important;
+  font-weight: 400 !important;
+  line-height: 20px !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] [role="button"][class*="hover-row"] {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  justify-content: center !important;
+  width: 100% !important;
+  height: 32px !important;
+  min-height: 32px !important;
+  margin: 0 !important;
+  padding: 0 16px !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: #323233 !important;
+  font-size: 14px !important;
+  font-weight: 400 !important;
+  line-height: 22px !important;
+  text-align: left !important;
+  gap: 0 !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] [role="button"][class*="hover-row"] > div {
+  width: 100% !important;
+  justify-content: flex-start !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] [role="button"][class*="hover-row"] span:not([aria-hidden="true"]) {
+  color: inherit !important;
+  text-align: left !important;
+  font-size: 14px !important;
+  font-weight: 400 !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] [role="button"] svg.lucide-messages-square,
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] [role="button"] svg.lucide-message-circle-more {
+  display: none !important;
+}
+
+/* 工作空间行的文件夹图标。只认「展开/收起工作空间 名称」，不碰到带「查看」的标题按钮。 */
+html[data-style-theme="zny"] #unified-shell-sidebar button[aria-label^="展开工作空间 "]:not([aria-label*="查看"]),
+html[data-style-theme="zny"] #unified-shell-sidebar button[aria-label^="收起工作空间 "]:not([aria-label*="查看"]) {
+  display: grid !important;
+  place-items: center !important;
+  box-sizing: border-box !important;
+  width: 28px !important;
+  min-width: 28px !important;
+  height: 32px !important;
+  min-height: 32px !important;
+  max-height: none !important;
+  padding: 0 !important;
+  overflow: visible !important;
+  line-height: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar button[aria-label^="展开工作空间 "]:not([aria-label*="查看"]) svg,
+html[data-style-theme="zny"] #unified-shell-sidebar button[aria-label^="收起工作空间 "]:not([aria-label*="查看"]) svg {
+  display: block !important;
+  width: 15px !important;
+  height: 15px !important;
+  min-width: 15px !important;
+  min-height: 15px !important;
+  overflow: visible !important;
+  flex: none;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] [role="button"][class*="hover-row"]:hover {
+  background: #f5f7fa !important;
+  color: #323233 !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] [role="button"][class*="sidebar-item-active"],
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] [role="button"][class*="bg-sidebar-item-active"] {
+  background: #f0f6ff !important;
+  color: #237cff !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] [role="button"][class*="sidebar-item-active"] span:not([aria-hidden="true"]),
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] [role="button"][class*="bg-sidebar-item-active"] span:not([aria-hidden="true"]) {
+  font-weight: 500 !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] div.hover-row:has(> button[aria-label^="展开工作空间 "]),
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] div.hover-row:has(> button[aria-label^="收起工作空间 "]) {
+  display: flex !important;
+  align-items: center !important;
+  height: auto !important;
+  min-height: 32px !important;
+  line-height: normal !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] div.hover-row:has(> button[aria-label^="展开工作空间 "]) > button[aria-label*="查看"],
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] div.hover-row:has(> button[aria-label^="收起工作空间 "]) > button[aria-label*="查看"] {
+  display: flex !important;
+  align-items: center !important;
+  height: 32px !important;
+  min-height: 32px !important;
+  line-height: normal !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] .space-y-0\.5,
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] [class*="space-y-0"] {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 4px !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] .space-y-0\.5 > *,
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] [class*="space-y-0"] > * {
+  margin-top: 0 !important;
+}
+
+html[data-style-theme="zny"] body [class*="user-msg-fg"],
+html[data-style-theme="zny"] body [class*="user-msg-bg"],
+html[data-style-theme="zny"] body .chat-prose,
+html[data-style-theme="zny"] body .prose-invert,
+html[data-style-theme="zny"] body [class*="user-msg-fg"] :where(*):not(pre):not(code):not(pre *),
+html[data-style-theme="zny"] body [class*="user-msg-bg"] :where(*):not(pre):not(code):not(pre *),
+html[data-style-theme="zny"] body .chat-prose :where(*):not(pre):not(code):not(pre *),
+html[data-style-theme="zny"] body .prose-invert :where(p, li, ul, ol, span, strong, em, a, h1, h2, h3, h4, h5, h6, blockquote, td, th) {
+  --tw-prose-body: #323233 !important;
+  --tw-prose-headings: #323233 !important;
+  --tw-prose-lead: #323233 !important;
+  --tw-prose-links: #323233 !important;
+  --tw-prose-bold: #323233 !important;
+  --tw-prose-counters: #323233 !important;
+  --tw-prose-quotes: #323233 !important;
+  --tw-prose-captions: #646566 !important;
+  --tw-prose-code: #323233 !important;
+  --tw-prose-kbd: #323233 !important;
+  color: #323233 !important;
+  -webkit-text-fill-color: #323233 !important;
+  opacity: 1 !important;
+}
+
+html[data-style-theme="zny"] body [class*="user-msg-bg"] {
+  background-color: #f5f7fa !important;
+  color: #323233 !important;
+  border-color: #e8ecf3 !important;
+}
+
+html[data-style-theme="zny"] body [class*="user-msg-bg"] .prose-invert,
+html[data-style-theme="zny"] body [class*="user-msg-bg"] .chat-prose,
+html[data-style-theme="zny"] body [class*="user-msg-bg"] .prose-invert :where(p, li, ul, ol, span, strong, em) {
+  background-color: transparent !important;
+  color: #323233 !important;
+  -webkit-text-fill-color: #323233 !important;
+}
+
+html[data-style-theme="zny"] body [class*="user-msg-bg"] li::marker {
+  color: #323233 !important;
+}
+
+html[data-style-theme="zny"]:has(.factory-home-section) #unified-shell-main {
+  background: #f5f7fa !important;
+}
+
+html[data-style-theme="zny"] .factory-home-section h1.home-greeting-in {
+  font-family: "Alimama ShuHeiTi", "Microsoft YaHei", sans-serif !important;
+  font-size: 22px !important;
+  font-weight: 600 !important;
+  line-height: 30px !important;
+  color: #323233 !important;
+}
+
+html[data-style-theme="zny"] .factory-home-section .text-center > p {
+  font-size: 14px !important;
+  font-weight: 400 !important;
+  line-height: 22px !important;
+  color: #c8c9cc !important;
+}
+
+html[data-style-theme="zny"] .factory-home-section [class*="pointer-events-none"][class*="absolute"][class*="left-5"] {
+  font-size: 14px !important;
+  font-weight: 400 !important;
+  line-height: 22px !important;
+  color: #c8c9cc !important;
+  opacity: 1 !important;
+}
+
+html[data-style-theme="zny"] .factory-home-section .factory-home-lead > div p {
+  color: #646566 !important;
+}
+
+html[data-style-theme="zny"] .factory-home-section h2 {
+  color: #323233 !important;
+}
+
+html[data-style-theme="zny"] .factory-home-section .home-scenario-in {
+  box-sizing: border-box !important;
+  height: 32px !important;
+  min-height: 32px !important;
+  padding: 0 12px !important;
+  border-radius: 4px !important;
+  border: 1px solid #dcdfe6 !important;
+  background: #ffffff !important;
+  color: #323233 !important;
+  font-size: 14px !important;
+  font-weight: 400 !important;
+  line-height: 22px !important;
+  gap: 8px !important;
+  box-shadow: none !important;
+}
+
+html[data-style-theme="zny"] .factory-home-section .home-scenario-in::before {
+  content: "";
+  width: 3px;
+  height: 16px;
+  border-radius: 2px;
+  background: #237cff;
+  flex: none;
+}
+
+html[data-style-theme="zny"] .factory-home-section .home-scenario-in:nth-child(1)::before {
+ background: #237cff; 
+}
+
+html[data-style-theme="zny"] .factory-home-section .home-scenario-in:nth-child(2)::before {
+ background: #14c9c9; 
+}
+
+html[data-style-theme="zny"] .factory-home-section .home-scenario-in:nth-child(3)::before {
+ background: #8d4eda; 
+}
+
+html[data-style-theme="zny"] .factory-home-section .home-scenario-in:nth-child(4)::before {
+ background: #ff7d00; 
+}
+
+html[data-style-theme="zny"] .factory-home-section .home-scenario-in:nth-child(5)::before {
+ background: #ff5454; 
+}
+
+html[data-style-theme="zny"] .factory-home-section .home-scenario-in svg {
+  width: 16px !important;
+  height: 16px !important;
+  color: #646566 !important;
+}
+
+html[data-style-theme="zny"] .factory-home-section .home-scenario-in:hover {
+  border-color: #237cff !important;
+  color: #237cff !important;
+}
+
+html[data-style-theme="zny"] .factory-home-section .factory-recent-card {
+  border: 1px solid #e8ecf3 !important;
+  background: #ffffff !important;
+  color: #323233 !important;
+  box-shadow: none !important;
+}
+
+html[data-style-theme="zny"] .factory-home-section .factory-recent-card:hover {
+  background: #f0f6ff !important;
+  border-color: #237cff !important;
+}
+
+html[data-style-theme="zny"] .factory-home-section .factory-recent-card [class*="muted"] {
+  color: #969799 !important;
+}
+
+html[data-style-theme="zny"] .factory-project-card {
+  border-radius: 4px !important;
+  border: 1px solid #e8ecf3 !important;
+  background: #ffffff !important;
+  box-shadow: none !important;
+  color: #323233 !important;
+}
+
+html[data-style-theme="zny"] .factory-project-card:hover {
+  background: #f0f6ff !important;
+  border-color: #237cff !important;
+  box-shadow: none !important;
+}
+
+html[data-style-theme="zny"] .factory-project-card span[class*="h-9"][class*="w-9"][class*="rounded"] {
+  width: 16px !important;
+  height: 16px !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: #646566 !important;
+}
+
+html[data-style-theme="zny"] #factory-templates-section .factory-template-card {
+  padding: 0 !important;
+  border-radius: 12px !important;
+  box-shadow: none !important;
+  overflow: hidden !important;
+}
+
+html[data-style-theme="zny"] #factory-templates-section .factory-template-illustration {
+  height: 158px !important;
+  min-height: 158px !important;
+}
+
+html[data-style-theme="zny"] aside[class*="group/rail"] > div.h-14:has(button[title="软件工厂首页"]) {
+  display: none !important;
+}
+
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) {
+  background: #ffffff !important;
+}
+
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) .min-w-0.flex-1 {
+  background: transparent !important;
+}
+
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) nav {
+  margin: 0 !important;
+}
+
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) nav > * {
+  margin: 0 !important;
+}
+
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) nav > button,
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) nav > div.flex {
+  box-sizing: border-box !important;
+  height: 36px !important;
+  min-height: 36px !important;
+  max-height: 36px !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  border-left: 3px solid transparent !important;
+  padding: 0 16px !important;
+  width: 100% !important;
+  background: transparent !important;
+  font-size: 14px !important;
+  font-weight: 400 !important;
+  line-height: 22px !important;
+  color: #646566 !important;
+  gap: 8px !important;
+  box-shadow: none !important;
+}
+
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) nav > div.flex > button,
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) nav > div.flex > button:hover {
+  height: 36px !important;
+  min-height: 36px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: inherit !important;
+  font-size: 14px !important;
+  font-weight: inherit !important;
+  line-height: 22px !important;
+  gap: 8px !important;
+}
+
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) nav svg {
+  width: 16px !important;
+  height: 16px !important;
+  flex: none;
+}
+
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) nav > button:hover,
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) nav > div.flex:hover {
+  background: #f5f7fa !important;
+}
+
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) nav > div.flex > button[class*="swf-success"],
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) nav > div.flex > button[class*="swf-success"]:hover {
+  margin-left: auto !important;
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  width: auto !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: #969799 !important;
+  font-size: 12px !important;
+  font-weight: 400 !important;
+  line-height: 20px !important;
+}
+
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) [class*="group/project"],
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) [class*="group/session"],
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) [class*="group/draft"] {
+  box-sizing: border-box !important;
+  min-height: 36px !important;
+  width: 100% !important;
+  border-radius: 0 !important;
+  border-left: 3px solid transparent !important;
+  color: #323233 !important;
+}
+
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) > div.min-h-0 {
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+}
+
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) [class*="group/project"] button,
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) [class*="group/session"] button,
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) [class*="group/draft"] button {
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: inherit !important;
+}
+
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) [class*="group/project"] button.flex svg,
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) [class*="group/session"] button svg,
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) [class*="group/draft"] button svg {
+  width: 16px !important;
+  height: 16px !important;
+  flex: none;
+}
+
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) [class*="group/project"] span,
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) [class*="group/session"] span,
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) [class*="group/draft"] span {
+  font-size: 14px !important;
+  line-height: 22px !important;
+  color: inherit !important;
+}
+
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) [class*="group/project"]:hover,
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) [class*="group/session"]:hover,
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) [class*="group/draft"]:hover {
+  background: #f5f7fa !important;
+}
+
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) [class~="bg-sidebar-item-active"],
+html[data-style-theme="zny"] aside[class*="group/rail"]:has(#factory-sidebar-projects-heading) [class~="bg-sidebar-item-active"]:hover {
+  background: #f0f6ff !important;
+  color: #237cff !important;
+  border-left-color: #237cff !important;
+}
+
+html[data-style-theme="zny"] #factory-sidebar-projects-heading {
+  font-size: 14px !important;
+  font-weight: 600 !important;
+  line-height: 22px !important;
+  color: #323233 !important;
+}
+
+html[data-style-theme="zny"] .resize-line:not([aria-controls="unified-shell-sidebar"]) {
+  pointer-events: auto !important;
+  touch-action: none !important;
+  overflow: visible !important;
+}
+
+html[data-style-theme="zny"] .resize-line[data-resize-handle]:not([aria-controls="unified-shell-sidebar"]) {
+  cursor: col-resize !important;
+}
+
+html[data-style-theme="zny"] .resize-line[data-resize-handle][data-panel-group-direction="vertical"]:not([aria-controls="unified-shell-sidebar"]) {
+  cursor: row-resize !important;
+}
+
+html[data-style-theme="zny"] .resize-line[data-resize-handle]:not([aria-controls="unified-shell-sidebar"])::before {
+  content: "" !important;
+  position: absolute !important;
+  top: 0 !important;
+  bottom: 0 !important;
+  left: 50% !important;
+  width: 9px !important;
+  transform: translateX(-50%) !important;
+  pointer-events: auto !important;
+}
+
+html[data-style-theme="zny"] .resize-line[data-resize-handle][data-panel-group-direction="vertical"]:not([aria-controls="unified-shell-sidebar"])::before {
+  top: 50% !important;
+  bottom: auto !important;
+  left: 0 !important;
+  right: 0 !important;
+  width: auto !important;
+  height: 9px !important;
+  transform: translateY(-50%) !important;
+}
+
+html[data-style-theme="zny"] aside[class*="group/rail"]:not(:has(#factory-sidebar-projects-heading)) section[class*="group/history"] {
+  position: absolute !important;
+  flex: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  pointer-events: none !important;
+}
+
+html[data-style-theme="zny"] aside[class*="group/rail"]:not(:has(#factory-sidebar-projects-heading)) [data-state="open"] section[class*="group/history"] {
+  position: relative !important;
+  flex: 1 1 auto !important;
+  width: auto !important;
+  height: auto !important;
+  max-height: min(72vh, 640px) !important;
+  margin: 0 !important;
+  padding: 8px !important;
+  overflow: auto !important;
+  pointer-events: auto !important;
+}
+
+html[data-style-theme="zny"] [role="dialog"] label.block:has(> span) > span:first-child {
+  position: static !important;
+  display: block !important;
+  height: auto !important;
+  margin: 0 !important;
+  line-height: 22px !important;
+  background: transparent !important;
+}
+
+html[data-style-theme="zny"] [role="dialog"] label.block:has(> span) > input {
+  box-sizing: border-box !important;
+  height: 32px !important;
+  min-height: 32px !important;
+  border: 1px solid #dcdfe6 !important;
+  border-radius: 4px !important;
+  background: #ffffff !important;
+  padding: 0 12px !important;
+}
+
+html[data-style-theme="zny"] [role="dialog"] label.block:has(> span) > textarea {
+  box-sizing: border-box !important;
+  height: auto !important;
+  min-height: 120px !important;
+  border: 1px solid #dcdfe6 !important;
+  border-radius: 4px !important;
+  background: #ffffff !important;
+  padding: 8px 12px !important;
+}
+
+html[data-style-theme="zny"] [role="dialog"] button[type="submit"] {
+  background: #237cff !important;
+  border-color: #237cff !important;
+  color: #ffffff !important;
+}
+
+html[data-style-theme="zny"] div.flex.w-fit:not(#unified-shell-sidebar *):not(.flex-1):not([class*="max-w-"]):not([class*="h-full"]):not([class*="h-screen"]),
+html[data-style-theme="zny"] div.flex[class*="w-fit"]:not(#unified-shell-sidebar *):not(.flex-1):not([class*="max-w-"]):not([class*="h-full"]):not([class*="h-screen"]) {
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  width: max-content !important;
+  min-width: max-content !important;
+  max-width: 100% !important;
+  height: auto !important;
+}
+
+html[data-style-theme="zny"] div.flex.w-fit:not(#unified-shell-sidebar *) > button,
+html[data-style-theme="zny"] div.flex[class*="w-fit"]:not(#unified-shell-sidebar *) > button,
+html[data-style-theme="zny"] div.flex.w-fit:not(#unified-shell-sidebar *) > a,
+html[data-style-theme="zny"] div.flex[class*="w-fit"]:not(#unified-shell-sidebar *) > a {
+  white-space: nowrap !important;
+  writing-mode: horizontal-tb !important;
+  width: auto !important;
+  min-width: max-content !important;
+  max-width: none !important;
+  height: auto !important;
+  min-height: 32px !important;
+  flex: 0 0 auto !important;
+}
+
+html[data-style-theme="zny"] div.sticky.flex.items-center.justify-between,
+html[data-style-theme="zny"] div.flex.h-14.items-center.justify-between {
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  width: 100% !important;
+  max-width: none !important;
+  min-width: 0 !important;
+  height: 56px !important;
+  box-sizing: border-box !important;
+}
+
+html[data-style-theme="zny"] div.sticky.flex.items-center.justify-between > div.flex,
+html[data-style-theme="zny"] div.flex.h-14.items-center.justify-between > div.flex {
+  flex-direction: row !important;
+  flex: 0 0 auto !important;
+  width: auto !important;
+  min-width: max-content !important;
+  height: auto !important;
+}
+
+html[data-style-theme="zny"] div.sticky.flex.items-center.justify-between button,
+html[data-style-theme="zny"] div.flex.h-14.items-center.justify-between button {
+  white-space: nowrap !important;
+  writing-mode: horizontal-tb !important;
+  flex: none !important;
+  width: auto !important;
+  min-width: 32px !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] [class*="hover-row"]:has(input[aria-label="编辑对话名称"]) {
+  box-sizing: border-box !important;
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: center !important;
+  align-items: stretch !important;
+  width: 100% !important;
+  height: 32px !important;
+  min-height: 32px !important;
+  max-height: 32px !important;
+  margin: 0 !important;
+  padding: 0 16px !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
+  overflow: hidden !important;
+  gap: 0 !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] [class*="hover-row"]:has(input[aria-label="编辑对话名称"]) > div {
+  height: auto !important;
+  min-height: 0 !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+  gap: 0 !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] input[aria-label="编辑对话名称"] {
+  box-sizing: border-box !important;
+  display: block !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  height: 28px !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 8px !important;
+  border: 1px solid #dcdfe6 !important;
+  border-radius: 4px !important;
+  background: #ffffff !important;
+  outline: none !important;
+  box-shadow: none !important;
+  font-size: 14px !important;
+  font-weight: 400 !important;
+  line-height: 26px !important;
+  color: #323233 !important;
+}
+
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] input[aria-label="编辑对话名称"]:focus,
+html[data-style-theme="zny"] #unified-shell-sidebar section[class*="group/history"] input[aria-label="编辑对话名称"]:focus-visible {
+  border-color: #237cff !important;
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+/* 发送按钮盖过上面的 rounded-full，保持办公界面的 4px。 */
+html[data-style-theme="zny"] :is(button[aria-label="发送"], button[aria-label="正在发送"], button[aria-label="发送引导消息"]) {
+  border-radius: 4px !important;
+}

@@ -29,7 +29,11 @@ import { setupNativeShell } from "./lib/native-shell"
 import { isDesktopClient, usesCustomTitleBar } from "./agent/lib/desktop-bridge"
 import { initializePlatformEndpoints } from "./lib/platform-endpoints"
 import { queryKeys } from "./lib/query-keys"
+import { installEmbedDownloadToken, installEmbedParentToken } from "./lib/embed-parent-token"
+import { installEmbedSpaceEntry } from "./lib/embed-space-entry"
 
+installEmbedParentToken()
+installEmbedSpaceEntry()
 registerStaleChunkReload()
 
 // 原生壳内：长时间后台后回前台重载，避免一直挂在旧版前端。浏览器里是空操作
@@ -58,6 +62,7 @@ const queryClient = new QueryClient({
 
 const connectorBasePath = getConnectorAuthBasePath(window.location.pathname)
 const client = bootstrapBladeClient({ baseUrl: connectorBasePath === null ? "" : `${window.location.origin}${connectorBasePath}`, ...(isConnectorAuthFrame ? connectorFrameClientOptions() : {}) })
+installEmbedDownloadToken(client)
 const connectorIdentity = isConnectorAuthFrame ? receiveConnectorFrameIdentity().then((token) => { client.setToken(token); return "" }).catch((error) => error instanceof Error ? error.message : "登录入口无效，请从连接器设置重新打开") : null
 const ConnectorFramePage = lazy(() => import("./pages/ConnectorAuthorizationPage").then((module) => ({ default: module.ConnectorAuthorizationPage })))
 function ConnectorFrameEntry() {

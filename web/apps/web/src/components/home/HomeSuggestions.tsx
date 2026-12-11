@@ -1,4 +1,5 @@
-import { lazy, Suspense, useState, type ReactNode } from "react"
+import { lazy, Suspense, useState, type CSSProperties, type ReactNode } from "react"
+import "./home-quick-skills.css"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Button } from "@blade-hq/ui/components/button"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@blade-hq/ui/components/dialog"
@@ -13,6 +14,36 @@ import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
 const HomeCaseCards = lazy(() => import("./HomeCaseCards"))
 
 type PersonalQuickSkills = { personal: string[] | null }
+
+/* 与 blade-ui-theme.js 的 sceneTone 一致。对不上名字的按 user-1 到 user-5 循环。 */
+const NAMED_SCENE_COLORS: Record<string, string> = {
+  "合同审查": "#237cff",
+  "数据分析": "#14c9c9",
+  "报告撰写": "#8d4eda",
+  "报告生成": "#8d4eda",
+  "信息检索": "#ff7d00",
+  "资料检索": "#ff7d00",
+  "软件工厂": "#ff5454",
+  "自定义常用语": "#237cff",
+}
+const NAMED_SCENE_ORDER = ["合同审查", "数据分析", "报告撰写", "报告生成", "信息检索", "资料检索", "软件工厂", "自定义常用语"]
+const USER_SCENE_COLORS = ["#237cff", "#14c9c9", "#8d4eda", "#ff7d00", "#ff5454"]
+
+function namedSceneColor(text: string): string | null {
+  const compact = text.replace(/\s+/g, "")
+  if (!compact || compact.length > 16 || compact.includes("更多")) return null
+  if (NAMED_SCENE_COLORS[compact]) return NAMED_SCENE_COLORS[compact]
+  for (const name of NAMED_SCENE_ORDER) {
+    if (compact.includes(name)) return NAMED_SCENE_COLORS[name]
+  }
+  return null
+}
+
+function sceneBarColor(text: string, userIndex: number): { color: string; named: boolean } {
+  const named = namedSceneColor(text)
+  if (named) return { color: named, named: true }
+  return { color: USER_SCENE_COLORS[userIndex % USER_SCENE_COLORS.length], named: false }
+}
 
 function QuickSkills({ userId, featured, onSelect }: { userId: string; featured: string[]; onSelect: (skill: HomeSkill) => void }) {
   const client = useQueryClient()
@@ -75,23 +106,29 @@ function QuickSkills({ userId, featured, onSelect }: { userId: string; featured:
     },
   })
 
+  let userIndex = 0
+  const chips = selected.flatMap((id) => {
+    const skill = available.get(id)
+    if (!skill) return []
+    const bar = sceneBarColor(skill.name, userIndex)
+    if (!bar.named) userIndex += 1
+    return [{ skill, color: bar.color }]
+  })
+  const editBar = sceneBarColor("编辑常用技能", userIndex)
   return <section aria-label="首页常用技能" className="flex w-full flex-wrap items-center justify-center gap-2">
-    {selected.map((id) => {
-      const skill = available.get(id)
-      return skill && <Button key={id} variant="outline" size="sm" type="button" disabled={install.isPending || (!skill.installed && installed.isPending)}
+    {chips.map(({ skill, color }) => <Button key={skill.id} variant="outline" size="sm" type="button" style={{ "--home-skill-bar": color } as CSSProperties} disabled={install.isPending || (!skill.installed && installed.isPending)}
         onClick={() => {
           if (skill.installed) onSelect(skill)
           else install.mutate(skill)
-        }}>{skill.name}{!skill.installed && " · 安装并使用"}</Button>
-    })}
+        }}>{skill.name}{!skill.installed && " · 安装并使用"}</Button>)}
     {install.isError && <p role="alert" className="text-sm text-destructive">技能安装失败，请稍后重试</p>}
-    <Button variant="ghost" size="sm" type="button" disabled={preference.isLoading} onClick={() => {
+    <Button variant="ghost" size="sm" type="button" style={{ "--home-skill-bar": editBar.color } as CSSProperties} disabled={preference.isLoading} onClick={() => {
       save.reset()
       setDraft([...selected])
     }}>编辑常用技能</Button>
     <Dialog open={draft !== null} onOpenChange={(open) => { if (!open && !save.isPending) setDraft(null) }}>
       <DialogContent>
-        <DialogHeader><DialogTitle>我的常用技能（最多 4 个）</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle>我的常用技能（最多 12 个）</DialogTitle></DialogHeader>
         {draft && <HomeSuggestionPicker items={items} selected={draft} onChange={setDraft} />}
         {catalogUnavailable && <p role="alert" className="text-sm text-destructive">技能列表暂不可用</p>}
         {save.isError && <p role="alert" className="text-sm text-destructive">保存失败，请重试</p>}

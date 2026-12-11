@@ -47,6 +47,14 @@ import { getSessionTitleWithoutInternalId, type PersonalAgentRole } from "../ses
 import { StatusBadge } from "../common/StatusBadge"
 import { HighlightedText } from "./HighlightedText"
 import { SESSION_DRAG_TYPE } from "../layout/sidebar-group-drag"
+import "../layout/recent-session-batch.css"
+
+export interface SessionBatchSelect {
+  checked: boolean
+  failed: boolean
+  busy: boolean
+  onToggle: (checked: boolean) => void
+}
 
 const SessionBranchesDialog = lazy(() => import("@/agent/components/session/SessionBranchesDialog"))
 
@@ -90,6 +98,8 @@ export interface HomeSessionItemProps {
   currentGroupId?: string | null
   onReference?: () => void
   onMove?: (projectId: string | null) => Promise<void>
+  /** 最近对话批量删除。不传时这一行没有复选框。 */
+  batch?: SessionBatchSelect
 }
 
 export function HomeSessionItem({
@@ -110,7 +120,7 @@ export function HomeSessionItem({
   onSaveTitle,
   onTogglePin,
   onConfirmDelete,
-  moveOptions = [], currentGroupId = null, onMove, onReference,
+  moveOptions = [], currentGroupId = null, onMove, onReference, batch,
 }: HomeSessionItemProps) {
   const groupsEnabled = useChatGroupsEnabled()
   const [menuOpen, setMenuOpen] = useState(false)
@@ -196,7 +206,7 @@ export function HomeSessionItem({
         onClick={isEditing ? undefined : (event) => {
           const target = event.target as HTMLElement
           if (!event.currentTarget.contains(target)) return
-          const interactive = target.closest("button, a")
+          const interactive = target.closest("button, a, input, label")
           if (!interactive || interactive === event.currentTarget) {
             onNavigate()
           }
@@ -249,6 +259,24 @@ export function HomeSessionItem({
           </div>
         ) : (
           <div className="relative flex min-w-0 items-center gap-1.5">
+            {batch ? (
+              <label
+                data-recent-batch="check"
+                data-failed={batch.failed ? "1" : undefined}
+                onClick={(event) => event.stopPropagation()}
+                onMouseDown={(event) => event.stopPropagation()}
+                onPointerDown={(event) => event.stopPropagation()}
+              >
+                <input
+                  type="checkbox"
+                  aria-label="选择这条对话"
+                  checked={batch.checked}
+                  disabled={batch.busy}
+                  onClick={(event) => event.stopPropagation()}
+                  onChange={(event) => batch.onToggle(event.target.checked)}
+                />
+              </label>
+            ) : null}
             <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-0.5 text-left">
               {isWaitingForInput ? (
                 <MessageCircleMore
@@ -311,6 +339,7 @@ export function HomeSessionItem({
                 </span>
               ) : null}
             </div>
+            {batch?.failed ? <span data-recent-batch="row-error">失败</span> : null}
             {relativeTime ? (
               <span
                 className={cn(

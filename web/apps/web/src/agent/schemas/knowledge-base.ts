@@ -10,6 +10,9 @@ export const KnowledgeBase = type({
   "description?": "string | null",
   "visibility?": "'private' | 'shared' | 'public' | string",
   "owner_user_id?": "string | number | null",
+  // BA 列表补的结果：Hub `/api/auth/me` 的 `id` 是否等于这条 `owner_user_id`。
+  // 那个 id 是 Hub 内部用户 id，不是 BA `/api/auth/me` 的 `id`。
+  "can_open_documents?": "boolean",
   "doc_count?": "number | null",
   // bh CollectionOut 一直返回的字段，之前前端没消费所以没声明：已完成索引的文档数。
   "ready_count?": "number | null",
