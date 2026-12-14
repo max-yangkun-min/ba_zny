@@ -173,6 +173,79 @@ it("新版详情加载展示资料并从卡片与详情生成相同草稿", asyn
   expect(mocks.navigate).toHaveBeenLastCalledWith(draftUrl)
 })
 
+function catalogSkill(index: number, installed: boolean): StoreSkill {
+  const name = `pageritem${String(index).padStart(2, "0")}`
+  return { id: `org/${name}`, name, is_installed: installed }
+}
+
+async function setSearch(value: string) {
+  const search = container.querySelector<HTMLInputElement>('[aria-label="搜索技能"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, value)
+    search.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+}
+
+it("不足两页不出现技能分页，筛选变化回到第 1 页", async () => {
+  mocks.listStoreSkills.mockResolvedValue({
+    ok: true,
+    total: 9,
+    skills: Array.from({ length: 9 }, (_, index) => catalogSkill(index, true)),
+  })
+  await renderCatalog()
+  expect(container.querySelector('[aria-label="技能分页"]')).toBeNull()
+  expect(container.textContent).toContain("pageritem00")
+  expect(container.textContent).toContain("pageritem08")
+
+  act(() => root.unmount())
+  queryClient.clear()
+  root = createRoot(container)
+  const many = [
+    ...Array.from({ length: 10 }, (_, index) => catalogSkill(index, true)),
+    ...Array.from({ length: 10 }, (_, index) => catalogSkill(index + 10, false)),
+  ]
+  mocks.listStoreSkills.mockResolvedValue({ ok: true, total: many.length, skills: many })
+  await renderCatalog()
+
+  const pager = () => container.querySelector('[aria-label="技能分页"]')
+  expect(pager()?.querySelector('[aria-current="page"]')?.textContent).toBe("1")
+  expect(container.textContent).toContain("pageritem00")
+  expect(container.textContent).not.toContain("pageritem09")
+  await act(async () => button("2", pager()!).click())
+  expect(pager()?.querySelector('[aria-current="page"]')?.textContent).toBe("2")
+  expect(container.textContent).toContain("pageritem09")
+  expect(container.textContent).not.toContain("pageritem00")
+
+  await setSearch("pageritem")
+  expect(pager()?.querySelector('[aria-current="page"]')?.textContent).toBe("1")
+  expect(container.textContent).toContain("pageritem00")
+  expect(container.textContent).not.toContain("pageritem09")
+
+  await act(async () => button("2", pager()!).click())
+  const install = container.querySelector<HTMLSelectElement>('[aria-label="安装状态"]')!
+  await act(async () => {
+    install.value = "uninstalled"
+    install.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  expect(pager()?.querySelector('[aria-current="page"]')?.textContent).toBe("1")
+  expect(container.textContent).toContain("pageritem10")
+  expect(container.textContent).not.toContain("pageritem19")
+  expect(container.textContent).not.toContain("pageritem00")
+
+  await act(async () => button("2", pager()!).click())
+  const other = [...container.querySelectorAll("nav[aria-label='技能分类'] button")].find((element) =>
+    [...element.querySelectorAll("span")].some((span) => span.textContent === "其他"),
+  )!
+  await act(async () => other.click())
+  expect(pager()?.querySelector('[aria-current="page"]')?.textContent).toBe("1")
+  expect(container.textContent).toContain("pageritem10")
+  expect(container.textContent).not.toContain("pageritem19")
+
+  await setSearch("pageritem10")
+  expect(container.querySelector('[aria-label="技能分页"]')).toBeNull()
+  expect(container.textContent).toContain("pageritem10")
+})
+
 it("打开详情后用完整技能 ID 加载使用案例", async () => {
   mocks.apiFetch.mockResolvedValue([{
     id: "case-report", name: "项目周报案例", description: "", prompt: "写周报",

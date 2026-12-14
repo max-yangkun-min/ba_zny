@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react"
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react"
 import { keepPreviousData, queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Plus, Search } from "lucide-react"
 import { useLocation } from "wouter"
@@ -17,6 +17,7 @@ import { PinButton } from "@/catalog/PinButton"
 import { usePins } from "@/catalog/pins"
 import { SKILL_GROUPS, matchSkillItems, matchesFocus, textTags } from "@/catalog/taxonomy"
 import { useCatalogFocus } from "@/catalog/use-catalog-focus"
+import { skillFocusSig, skillListSig, skillPageCount, skillPagerItems, SKILL_PAGE_SIZE } from "./skill-pager"
 
 const sorts: [StoreSort, string][] = [
   ["mix", "综合"],
@@ -84,6 +85,34 @@ export function SkillsCatalogContent() {
     filtered.filter((skill) => matchesFocus(skillIds(skill), SKILL_GROUPS, catalog.focus)),
     (skill) => skill.id,
   )
+  const listSig = skillListSig(
+    keyword,
+    restricted ? "" : installFilter,
+    skillFocusSig(catalog.focus),
+    visible.map((skill) => skill.id),
+  )
+  const [pageState, setPageState] = useState({ sig: "", page: 1 })
+  const requested = pageState.sig === listSig ? pageState.page : 1
+  const pages = skillPageCount(visible.length)
+  const page = Math.min(Math.max(requested, 1), pages)
+  const pageSkills = visible.slice((page - 1) * SKILL_PAGE_SIZE, page * SKILL_PAGE_SIZE)
+  const scrollHost = useRef<HTMLElement | null>(null)
+  const scrollTop = useRef<number | null>(null)
+  useLayoutEffect(() => {
+    const host = scrollHost.current
+    const top = scrollTop.current
+    if (!host || top == null) return
+    host.scrollTop = top
+    scrollTop.current = null
+  })
+  const goPage = (next: number, button: HTMLButtonElement) => {
+    if (!Number.isInteger(next) || next < 1 || next > pages || next === page) return
+    const main = button.closest("main")
+    scrollHost.current = main instanceof HTMLElement ? main : null
+    scrollTop.current = main instanceof HTMLElement ? main.scrollTop : null
+    button.blur()
+    setPageState({ sig: listSig, page: next })
+  }
 
   // Older Hub versions ignore meta_only and record a use. Keep their list
   // metadata for the dialog when the growth API fields are absent.
@@ -169,8 +198,9 @@ export function SkillsCatalogContent() {
             <p className="text-xs text-muted-foreground">当前只加载了前 {skills.length} 个技能。</p>
           )}
           {!visible.length && <p className={empty}>{filtered.length ? "这一分类下没有技能" : "没有匹配的技能"}</p>}
+          <div>
           <div className={catalogCardGridClass} aria-busy={store.isFetching}>
-            {visible.map((skill) => (
+            {pageSkills.map((skill) => (
               <article key={skill.id} className={`${panel} flex min-w-0 flex-col gap-3`}>
                 <div className="flex items-start gap-2">
                 <button type="button" className="min-w-0 flex-1 space-y-1 text-left hover:underline" onClick={() => open(skill)}>
@@ -191,6 +221,8 @@ export function SkillsCatalogContent() {
               </article>
             ))}
           </div>
+          <SkillPager page={page} pages={pages} onPage={goPage} />
+          </div>
         </>
       )}
       <SkillDetailDialog skill={current} onClose={() => setSelected(null)} onUse={useSkill} onCustomize={customize}
@@ -198,6 +230,69 @@ export function SkillsCatalogContent() {
         useCases={current && <SkillUseCases key={current.id} skillId={current.id} />} />
       </div>
     </div>
+  )
+}
+
+function SkillPager({ page, pages, onPage }: {
+  page: number
+  pages: number
+  onPage: (next: number, button: HTMLButtonElement) => void
+}) {
+  if (pages <= 1) return null
+  const items = skillPagerItems(page, pages)
+  const control = "h-6 min-w-6 cursor-pointer rounded px-2 text-xs leading-5 disabled:cursor-default disabled:bg-transparent"
+  return (
+    <nav aria-label="技能分页" className="mt-2 flex w-full flex-wrap items-center justify-center gap-1 rounded bg-[hsl(216_33%_97%)] px-1 py-2">
+      <PagerButton className={`${control} text-[#646566] disabled:text-[#c8c9cc]`} disabled={page <= 1} onClick={(button) => onPage(page - 1, button)}>
+        上一页
+      </PagerButton>
+      {items.map((item, index) => item === "…" ? (
+        <PagerEllipsis key={`gap-${index}`} />
+      ) : (
+        <PagerButton
+          key={item}
+          className={item === page
+            ? `${control} bg-[#e8f3ff] font-semibold text-[#237cff]`
+            : `${control} font-normal text-[#646566]`}
+          current={item === page}
+          onClick={(button) => onPage(item, button)}
+        >
+          {item}
+        </PagerButton>
+      ))}
+      <PagerButton className={`${control} text-[#646566] disabled:text-[#c8c9cc]`} disabled={page >= pages} onClick={(button) => onPage(page + 1, button)}>
+        下一页
+      </PagerButton>
+    </nav>
+  )
+}
+
+function PagerEllipsis() {
+  return (
+    <span aria-hidden="true" className="inline-flex h-6 min-w-6 select-none items-center justify-center text-xs leading-5 text-[#646566]">
+      …
+    </span>
+  )
+}
+
+function PagerButton({ className, disabled, current, onClick, children }: {
+  className: string
+  disabled?: boolean
+  current?: boolean
+  onClick: (button: HTMLButtonElement) => void
+  children: ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      className={className}
+      disabled={disabled}
+      aria-disabled={disabled ? "true" : undefined}
+      aria-current={current ? "page" : undefined}
+      onClick={(event) => onClick(event.currentTarget)}
+    >
+      {children}
+    </button>
   )
 }
 
