@@ -4,6 +4,7 @@ import { BookOpen, Sparkles } from "lucide-react"
 import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
 import { composerPopoverSide } from "@blade-hq/ui/lib/composer-popover-side"
 import { useRef, useState } from "react"
+import { useAuthStore } from "@/agent/stores/auth-store"
 import { getClient } from "@/agent/api/client"
 import type { KnowledgeBase } from "@/agent/schemas/knowledge-base"
 import { CategoryRail } from "./CategoryRail"
@@ -35,9 +36,9 @@ interface KnowledgeRow {
   catIds: string[]
 }
 
-function skillRows(payload: unknown): SkillRow[] {
+export function skillRows(payload: unknown): SkillRow[] {
   const body = payload && typeof payload === "object" ? payload as { skills?: unknown; ok?: boolean } : null
-  if (body?.ok === false) return []
+  if (body?.ok === false || (!Array.isArray(body?.skills) && !Array.isArray(payload))) throw new Error("技能列表暂时无法加载")
   const rows = Array.isArray(body?.skills) ? body.skills : Array.isArray(payload) ? payload : []
   const seen = new Set<string>()
   const items: SkillRow[] = []
@@ -66,12 +67,16 @@ function skillRows(payload: unknown): SkillRow[] {
   return items
 }
 
-function knowledgeRows(payload: unknown): KnowledgeRow[] {
+export function knowledgeRows(payload: unknown): KnowledgeRow[] {
+  if (payload && typeof payload === "object" && "ok" in payload && payload.ok === false) {
+    throw new Error("知识库列表暂时无法加载")
+  }
   const list = Array.isArray(payload)
     ? payload
     : payload && typeof payload === "object" && Array.isArray((payload as { items?: unknown }).items)
       ? (payload as { items: unknown[] }).items
-      : []
+      : null
+  if (!list) throw new Error("知识库列表暂时无法加载")
   const seen = new Set<number>()
   const items: KnowledgeRow[] = []
   for (const row of list) {
@@ -105,21 +110,23 @@ export function ComposerCatalogButtons({ editor, disabled }: { editor: Editor | 
 function CatalogPopover({ kind, editor, disabled }: { kind: "skill" | "kb"; editor: Editor | null; disabled?: boolean }) {
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
-  const [menuBox, setMenuBox] = useState({ side: "bottom" as const, maxHeight: 320 })
+  const [menuBox, setMenuBox] = useState<ReturnType<typeof composerPopoverSide>>({ side: "bottom", maxHeight: 320 })
   const label = kind === "skill" ? "技能" : "知识库"
+  const userId = useAuthStore((state) => state.user?.id)
   const query = useQuery({
-    queryKey: ["composer-catalog", kind],
+    queryKey: ["composer-catalog", kind, userId ?? null],
+    retry: false,
     enabled: open,
     staleTime: 30_000,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const client = getClient()
       if (kind === "skill") {
-        return skillRows(await client.jsonFromInit("/api/skill-store/catalog?limit=1000"))
+        return skillRows(await client.jsonFromInit("/api/skill-store/catalog?limit=1000", { signal }))
       }
-      return knowledgeRows(await client.jsonFromInit("/api/registry/kb?scope=all"))
+      return knowledgeRows(await client.jsonFromInit("/api/registry/kb?scope=all", { signal }))
     },
   })
-  const rows = (query.data ?? []) as Array<SkillRow | KnowledgeRow>
+  const rows = (query.isError ? [] : query.data ?? []) as Array<SkillRow | KnowledgeRow>
   const groups = kind === "skill" ? SKILL_GROUPS : KNOWLEDGE_GROUPS
   const { focus, openId, counts, setFocus, setOpenId } = useCatalogFocus(groups, rows.map((row) => row.catIds))
   const pins = usePins(kind)
@@ -187,7 +194,15 @@ function CatalogPopover({ kind, editor, disabled }: { kind: "skill" | "kb"; edit
           </div>
           <div className="min-h-0 min-w-0 flex-1 overflow-y-auto" style={{ maxHeight: Math.max(0, menuBox.maxHeight - 16) }}>
             {query.isPending ? <p className="px-2 py-3 text-xs text-muted-foreground">正在加载…</p> : null}
-            {query.isError ? <p className="px-2 py-3 text-xs text-destructive">{label}列表没有加载出来</p> : null}
+            {query.isError ? (
+              <div role="alert" className="flex flex-wrap items-center gap-2 px-2 py-3 text-xs text-destructive">
+                <span>{label}列表暂时没有加载出来</span>
+                <button type="button" className="rounded-md border border-border px-2 py-1 text-foreground"
+                  disabled={query.isFetching} onClick={() => void query.refetch()}>
+                  {query.isFetching ? "重试中…" : "重试"}
+                </button>
+              </div>
+            ) : null}
             {!query.isPending && !query.isError && !visible.length ? (
               <p className="px-2 py-3 text-xs text-muted-foreground">
                 {rows.length ? `这一分类下没有${label}` : `当前没有可使用的${label}`}

@@ -287,7 +287,7 @@ class SkillRegistry:
             response = httpx.get(
                 f"{self._registry_url}/api/me/skills",
                 headers={"Authorization": f"Bearer {token}"},
-                timeout=5,
+                timeout=timeout,
                 verify=get_ssl_verify(),
             )
             response.raise_for_status()
@@ -307,14 +307,14 @@ class SkillRegistry:
             )
             return False, 0
 
-    def list_installed_skills(self, token: str | None, *, require_success: bool = False) -> list[dict[str, object]]:
+    def list_installed_skills(self, token: str | None, *, require_success: bool = False, raise_on_error: bool = False, timeout: float = 5) -> list[dict[str, object]]:
         """列出当前用户在远程 registry 已安装的所有 skill。
 
         透传 token 给 registry 的 ``/api/me/skills``，原样返回 skills 数组。
         未配置 registry / 缺少 token / 远程拒绝时返回空列表。
         """
         if not registry_enabled(self._registry_url) or not token:
-            if require_success:
+            if require_success or raise_on_error:
                 raise ValueError("无法验证 Hub 已安装技能：请检查 Hub 配置和当前用户登录状态")
             return []
         try:
@@ -336,6 +336,8 @@ class SkillRegistry:
                 raise ValueError("incomplete Hub installed skill catalog")
             return [item for item in skills if isinstance(item, dict)]
         except Exception as exc:
+            if raise_on_error:
+                raise
             logger.warning(
                 "list_installed_skills failed: %s %s", type(exc).__name__, exc
             )
@@ -344,7 +346,8 @@ class SkillRegistry:
             return []
 
     def list_store_skills(
-        self, token: str | None, *, limit: int = 1000, sort: StoreSort | None = None
+        self, token: str | None, *, limit: int = 1000, sort: StoreSort | None = None,
+        raise_on_error: bool = False, timeout: float = 10,
     ) -> dict[str, object]:
         """列出远程 registry 技能商店的可见技能（透传 ``/api/skills``）。
 
@@ -355,13 +358,20 @@ class SkillRegistry:
         """
         failed: dict[str, object] = {"skills": [], "total": 0, "ok": False}
         if not registry_enabled(self._registry_url) or not token:
+            if raise_on_error:
+                raise ValueError("Hub unavailable")
             return failed
+        deadline = time.monotonic() + timeout
+
         def fetch_page(params: dict[str, str]) -> httpx.Response:
+            remaining = deadline - time.monotonic() if raise_on_error else timeout
+            if remaining <= 0:
+                raise httpx.ReadTimeout("catalog read deadline")
             return httpx.get(
                 f"{self._registry_url}/api/skills",
                 params=params,
                 headers={"Authorization": f"Bearer {token}"},
-                timeout=10,
+                timeout=remaining,
                 verify=get_ssl_verify(),
             )
 
@@ -406,6 +416,8 @@ class SkillRegistry:
                 "ok": True,
             }
         except Exception as exc:
+            if raise_on_error:
+                raise
             logger.warning("list_store_skills failed: %s %s", type(exc).__name__, exc)
             return failed
 

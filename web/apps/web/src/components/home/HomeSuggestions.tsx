@@ -55,23 +55,36 @@ function QuickSkills({ userId, featured, onSelect }: { userId: string; featured:
   const installed = useQuery({
     queryKey: [...queryKeys.skills.bladehubInstalled, userId],
     queryFn: ({ signal }) => listInstalledRegistrySkills({ signal }),
+    retry: false,
   })
   const market = useQuery({
     queryKey: queryKeys.skills.bladehubCatalogSorted(userId, "mix"),
     queryFn: ({ signal }) => listStoreSkills({ signal }, "mix"),
+    retry: false,
     staleTime: 30_000,
   })
   const catalogUnavailable = installed.isError || market.isError || market.data?.ok === false
+  const refreshing = installed.isFetching || market.isFetching
+  const retryHint = (
+    <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
+      <span>技能列表暂时没有加载完整</span>
+      <button type="button" className="rounded-md border border-border px-2 py-1 text-xs text-foreground"
+        disabled={refreshing} onClick={() => {
+          if (installed.isError) void installed.refetch()
+          if (market.isError || market.data?.ok === false) void market.refetch()
+        }}>{refreshing ? "重试中…" : "重试"}</button>
+    </div>
+  )
   const personal = preference.data?.personal
   const selected = personal?.length ? personal : featured
   const available = new Map<string, HomeSkill>()
-  for (const skill of market.data?.skills ?? []) {
+  for (const skill of market.isError ? [] : market.data?.skills ?? []) {
     available.set(skill.id, {
       id: skill.id, name: skill.display_name?.trim() || skill.name,
       description: skill.description ?? "", installed: skill.is_installed === true,
     })
   }
-  for (const skill of installed.data ?? []) {
+  for (const skill of installed.isError ? [] : installed.data ?? []) {
     available.set(skill.id, {
       id: skill.id, name: skill.display_name?.trim() || skill.name,
       description: skill.description ?? "", installed: true,
@@ -122,6 +135,7 @@ function QuickSkills({ userId, featured, onSelect }: { userId: string; featured:
           else install.mutate(skill)
         }}>{skill.name}{!skill.installed && " · 安装并使用"}</Button>)}
     {install.isError && <p role="alert" className="text-sm text-destructive">技能安装失败，请稍后重试</p>}
+    {catalogUnavailable && draft === null && retryHint}
     <Button variant="ghost" size="sm" type="button" style={{ "--home-skill-bar": editBar.color } as CSSProperties} disabled={preference.isLoading} onClick={() => {
       save.reset()
       setDraft([...selected])
@@ -130,7 +144,7 @@ function QuickSkills({ userId, featured, onSelect }: { userId: string; featured:
       <DialogContent>
         <DialogHeader><DialogTitle>我的常用技能（最多 12 个）</DialogTitle></DialogHeader>
         {draft && <HomeSuggestionPicker items={items} selected={draft} onChange={setDraft} />}
-        {catalogUnavailable && <p role="alert" className="text-sm text-destructive">技能列表暂不可用</p>}
+        {catalogUnavailable && retryHint}
         {save.isError && <p role="alert" className="text-sm text-destructive">保存失败，请重试</p>}
         <DialogFooter>
           <Button type="button" variant="outline" disabled={save.isPending} onClick={() => save.mutate(null)}>恢复单位默认</Button>

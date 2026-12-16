@@ -17,6 +17,7 @@ from blade_agent.host.skills.registry_url import normalized_registry_url, regist
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import get_current_auth, get_registry_pat_for_user_async
 from blade_agent.server.http_metrics import mark_upstream_status
+from blade_agent.server.catalog_reads import read_catalog
 from blade_agent.server import service_auth
 from blade_agent.server.routes.registry import _proxy, _registry_token, _TIMEOUT_SECONDS, _UPLOAD_TIMEOUT_SECONDS
 
@@ -143,11 +144,18 @@ async def list_knowledge_bases(
     和导航知识库页"我的库"同口径），market=市场上架的库。"""
     if scope not in _KB_SCOPES:
         raise HTTPException(422, "invalid scope")
-    rows = await _proxy(
-        f"kb?{urlencode({'scope': scope})}",
-        registry_token=await _registry_token(auth),
-    )
-    return _mark_document_access(rows, await _hub_actor_id(auth))
+    token = await _registry_token(auth)
+
+    async def load(remaining: float):
+        result = await _proxy(
+            f"kb?{urlencode({'scope': scope})}", registry_token=token, timeout_seconds=remaining,
+        )
+        items = result.get("items") if isinstance(result, dict) else result
+        if not isinstance(items, list) or not all(isinstance(row, dict) for row in items):
+            raise ValueError("Invalid Hub knowledge list")
+        return _mark_document_access(result, await _hub_actor_id(auth))
+
+    return await read_catalog("kb", auth.user_id, token, (scope,), load)
 
 
 # 必须注册在 /kb/{kb_id} 之前：两者都是两段路径，先注册的 {kb_id} 会拿 "platforms"

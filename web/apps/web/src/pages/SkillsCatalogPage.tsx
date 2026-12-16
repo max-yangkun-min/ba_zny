@@ -37,6 +37,7 @@ function storeSkillsQuery(userId: string | undefined, sort: StoreSort) {
     queryKey: queryKeys.skills.bladehubCatalogSorted(userId, sort),
     queryFn: ({ signal }) => skillsApi.listStoreSkills({ signal }, sort),
     staleTime: 30_000,
+    retry: false,
   })
 }
 
@@ -161,7 +162,7 @@ export function SkillsCatalogContent() {
       </div>
       {store.isPending ? <p className={empty}>正在获取技能…</p> : store.isError || store.data?.ok === false ? (
         <div className={empty}>
-          技能市场暂时连不上 <Button variant="outline" onClick={() => void store.refetch()}>重试</Button>
+          技能市场暂时连不上 <Button variant="outline" disabled={store.isFetching} onClick={() => void store.refetch()}>{store.isFetching ? "重试中…" : "重试"}</Button>
         </div>
       ) : (
         <>

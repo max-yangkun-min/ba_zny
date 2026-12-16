@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from blade_agent.server.catalog_reads import read_catalog
 from blade_agent.host import Engine
 from blade_agent.host.skills import (
     PartnerSkillInstallRequest,
@@ -140,14 +141,20 @@ def search_skills(
 
 
 @router.get("/installed")
-def list_installed_skills(auth: AuthenticatedUser = Depends(get_current_auth)):
+async def list_installed_skills(auth: AuthenticatedUser = Depends(get_current_auth)):
     """列出当前用户在远程 registry 已安装的所有 skill（透传 /api/me/skills）。"""
     engine = get_engine()
-    return engine.skill_registry.list_installed_skills(_registry_token(auth))
+    token = await _registry_token_async(auth)
+    return await read_catalog(
+        "installed", auth.user_id, token, (),
+        lambda remaining: asyncio.to_thread(
+            engine.skill_registry.list_installed_skills, token, raise_on_error=True, timeout=remaining,
+        ), budget=5,
+    )
 
 
 @skill_store_router.get("/catalog")
-def list_store_skills(
+async def list_store_skills(
     limit: int = Query(1000, ge=1, le=1000, description="Maximum number of skills"),
     auth: AuthenticatedUser = Depends(get_current_auth),
     sort: StoreSort | None = None,
@@ -158,7 +165,18 @@ def list_store_skills(
     合法的无命名空间技能 id，会被 /{skill_id:path} 语义遮蔽。
     """
     engine = get_engine()
-    return engine.skill_registry.list_store_skills(_registry_token(auth), limit=limit, sort=sort)
+    token = await _registry_token_async(auth)
+
+    async def load(remaining: float):
+        data = await asyncio.to_thread(
+            engine.skill_registry.list_store_skills, token, limit=limit, sort=sort,
+            raise_on_error=True, timeout=remaining,
+        )
+        if data.get("ok") is not True:
+            raise ValueError("Invalid Hub catalog")
+        return data
+
+    return await read_catalog("skills", auth.user_id, token, (limit, sort), load)
 
 
 @skill_store_router.get("/preview/{skill_id:path}")
