@@ -342,11 +342,21 @@ export class BladeClient {
       })
     })
     const transport = this.options.commandTransport
-    if (!transport) return send()
-    const handled = this.options.anonymousSessionId
-      ? transport(event, payload, send, { anonymousSessionId: this.options.anonymousSessionId })
-      : transport(event, payload, send)
-    return handled ?? send()
+    const measure = event === "session:subscribe" || event === "session:subscribe_batch"
+    const started = measure ? Date.now() : 0
+    let result = "error"
+    try {
+      const handled = transport && (this.options.anonymousSessionId
+        ? transport(event, payload, send, { anonymousSessionId: this.options.anonymousSessionId })
+        : transport(event, payload, send))
+      const pending = handled ?? send()
+      if (!measure) return pending
+      const ack = await pending
+      result = ack?.ok === false ? "rejected" : "received"
+      return ack
+    } finally {
+      if (measure) console.debug("[BA SDK] subscription", { event, result, durationMs: Date.now() - started, timeoutMs })
+    }
   }
 
   async json<T>(method: HttpMethod, path: string, body?: unknown): Promise<T> {

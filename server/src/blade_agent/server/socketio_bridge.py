@@ -8,6 +8,7 @@ from contextlib import AbstractAsyncContextManager, nullcontext
 import inspect
 import json
 import logging
+import time
 import uuid
 from weakref import WeakValueDictionary
 from typing import Any
@@ -185,6 +186,9 @@ class BusinessSocket:
             # Release the lock before waiting for installation or the reply.
             publication = self.subscription_publications.setdefault(sid, asyncio.Lock())
         published = False
+        started = time.monotonic()
+        waiting = None
+        outcome = "error"
         try:
             async with publication:
                 if sid:
@@ -206,14 +210,21 @@ class BusinessSocket:
                         **fields,
                     }
                 )
+            waiting = time.monotonic()
             result = await self.redis.blpop(key, timeout=5)
             if result is None:
                 raise TimeoutError("socket control temporarily unavailable")
             reply = json.loads(result[1])
             if not reply["ok"]:
                 raise RuntimeError("socket control temporarily unavailable")
+            outcome = "ok"
             return reply.get("data")
         finally:
+            if op in ("runner_subscribe", "runner_subscribe_batch"):
+                now = time.monotonic()
+                log.info("sdk_control op=%s result=%s publish_ms=%.1f reply_ms=%.1f",
+                         op, outcome, ((waiting or now) - started) * 1000,
+                         (now - waiting) * 1000 if waiting is not None else 0)
             if published:
                 await self.redis.delete(key)
 
@@ -435,8 +446,20 @@ class BusinessSocket:
                 raise HTTPException(503, "暂时不可用")
 
             async def run():
-                async with asyncio.timeout(min(30, float(body.get("budget", 30)))):
-                    return await self.invoke(body)
+                start = time.monotonic()
+                outcome = "error"
+                try:
+                    async with asyncio.timeout(min(30, float(body.get("budget", 30)))):
+                        value = await self.invoke(body)
+                        outcome = "returned"
+                        return value
+                except TimeoutError:
+                    outcome = "timeout"
+                    raise
+                finally:
+                    if body["event"] in ("session:subscribe", "session:subscribe_batch"):
+                        log.info("sdk_handler event=%s result=%s duration_ms=%.1f",
+                                 body["event"], outcome, (time.monotonic() - start) * 1000)
 
             task = asyncio.create_task(run())
             task.add_done_callback(
