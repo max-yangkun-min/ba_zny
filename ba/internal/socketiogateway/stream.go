@@ -259,7 +259,8 @@ func (g *Gateway) control(r record) {
 			ok = false
 			break
 		}
-		ctx, cancel := context.WithTimeout(g.ctx, 4*time.Second)
+		// Leave room for the Redis reply before the worker stops waiting (6s).
+		ctx, cancel := context.WithTimeout(g.ctx, 5*time.Second)
 		item := subscriptionRequest{SessionID: r.SessionID, After: r.After, Format: r.Format,
 			Resume: r.Resume, Context: r.Context, Mode: r.Mode, Tokens: r.Tokens}
 		wait, err := g.beginSubscription(ctx, r.SID, p, item, nil, nil)
@@ -272,8 +273,11 @@ func (g *Gateway) control(r record) {
 		go func() {
 			defer g.wg.Done()
 			defer cancel()
-			installed := wait() == nil
-			g.replyControl(r, installed, installed)
+			err := wait()
+			if err != nil {
+				log.Printf("socket_subscription_failed stage=install kind=%s", failureKind(err))
+			}
+			g.replyControl(r, err == nil, err == nil)
 		}()
 		return
 	case "runner_subscribe_batch":
@@ -359,13 +363,27 @@ func (g *Gateway) control(r record) {
 func (g *Gateway) replyControl(r record, ok bool, data any) {
 	if r.RequestID != "" {
 		reply, _ := json.Marshal(map[string]any{"ok": ok, "data": data})
-		ctx, cancel := context.WithTimeout(g.ctx, 2*time.Second)
-		defer cancel()
-		pipe := g.redis.TxPipeline()
 		key := prefix + "reply:" + r.RequestID
-		pipe.RPush(ctx, key, reply)
-		pipe.Expire(ctx, key, 10*time.Second)
-		_, _ = pipe.Exec(ctx)
+		attempts, timeout := 1, 2*time.Second
+		if r.Op == "runner_subscribe" {
+			// Retry only the same reply, never install a second subscription.
+			attempts, timeout = 2, 400*time.Millisecond
+		}
+		for attempt := 1; attempt <= attempts; attempt++ {
+			ctx, cancel := context.WithTimeout(g.ctx, timeout)
+			pipe := g.redis.TxPipeline()
+			pipe.RPush(ctx, key, reply)
+			pipe.Expire(ctx, key, 10*time.Second)
+			_, err := pipe.Exec(ctx)
+			cancel()
+			if err == nil {
+				return
+			}
+			log.Printf("socket_control_reply op=%s attempt=%d kind=%s", r.Op, attempt, failureKind(err))
+			if g.ctx.Err() != nil {
+				return
+			}
+		}
 	}
 }
 

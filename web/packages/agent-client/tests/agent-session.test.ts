@@ -708,6 +708,17 @@ describe("AgentSession + SessionHub", () => {
     expect(hub.peek("s1")).toBeUndefined()
   })
 
+  it("单会话订阅和状态刷新为服务端确认预留时间", async () => {
+    const socket = new FakeSocket()
+    const timeout = vi.spyOn(socket, "timeout")
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    expect(timeout).toHaveBeenCalledWith(10_000)
+    timeout.mockClear()
+    await session.refreshRunningState()
+    expect(timeout).toHaveBeenCalledWith(10_000)
+    session.dispose()
+  })
+
   it("bootstrap 失败时驱逐缓存实例，后续 connect 可以重新初始化", async () => {
     const socket = new FakeSocket()
     socket.ackErrors["session:subscribe"] = new Error("订阅超时")

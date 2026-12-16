@@ -5,7 +5,7 @@ import type { BladeClient } from "../blade-client"
 import type { TurnProjection } from "../schemas/projection"
 import { AuthBusyReconnect } from "../shared/auth-busy"
 import { acknowledgeTurnEvents, type RawEvent } from "../shared/projection"
-import { AgentSession, type ChatEndPayload, type SessionDetailSnapshot, type SessionRuntime } from "./agent-session"
+import { AgentSession, SUBSCRIPTION_ACK_TIMEOUT_MS, type ChatEndPayload, type SessionDetailSnapshot, type SessionRuntime } from "./agent-session"
 import { Emitter } from "./events"
 import { subscriptionError } from "./errors"
 import { isRecord } from "../shared/type-guards"
@@ -370,7 +370,7 @@ export class SessionHub {
     void this.client.requestCommand(
       single ? "session:subscribe" : "session:subscribe_batch",
       single ? sessions[0]! : { sessions },
-      5_000,
+      single ? SUBSCRIPTION_ACK_TIMEOUT_MS : 5_000,
     ).then((response) => {
       const results = !single && Array.isArray(response?.results)
         ? new Map(response.results.filter(isRecord).map((result) => [result.session_id, result]))

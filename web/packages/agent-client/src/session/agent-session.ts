@@ -222,6 +222,7 @@ export interface DeliveryReceipt {
 const COMMAND_RESTORE_RETRY_BASE_MS = 1_000
 const COMMAND_RESTORE_RETRY_MAX_MS = 30_000
 const QUEUE_ACK_TIMEOUT_MS = 10_000
+export const SUBSCRIPTION_ACK_TIMEOUT_MS = 10_000
 const DELIVERY_RETRY_BASE_MS = 1_000
 const DELIVERY_RETRY_MAX_MS = 30_000
 let fallbackRequestCounter = 0
@@ -612,7 +613,7 @@ export class AgentSession {
         event_format: "log",
         ...(this.joinedStreamTokens === null ? {} : { internal_stream_tokens: this.joinedStreamTokens }),
       },
-      5_000,
+      SUBSCRIPTION_ACK_TIMEOUT_MS,
     )
     if (this.disposed || !response || response.ok === false || typeof response.is_running !== "boolean") return
     this._applyRunningState(response.is_running, liveRevision)
@@ -2326,7 +2327,7 @@ export class AgentSession {
           ...this.logCursor.subscription(),
           ...(streamTokens === null ? {} : { internal_stream_tokens: streamTokens }),
         },
-        5_000,
+        SUBSCRIPTION_ACK_TIMEOUT_MS,
       )
       .then((response) => {
         if (this.joinPending !== join || this.disposed) {

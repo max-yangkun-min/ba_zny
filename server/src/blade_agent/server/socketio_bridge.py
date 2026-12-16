@@ -185,6 +185,7 @@ class BusinessSocket:
             # Release the lock before waiting for installation or the reply.
             publication = self.subscription_publications.setdefault(sid, asyncio.Lock())
         published = False
+        started = asyncio.get_running_loop().time()
         try:
             async with publication:
                 if sid:
@@ -206,7 +207,7 @@ class BusinessSocket:
                         **fields,
                     }
                 )
-            result = await self.redis.blpop(key, timeout=5)
+            result = await self.redis.blpop(key, timeout=6 if op == "runner_subscribe" else 5)
             if result is None:
                 raise TimeoutError("socket control temporarily unavailable")
             reply = json.loads(result[1])
@@ -214,7 +215,13 @@ class BusinessSocket:
                 raise RuntimeError("socket control temporarily unavailable")
             return reply.get("data")
         finally:
-            if published:
+            if op == "runner_subscribe":
+                elapsed = asyncio.get_running_loop().time() - started
+                if elapsed >= 1:
+                    log.warning("slow runner_subscribe control elapsed_ms=%d", elapsed * 1000)
+            # BLPOP consumes the reply. A late duplicate expires via the gateway TTL.
+            # Do not block a successful subscription on another Redis round trip.
+            if published and op != "runner_subscribe":
                 await self.redis.delete(key)
 
     async def subscribe_status_batch(self, sid: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -14,6 +14,42 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// Simulate a transient reply failure without repeating subscription installation.
+type failFirstReply struct {
+	redis.Hook
+	calls int
+}
+
+func (h *failFirstReply) DialHook(next redis.DialHook) redis.DialHook          { return next }
+func (h *failFirstReply) ProcessHook(next redis.ProcessHook) redis.ProcessHook { return next }
+func (h *failFirstReply) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return func(ctx context.Context, cmds []redis.Cmder) error {
+		h.calls++
+		if h.calls == 1 {
+			return errors.New("temporary reply failure")
+		}
+		return next(ctx, cmds)
+	}
+}
+
+func TestReplyControlRetriesSubscriptionResultOnly(t *testing.T) {
+	mini := miniredis.RunT(t)
+	g := &Gateway{ctx: context.Background(), redis: redis.NewClient(&redis.Options{Addr: mini.Addr()})}
+	defer g.redis.Close()
+	h := &failFirstReply{}
+	g.redis.AddHook(h)
+	g.replyControl(record{Op: "runner_subscribe", RequestID: "once"}, true, true)
+	key := prefix + "reply:once"
+	replies, err := mini.List(key)
+	if err != nil || len(replies) != 1 || replies[0] != `{"data":true,"ok":true}` || h.calls != 2 {
+		t.Fatalf("failed to return original subscription result: %v %v attempts=%d", replies, err, h.calls)
+	}
+	mini.FastForward(11 * time.Second)
+	if mini.Exists(key) {
+		t.Fatal("unclaimed reply was not expired")
+	}
+}
+
 type blockedSubscriptionSource struct {
 	once             sync.Once
 	entered, release chan struct{}

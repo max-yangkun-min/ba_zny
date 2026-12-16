@@ -457,6 +457,10 @@ func (g *Gateway) dispatch(p *peer, sid, event string, args []any, ack socket.Ac
 	if strings.HasPrefix(event, "session:") {
 		budget = 5 * time.Second
 	}
+	// Reserve time for handing the result back to the SDK (10s).
+	if event == "session:subscribe" {
+		budget = 8 * time.Second
+	}
 	ctx, cancel := context.WithTimeout(g.ctx, budget)
 	if handler := g.business[event]; handler != nil {
 		if event == "chat:append" && p.socket != nil {
@@ -515,6 +519,10 @@ func (g *Gateway) dispatch(p *peer, sid, event string, args []any, ack socket.Ac
 		_, response, err := g.callBusiness(ctx, p, "call", body)
 		finish(response.Result, err)
 		return
+	}
+	if event == "session:subscribe" {
+		// Bound the Python job inside the gateway deadline, including /result.
+		body["budget"] = 7
 	}
 	stage = "worker_begin"
 	worker, _, err := g.callBusiness(ctx, p, "begin", body)
