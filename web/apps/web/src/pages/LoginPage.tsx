@@ -1,5 +1,6 @@
 import { isDesktopClient, startDesktopLogin, cancelDesktopLogin } from "@/agent/lib/desktop-bridge"
 import { authApi, useAuthStore } from "@/agent"
+import { isEmbeddedAuthFrame } from "@/lib/embed-auth-wait"
 import { Button } from "@blade-hq/ui/composites/button"
 import { Zap } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
@@ -82,7 +83,8 @@ export function LoginPage() {
       setProviders(result.providers)
 
       if (result.providers.length === 1
-        && new URLSearchParams(window.location.search).get("logged_out") !== "1") {
+        && new URLSearchParams(window.location.search).get("logged_out") !== "1"
+        && !isEmbeddedAuthFrame()) {
         if (isDesktopClient()) { void beginDesktopLogin(); return }
         const provider = result.providers[0]
         const authorizeUrl = resolveAuthorizeUrl(provider)

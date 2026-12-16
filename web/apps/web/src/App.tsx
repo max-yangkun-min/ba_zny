@@ -72,6 +72,7 @@ import {
   routeElements,
 } from "./lib/route-loaders"
 import { useAppReady } from "./lib/bootstrap-app"
+import { isEmbeddedAuthFrame } from "./lib/embed-auth-wait"
 import { solutionIdFromRoute } from "./lib/solution-route"
 import { EmbedView } from "./pages/EmbedView"
 import { HomePage } from "./pages/HomePage"
@@ -438,5 +439,5 @@ function NotFoundPage() {
 }
 
 function AppLoading() {
-  return <PageLoadingSkeleton label="正在加载页面" />
+  return <PageLoadingSkeleton label={isEmbeddedAuthFrame() ? "正在等待授权…" : "正在加载页面"} />
 }

@@ -159,38 +159,30 @@ it("过期的内置连接器仍可清除保存的凭据",async()=>{
  await waitFor(()=>expect(disconnect).toHaveBeenCalledWith(items[0].name))
 })
 
-it.each([["qq-mail",true],["qq-mail",false],["netease-mail",true],["netease-mail",false]] as const)("%s 在设置与聊天共享入口直接填写邮箱（目录：%s）",async(slug,catalog)=>{
+it.each([["qq-mail","QQ 邮箱",true],["qq-mail","QQ 邮箱",false],["netease-mail","网易邮箱",true],["netease-mail","网易邮箱",false]] as const)("%s 不出现在连接器列表（目录：%s）",async(slug,label,catalog)=>{
  const name=`connector.builtin.${slug}`
- const authorization=vi.fn().mockResolvedValue({provider:slug,phase:"authorization_required",connection_id:"mail-1",enabled:false,user_authorized:false,delivery_bound:false})
- const read=vi.fn()
- const authorize=vi.fn().mockResolvedValue({provider:slug,phase:"connected",connected:true,enabled:true,label:slug==="qq-mail"?"alice@qq.com":"alice@163.com",user_authorized:false,delivery_bound:false})
- const client={connectors:{list:vi.fn().mockResolvedValue({connectors:[{...items[1],name,authorization:{type:"managed",url:""}}]}),authorization,authorize,read}} as unknown as BladeClient
+ const client={connectors:{list:vi.fn().mockResolvedValue({connectors:[{...items[1],name,display_name:label,authorization:{type:"managed",url:""}},items[1]]})}} as unknown as BladeClient
  render(<AccountConnectors client={client} catalog={catalog} />)
- fireEvent.click(await screen.findByRole("button",{name:"连接"}))
- await screen.findByLabelText("邮箱地址")
- expect(screen.getByLabelText("授权码")).toBeTruthy()
- expect(screen.queryByRole("link")).toBeNull()
- expect(authorization).toHaveBeenCalledWith(name)
- expect(read).not.toHaveBeenCalled()
- expect(screen.queryByRole("button",{name:"连接并验证"})).toBeNull()
- const email=slug==="qq-mail"?"alice@qq.com":"alice@163.com"
- fireEvent.change(screen.getByLabelText("邮箱地址"),{target:{value:email}})
- fireEvent.change(screen.getByLabelText("授权码"),{target:{value:"private-code"}})
- fireEvent.click(screen.getByRole("button",{name:"连接邮箱"}))
- await waitFor(()=>expect(authorize).toHaveBeenCalledExactlyOnceWith(name,"credentials",undefined,{expected_connection_id:"mail-1",email,authorization_code:"private-code"}))
+ expect(await screen.findByText("我的客户系统")).toBeTruthy()
+ expect(screen.queryByText(label)).toBeNull()
 })
 
 
 it.each([true, false])("管理卡片和输入框连接器行显示包图标（catalog=%s）", async (catalog) => {
   const icon = "data:image/png;base64,iVBORw0KGgo="
-  const item = { ...items[0], name: "connector.builtin.github", display_name: "GitHub", icon }
-  const client = { connectors: { list: vi.fn().mockResolvedValue({ connectors: [item] }) } } as unknown as BladeClient
+  const item = { ...items[0], icon }
+  const hidden = ["GitHub", "飞书", "QQ 邮箱", "网易邮箱"].map((display_name, index) => ({ ...items[0], name: `connector.builtin.${["github", "feishu", "qq-mail", "netease-mail"][index]}`, display_name }))
+  const client = { connectors: { list: vi.fn().mockResolvedValue({ connectors: [item, ...hidden] }) } } as unknown as BladeClient
   const onUse = vi.fn().mockResolvedValue(undefined)
   const { container } = render(<AccountConnectors client={client} catalog={catalog} onUse={onUse} />)
-  await screen.findByText("GitHub")
+  await screen.findByText("ERPNext")
+  expect(screen.queryByText("GitHub")).toBeNull()
+  expect(screen.queryByText("飞书")).toBeNull()
+  expect(screen.queryByText("QQ 邮箱")).toBeNull()
+  expect(screen.queryByText("网易邮箱")).toBeNull()
   expect(container.querySelector("img")?.getAttribute("src")).toBe(icon)
   fireEvent.click(screen.getByRole("button", { name: "使用" }))
-  await waitFor(() => expect(onUse).toHaveBeenCalledWith(item.name, "GitHub", true, icon))
+  await waitFor(() => expect(onUse).toHaveBeenCalledWith(item.name, "ERPNext", true, icon))
 })
 
 it.each([true, false])("连接按钮尺寸匹配所在入口（catalog=%s）", async (catalog) => {

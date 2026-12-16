@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act } from "react"
+import { EMBED_AUTH_RETRY_MS } from "./embed-auth-wait"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -188,6 +189,33 @@ describe("启动协调", () => {
 
     expect(mocks.releaseSocketConnection).toHaveBeenCalledTimes(1)
     expect(container.textContent).toBe("ready")
+  })
+
+  it("嵌在父页面里认不到人就继续等，认到后再放行", async () => {
+    vi.useFakeTimers()
+    window.history.replaceState(null, "", "/?iframe=1")
+    mocks.hydrateFromCookie.mockImplementation(async () => {
+      if (mocks.hydrateFromCookie.mock.calls.length >= 2) mocks.user = { id: "user-1" }
+    })
+    try {
+      const { startAppBootstrap, useAppReady } = await loadBootstrap()
+      renderReadyProbe(useAppReady)
+      await act(async () => {
+        startAppBootstrap()
+        await Promise.resolve()
+      })
+      expect(container.textContent).toBe("waiting")
+      expect(mocks.releaseSocketConnection).not.toHaveBeenCalled()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(EMBED_AUTH_RETRY_MS)
+      })
+      expect(mocks.hydrateFromCookie).toHaveBeenCalledTimes(2)
+      expect(container.textContent).toBe("ready")
+      expect(mocks.releaseSocketConnection).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+      window.history.replaceState(null, "", "/")
+    }
   })
 
   it("重复调用只启动一次（StrictMode 双挂载）", async () => {

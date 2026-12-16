@@ -40,6 +40,26 @@ it.each([true, false])("主动退出=%s，刷新后只在普通访问时自动�
   }
 })
 
+it("嵌在父页面里认不到人时不跳去授权地址", async () => {
+  const location = {
+    origin: "http://localhost",
+    pathname: "/",
+    search: "?iframe=1",
+    href: "http://localhost/?iframe=1",
+  }
+  vi.stubGlobal("window", { location, parent: window })
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
+  const container = document.createElement("div")
+  const root = createRoot(container)
+  try {
+    await act(async () => root.render(<LoginPage />))
+    expect(location.href).toBe("http://localhost/?iframe=1")
+    expect(container.querySelector("button")?.textContent).toContain("统一登录")
+  } finally {
+    act(() => root.unmount())
+  }
+})
+
 it.each([true, false])('桌面主动退出=%s，自动和手动入口都交给主进程并可取消', async loggedOut => {
   let resolve!: () => void
   const promise = new Promise<void>(done => { resolve = done })

@@ -17,6 +17,14 @@ const compactActionBaseClass = `${actionInteractionClass} h-6 gap-1 rounded-md p
 const actionClass = `${actionBaseClass} px-3`
 const iconActionClass = `${actionBaseClass} w-8 p-0`
 
+/** 界面上不再列出的内置连接器。个人连接器和其余内置项仍显示。 */
+const HIDDEN_BUILTIN_CONNECTORS = new Set([
+  "connector.builtin.feishu",
+  "connector.builtin.github",
+  "connector.builtin.netease-mail",
+  "connector.builtin.qq-mail",
+])
+
 async function failureMessage(error: unknown): Promise<string> {
   const response = (error as { response?: Response })?.response
   if (response) {
@@ -141,8 +149,8 @@ export function AccountConnectors({ client, query = "", sessionId = null, pendin
     return () => abort.abort()
   }, [load])
   const visible = useMemo(() => {
-    const result=items.map((item)=>({...item,active:sessionId?item.active:Boolean(pending?.has(item.name))}))
-    if(!sessionId)for(const name of pending??[])if(isLocalConnectorName(name)&&!result.some((item)=>item.name===name))result.push({name,display_name:name.split(".").slice(2).join("."),description:"连接器已移除或暂不可用，可取消选择后继续。",source:name.startsWith("connector.builtin.")?"builtin":"personal",operations:0,available:false,active:true,connection:{status:"disconnected",revision:0,account_label:"",verified_at:""}})
+    const result=items.filter((item)=>!HIDDEN_BUILTIN_CONNECTORS.has(item.name)).map((item)=>({...item,active:sessionId?item.active:Boolean(pending?.has(item.name))}))
+    if(!sessionId)for(const name of pending??[])if(!HIDDEN_BUILTIN_CONNECTORS.has(name)&&isLocalConnectorName(name)&&!result.some((item)=>item.name===name))result.push({name,display_name:name.split(".").slice(2).join("."),description:"连接器已移除或暂不可用，可取消选择后继续。",source:name.startsWith("connector.builtin.")?"builtin":"personal",operations:0,available:false,active:true,connection:{status:"disconnected",revision:0,account_label:"",verified_at:""}})
     return result
   },[items,pending,sessionId])
   const selected = useRef(onSelectedChange)
@@ -155,7 +163,7 @@ export function AccountConnectors({ client, query = "", sessionId = null, pendin
   useEffect(() => { onSearchEmptyChange?.(empty) }, [onSearchEmptyChange, empty])
 
 
-  if (groupEmpty && !editing) return null
+  if ((groupEmpty || (!catalog && empty)) && !editing) return null
 
   return (
     <div className={catalog ? "grid gap-4 sm:grid-cols-2 xl:grid-cols-3" : undefined}>

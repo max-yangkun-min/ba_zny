@@ -4,6 +4,7 @@ import { getActiveQueryClient } from "@/agent/lib/auth-query-cache"
 import { userProfileQueryOptions } from "@/components/profile/user-profile-query"
 import { useConfigStore } from "@/stores/config-store"
 import { useSyncExternalStore } from "react"
+import { EMBED_AUTH_RETRY_MS, waitForEmbedAuth } from "./embed-auth-wait"
 
 /**
  * 应用启动协调器。
@@ -54,8 +55,16 @@ export function startAppBootstrap(): void {
 
 async function runBootstrap(): Promise<void> {
   try {
-    await useAuthStore.getState().hydrateFromCookie()
-  } catch {
+    for (;;) {
+      try {
+        await useAuthStore.getState().hydrateFromCookie()
+      } catch {
+        // 这一次没认到人。嵌在父页面里就再等，不放行登录页。
+      }
+      const state = useAuthStore.getState()
+      if (state.user || state.loggingOut || !waitForEmbedAuth()) break
+      await new Promise((resolve) => window.setTimeout(resolve, EMBED_AUTH_RETRY_MS))
+    }
   } finally {
     releaseSocketConnection()
     markReady()
