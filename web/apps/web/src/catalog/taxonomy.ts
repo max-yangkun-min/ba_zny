@@ -1,9 +1,9 @@
 /**
  * 知识库、技能、应用市场的分组。
  * 大类、二级项和关键词以《智能体、技能、知识库分类》表为准，三套分开。
- * 每套最后一组是「其他」：没有二级项，也没有关键词。前面各类都没命中时归入这一组。
+ * 知识库与应用市场最后一组是「其他」：没有二级项，也没有关键词。前面各类都没命中时归入这一组。
  * 已经命中某一类的不再进入「其他」。名称里的「其他」本身不参与包含匹配。
- * 技能已按 id 末段归类的不再看关键词。
+ * 技能优先按 id 末段归类，其次看名称、简介和标签，未匹配时归入通用工具。
  * 作战、训练、保障、情报仍显示这两字类名，但不用类名本身做包含。
  * 名称里写了「正式公文模板」的不再同时归入正式公文。
  * 名称里写了「本级政策解读」的不再同时归入政策文件。
@@ -43,36 +43,48 @@ function otherGroup(): CatalogGroup {
 
 export const SKILL_GROUPS: CatalogGroup[] = [
   { id: "gongwen", name: "公文办理", items: [
-    item("gongwen-draft", "公文起草", "公文起草、公文处理、起草公文、制度文件、实施细则"),
-    item("gongwen-review", "公文审核", "公文校对、文稿校对、错别字、错字病句、核稿"),
-    item("gongwen-receive", "收文办理", "收文办理、拟办意见、分办、传阅"),
-    item("gongwen-issue", "发文归档", "套红、用印、电子印章、发文归档"),
+    item("gongwen-draft", "公文起草", "公文起草、公文处理、起草公文、制度文件、实施细则、公文写作、通知起草、起草通知、请示起草、公文生成、撰写公文"),
+    item("gongwen-review", "公文审核", "公文校对、文稿校对、错别字、错字病句、核稿、公文审校、文稿审核、文字校对、错字检查、公文纠错"),
+    item("gongwen-receive", "收文办理", "收文办理、拟办意见、分办、传阅、收文登记、公文流转、收文处理"),
+    item("gongwen-issue", "发文归档", "套红、用印、电子印章、发文归档、公文归档、文件归档、发文管理"),
   ] },
   { id: "writing", name: "文字材料", items: [
-    item("writing-summary", "总结汇报", "总结汇报、阶段总结、专题汇报、工作周报、汇报材料、汇报PPT"),
-    item("writing-brief", "信息快报", "信息快报、信息报送、工作快报、简报摘要、信息摘报"),
-    item("writing-speech", "讲话发言", "领导讲话、主持词、表态发言、演讲备注、讲话稿"),
-    item("writing-survey", "调研报告", "调研报告、调研方案、座谈提纲"),
+    item("writing-summary", "总结汇报", "总结汇报、阶段总结、专题汇报、工作周报、汇报材料、汇报PPT、工作总结、月度总结、述职报告、周报、月报、年终总结、演示文稿、PPT、PowerPoint"),
+    item("writing-brief", "信息快报", "信息快报、信息报送、工作快报、简报摘要、信息摘报、新闻通稿、简报生成、信息简报"),
+    item("writing-speech", "讲话发言", "领导讲话、主持词、表态发言、演讲备注、讲话稿、发言稿、演讲稿、致辞稿"),
+    item("writing-survey", "调研报告", "调研报告、调研方案、座谈提纲、调研分析、调查报告、调研提纲"),
   ] },
   { id: "meeting", name: "会议与落实", items: [
-    item("meeting-arrange", "会务安排", "会务安排、会议安排、参会通知、会议议程"),
-    item("meeting-minutes", "纪要成文", "会议纪要、纪要成文、议定事项"),
-    item("meeting-schedule", "日程联络", "领导日程、来访安排、日程联络"),
-    item("meeting-supervise", "督办反馈", "督办反馈、督查推进、交办单、催办、办结反馈"),
+    item("meeting-arrange", "会务安排", "会务安排、会议安排、参会通知、会议议程、会议通知、会议排期、会议筹备"),
+    item("meeting-minutes", "纪要成文", "会议纪要、纪要成文、议定事项、会议记录、会议总结、会议复盘、纪要生成、会议摘要、meeting minutes"),
+    item("meeting-schedule", "日程联络", "领导日程、来访安排、日程联络、日程管理、日历管理、行程安排、甘特图"),
+    item("meeting-supervise", "督办反馈", "督办反馈、督查推进、交办单、催办、办结反馈、任务跟踪、任务督办、进度跟踪"),
   ] },
   { id: "materials", name: "研究与资料", items: [
-    item("materials-policy", "政策解读", "政策解读、条文解释、口径对照、制度核对、条文对照"),
-    item("materials-digest", "摘要翻译", "文章摘要、文档摘要、要点提取、公文翻译、双语文档、中英双语"),
-    item("materials-archive", "资料入库", "资料入库、文件汇编、知识条目、模板套打"),
-    item("materials-ledger", "数据台账", "数据台账、数据质检、数据透视、表格公式、数据清洗"),
+    item("materials-policy", "政策解读", "政策解读、条文解释、口径对照、制度核对、条文对照、法规解读、政策分析、政策问答、政策法规、政策检索、法规检索、政策汇编、条款解读、司法解释"),
+    item("materials-digest", "摘要翻译", "文章摘要、文档摘要、要点提取、公文翻译、双语文档、中英双语、要点总结、翻译、摘要生成、文档翻译、文本翻译、翻译助手、多语种翻译、translation、translate、summarize"),
+    item("materials-archive", "资料入库", "资料入库、文件汇编、知识条目、模板套打、知识入库、文档入库、知识库、资料整理、文档管理、RAG"),
+    item("materials-ledger", "数据台账", "数据台账、数据质检、数据透视、表格公式、数据清洗、数据分析、表格处理、表格分析、统计报表、数据可视化、Excel、xlsx、CSV"),
   ] },
   { id: "internal", name: "内部管理", items: [
-    item("internal-hr", "人事干部", "考勤统计、请销假、工资核算、人事材料、中文简历、节假排班"),
-    item("internal-finance", "财务资产", "发票整理、财务报表、预算编制、经费预算、资产登记"),
-    item("internal-legal", "法规保密", "合同审查、合同比对、合同起草、合同条款、合法性审查、保密检查、条款白话"),
-    item("internal-logistics", "后勤保障", "办公用品、用餐安排、用车申请、住宿安排、后勤保障"),
+    item("internal-hr", "人事干部", "考勤统计、请销假、工资核算、人事材料、中文简历、节假排班、人事管理、考勤管理、请假审批、薪资核算、简历筛选、招聘管理"),
+    item("internal-finance", "财务资产", "发票整理、财务报表、预算编制、经费预算、资产登记、报销审核、发票识别、财务分析、财务审计、资产管理、费用报销"),
+    item("internal-legal", "法规保密", "合同审查、合同比对、合同起草、合同条款、合法性审查、保密检查、条款白话、法律法规、国际法规、国际条约、国际公约、法律咨询、法规查询、法律服务、法律检索、合规检查、合规审查、合同审核、保密审查、数据脱敏"),
+    item("internal-logistics", "后勤保障", "办公用品、用餐安排、用车申请、住宿安排、后勤保障、物资管理、车辆调度、办公采购、差旅安排"),
   ] },
-  otherGroup(),
+  { id: "engineering", name: "工程技能", items: [
+    item("eng-cloud", "云与部署", "云与部署、cloud、deploy、kubernetes、云部署、容器部署、云服务、云原生、云计算、Docker、K8s、deployment"),
+    item("eng-frontend", "前端与移动", "前端与移动、frontend、react、ios、android、前端开发、网页设计、移动开发、前端、网页开发、小程序、Vue、ReactJS、CSS、HTML"),
+    item("eng-crypto", "币圈与金融", "币圈与金融、crypto、blockchain、defi、区块链、数字货币、加密货币、金融分析、股票分析、Bitcoin"),
+    item("eng-commerce", "电商运营", "电商运营、ecommerce、shopify、电商、网店、商品运营、跨境电商、e-commerce"),
+    item("eng-software", "软件开发", "软件开发、software、代码审查、代码生成、编程、程序开发、自动化测试、Python、Java、JavaScript、TypeScript、GitHub、Playwright、coding"),
+    item("eng-osint", "OSINT与调查", "OSINT与调查、osint、开源调查、公开信息检索"),
+    item("eng-media", "媒体与视觉", "媒体与视觉、media、vision、image、图像、图片、视觉设计、视频、音频、绘图、截图、海报、绘画、OCR、video、audio、images"),
+    item("eng-data", "数据与数据库", "数据与数据库、database、sql、data、数据库、数据处理、数据集、数据仓库、MySQL、PostgreSQL、SQLite、Redis、MongoDB"),
+    item("eng-build", "构建与工程化", "构建与工程化、ci、build、devops、持续集成、持续交付、流水线、构建工具、工程化、CI/CD、building"),
+    item("eng-social", "社媒与内容", "社媒与内容、social、content、社交媒体、自媒体、公众号、社媒、内容创作、文案生成"),
+    item("eng-tool", "通用工具", "通用工具、tool、utility"),
+  ] },
 ]
 
 export const AGENT_GROUPS: CatalogGroup[] = [
@@ -152,52 +164,29 @@ function itemIds(groups: CatalogGroup[]): Set<string> {
 const SKILL_ITEM_OK = itemIds(SKILL_GROUPS)
 const AGENT_ITEM_OK = itemIds(AGENT_GROUPS)
 
-/** 技能 id 末段。空数组表示已经归过类、而且不属于任何二级项。 */
+/** 固定归类仅收录有明确二级项的技能，其他技能继续走关键词匹配。 */
 const SKILL_OFFICE_SLUGS: Record<string, string[]> = {
-  "hang-mu-bian-dui-fan-qian-jing-jie-sou-suo": [],
-  "hang-mu-bian-dui-duo-zhou-fan-jian-bao-he-da-ji": [],
-  "hang-mu-bian-dui-fang-kong-fan-dao-zhen-xing-you-hua": [],
-  "jian-li-mu-biao-yun-dong-bu-que-ding-xing-mo-xing": [],
-  "sou-cha-qu-yu-hua-fen-lu-xian-she-ji": [],
-  "wu-ren-qian-hang-qi-fu-ji-ren-wu-jue-ce-liu-cheng": [],
-  "huan-jing-shu-ju-die-jia": [],
-  "hang-du-gui-hua": [],
-  "xiang-ding-sheng-cheng": [],
-  "zhi-neng-lan-jun": [],
-  "hui-shang-ping-gu": [],
-  "sheng-cun-neng-li-fen-xi": [],
-  "sheng-cheng-zuo-zhan-jue-xin": [],
-  "hong-fang-xing-dong-sheng-cheng": [],
-  "fu-zhu-xia-ding-jue-xin": [],
-  "lu-ping-jie-shuo": [],
-  "brand-guidelines": [],
-  "frontend-design": [],
-  playwright: [],
-  screenshot: [],
-  "security-best-practices": [],
-  "theme-factory": [],
-  "web-artifacts-builder": [],
-  "webapp-testing": [],
-  "ge-shi-xiu-fu": [],
-  "ge-shi-zhuan-huan": [],
-  "lun-wen-pai-ban": [],
-  "shi-juan-pai-ban": [],
-  "mo-ni-shu-ju": [],
-  "chan-pin-xu-qiu": [],
-  "chan-pin-yi-ye-zhi": [],
-  "ke-hu-an-li": [],
-  "shang-wu-you-jian": [],
-  "tou-biao-fang-an": [],
-  "ji-shu-fang-an": [],
-  "xin-wen-tong-gao": [],
-  "doc-coauthoring": [],
-  docx: [],
-  pdf: [],
-  "word-sheng-cheng-yu-bian-ji": [],
-  "hui-yi-fu-pan": [],
-  "ren-wu-gui-hua": [],
-  "xiang-mu-bei-jing": [],
-  "xiang-mu-gan-te": [],
+  "lu-ping-jie-shuo": ["eng-media"],
+  "brand-guidelines": ["eng-media"],
+  "frontend-design": ["eng-frontend"],
+  playwright: ["eng-software"],
+  screenshot: ["eng-media"],
+  "security-best-practices": ["eng-software"],
+  "theme-factory": ["eng-media"],
+  "web-artifacts-builder": ["eng-frontend"],
+  "webapp-testing": ["eng-software"],
+  "ge-shi-xiu-fu": ["eng-tool"],
+  "ge-shi-zhuan-huan": ["eng-tool"],
+  "lun-wen-pai-ban": ["eng-tool"],
+  "shi-juan-pai-ban": ["eng-tool"],
+  "mo-ni-shu-ju": ["materials-ledger"],
+  "xin-wen-tong-gao": ["writing-brief"],
+  "doc-coauthoring": ["materials-archive"],
+  docx: ["eng-tool"],
+  pdf: ["eng-tool"],
+  "word-sheng-cheng-yu-bian-ji": ["eng-tool"],
+  "hui-yi-fu-pan": ["meeting-minutes"],
+  "xiang-mu-gan-te": ["meeting-schedule"],
   "gong-wen-chu-li": ["gongwen-draft", "gongwen-review"],
   "zhi-du-wen-jian-zhuan-xie": ["gongwen-draft"],
   "wen-gao-jiao-dui": ["gongwen-review"],
@@ -257,11 +246,16 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
-/** 没进 id 表的技能，用表内标签对名称、简介、卡片标签做包含匹配，不限字数。 */
-const SKILL_OFFICE_FALLBACKS: Array<[string, RegExp]> = SKILL_GROUPS.filter((group) => !group.other)
+// 英文按单词匹配，避免 social、official 命中 ci，或 axios 命中 ios。中文允许子串。
+function skillPattern(label: string): string {
+  const literal = escapeRegExp(label)
+  return /^[a-z0-9]/i.test(label) ? "(?:^|[^a-z0-9])" + literal + "(?![a-z0-9])" : literal
+}
+
+const SKILL_OFFICE_FALLBACKS: Array<[string, RegExp]> = SKILL_GROUPS
   .flatMap((group) => group.items)
-  .filter((entry) => entry.labels.length > 0)
-  .map((entry) => [entry.id, new RegExp(entry.labels.map(escapeRegExp).join("|"))])
+  .filter((entry) => entry.id !== "eng-tool")
+  .map((entry) => [entry.id, new RegExp([entry.name, ...entry.labels].map(skillPattern).join("|"), "i")])
 
 const AGENT_BY_NAME: Record<string, string[]> = {
   "文巡公文校对台": ["gongwen-review"],
@@ -306,21 +300,15 @@ function knownIds(ids: string[], ok: Set<string>): string[] {
 }
 
 export function matchSkillItems(id: string, title: string, description: string, tags: string[]): string[] {
-  const slug = skillSlug(id)
+  const slug = skillSlug(id).toLowerCase()
   if (slug && Object.prototype.hasOwnProperty.call(SKILL_OFFICE_SLUGS, slug)) {
-    return knownIds(SKILL_OFFICE_SLUGS[slug] ?? [], SKILL_ITEM_OK)
+    const fixed = knownIds(SKILL_OFFICE_SLUGS[slug] ?? [], SKILL_ITEM_OK)
+    if (fixed.length) return fixed
   }
-  const text = `${title || ""}\n${description || ""}\n${tags.join("\n")}`
-  const out: string[] = []
-  const seen = new Set<string>()
-  for (const [itemId, pattern] of SKILL_OFFICE_FALLBACKS) {
-    if (!SKILL_ITEM_OK.has(itemId) || seen.has(itemId)) continue
-    if (pattern.test(text)) {
-      seen.add(itemId)
-      out.push(itemId)
-    }
-  }
-  return out
+  const text = [title, description, ...tags].join("\n").normalize("NFKC")
+    .replace(/([\u3400-\u9fff])[ \t]+(?=[\u3400-\u9fff])/g, "$1")
+  const hits = SKILL_OFFICE_FALLBACKS.filter(([, pattern]) => pattern.test(text)).map(([itemId]) => itemId)
+  return hits.length ? hits : ["eng-tool"]
 }
 
 function matchLabeled(groups: CatalogGroup[], name: string, summary: string, tags: string[]): string[] {
