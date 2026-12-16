@@ -1,3 +1,4 @@
+import { catalogSelectedClass } from "./catalog-layout"
 import type { ReactNode } from "react"
 import { ChevronRight } from "lucide-react"
 import { cn } from "@/lib/utils"
@@ -50,7 +51,7 @@ export function CategoryRail({
               className={cn(
                 "flex w-full items-center gap-1.5 px-3 py-2 text-left text-[13px]",
                 empty ? "cursor-default text-muted-foreground/50" : "text-foreground",
-                groupOn && "bg-primary/10 text-primary",
+                groupOn && catalogSelectedClass,
               )}
               onClick={() => {
                 if (empty) return
@@ -133,7 +134,7 @@ function RailButton({
           : pressed
             ? pressedTone === "text"
               ? "font-medium text-primary"
-              : "bg-primary/10 font-medium text-primary"
+              : cn(catalogSelectedClass, "font-medium")
             : "text-foreground hover:bg-muted",
       )}
     >

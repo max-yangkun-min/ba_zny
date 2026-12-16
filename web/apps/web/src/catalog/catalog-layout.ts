@@ -6,3 +6,6 @@
  */
 export const catalogCardGridClass =
   "grid gap-4 grid-cols-[repeat(auto-fit,minmax(min(100%,20rem),1fr))]"
+
+// 不支持 color-mix 的浏览器会把 bg-primary/10 回退为不透明主色，淹没同色文字。
+export const catalogSelectedClass = "bg-[hsl(var(--primary)/0.1)] text-primary"
