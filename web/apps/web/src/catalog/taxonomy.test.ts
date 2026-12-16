@@ -2,7 +2,7 @@ import { expect, it } from "vitest"
 import { AGENT_GROUPS, KNOWLEDGE_GROUPS, SKILL_GROUPS, matchKnowledgeItems, matchOfficeItems, matchSkillItems, matchesFocus, tallyCounts, type CatalogGroup } from "./taxonomy"
 
 it("已知技能 id 不再按关键词归类", () => {
-  expect(matchSkillItems("org/docx", "公文起草", "起草公文", [])).toEqual([])
+  expect(matchSkillItems("org/docx", "公文起草", "起草公文", [])).toEqual(["eng-tool"])
   expect(matchSkillItems("org/gong-wen-chu-li", "别的名字", "", [])).toEqual(["gongwen-draft", "gongwen-review"])
 })
 
@@ -46,7 +46,7 @@ it("常见名称不再同时命中两类", () => {
   expect(knowledgeNames).toContain("政策解读")
 
   expect(matchSkillItems("org/hou-qin", "后勤保障申请", "", [])).toEqual(["internal-logistics"])
-  expect(matchSkillItems("org/qing-bao", "情报保障", "", [])).toEqual([])
+  expect(matchSkillItems("org/qing-bao", "情报保障", "", [])).toEqual(["eng-tool"])
 
   const overlapped = tallyCounts(AGENT_GROUPS, [matchOfficeItems("情报保障", "", [])])
   expect(overlapped.domain?.total).toBe(0)
@@ -70,19 +70,19 @@ it("智能体和技能按各自的表归类", () => {
   expect(matchOfficeItems("合同审查智能体", "合同条款", [])).toEqual([])
   expect(matchOfficeItems("随便一个应用", "没有对上的词", [])).toEqual([])
   expect(matchSkillItems("org/new-contract", "合同审查", "", [])).toEqual(["internal-legal"])
-  expect(SKILL_GROUPS.map((group) => group.name)).toEqual(["公文办理", "文字材料", "会议与落实", "研究与资料", "内部管理", "其他"])
+  expect(SKILL_GROUPS.map((group) => group.name)).toEqual(["公文办理", "文字材料", "会议与落实", "研究与资料", "内部管理", "工程技能"])
   expect(AGENT_GROUPS.map((group) => group.name)).toEqual(["公文办理", "文字材料", "会议与落实", "研究与资料", "业务领域", "其他"])
   expect(KNOWLEDGE_GROUPS.map((group) => group.name)).toEqual(["法规政策", "内部制度", "公文文稿", "业务资料", "参考素材", "其他"])
-  for (const groups of [SKILL_GROUPS, AGENT_GROUPS, KNOWLEDGE_GROUPS]) {
+  for (const groups of [AGENT_GROUPS, KNOWLEDGE_GROUPS]) {
     expect(groups.at(-1)).toEqual({ id: "other", name: "其他", items: [], other: true })
     expect(groups.slice(0, -1).every((group) => group.name !== "其他" && !group.other)).toBe(true)
   }
 })
 
-it("未命中归入其他，已命中的不再进入，名称里的其他本身不对上", () => {
+it("技能兜底归入通用工具，其他资源保留原有归类，名称里的其他本身不对上", () => {
   expect(matchKnowledgeItems("其他资料", "其他", ["其他"])).toEqual([])
   expect(matchOfficeItems("其他", "其他", ["其他"])).toEqual([])
-  expect(matchSkillItems("org/qi-ta", "其他", "其他", ["其他"])).toEqual([])
+  expect(matchSkillItems("org/qi-ta", "其他", "其他", ["其他"])).toEqual(["eng-tool"])
 
   const knowledgeHit = matchKnowledgeItems("本市政策文件选编", "", [])
   const knowledgeMiss = matchKnowledgeItems("其他资料", "", [])
@@ -101,13 +101,13 @@ it("未命中归入其他，已命中的不再进入，名称里的其他本身�
   expect(matchesFocus(agentHit, AGENT_GROUPS, { groupId: "other", itemId: "" })).toBe(false)
 
   const skillHit = matchSkillItems("org/gong-wen-chu-li", "别的名字", "", [])
-  const skillMiss = matchSkillItems("org/docx", "公文起草", "起草公文", [])
-  const skill = tallyCounts(SKILL_GROUPS, [skillHit, skillMiss])
+  const skillTool = matchSkillItems("org/docx", "公文起草", "起草公文", [])
+  const skill = tallyCounts(SKILL_GROUPS, [skillHit, skillTool])
   expect(skill.gongwen?.total).toBe(1)
   expect(skill.gongwen?.items["gongwen-draft"]).toBe(1)
-  expect(skill.other?.total).toBe(1)
-  expect(matchesFocus(skillHit, SKILL_GROUPS, { groupId: "other", itemId: "" })).toBe(false)
-  expect(matchesFocus(skillMiss, SKILL_GROUPS, { groupId: "other", itemId: "" })).toBe(true)
+  expect(skill.engineering?.items["eng-tool"]).toBe(1)
+  expect(matchesFocus(skillHit, SKILL_GROUPS, { groupId: "engineering", itemId: "eng-tool" })).toBe(false)
+  expect(matchesFocus(skillTool, SKILL_GROUPS, { groupId: "engineering", itemId: "eng-tool" })).toBe(true)
 })
 
 function listedNames(groups: CatalogGroup[]): string[] {
@@ -115,7 +115,29 @@ function listedNames(groups: CatalogGroup[]): string[] {
 }
 
 it("其他不作为任何一套的匹配词", () => {
-  for (const groups of [SKILL_GROUPS, AGENT_GROUPS, KNOWLEDGE_GROUPS]) {
+  for (const groups of [AGENT_GROUPS, KNOWLEDGE_GROUPS]) {
     expect(listedNames(groups).filter((name) => name === "其他")).toEqual(["其他"])
   }
+})
+
+it("未预分配的技能先匹配别名，最后统一放进通用工具", () => {
+  expect(matchSkillItems("org/unknown", "", "", [])).toEqual(["eng-tool"])
+  expect(matchSkillItems("org/new", "国际 法规查询", "", [])).toEqual(["internal-legal"])
+  expect(matchSkillItems("org/new", "政策汇编", "", [])).toEqual(["materials-policy"])
+  expect(matchSkillItems("org/new", "会议记录", "纪要生成", ["会议纪要"])).toEqual(["meeting-minutes"])
+  expect(matchSkillItems("org/new", "日历管理", "文档翻译", ["数据台账"])).toEqual(["meeting-schedule", "materials-digest", "materials-ledger"])
+  expect(matchSkillItems("org/new", "自定义", "", ["公文审核"])).toEqual(["gongwen-review"])
+  expect(matchSkillItems("org/frontend-design", "网页设计", "", [])).toEqual(["eng-frontend"])
+  expect(matchSkillItems("org/huan-jing-shu-ju-die-jia", "数据库", "", [])).toEqual(["eng-data"])
+  const ids = matchSkillItems("org/new", "未知技能", "", [])
+  expect(matchesFocus(ids, SKILL_GROUPS, { groupId: "engineering", itemId: "eng-tool" })).toBe(true)
+  expect(tallyCounts(SKILL_GROUPS, [ids]).engineering?.items["eng-tool"]).toBe(1)
+})
+
+it("工程技能按英文词界匹配，通用工具不重复收录有明确分类的项", () => {
+  expect(matchSkillItems("org/new", "official axios reaction", "", [])).toEqual(["eng-tool"])
+  expect(matchSkillItems("org/new", "social media tool", "", [])).toEqual(["eng-media", "eng-social"])
+  expect(matchSkillItems("org/new", "CI/CD 流水线", "", [])).toEqual(["eng-build"])
+  expect(matchSkillItems("org/new", "数据透视", "", ["Ｅｘｃｅｌ"])).toEqual(["materials-ledger"])
+  expect(matchSkillItems("org/new", "工具", "", ["PostgreSQL"])).toEqual(["eng-data"])
 })
