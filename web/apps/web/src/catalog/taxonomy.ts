@@ -323,16 +323,44 @@ export function matchSkillItems(id: string, title: string, description: string, 
   return out
 }
 
+// 只对知识库和应用的已知短语扩展匹配。不能直接把全部两字标签改成包含匹配。
+const LAW_TERMS = /法律|法规(?!则|范|定|划|约|程|格|模|避)|法条(?!目)|司法解释|国际法|国际公约|国际条约|国际协定|联合国公约|海洋法公约|公约汇编|条约汇编|民法典|宪法|刑法|劳动法|合同法|安全法|保护法|中华人民共和国[^。\n，、]{1,24}法|(?:管理|实施|保护|工作|处罚)条例|\b(?:international law|laws? and regulations?|regulations?|international treat(?:y|ies)|international conventions?)\b/i
+const POLICY_TERMS = /政策(?:汇编|汇总|选编|原文|库|查询|检索|问答)|(?:产业|扶持|惠企|税收|最新|国家|地方)政策(?!解读|解答|解析)/
+const INTERPRETATION_TERMS = /(?:政策|法规|法条|条款|条例)(?:解读|解答|解释|解析|释义)|以案释法/
+const CATALOG_ALIASES: Record<string, RegExp[]> = {
+  "kb-law": [LAW_TERMS],
+  "kb-policy-doc": [POLICY_TERMS],
+  "kb-interpretation": [INTERPRETATION_TERMS],
+  "kb-standard": [/国际标准|地方标准|国家标准|技术标准|标准汇编|标准化文件|\b(?:ISO|IEC|GB\/T)\s*\d+/i],
+  "kb-meeting": [/会议记录|会议材料|会议议程|会务资料/],
+  "kb-template": [/文书模板|文档模板|范文汇编|模板库/],
+  "kb-faq": [/常见问题|问题解答|操作指南|使用手册/],
+  "materials-policy": [LAW_TERMS, POLICY_TERMS, INTERPRETATION_TERMS, /政策文件|规范性文件|依法合规|合规审查/],
+  "materials-digest": [/文档摘要|文本摘要|摘要生成|自动摘要|文档翻译|文本翻译|多语(?:言|种)翻译/],
+  "materials-archive": [/知识入库|文档入库|资料归档/],
+  "gongwen-review": [/公文校对|公文审校|文稿校对|错别字检查/],
+  "gongwen-draft": [/公文写作|公文生成|起草公文|通知起草/],
+  "meeting-minutes": [/会议记录|纪要生成|会议总结/],
+  "meeting-arrange": [/会议安排|会议排期|会议议程/],
+}
+
+function catalogText(value: string): string {
+  // 兼容全角字符和排版空格，保留字段边界，避免名称末尾的“法”和简介开头的“规”拼成新词。
+  return value.normalize("NFKC").replace(/([\u3400-\u9fff])[ \t]+(?=[\u3400-\u9fff])/g, "$1")
+}
+
 function matchLabeled(groups: CatalogGroup[], name: string, summary: string, tags: string[]): string[] {
-  const text = `${String(name || "").trim()}\n${summary || ""}\n${tags.join("\n")}`
+  const text = catalogText(`${String(name || "").trim()}\n${summary || ""}\n${tags.join("\n")}`)
   const exact = new Set(tags.map((tag) => tag.trim()).filter(Boolean))
   const matched: string[] = []
   for (const group of groups) {
     if (group.other) continue
     for (const item of group.items) {
       const labelHit = item.labels.some((label) => exact.has(label) || (label.length >= 4 && text.includes(label)))
-      const nameHit = !SKIP_NAME_CONTAINS.has(item.id) && text.includes(item.name)
-      if (nameHit || labelHit) matched.push(item.id)
+      const nameText = item.id === "domain-admin" ? text.replace(/行政法规/g, "") : text
+      const nameHit = !SKIP_NAME_CONTAINS.has(item.id) && nameText.includes(item.name)
+      const aliasHit = CATALOG_ALIASES[item.id]?.some((pattern) => pattern.test(text))
+      if (nameHit || labelHit || aliasHit) matched.push(item.id)
     }
   }
   return matched

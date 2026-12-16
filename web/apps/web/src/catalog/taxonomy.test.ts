@@ -119,3 +119,39 @@ it("其他不作为任何一套的匹配词", () => {
     expect(listedNames(groups).filter((name) => name === "其他")).toEqual(["其他"])
   }
 })
+
+it("国际法规和条约归入法律法规，应用按政策解读筛选", () => {
+  for (const title of ["国际法规", "国际 法 规汇编.pdf", "政策法规库", "法规政策", "法律", "国际公约", "国际条约汇编", "中华人民共和国劳动法", "International Law"]) {
+    expect(matchKnowledgeItems(title, "", [])).toEqual(["kb-law"])
+    expect(matchOfficeItems(title + "检索助手", "", [])).toEqual(["materials-policy"])
+  }
+  expect(matchOfficeItems("行政法规查询", "", [])).toEqual(["materials-policy"])
+  expect(matchOfficeItems("行政事务", "可查询行政法规", [])).toEqual(["materials-policy", "domain-admin"])
+  expect(matchKnowledgeItems("资料集", "收录国际法规", [])).toEqual(["kb-law"])
+  expect(matchOfficeItems("问答助手", "", ["法规"])).toEqual(["materials-policy"])
+  expect(matchKnowledgeItems("资料集", "", ["国际法规", "法律法规"])).toEqual(["kb-law"])
+  expect(matchKnowledgeItems("政策汇编", "", [])).toEqual(["kb-policy-doc"])
+  expect(matchKnowledgeItems("产业政策解读", "", [])).toEqual(["kb-interpretation"])
+  expect(matchKnowledgeItems("国际标准 ISO 9001", "", [])).toEqual(["kb-standard"])
+})
+
+it("同组多标签仅计数一次，一级和二级筛选一致", () => {
+  const ids = matchKnowledgeItems("国际法规解读", "", ["法规"])
+  expect(ids).toEqual(["kb-law", "kb-interpretation"])
+  expect(tallyCounts(KNOWLEDGE_GROUPS, [ids])["kb-regulation"]?.total).toBe(1)
+  for (const itemId of ["", "kb-law", "kb-interpretation"]) {
+    expect(matchesFocus(ids, KNOWLEDGE_GROUPS, { groupId: "kb-regulation", itemId })).toBe(true)
+  }
+  expect(matchOfficeItems("会议纪要生成器", "", [])).toEqual(["meeting-minutes"])
+  expect(matchOfficeItems("公文校对助手", "", [])).toEqual(["gongwen-review"])
+  expect(matchOfficeItems("文档翻译助手", "", [])).toEqual(["materials-digest"])
+  expect(matchKnowledgeItems("会议记录", "", [])).toEqual(["kb-meeting"])
+  expect(matchKnowledgeItems("常见问题", "", [])).toEqual(["kb-faq"])
+})
+
+it("避免短词跨字段和非法律语境误分", () => {
+  for (const name of ["算法规则", "语法规范", "算法规划", "方法规定", "国际新闻", "国际标准", "程序设计方法"]) {
+    expect(matchKnowledgeItems(name, "规则库", [])).not.toContain("kb-law")
+    expect(matchOfficeItems(name, "规则库", [])).not.toContain("materials-policy")
+  }
+})
